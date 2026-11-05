@@ -1,0 +1,306 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Protect planar shape policies, coordinate bounds, and exact removal labels.
+
+The tests use finite double-precision geometry and compare public membership with proposed
+removal labels. They also compare reused coordinate bounds with independently rebuilt regions.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from designoptpy.core.geometry import Box
+from designoptpy.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
+from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
+
+
+@pytest.mark.parametrize("mode", ["none", "extremes", "extremes-and-anchors"])
+def test_shape_policy_selects_evidence_without_changing_membership(mode: str) -> None:
+    """Keep the geometry identical while each policy selects its documented shape rows.
+
+    Parameters
+    ----------
+    mode : str
+        Shape policy exercised by pytest. The regression protects the new no-shape default
+        and retains an explicit route to the earlier anchors-and-extremes policy.
+
+    Returns
+    -------
+    None
+        Assertions report a policy or membership regression.
+    """
+    bounds = Box([0, 0], [1, 1])
+    points = np.array([[0, 0], [1, 1], [0.2, 0.9], [0.9, 0.2], [0.5, 0.5], [0.6, 0.6]])
+    cut = PlanarCut([0.5, 0.5], [1, 1], [1, 1])
+    region = PlanarRegion(bounds, shape_definition=mode.upper()).generated(
+        points, (cut,), envelope=bounds
+    )
+    assert region.definition is not None
+    assert region.definition.is_shape is not None
+    np.testing.assert_array_equal(
+        region.definition.is_inside, [False, True, True, True, True, True]
+    )
+    expected = (
+        [False] * 6
+        if mode == "none"
+        else [True, True, True, True, mode == "extremes-and-anchors", False]
+    )
+    np.testing.assert_array_equal(region.definition.is_shape, expected)
+    assert PlanarRegion(bounds).shape_definition == "none"
+    with pytest.raises(ValueError, match="shape_definition"):
+        replace(region, shape_definition="unknown")
+
+
+def test_evidence_refresh_and_growth_leave_detailed_check_cadence_unchanged() -> None:
+    """Count only cut-adding updates toward a detailed redundancy check.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        Assertions report a regression where evidence refresh or growth consumes a proof slot.
+    """
+    bounds = Box([0, 0], [1, 1])
+    region = PlanarRegion(bounds, check_redundancy_cadence=2).generated(
+        [[0, 0], [1, 1]], envelope=bounds
+    )
+    first = PlanarCut([0.1, 0.1], [1, 1], [1, 1])
+    second = PlanarCut([0.9, 0.9], [-1, -1], [1, 1])
+    region = region.updated((first, second))
+    assert region.redundancy_check_count == 1
+    refreshed = region.updated((), RegionDefinition([[0.5, 0.5]], [True]))
+    assert refreshed.redundancy_check_count == 1
+    grown = replace(refreshed, check_redundant_trimming_growth=True).expanded(0.01)
+    assert grown.redundancy_check_count == 1
+    checked = grown.updated((PlanarCut([0.05, 0], [1, 0], [1, 1]),))
+    assert checked.redundancy_check_count == 0
+
+    # A parallel cut that replaces the earlier cut still counts one update.
+    parallel = PlanarRegion(bounds, check_redundancy_cadence=5).generated(
+        [[0, 0], [1, 1]], envelope=bounds
+    )
+    parallel = parallel.updated((PlanarCut([0.1, 0], [1, 0], [1, 1]),))
+    assert parallel.redundancy_check_count == 0
+    parallel = parallel.updated((PlanarCut([0.2, 0], [1, 0], [1, 1]),))
+    assert len(parallel.cuts) == 1
+    assert parallel.redundancy_check_count == 1
+
+
+@pytest.mark.parametrize("tolerance", [None, 0.0, 0.02])
+def test_updated_and_grown_bounds_match_independent_reconstruction(
+    tolerance: float | None,
+) -> None:
+    """Retain valid coordinate bounds through cut updates and plane-direction growth.
+
+    Parameters
+    ----------
+    tolerance : float or None
+        Persistent membership tolerance. The regression protects both reused optima and
+        invalidation after tolerance-expanded redundant cuts are removed.
+
+    Returns
+    -------
+    None
+        Assertions compare bounds and membership with independently rebuilt regions.
+    """
+    bounds = Box([0, 0], [1, 1])
+    cuts = (
+        PlanarCut([0.2, 0.2], [1, 1], [1, 1]),
+        PlanarCut([0.8, 0.8], [-1, -1], [1, 1]),
+    )
+    region = PlanarRegion(bounds, tolerance=tolerance).generated(
+        [[0, 0], [1, 1], [0.5, 0.5]], cuts, envelope=bounds
+    )
+    _ = region.sampling_box
+    updated = region.updated((PlanarCut([0.5, 0.1], [1, 0.5], [1, 1]),))
+    grown = updated.expanded(0.03)
+    for actual in (updated, grown):
+        independent = replace(actual)
+        np.testing.assert_allclose(
+            actual.sampling_box.as_array(), independent.sampling_box.as_array(), atol=1e-12
+        )
+        samples = np.random.default_rng(8).uniform(0, 1, (50, 2))
+        np.testing.assert_array_equal(
+            actual.classify(samples).is_inside, independent.classify(samples).is_inside
+        )
+
+
+def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A new cut that excludes no stored optimum needs no linear program.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the solver with a function that fails, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the bounds of the updated region with the stored bounds.
+
+    Notes
+    -----
+    A stored optimum usually lies on an earlier plane, where a test against all cuts can fail by
+    rounding. Only a new cut can exclude it, so the test reads only the new cuts.
+
+    Regression: Prevents repeated programs and rounding changes of unchanged sampling bounds.
+    """
+    domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    normals = (
+        [0.1257302210933933, -0.1321048632913019, 0.6404226504432821],
+        [0.10490011715303971, -0.535669373161111, 0.36159505490948474],
+        [1.3040000451301372, 0.9470809631292422, -0.7037352358069926],
+    )
+    anchors = (
+        [0.6740289695151073, 0.6263414216486128, 0.30109540006805924],
+        [0.6429617106350277, 0.31343423012218574, 0.5918621785719775],
+        [0.3702622482410236, 0.6452715689399546, 0.5165844880996366],
+    )
+    cuts = tuple(
+        PlanarCut(anchor, normal, np.ones(3))
+        for anchor, normal in zip(anchors, normals, strict=True)
+    )
+    region = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain)
+    solved = region.sampling_box.as_array()
+
+    def no_solve(*args: object, **kwargs: object) -> None:
+        """Fail if the update solves a linear program.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs; unused.
+
+        Returns
+        -------
+        None
+            This function always raises.
+        """
+        raise AssertionError("a stored optimum that satisfies the new cut needs no solve")
+
+    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
+    updated = region.updated((PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),))
+    np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
+
+
+def test_grown_stored_optimum_on_an_envelope_face_keeps_the_sampling_box() -> None:
+    """A stored optimum that growth moves to an envelope face stays usable after an update.
+
+    Returns
+    -------
+    None
+        Assertions compare the sampling box after the update with the grown sampling box.
+
+    Notes
+    -----
+    Plane-direction growth moves each stored coordinate optimum by the growth step, and it
+    computes the grown envelope separately. In this region, moved optima lie one rounding step
+    outside the grown envelope. A later update that keeps the optima reads their unit
+    coordinates, which are then slightly outside ``[0, 1]``. The added cut keeps the whole
+    domain, so the update keeps the grown sampling box exactly.
+
+    Regression: Prevents ``ValueError: unit_samples must have box width and lie in [0, 1]``
+    from the sampling box, which stopped component SSO with planar regions.
+    """
+    domain = Box([-1.0, -1.0], [1.0, 1.0])
+    cuts = (
+        PlanarCut([-0.08, 0.1], [0.485, -0.235], np.ones(2)),
+        PlanarCut([0.29, 0.55], [0.965, -0.195], np.ones(2)),
+    )
+    region = PlanarRegion(domain, cuts=cuts, sampling_bounds=Box([-0.3, -0.69], [0.42, 0.43]))
+    # Reading the sampling box solves its programs and stores one optimum per coordinate bound.
+    _ = region.sampling_box
+    grown = region.expanded(0.1)
+    updated = grown.updated((PlanarCut([-1.0, -1.0], [1.0, 1.0], np.ones(2)),))
+    np.testing.assert_array_equal(updated.sampling_box.as_array(), grown.sampling_box.as_array())
+
+
+@pytest.mark.parametrize("scale", [1e-200, 1.0, 1e200])
+@pytest.mark.parametrize("membership_tolerance", [None, 0.0, 1e-8])
+def test_shifted_proposal_masks_equal_installed_plane_membership(
+    scale: float, membership_tolerance: float | None
+) -> None:
+    """Keep exact removal labels for shifted anchors, boundary rows, and rescaled domains.
+
+    Parameters
+    ----------
+    scale : float
+        Finite coordinate scale, including domains where squared lengths underflow or overflow.
+    membership_tolerance : float or None
+        Persistent plane tolerance. The regression protects rounding-band recomputation and
+        the double-precision normalization of single-precision input rows.
+
+    Returns
+    -------
+    None
+        Assertions compare each proposal mask with the corresponding installed half-space.
+    """
+    unit = np.random.default_rng(19).uniform(0.0, 1.0, (35, 3)).astype(np.float32)
+    unit[1] = unit[0]
+    points = unit.astype(float) * scale
+    keep = np.arange(points.shape[0]) > 0
+    bounds = Box(np.zeros(3), np.full(3, scale))
+    for slack in (0.0, 0.3, 1.0):
+        masks, cuts = planar_trimming_candidates(
+            points,
+            0,
+            keep,
+            trimming_slack=slack,
+            membership_tolerance=membership_tolerance,
+        )
+        for column, cut in enumerate(cuts):
+            region = PlanarRegion(
+                bounds, cuts=(cut,), tolerance=membership_tolerance, sampling_bounds=bounds
+            )
+            np.testing.assert_array_equal(masks[:, column], ~region.classify(points).is_inside)
+
+
+def test_nearly_parallel_intersections_do_not_abort_bounded_hull() -> None:
+    """Skip unstable exterior intersections while retaining the bounded region's vertices.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        Assertions protect reconstruction when nearly parallel cuts intersect beyond float64
+        range. Those cut pairs have no reliable unique intersection and supply no vertex.
+    """
+    bounds = Box([0, 0], [1, 1])
+    cuts = (
+        PlanarCut([0.2, 0], [1, 0], [1, 1]),
+        PlanarCut([0.4, 0], [1, 1e-310], [1, 1]),
+    )
+    region = PlanarRegion(bounds).generated(bounds.as_array(), cuts, envelope=bounds)
+    vertices, _, area = region.convex_hull()
+    np.testing.assert_allclose(np.unique(vertices, axis=0), [[0.4, 0], [0.4, 1], [1, 0], [1, 1]])
+    assert area == pytest.approx(0.6)
+
+
+def test_shifted_masks_preserve_unavailable_tolerance_arithmetic() -> None:
+    """Report an unrepresentable adjusted deficit even when a shortcut could infer its sign.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        The expected error protects the numeric-domain contract of installed plane membership.
+    """
+    with pytest.raises(TrimmingGeometryUnavailableError, match="floating-point range"):
+        planar_trimming_candidates(
+            [[0], [8e307]],
+            0,
+            [False, True],
+            normalize_variables=False,
+            trimming_slack=1.0,
+            membership_tolerance=1.5e308,
+        )

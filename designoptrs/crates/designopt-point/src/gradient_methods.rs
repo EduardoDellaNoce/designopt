@@ -1,0 +1,960 @@
+//! Minimize bounded scalars with explicit gradient, conjugacy, inverse-curvature, or Newton steps.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use std::time::Instant;
+
+use crate::PointBounds;
+use designopt_core::{DesignOptError, Result};
+use nalgebra::{DMatrix, DVector};
+use ndarray::{Array1, Array2, ArrayView1};
+
+use crate::differentiation::{
+    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, Hessian, bfgs_inverse_update,
+    bounded_step_point, calculate_gradient, calculate_gradient_and_hessian, calculate_hessian,
+    is_descent, maximum_step, normalize_direction, project_direction, projected_gradient,
+    stable_norm, validate_domain,
+};
+use crate::evaluation::CountedObjective;
+use crate::line_search::{
+    LineDomain, LineSearch, LineSearchOptions, ScalarLineSearchResult, custom_search_counted,
+    search_counted,
+};
+use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
+
+/// Configure interval-bounded gradient methods and their progress and stationarity checks.
+#[derive(Clone, Debug)]
+pub struct LocalOptions {
+    /// Maximum completed line searches. Zero evaluates the initial scalar only.
+    pub max_iterations: usize,
+    /// Optional hard objective-call cap, including derivative and line probes.
+    pub max_evaluations: Option<usize>,
+    /// Finite nonnegative absolute objective-change stop tolerance.
+    pub objective_tolerance: f64,
+    /// Finite nonnegative stationarity tolerance, scaled by max(1, initial projected norm).
+    pub gradient_tolerance: f64,
+    /// Positive finite relative three-point gradient step.
+    pub gradient_step: CoordinateControl,
+    /// Positive finite relative three-point Hessian step.
+    pub hessian_step: CoordinateControl,
+    /// Positive scalar/vector coordinate scale used near zero.
+    pub typical_x: CoordinateControl,
+    /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates.
+    pub curvature_tolerance: f64,
+    /// Normalize only the line-search direction, preserving conjugate recurrence scale.
+    pub normalize_direction: bool,
+    /// Explicit golden-section or Armijo search controls. Golden section is the default.
+    pub line_search: LineSearchOptions,
+    /// Retain optional iteration records. Callbacks remain independent.
+    pub retain_history: bool,
+    /// Include gradients, directions, and curvature matrices in observed records.
+    pub retain_derivatives: bool,
+    /// Include full line-search records in observed iterations.
+    pub retain_line_search: bool,
+    /// Positive selected-history spacing; first and latest records are also selected.
+    pub history_stride: usize,
+    /// Positive optional cap keeping the most recent selected records.
+    pub history_limit: Option<usize>,
+}
+
+impl Default for LocalOptions {
+    /// Return Python local-method numerical defaults with unlimited objective calls and diagnostics.
+    fn default() -> Self {
+        Self {
+            max_iterations: 100,
+            max_evaluations: None,
+            objective_tolerance: 1e-6,
+            gradient_tolerance: 1e-6,
+            gradient_step: DEFAULT_GRADIENT_STEP.into(),
+            hessian_step: DEFAULT_HESSIAN_STEP.into(),
+            typical_x: 1.0.into(),
+            curvature_tolerance: 1e-12,
+            normalize_direction: false,
+            line_search: LineSearchOptions::default(),
+            retain_history: true,
+            retain_derivatives: true,
+            retain_line_search: true,
+            history_stride: 1,
+            history_limit: None,
+        }
+    }
+}
+
+impl LocalOptions {
+    /// Validate finite tolerances, derivative steps, line controls, and positive retention settings.
+    pub fn validate(&self) -> Result<()> {
+        if !self.objective_tolerance.is_finite()
+            || self.objective_tolerance < 0.0
+            || !self.gradient_tolerance.is_finite()
+            || self.gradient_tolerance < 0.0
+            || !self.curvature_tolerance.is_finite()
+            || self.curvature_tolerance < 0.0
+            || self.history_stride == 0
+            || self.history_limit == Some(0)
+        {
+            return Err(DesignOptError::InvalidInput("local controls require finite nonnegative tolerances, positive derivative steps/history settings, and a finite nonnegative curvature_tolerance".into()));
+        }
+        self.gradient_step.validate("gradient_step")?;
+        self.hessian_step.validate("hessian_step")?;
+        self.typical_x.validate("typical_x")?;
+        self.line_search.validate()
+    }
+}
+
+/// Request a progress stop from consecutive scalar values and the one-based attempted step.
+///
+/// Returning true requests stationarity verification. It does not itself certify convergence.
+pub type ConvergenceCallback<'a> = dyn FnMut(f64, f64, usize) -> bool + 'a;
+
+/// Compute a finite custom conjugacy coefficient from current and previous projected gradients.
+pub type ConjugacyCoefficientCallback<'a> =
+    dyn FnMut(ArrayView1<'_, f64>, ArrayView1<'_, f64>) -> Result<f64> + 'a;
+
+/// Observe each attempted local step and return true for an ordinary non-successful stop.
+pub type GradientProgressCallback<'a> = dyn FnMut(&GradientIteration) -> bool + 'a;
+
+/// Supply optional mutable derivative, progress-stop, and observation callbacks.
+///
+/// All callbacks can borrow local state. No thread-safety or static-lifetime bound is imposed.
+#[derive(Default)]
+pub struct GradientCallbacks<'a> {
+    /// Analytic derivative of the complete scalar. None uses bounded numerical differences.
+    pub gradient: Option<&'a mut dyn Gradient>,
+    /// Replace the absolute objective-change stop rule, followed by stationarity verification.
+    pub convergence: Option<&'a mut ConvergenceCallback<'a>>,
+    /// Observe attempted steps independently of retained history.
+    pub progress: Option<&'a mut GradientProgressCallback<'a>>,
+}
+
+/// Name the direction calculation performed by a local gradient result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GradientMethod {
+    /// Use the projected negative gradient.
+    SteepestDescent,
+    /// Reuse the preceding projected direction with a Fletcher-Reeves or custom coefficient.
+    ConjugateGradient,
+    /// Apply a guarded dense BFGS inverse-Hessian approximation.
+    QuasiNewton,
+    /// Solve a checked analytic or numerical Hessian system, with descent fallback.
+    ModifiedNewton,
+}
+
+impl GradientMethod {
+    /// Return the hyphenated method name that DesignOptPy also uses, such as `quasi-newton`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SteepestDescent => "steepest-descent",
+            Self::ConjugateGradient => "conjugate-gradient",
+            Self::QuasiNewton => "quasi-newton",
+            Self::ModifiedNewton => "modified-newton",
+        }
+    }
+}
+
+/// Store the starting model, selected line endpoint, safeguards, and actual work for one local step.
+#[derive(Clone, Debug)]
+pub struct GradientIteration {
+    /// One-based attempted line search.
+    pub iteration: usize,
+    /// Design before the attempted step.
+    pub starting_point: Array1<f64>,
+    /// Retained design after the step.
+    pub point: Array1<f64>,
+    /// Scalar at the retained design.
+    pub objective_value: f64,
+    /// Starting gradient when derivative diagnostics are enabled.
+    pub gradient: Option<Array1<f64>>,
+    /// Final projected, optionally normalized line direction when diagnostics are enabled.
+    pub search_direction: Option<Array1<f64>>,
+    /// Selected multiplier. Every rejected search records zero actual step.
+    pub step_size: f64,
+    /// Optional full line-search evidence. Its converged flag states whether the selected step is accepted.
+    pub line_search: Option<ScalarLineSearchResult>,
+    /// True when the line search accepted its selection, including an unchanged rounded endpoint.
+    pub step_accepted: bool,
+    /// Bound projection replaced a non-descent direction with projected negative-gradient motion.
+    pub descent_fallback: bool,
+    /// Raw callback coefficient, present only for conjugate gradients.
+    pub conjugacy_coefficient: Option<f64>,
+    /// Coefficient after first-step, active-set, and descent restarts.
+    pub effective_coefficient: Option<f64>,
+    /// A preceding conjugate direction failed the descent test and its recurrence restarted.
+    pub restarted: bool,
+    /// Dense inverse Hessian used by quasi-Newton, when derivative diagnostics are enabled.
+    pub inverse_hessian: Option<Array2<f64>>,
+    /// Hessian used by modified Newton, when derivative diagnostics are enabled.
+    pub hessian: Option<Array2<f64>>,
+    /// Secant curvature considered by quasi-Newton after its first step.
+    pub curvature: Option<f64>,
+    /// Dense secant-update decision, absent when no prior pair exists.
+    pub update_applied: Option<bool>,
+    /// Identity shift used for the free-coordinate Newton Cholesky factorization.
+    pub hessian_shift: Option<f64>,
+    /// Stationarity measure at the retained point, absent when it has no calculated gradient.
+    pub projected_gradient_norm: Option<f64>,
+    /// Cumulative invoked model and derivative work after this attempt.
+    pub counts: EvaluationCounts,
+    /// Wall-clock seconds since this call began.
+    pub elapsed_seconds: f64,
+}
+
+/// Return a finite box-local endpoint with independent progress and stationarity evidence.
+///
+/// `Converged` requires the stable projected-gradient test. `Stalled` means a progress rule fired
+/// while that test still failed. `feasible` covers the supplied inclusive box only.
+#[derive(Clone, Debug)]
+pub struct GradientOptimizationResult {
+    /// Direction method used by this run.
+    pub method: GradientMethod,
+    /// Finite retained design inside the box.
+    pub point: Array1<f64>,
+    /// Scalar at the retained point, absent only after a zero-budget initial stop.
+    pub objective_value: Option<f64>,
+    /// Validated starting design.
+    pub initial_point: Array1<f64>,
+    /// Starting scalar, absent when no initial objective call was possible.
+    pub initial_objective_value: Option<f64>,
+    /// Ordinary termination reason, independent of diagnostic retention.
+    pub status: OptimizationStatus,
+    /// Solver termination before later final qualification.
+    pub solver_status: OptimizationStatus,
+    /// True only after verified projected stationarity and box feasibility.
+    pub success: bool,
+    /// Inclusive box feasibility of the retained design.
+    pub feasible: Option<bool>,
+    /// Human-readable numerical termination evidence.
+    pub message: String,
+    /// Completed iterations, including a completed rejected search. Budget-interrupted searches are excluded.
+    pub n_iterations: usize,
+    /// Invoked objective rows/batches, completed derivatives, and attempted subproblem solves.
+    pub counts: EvaluationCounts,
+    /// Final stationarity norm when a gradient is available at the retained point.
+    pub projected_gradient_norm: Option<f64>,
+    /// Total wall-clock seconds, including user callback time.
+    pub elapsed_seconds: f64,
+    /// Optional selected iteration records.
+    pub history: Vec<GradientIteration>,
+}
+
+/// Minimize one finite bounded scalar with projected steepest-descent directions.
+///
+/// Supply a mutable objective, finite bounded starting vector, options, and optional callbacks.
+/// Return a retained endpoint, counts, stationarity evidence, and optional diagnostic transitions.
+/// Negative-gradient motion gives greatest first-order decrease per unit Euclidean displacement.
+/// The default golden-section search assumes a locally unimodal line scalar.
+/// A small objective change requests a gradient check; it cannot alone certify convergence.
+pub fn steepest_descent(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::SteepestDescent,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Minimize one finite bounded scalar with nonlinear conjugate-gradient directions.
+///
+/// Inputs and outputs follow `steepest_descent`. An optional mutable coefficient callback
+/// replaces Fletcher-Reeves and must return a finite scalar from current and previous gradients.
+/// The recurrence keeps the preceding projected direction before optional line normalization.
+/// A non-descent recurrence restarts with zero coefficient and negative-gradient motion.
+pub fn conjugate_gradient(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    coefficient: Option<&mut ConjugacyCoefficientCallback<'_>>,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::ConjugateGradient,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        coefficient,
+        None,
+    )
+}
+
+/// Return a guarded Fletcher-Reeves coefficient from matching finite nonempty gradients.
+///
+/// Return the squared current norm divided by the squared previous norm.
+/// Use scaled norms without an epsilon floor. Return zero when the ratio is nonfinite.
+/// On a quadratic with exact line searches, this coefficient makes successive directions conjugate.
+pub fn fletcher_reeves_coefficient(
+    current: ArrayView1<'_, f64>,
+    previous: ArrayView1<'_, f64>,
+) -> Result<f64> {
+    if current.is_empty()
+        || current.len() != previous.len()
+        || current
+            .iter()
+            .chain(previous.iter())
+            .any(|x| !x.is_finite())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "conjugacy gradients must have matching nonempty finite dimensions".into(),
+        ));
+    }
+    let denominator = stable_norm(&previous.to_owned());
+    let coefficient = (stable_norm(&current.to_owned()) / denominator).powi(2);
+    Ok(if coefficient.is_finite() {
+        coefficient
+    } else {
+        0.0
+    })
+}
+
+/// Minimize one finite bounded scalar with a guarded dense inverse-curvature approximation.
+///
+/// Inputs and outputs follow `steepest_descent`. Start from an identity inverse Hessian.
+/// Use the Broyden-Fletcher-Goldfarb-Shanno (BFGS) inverse secant update.
+/// Each admitted secant pair updates that matrix in quadratic storage and work.
+/// Positive relative curvature protects the inverse update. A rejected update keeps the matrix.
+/// Active coordinates use a Schur complement of the inverse matrix to solve the free Hessian model.
+/// This method keeps a dense matrix; use limited-memory BFGS when variable count makes that costly.
+pub fn quasi_newton(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::QuasiNewton,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Minimize one finite bounded scalar with checked Newton systems and projected gradient safeguards.
+///
+/// Shared inputs and outputs follow `steepest_descent`. Supply an optional mutable symmetric Hessian;
+/// otherwise use bounded numerical second derivatives. Newton solves `H*d = -g`.
+/// A positive-definite Hessian makes the local quadratic model convex.
+/// Failed definiteness checks or singular solves can select negative-gradient motion.
+/// A later projected-descent check also protects against unsuitable indefinite Newton directions.
+pub fn modified_newton(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    hessian: Option<&mut dyn Hessian>,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::ModifiedNewton,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        hessian,
+        None,
+        None,
+    )
+}
+
+/// Minimize a finite bounded scalar with steepest descent and a mutable custom line search.
+///
+/// Inputs and result follow `steepest_descent`; `line_search` replaces the configured native policy.
+/// A false acceptance flag rejects every selected multiplier.
+/// Reuse only the last actual callback observation at an exactly matching accepted endpoint.
+/// Callback probes and endpoint verification share the objective budget.
+pub fn steepest_descent_with_line_search(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    line_search: &mut dyn LineSearch,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::SteepestDescent,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        Some(line_search),
+    )
+}
+
+/// Minimize a finite bounded scalar with conjugate gradients and a mutable custom line search.
+///
+/// Inputs and result follow `conjugate_gradient`. Custom selection follows
+/// `steepest_descent_with_line_search`, including independent endpoint verification and exact budgets.
+pub fn conjugate_gradient_with_line_search(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    coefficient: Option<&mut ConjugacyCoefficientCallback<'_>>,
+    line_search: &mut dyn LineSearch,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::ConjugateGradient,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        coefficient,
+        Some(line_search),
+    )
+}
+
+/// Minimize a finite bounded scalar with dense inverse BFGS and a mutable custom line search.
+///
+/// Inputs and result follow `quasi_newton`. Custom selection follows
+/// `steepest_descent_with_line_search`. The curvature guard also applies after a non-improving custom step.
+pub fn quasi_newton_with_line_search(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    line_search: &mut dyn LineSearch,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::QuasiNewton,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        Some(line_search),
+    )
+}
+
+/// Minimize a finite bounded scalar with checked Newton directions and a mutable custom line search.
+///
+/// Inputs and result follow `modified_newton`. Custom selection follows
+/// `steepest_descent_with_line_search`; gradient and Hessian safeguards remain active.
+pub fn modified_newton_with_line_search(
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    hessian: Option<&mut dyn Hessian>,
+    line_search: &mut dyn LineSearch,
+) -> Result<GradientOptimizationResult> {
+    local_solve(
+        GradientMethod::ModifiedNewton,
+        objective,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        hessian,
+        None,
+        Some(line_search),
+    )
+}
+
+/// Execute the shared bounded search on a physical objective with its own hard evaluation cap.
+#[allow(clippy::too_many_arguments)]
+fn local_solve(
+    method: GradientMethod,
+    objective: &mut dyn Objective,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+    hessian_callback: Option<&mut dyn Hessian>,
+    coefficient_callback: Option<&mut ConjugacyCoefficientCallback<'_>>,
+    line_search_callback: Option<&mut dyn LineSearch>,
+) -> Result<GradientOptimizationResult> {
+    let mut calls = CountedObjective::new(objective, options.max_evaluations);
+    local_solve_counted(
+        method,
+        &mut calls,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        hessian_callback,
+        coefficient_callback,
+        line_search_callback,
+    )
+}
+
+/// Run `quasi_newton` on an existing physical or transformed counting boundary.
+///
+/// Inputs and output follow `quasi_newton`. The caller owns the row limit, so
+/// `options.max_evaluations` is unused here. Constrained subproblems use this entry point.
+pub(crate) fn quasi_newton_counted(
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    callbacks: GradientCallbacks<'_>,
+) -> Result<GradientOptimizationResult> {
+    local_solve_counted(
+        GradientMethod::QuasiNewton,
+        calls,
+        initial_point,
+        bounds,
+        options,
+        callbacks,
+        None,
+        None,
+        None,
+    )
+}
+
+/// Execute the shared bounded search and evidence flow while keeping each direction formula visible.
+#[allow(clippy::too_many_arguments)]
+fn local_solve_counted(
+    method: GradientMethod,
+    calls: &mut CountedObjective<'_>,
+    initial_point: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    options: &LocalOptions,
+    mut callbacks: GradientCallbacks<'_>,
+    mut hessian_callback: Option<&mut dyn Hessian>,
+    mut coefficient_callback: Option<&mut ConjugacyCoefficientCallback<'_>>,
+    mut line_search_callback: Option<&mut dyn LineSearch>,
+) -> Result<GradientOptimizationResult> {
+    let start = Instant::now();
+    options.validate()?;
+    validate_domain(initial_point, Some(bounds))?;
+    let shared_stencil = method == GradientMethod::ModifiedNewton
+        && callbacks.gradient.is_none()
+        && hessian_callback.is_none()
+        && options
+            .gradient_step
+            .expand(initial_point.len(), "gradient_step")?
+            == options
+                .hessian_step
+                .expand(initial_point.len(), "hessian_step")?;
+    let mut current = initial_point.to_owned();
+    calls.counts.analytic_gradient = callbacks.gradient.as_ref().map(|_| 0);
+    calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
+    let initial_value = calls.evaluate(&current)?;
+    let mut value = initial_value;
+    let mut norm = None;
+    let mut scale: Option<f64> = None;
+    let mut previous_point: Option<Array1<f64>> = None;
+    let mut previous_gradient: Option<Array1<f64>> = None;
+    let mut previous_projected = Array1::zeros(current.len());
+    let mut previous_blocked: Option<Vec<bool>> = None;
+    let mut previous_direction: Option<Array1<f64>> = None;
+    let mut inverse: Option<Array2<f64>> =
+        (method == GradientMethod::QuasiNewton).then(|| Array2::eye(current.len()));
+    let mut history = Vec::new();
+    let mut n_iterations = 0;
+    let mut stagnant = false;
+    let mut status = if value.is_some() {
+        OptimizationStatus::MaxIterations
+    } else {
+        OptimizationStatus::MaxEvaluations
+    };
+    let mut message = "Maximum local iterations reached without a stationarity certificate.";
+    let diagnostics = options.retain_history || callbacks.progress.is_some();
+    while n_iterations < options.max_iterations || stagnant {
+        let Some(current_value) = value else { break };
+        let mut hessian: Option<Array2<f64>> = None;
+        let gradient = if shared_stencil {
+            let Some((gradient, matrix)) = calculate_gradient_and_hessian(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &options.hessian_step,
+                &options.typical_x,
+            )?
+            else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            hessian = Some(matrix);
+            gradient
+        } else {
+            let Some(gradient) = calculate_gradient(
+                calls,
+                &current,
+                current_value,
+                bounds,
+                &options.gradient_step,
+                &options.typical_x,
+                &mut callbacks.gradient,
+            )?
+            else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            gradient
+        };
+        let (projected, blocked) = projected_gradient(&current, &gradient, bounds);
+        let stationarity = projected.iter().fold(0.0_f64, |m, g| m.max(g.abs()));
+        norm = Some(stationarity);
+        let threshold = options.gradient_tolerance * *scale.get_or_insert(stationarity.max(1.0));
+        if stationarity <= threshold {
+            status = OptimizationStatus::Converged;
+            message = "Projected gradient is within gradient_tolerance times max(1, initial projected norm).";
+            break;
+        }
+        if stagnant {
+            status = OptimizationStatus::Stalled;
+            message = "The progress rule met, but the projected gradient still exceeds the scaled threshold.";
+            break;
+        }
+        let iteration = n_iterations + 1;
+        let mut coefficient = None;
+        let mut effective = None;
+        let mut restarted = false;
+        let mut curvature = None;
+        let mut update = None;
+        let mut shift = None;
+        let mut direction = match method {
+            GradientMethod::SteepestDescent => -&gradient,
+            GradientMethod::ConjugateGradient => {
+                let beta = match coefficient_callback.as_mut() {
+                    Some(callback) => callback(projected.view(), previous_projected.view())?,
+                    None => {
+                        fletcher_reeves_coefficient(projected.view(), previous_projected.view())?
+                    }
+                };
+                if !beta.is_finite() {
+                    return Err(DesignOptError::Evaluation(
+                        "conjugacy coefficient must be finite".into(),
+                    ));
+                }
+                let changed = previous_blocked.as_ref().is_some_and(|old| old != &blocked);
+                let used = if previous_blocked.is_none() || changed {
+                    0.0
+                } else {
+                    beta
+                };
+                coefficient = Some(beta);
+                effective = Some(used);
+                restarted = previous_direction.is_some() && changed;
+                let mut candidate = -&projected;
+                if used != 0.0
+                    && let Some(previous) = &previous_direction
+                {
+                    candidate += &(previous * used);
+                }
+                candidate
+            }
+            GradientMethod::QuasiNewton => {
+                let matrix = inverse.as_mut().expect("quasi-Newton matrix");
+                if let (Some(old_point), Some(old_gradient)) = (&previous_point, &previous_gradient)
+                {
+                    let step = &current - old_point;
+                    let change = &gradient - old_gradient;
+                    curvature = Some(step.dot(&change));
+                    let (updated, applied) = bfgs_inverse_update(
+                        matrix,
+                        step.view(),
+                        change.view(),
+                        options.curvature_tolerance,
+                    )?;
+                    *matrix = updated;
+                    update = Some(applied);
+                }
+                let free = (0..current.len())
+                    .filter(|&i| !blocked[i] && bounds.lower()[i] < bounds.upper()[i])
+                    .collect::<Vec<_>>();
+                let active = (0..current.len())
+                    .filter(|&i| blocked[i] || bounds.lower()[i] == bounds.upper()[i])
+                    .collect::<Vec<_>>();
+                if active.is_empty() {
+                    // Preserve the direct dense product when every coordinate is free.
+                    -matrix.dot(&gradient)
+                } else {
+                    let mut reduced =
+                        DMatrix::from_fn(free.len(), free.len(), |i, j| matrix[(free[i], free[j])]);
+                    let aa = DMatrix::from_fn(active.len(), active.len(), |i, j| {
+                        matrix[(active[i], active[j])]
+                    });
+                    let af = DMatrix::from_fn(active.len(), free.len(), |i, j| {
+                        matrix[(active[i], free[j])]
+                    });
+                    let fa = DMatrix::from_fn(free.len(), active.len(), |i, j| {
+                        matrix[(free[i], active[j])]
+                    });
+                    let solved = aa.lu().solve(&af).ok_or_else(|| {
+                        DesignOptError::Numerical("active inverse-Hessian block is singular".into())
+                    })?;
+                    reduced -= fa * solved;
+                    let reduced_gradient =
+                        DVector::from_iterator(free.len(), free.iter().map(|&i| gradient[i]));
+                    let motion = -reduced * reduced_gradient;
+                    let mut candidate = Array1::zeros(current.len());
+                    for (j, &i) in free.iter().enumerate() {
+                        candidate[i] = motion[j];
+                    }
+                    candidate
+                }
+            }
+            GradientMethod::ModifiedNewton => {
+                if hessian.is_none() {
+                    hessian = calculate_hessian(
+                        calls,
+                        &current,
+                        current_value,
+                        bounds,
+                        &options.hessian_step,
+                        &options.typical_x,
+                        &mut hessian_callback,
+                    )?;
+                }
+                let Some(matrix) = hessian.as_ref() else {
+                    status = OptimizationStatus::MaxEvaluations;
+                    break;
+                };
+                let free = (0..current.len())
+                    .filter(|&i| !blocked[i] && bounds.lower()[i] < bounds.upper()[i])
+                    .collect::<Vec<_>>();
+                let dense =
+                    DMatrix::from_fn(free.len(), free.len(), |i, j| matrix[(free[i], free[j])]);
+                let (motion, added) = shifted_newton_direction(dense, &gradient, &free)?;
+                shift = Some(added);
+                calls.counts.subproblems += 1;
+                motion
+            }
+        };
+        if direction.iter().any(|d| !d.is_finite()) {
+            return Err(DesignOptError::Evaluation(
+                "search direction must contain finite values".into(),
+            ));
+        }
+        project_direction(&mut direction, &current, bounds);
+        let descent_fallback = !is_descent(&direction, &gradient);
+        if descent_fallback {
+            direction = -&gradient;
+            project_direction(&mut direction, &current, bounds);
+            if method == GradientMethod::ConjugateGradient {
+                effective = Some(0.0);
+                restarted = previous_direction.is_some();
+            }
+        }
+        let recurrence_direction = direction.clone();
+        if options.normalize_direction {
+            normalize_direction(&mut direction);
+        }
+        let maximum = maximum_step(&current, &direction, bounds);
+        let domain = LineDomain {
+            start: &current,
+            direction: &direction,
+            maximum_step: maximum,
+            bounds: Some(bounds),
+        };
+        let search = match line_search_callback.as_mut() {
+            Some(callback) => custom_search_counted(
+                calls,
+                &domain,
+                *callback,
+                current_value,
+                diagnostics && options.retain_line_search,
+            )?,
+            None => search_counted(
+                calls,
+                &domain,
+                &gradient,
+                &options.line_search,
+                current_value,
+                diagnostics && options.retain_line_search,
+            )?,
+        };
+        if search.budget_exhausted {
+            status = OptimizationStatus::MaxEvaluations;
+            break;
+        }
+        let accepted = search.converged;
+        let step = if accepted { search.step_size } else { 0.0 };
+        let endpoint = bounded_step_point(&current, step, &direction, bounds);
+        let unchanged = endpoint == current;
+        let next_value = if unchanged {
+            current_value
+        } else if endpoint == search.point && search.objective_value.is_some() {
+            search.objective_value.expect("known endpoint")
+        } else {
+            let Some(value) = calls.evaluate(&endpoint)? else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            value
+        };
+        if !unchanged {
+            stagnant = callbacks.convergence.as_mut().map_or_else(
+                || (next_value - current_value).abs() <= options.objective_tolerance,
+                |callback| callback(current_value, next_value, iteration),
+            );
+            norm = None;
+        }
+        let record = GradientIteration {
+            iteration,
+            starting_point: current.clone(),
+            point: endpoint.clone(),
+            objective_value: next_value,
+            gradient: (diagnostics && options.retain_derivatives).then(|| gradient.clone()),
+            search_direction: (diagnostics && options.retain_derivatives)
+                .then(|| direction.clone()),
+            step_size: step,
+            line_search: (diagnostics && options.retain_line_search).then_some(search),
+            step_accepted: accepted,
+            descent_fallback,
+            conjugacy_coefficient: coefficient,
+            effective_coefficient: effective,
+            restarted,
+            inverse_hessian: if diagnostics && options.retain_derivatives {
+                inverse.clone()
+            } else {
+                None
+            },
+            hessian: if diagnostics && options.retain_derivatives {
+                hessian
+            } else {
+                None
+            },
+            curvature,
+            update_applied: update,
+            hessian_shift: shift,
+            projected_gradient_norm: norm,
+            counts: calls.counts,
+            elapsed_seconds: start.elapsed().as_secs_f64(),
+        };
+        n_iterations = iteration;
+        let requested_stop = callbacks
+            .progress
+            .as_mut()
+            .is_some_and(|callback| callback(&record));
+        if options.retain_history {
+            retain_record(&mut history, record, options);
+        }
+        previous_point = Some(current);
+        previous_gradient = Some(gradient);
+        previous_projected = projected;
+        previous_blocked = Some(blocked);
+        previous_direction = Some(recurrence_direction);
+        current = endpoint;
+        value = Some(next_value);
+        if requested_stop {
+            status = OptimizationStatus::Stopped;
+            message = "Stopped by progress callback.";
+            break;
+        }
+        if !accepted {
+            status = OptimizationStatus::NoFeasibleStep;
+            message = "Line search rejected its selected step.";
+            break;
+        }
+        if unchanged {
+            status = OptimizationStatus::NoRepresentableProgress;
+            message = "The accepted step cannot change stored coordinates.";
+            break;
+        }
+    }
+    if status == OptimizationStatus::MaxEvaluations {
+        message = "A denied objective row ended the run at its last accepted design.";
+    }
+    let feasible = initial_value.map(|_| true);
+    Ok(GradientOptimizationResult {
+        method,
+        point: current,
+        objective_value: value,
+        initial_point: initial_point.to_owned(),
+        initial_objective_value: initial_value,
+        status,
+        solver_status: status,
+        success: status == OptimizationStatus::Converged && feasible == Some(true),
+        feasible,
+        message: message.into(),
+        n_iterations,
+        counts: calls.counts,
+        projected_gradient_norm: norm,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+        history,
+    })
+}
+
+/// Solve the free-coordinate Newton system after adding the smallest trial identity shift.
+///
+/// Return the full design direction and accepted shift. Each failed Cholesky trial doubles the shift.
+/// The starting shift is zero for positive diagonal entries, otherwise 1e-3 minus the smallest diagonal.
+/// A finite shift that gives a finite Cholesky factor makes the reduced quadratic strictly convex.
+fn shifted_newton_direction(
+    matrix: DMatrix<f64>,
+    gradient: &Array1<f64>,
+    free: &[usize],
+) -> Result<(Array1<f64>, f64)> {
+    let mut direction = Array1::zeros(gradient.len());
+    if free.is_empty() {
+        return Ok((direction, 0.0));
+    }
+    let minimum = (0..free.len())
+        .map(|i| matrix[(i, i)])
+        .fold(f64::INFINITY, f64::min);
+    let mut shift = if minimum > 0.0 { 0.0 } else { 1e-3 - minimum };
+    while shift.is_finite() {
+        let mut candidate = matrix.clone();
+        for i in 0..free.len() {
+            candidate[(i, i)] += shift;
+        }
+        if let Some(factor) = candidate.cholesky()
+            && factor.l().iter().all(|v| v.is_finite())
+        {
+            let rhs = DVector::from_iterator(free.len(), free.iter().map(|&i| -gradient[i]));
+            let solution = factor.solve(&rhs);
+            for (j, &i) in free.iter().enumerate() {
+                direction[i] = solution[j];
+            }
+            return Ok((direction, shift));
+        }
+        shift = (2.0 * shift).max(1e-3);
+    }
+    Err(DesignOptError::Numerical(
+        "no finite identity shift makes the free Hessian positive definite".into(),
+    ))
+}
+
+/// Keep first, stride-aligned, and latest local records, then apply the recent-record cap.
+fn retain_record(
+    history: &mut Vec<GradientIteration>,
+    record: GradientIteration,
+    options: &LocalOptions,
+) {
+    if history
+        .last()
+        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
+    {
+        history.pop();
+    }
+    history.push(record);
+    if let Some(limit) = options.history_limit
+        && history.len() > limit
+    {
+        history.drain(..history.len() - limit);
+    }
+}

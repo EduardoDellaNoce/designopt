@@ -1,0 +1,967 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Evaluate bead travel time and simplified vehicle crash responses.
+
+The module provides the physical models of a bead slide, a two-variable crash, and a
+five-variable crash.
+Running the module solves a bead's fastest-descent curve and prints
+its parameters and formula-based and numerical travel times.
+car_crash_good_geometry returns the analytic region of good designs of the
+two-variable crash and its largest box, a reference for computed solution spaces.
+The adjacent xray_session.py example also uses the crash functions.
+Importing the module performs no simulation and creates no figures.
+
+Supported numeric domain: ordinary engineering magnitudes in double precision.
+The crash formulas use their plain form, for example ``0.5*m*v0**2 - F1*d1 - F2*d2``.
+They do not rescale products that leave the double-precision range.
+A crash response that is not finite raises ValueError that names the quantity.
+The cycloid functions keep a small-angle series, because near-vertical endpoints are
+ordinary geometry inside this domain.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from contextlib import nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from numpy.typing import ArrayLike, NDArray
+from scipy.interpolate import PchipInterpolator
+from scipy.optimize import brentq
+
+from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array, as_samples, as_vector
+from designoptpy.core.io import RunArchive
+
+type FloatArray = NDArray[np.float64]
+type Curve = Callable[[FloatArray], FloatArray]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BrachistochroneSolution(ImmutableArrayRecord):
+    """Store cycloid parameters for a frictionless bead's fastest descent between two points.
+
+    This path is the brachistochrone.
+    Its start is the origin, and its endpoint lies below the origin.
+    A cycloid is the curve traced by a point on a circle as that circle rolls along a straight line.
+
+    Attributes
+    ----------
+    radius : float
+        Radius of the generating circle, in the same length unit as the endpoint distances.
+    terminal_angle : float
+        Cycloid parameter at the endpoint, in radians and between zero and ``2*pi``.
+    horizontal_distance : float
+        Positive horizontal displacement from the origin to the endpoint.
+    vertical_distance : float
+        Positive downward displacement from the origin to the endpoint.
+    """
+
+    radius: float
+    terminal_angle: float
+    horizontal_distance: float
+    vertical_distance: float
+
+    @property
+    def travel_time(self) -> float:
+        """Return the formula-based frictionless travel time under gravity.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        float
+            Descent time in seconds, computed with gravitational acceleration
+            ``9.80 m/s²``. Endpoint distances and ``radius`` must therefore be
+            expressed in metres for the time to be physically consistent.
+        """
+
+        return float(np.sqrt(self.radius / 9.80) * self.terminal_angle)
+
+    def absolute_height(self, horizontal_positions: FloatArray) -> FloatArray:
+        """Evaluate the cycloid height above its final point.
+
+        Parameters
+        ----------
+        horizontal_positions : array_like
+            Positions between zero and :attr:`horizontal_distance`, expressed
+            in the same length unit as the solved endpoint.
+
+        Returns
+        -------
+        ndarray
+            Interpolated heights with the same shape as
+            ``horizontal_positions``. The final point has height zero and the
+            origin has height :attr:`vertical_distance`.
+
+        Raises
+        ------
+        ValueError
+            If any requested position lies outside the solved horizontal interval.
+
+        Notes
+        -----
+        The cycloid is parameterized on a dense angular grid and inverted with
+        shape-preserving cubic interpolation.
+        This is piecewise cubic Hermite interpolation (PCHIP).
+
+        Shape-preserving interpolation constructs a smooth curve without introducing
+        extra extrema between monotone data points.
+        Below ``abs(theta) = 1``, a Taylor series evaluates ``theta - sin(theta)`` without
+        subtracting nearly equal values (:func:`_angle_minus_sine`). This avoids loss of
+        significant digits, called cancellation. A half-angle identity evaluates the vertical
+        drop. The grid retains the specified endpoint coordinates and heights exactly.
+        """
+
+        positions = as_float_array(horizontal_positions, name="horizontal_positions")
+        if not np.all(np.isfinite(positions)):
+            raise ValueError("horizontal_positions must be finite")
+        if np.any((positions < 0.0) | (positions > self.horizontal_distance)):
+            raise ValueError("horizontal_positions must lie between the endpoints")
+        angles = np.linspace(0.0, self.terminal_angle, 4097)
+        horizontal = self.radius * _angle_minus_sine(angles)
+        height = self.vertical_distance - self.radius * (2.0 * np.sin(angles / 2.0) ** 2)
+        horizontal[-1] = self.horizontal_distance
+        height[0], height[-1] = self.vertical_distance, 0.0
+        interpolated = np.asarray(
+            PchipInterpolator(horizontal, height)(positions), dtype=np.float64
+        )
+        interpolated[positions == 0.0] = self.vertical_distance
+        interpolated[positions == self.horizontal_distance] = 0.0
+        return interpolated
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CrashGoodGeometry(ImmutableArrayRecord):
+    """Store the analytic region of good crash designs and its largest box.
+
+    A good design meets all performance requirements. This model has no physical
+    feasibility requirement, so every good design is also valid.
+    :func:`car_crash_good_geometry` returns this record. It is an analytic reference for a
+    computed box solution space in the force plane ``(F1, F2)``.
+
+    Attributes
+    ----------
+    polygon : ndarray of shape (4, 2) or (5, 2)
+        Closed vertex list of the region of good designs, in newtons. The last row repeats the
+        first vertex. Four rows describe a triangle, and five rows describe a quadrilateral.
+    box : ndarray of shape (2, 2)
+        Bounds ``[lower; upper]`` of the largest axis-aligned box inside the region, in newtons.
+        Column zero is ``F1`` and column one is ``F2``.
+    """
+
+    polygon: FloatArray
+    box: FloatArray
+
+
+_SERIES_ANGLE_LIMIT = 1.0
+"""Angles with ``abs(theta)`` below this limit evaluate ``theta - sin(theta)`` by its series."""
+
+
+def _angle_minus_sine_series_ratio(angle: float | FloatArray) -> FloatArray:
+    """Return ``(theta - sin(theta)) / (theta**3 / 6)`` from its Taylor series.
+
+    Parameters
+    ----------
+    angle : float or ndarray
+        Angles in radians with ``abs(angle) < 1``, where the series is accurate.
+
+    Returns
+    -------
+    ndarray
+        The ratio, with the shape of ``angle``. It lies between 0.95 and 1.
+
+    Notes
+    -----
+    ``theta - sin(theta) = theta**3/3! - theta**5/5! + theta**7/7! - ...``. Each term is the
+    previous one times ``-theta**2 / ((2k)(2k + 1))``. The nested (Horner) loop sums the terms
+    through ``theta**17/17!``, from the last term to the first. For ``abs(theta) < 1``, the
+    first omitted term, ``theta**19/19!``, is below ``0.25 * eps`` relative to the sum.
+    """
+
+    square = np.square(np.asarray(angle, dtype=np.float64))
+    ratio = np.ones_like(square)
+    for k in range(8, 1, -1):
+        ratio = 1.0 - square / ((2 * k) * (2 * k + 1)) * ratio
+    return ratio
+
+
+def _angle_minus_sine(angle: float | FloatArray) -> FloatArray:
+    """Return ``theta - sin(theta)`` to near machine precision at every angle.
+
+    Parameters
+    ----------
+    angle : float or ndarray
+        Finite angles in radians.
+
+    Returns
+    -------
+    ndarray
+        ``theta - sin(theta)``, with the shape of ``angle``. Near the series threshold,
+        rounding analysis gives a relative error bound of about ``3 * eps``.
+
+    Notes
+    -----
+    Near zero, ``theta`` and ``sin(theta)`` are nearly equal, so their direct difference loses
+    leading digits; this loss is called cancellation. Its relative error is about
+    ``3 * eps / theta**2``: ``7e-10`` at ``theta = 1e-3``. At ``theta = 1``,
+    the subtraction has a rounding bound of about ``3 * eps``. Below ``abs(theta) = 1``,
+    the Taylor series of
+    :func:`_angle_minus_sine_series_ratio` replaces the difference.
+    """
+
+    values = np.asarray(angle, dtype=np.float64)
+    series = values**3 / 6.0 * _angle_minus_sine_series_ratio(values)
+    return np.where(np.abs(values) < _SERIES_ANGLE_LIMIT, series, values - np.sin(values))
+
+
+def brachistochrone_endpoint_error(
+    radius_angle: ArrayLike,
+    distance_xy: ArrayLike,
+) -> FloatArray:
+    """Compute signed cycloid endpoint residuals for a nonlinear solver.
+
+    Parameters
+    ----------
+    radius_angle : array_like of shape (2,)
+        Candidate generating-circle radius and terminal angle in radians.
+    distance_xy : array_like of shape (2,)
+        Required positive horizontal and downward endpoint displacements.
+
+    Returns
+    -------
+    ndarray of shape (2,)
+        ``[r*(theta - sin(theta)) - x, y - r*(1 - cos(theta))]``: the signed horizontal
+        and vertical endpoint errors. A zero vector means the candidate cycloid connects
+        the requested points. A negative horizontal error means the cycloid ends short of
+        the endpoint.
+
+    Raises
+    ------
+    ValueError
+        If either input is not a finite two-element vector.
+
+    Notes
+    -----
+    A residual is the difference between a predicted endpoint coordinate and its required
+    value. The residuals are signed and not squared. A squared residual has a double root:
+    its derivative is zero at the solution. Newton-type solvers then converge slowly and
+    resolve the parameters only to about the square root of machine precision. Squaring
+    also removes the sign, which tells on which side of the endpoint the cycloid ends.
+
+    A Taylor series for ``theta - sin(theta)`` below ``abs(theta) = 1``
+    (:func:`_angle_minus_sine`) and the half-angle identity
+    ``1 - cos(theta) = 2*sin(theta/2)**2`` retain accuracy near a vertical descent. Direct
+    subtraction of nearly equal values there loses significant digits; this loss is
+    called cancellation. Near the series threshold, rounding analysis gives a relative
+    error bound of about ``3*eps`` for the horizontal factor. The half-angle identity
+    avoids the vertical subtraction. :func:`solve_brachistochrone`
+    does not use this function: it eliminates the radius and solves one bracketed angle
+    equation.
+    """
+
+    candidate = _vector(radius_angle, size=2, name="radius_angle")
+    distance = _vector(distance_xy, size=2, name="distance_xy")
+    radius, angle = candidate
+    horizontal_factor = float(_angle_minus_sine(angle))
+    vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
+    return np.array(
+        [
+            radius * horizontal_factor - distance[0],
+            distance[1] - radius * vertical_factor,
+        ],
+        dtype=np.float64,
+    )
+
+
+def solve_brachistochrone(
+    horizontal_distance: float,
+    vertical_distance: float,
+    *,
+    root_absolute_tolerance: float = 1e-14,
+    root_relative_tolerance: float = 1e-14,
+    max_iterations: int = 100,
+    endpoint_tolerance: float = 1e-8,
+) -> BrachistochroneSolution:
+    """Find the frictionless bead's fastest-descent path to a lower endpoint.
+
+    The function returns the radius and terminal angle of the cycloid joining
+    the specified positive horizontal and downward distances.
+    The path assumes constant gravity and no friction.
+    A bracketed angle solve selects the physical solution without an initial guess.
+
+    Parameters
+    ----------
+    horizontal_distance : float
+        Positive horizontal endpoint displacement.
+    vertical_distance : float
+        Positive downward endpoint displacement.
+    root_absolute_tolerance : float, default=1e-14
+        Positive finite absolute angle tolerance of the bracketed root solver, in radians.
+    root_relative_tolerance : float, default=1e-14
+        Finite relative angle tolerance, at least four times machine epsilon.
+    max_iterations : int, default=100
+        Positive maximum number of bracketed root iterations.
+    endpoint_tolerance : float, default=1e-8
+        Positive finite relative tolerance for each reconstructed endpoint coordinate.
+
+    Returns
+    -------
+    BrachistochroneSolution
+        Positive cycloid radius, terminal angle, endpoint distances, and
+        derived travel-time/height evaluators.
+
+    Raises
+    ------
+    ValueError
+        If an endpoint distance or a solver option is outside its documented domain.
+    RuntimeError
+        If the nonlinear solve fails or converges to a nonphysical cycloid.
+
+    Notes
+    -----
+    The solve enforces the parametric equations
+    ``x = r(theta - sin(theta))`` and ``y = r(1 - cos(theta))``. A bracketed
+    scalar solve on the physical angle interval avoids initial-guess dependence.
+
+    A bracket identifies an angle interval containing a sign change of the scalar residual.
+    A residual is the difference between the predicted endpoint relationship and its required value.
+
+    The solve accepts the cycloid only when ``abs(e_i) <= endpoint_tolerance * d_i``
+    for each coordinate,
+    with the reconstructed endpoint errors ``e`` and the distances ``d = [x, y]``. The cycloid
+    is homogeneous in the endpoint: scaling ``x`` and ``y`` by ``c`` scales ``r`` by ``c`` and
+    keeps ``theta``, so each error scales by ``c`` too. A test relative to each distance
+    therefore does not depend on the length unit. The default checks each coordinate
+    to 1e-8 of itself. Extreme aspect ratios can leave a coordinate unresolved because
+    of angle rounding or the chosen root tolerances. The independent endpoint check
+    then raises ``RuntimeError``. A tighter endpoint tolerance can reject less extreme
+    aspect ratios. The threshold depends on the endpoint and solver settings.
+    """
+
+    distances = _vector([horizontal_distance, vertical_distance], size=2, name="endpoint distances")
+    if np.any(distances <= 0.0):
+        raise ValueError("endpoint distances must be positive")
+    tolerances = _vector(
+        [root_absolute_tolerance, root_relative_tolerance, endpoint_tolerance],
+        size=3,
+        name="solver tolerances",
+    )
+    if np.any(tolerances <= 0.0) or root_relative_tolerance < 4.0 * np.finfo(float).eps:
+        raise ValueError("solver tolerances must be positive and root_relative_tolerance >= 4*eps")
+    if (
+        isinstance(max_iterations, bool)
+        or not isinstance(max_iterations, (int, np.integer))
+        or max_iterations < 1
+    ):
+        raise ValueError("max_iterations must be a positive integer")
+    horizontal_distance, vertical_distance = distances
+    scaled = distances / np.max(distances)
+
+    def residual(angle: float) -> float:
+        """Return the scaled cycloid angle residual without the artificial zero-angle root.
+
+        The function divides the endpoint factors by angle squared.
+        Below an angle of 1, the series of :func:`_angle_minus_sine_series_ratio` replaces
+        the direct difference to avoid cancellation.
+
+        Cancellation loses significant digits when nearly equal terms are subtracted.
+        A series expansion evaluates the small-angle relationship using powers of the angle.
+
+        Parameters
+        ----------
+        angle : float
+            Candidate terminal angle in radians on the first cycloid arch.
+
+        Returns
+        -------
+        float
+            Scaled horizontal-to-vertical endpoint residual.
+            A sign change brackets the physical root.
+            The enclosing function supplies positive endpoint distances normalized by their maximum.
+        """
+        if angle < _SERIES_ANGLE_LIMIT:
+            horizontal = angle / 6.0 * float(_angle_minus_sine_series_ratio(angle))
+            vertical = 0.5 if angle == 0.0 else 2.0 * (np.sin(angle / 2.0) / angle) ** 2
+        else:
+            horizontal = (angle - np.sin(angle)) / angle**2
+            vertical = 2.0 * (np.sin(angle / 2.0) / angle) ** 2
+        return float(scaled[0] * vertical - scaled[1] * horizontal)
+
+    angle = brentq(
+        residual,
+        0.0,
+        2.0 * np.pi,
+        xtol=root_absolute_tolerance,
+        rtol=root_relative_tolerance,
+        maxiter=max_iterations,
+    )
+    horizontal_factor = float(_angle_minus_sine(angle))
+    vertical_factor = 2.0 * np.sin(angle / 2.0) ** 2
+    radius = (
+        horizontal_distance / horizontal_factor
+        if horizontal_factor >= vertical_factor
+        else vertical_distance / vertical_factor
+    )
+    if not np.isfinite(radius) or radius <= 0.0 or not 0.0 < angle < 2.0 * np.pi:
+        raise RuntimeError("brachistochrone physical solution is outside numeric range")
+    reconstructed = radius * np.array([horizontal_factor, vertical_factor])
+    if np.any(np.abs(reconstructed - distances) > endpoint_tolerance * distances):
+        raise RuntimeError("brachistochrone endpoint residual is unresolved")
+    return BrachistochroneSolution(
+        float(radius), float(angle), float(horizontal_distance), float(vertical_distance)
+    )
+
+
+def bead_slide_time(
+    curves: Sequence[Curve],
+    system_parameters: ArrayLike,
+) -> FloatArray:
+    """Estimate descent time along each supplied height curve.
+
+    Place the horizontal points quadratically, most closely near the start at rest.
+    Integrate time exactly along each straight segment under ``9.80 m/s²`` gravity.
+    Conservation of energy sets speed from the loss of
+    height, including the integrable launch singularity.
+
+    Parameters
+    ----------
+    curves : sequence of callable
+        Curve functions ``height = f(horizontal_position)``. Each callable
+        must accept a one-dimensional grid and return one finite height per
+        grid point. Heights are absolute: the curve must start at
+        ``distance_y``, finish at zero, and never rise above its start.
+    system_parameters : array_like of shape (3,)
+        ``[distance_x, distance_y, number_points]``. Distances must be positive
+        and ``number_points`` must be an integer of at least two. Use metres
+        for distances to obtain times in seconds.
+
+    Returns
+    -------
+    ndarray of shape (n_curves,)
+        Estimated descent time for every curve, in seconds when lengths are in metres.
+
+    Raises
+    ------
+    ValueError
+        If the configuration is invalid. Also if a curve returns the wrong shape, NaN
+        (not a number) or infinite values, or inconsistent endpoints, or if it rises above
+        its start.
+
+    Notes
+    -----
+    The horizontal grid is ``distance_x * linspace(0, 1, number_points)**2``.
+    Its short initial segments resolve the rapid speed change after release.
+    On each straight segment, gravity has a constant tangential acceleration.
+    The mean speed is therefore exactly ``(v0 + v1)/2``, and segment time is
+    ``2*length/(v0 + v1)``. Only the smooth curve's polyline geometry is approximated.
+
+    A flat segment at the initial height has infinite travel time because
+    the bead starts at rest. Smooth-curve accuracy is controlled by polyline
+    refinement; every straight descent is exact at any supported grid size.
+
+    A callable is a function or object supporting a function call.
+    The launch singularity is an unbounded time-per-distance value at zero speed whose
+    integrated time remains finite.
+    Polyline refinement adds straight segments to approximate the supplied smooth curve
+    more closely.
+    """
+
+    parameters = _vector(system_parameters, size=3, name="system_parameters")
+    distance_x, distance_y, raw_count = parameters
+    count = int(raw_count)
+    if distance_x <= 0.0 or distance_y <= 0.0 or raw_count != count or count < 2:
+        raise ValueError("parameters require positive distances and at least two points")
+    horizontal = distance_x * np.linspace(0.0, 1.0, count) ** 2
+    result = np.empty(len(curves), dtype=np.float64)
+    for index, curve in enumerate(curves):
+        height = as_float_array(curve(horizontal), name="curve height")
+        if height.shape != horizontal.shape or np.any(~np.isfinite(height)):
+            raise ValueError("each curve must return one finite height per horizontal point")
+        if (
+            abs(height[0] - distance_y) > 1e-8 * distance_y
+            or abs(height[-1]) > 1e-8 * distance_y
+            or np.any(height > distance_y + 1e-12 * distance_y)
+        ):
+            raise ValueError("curve endpoints must join distance_y to zero without rising")
+        speed = np.sqrt(2.0 * 9.80 * np.maximum(distance_y - height, 0.0))
+        segment_length = np.hypot(np.diff(horizontal), np.diff(height))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            result[index] = np.sum(2.0 * segment_length / (speed[:-1] + speed[1:]))
+    return result
+
+
+def car_crash_2d(designs: ArrayLike, system_parameters: ArrayLike) -> FloatArray:
+    """Return signed energy balance, peak acceleration, and deformation order.
+
+    Two structures absorb energy with constant collapse forces ``F1`` and ``F2`` over critical
+    displacements ``d1`` and ``d2``.
+    The model subtracts their available absorption work from initial kinetic energy.
+    It divides the larger collapse force by vehicle mass for the peak acceleration.
+    The force difference indicates whether the first structure collapses before the second.
+    This simplified model uses constant forces and does not represent a time-resolved crash
+    simulation.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 2)
+        Finite, nonnegative compression forces ``[F1, F2]`` for each design, normally in newtons.
+    system_parameters : array_like of shape (4,)
+        Shared ``[mass, d1, d2, initial_speed]``, normally in kilograms,
+        metres, metres, and metres per second. Mass and both critical displacements must be
+        positive. Speed must be nonnegative. Every value must be finite.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Column 0 is the signed energy balance ``0.5*mass*v0**2 - F1*d1 - F2*d2`` ``[J]``.
+        Column 1 is the peak acceleration ``max(F1, F2) / mass`` ``[m/s²]``. Column 2 is the
+        deformation-order signal ``F1 - F2`` ``[N]``.
+
+    Raises
+    ------
+    ValueError
+        If the designs or parameters have invalid shapes, or contain NaN (not a number) or
+        infinite values. Also if a force is negative, the mass or a critical displacement is
+        not positive, the speed is negative, or a computed response is not finite. The
+        message names the parameter or the response.
+
+    Notes
+    -----
+    Energy balance is initial kinetic energy minus the available force-displacement
+    work. A nonpositive value means sufficient absorption capacity in this model.
+    A negative balance is an absorption margin, not negative physical kinetic energy.
+    The model does not simulate the stopping event or limit work to the initial energy.
+    Each structure presses on the vehicle with its collapse force while it deforms.
+    Newton's second law, ``F = m*a``, turns the larger force into the peak acceleration.
+    Under the intended collapse order ``F1 <= F2``, the peak acceleration is ``F2 / mass``.
+    The signed order signal records whether this order holds.
+
+    Supported input domain: ordinary engineering magnitudes in double precision.
+    A typical domain has ``F1`` and ``F2`` in ``[1e5, 1e6] N`` with
+    ``[mass, d1, d2, v0] = [2000 kg, 0.3 m, 0.3 m, 15.6 m/s]``.
+    Each response uses its plain formula. Outside the domain, a product can overflow,
+    and the response that is not finite raises ValueError.
+    Near a zero balance, kinetic energy and absorption work are nearly equal.
+    Their difference then has an absolute rounding error of a few machine epsilons
+    times the kinetic energy. Machine epsilon, about ``2.2e-16``, is the relative spacing
+    of double-precision numbers. A balance smaller than this error does not establish its sign.
+
+    References
+    ----------
+    Zimmermann, M. and von Hoessle, J. E. (2013), "Computing solution spaces
+    for robust design", *International Journal for Numerical Methods in
+    Engineering*, 94, 290-307.
+    """
+
+    samples = _samples(designs, width=2, name="designs")
+    mass, displacement_1, displacement_2, speed = _vector(
+        system_parameters,
+        size=4,
+        name="system_parameters",
+    )
+    if np.any(samples < 0.0):
+        raise ValueError("designs must contain nonnegative forces F1 and F2")
+    if mass <= 0.0:
+        raise ValueError("vehicle mass in system_parameters must be positive")
+    if displacement_1 <= 0.0 or displacement_2 <= 0.0:
+        raise ValueError("critical displacements d1 and d2 in system_parameters must be positive")
+    if speed < 0.0:
+        raise ValueError("initial speed in system_parameters must be nonnegative")
+    force_1, force_2 = samples.T
+    return _car_crash_outputs(force_1, force_2, mass, displacement_1, displacement_2, speed)
+
+
+def car_crash_5d(designs: ArrayLike, initial_vehicle_speed: float) -> FloatArray:
+    """Return crash measures for variable forces, vehicle mass, and deformation distances.
+
+    The function uses the same constant-force energy, peak-acceleration, and deformation-order
+    equations as car_crash_2d. All rows share the specified impact speed. The five design columns
+    provide the remaining model inputs.
+
+    Parameters
+    ----------
+    designs : array_like of shape (n_samples, 5)
+        Rows contain ``[F1, F2, mass, d1, d2]``. The usual consistent units are
+        newtons, newtons, kilograms, metres, and metres. Forces and critical displacements
+        must be nonnegative, and mass must be positive. Every value must be finite.
+    initial_vehicle_speed : float
+        Shared finite, nonnegative impact speed, normally in metres per second.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Signed energy balance, peak acceleration ``max(F1, F2) / mass``, and deformation-order
+        signal, with the same column definitions as :func:`car_crash_2d`.
+
+    Raises
+    ------
+    ValueError
+        If the design matrix is invalid. Also if speed is not a finite, nonnegative real
+        scalar, a force or critical displacement is negative, a mass is not positive, or a
+        computed response is not finite. The message names the parameter or the response.
+
+    Notes
+    -----
+    A zero critical displacement is allowed. That
+    structure then absorbs no energy, but its force still enters the peak acceleration.
+    A negative energy balance denotes available absorption margin.
+    See :func:`car_crash_2d` for the signed energy and order interpretations
+    and for the supported input domain and rounding near a zero balance.
+    The X-Ray workbook example uses ``F1`` and ``F2`` in ``[0, 1e6] N`` and mass in
+    ``[1500, 2500] kg``. It uses ``d1`` and ``d2`` in ``[0, 0.6] m`` and ``v0 = 15.4 m/s``.
+    """
+
+    samples = _samples(designs, width=5, name="designs")
+    speed_value = as_float_array(initial_vehicle_speed, name="initial_vehicle_speed")
+    if speed_value.ndim != 0 or not np.isfinite(speed_value):
+        raise ValueError("initial_vehicle_speed must be a finite scalar")
+    if speed_value < 0.0:
+        raise ValueError("initial_vehicle_speed must be nonnegative")
+    speed = float(speed_value)
+    force_1, force_2, mass, displacement_1, displacement_2 = samples.T
+    if np.any(samples[:, :2] < 0.0):
+        raise ValueError("designs must contain nonnegative forces F1 and F2")
+    if np.any(mass <= 0.0):
+        raise ValueError("vehicle masses in designs must be positive")
+    if np.any(samples[:, 3:] < 0.0):
+        raise ValueError("critical displacements d1 and d2 in designs must be nonnegative")
+    return _car_crash_outputs(
+        force_1,
+        force_2,
+        mass,
+        displacement_1,
+        displacement_2,
+        speed,
+    )
+
+
+def car_crash_good_geometry(
+    system_parameters: ArrayLike,
+    maximum_acceleration: float,
+) -> CrashGoodGeometry:
+    """Return the region of good crash designs and its largest axis-aligned box.
+
+    A good design meets all performance requirements. The good forces ``(F1, F2)``
+    of :func:`car_crash_2d` meet three conditions. They absorb the initial kinetic energy.
+    They keep the force order ``F1 <= F2``. They stay below the force that the acceleration
+    limit permits. This function computes that region and its largest axis-aligned box in
+    closed form. These results serve as analytic references to check a computed box solution
+    space.
+    This model has no physical feasibility requirement, so every good design is valid.
+    The function does not choose an initial design. A caller states that choice itself.
+
+    Parameters
+    ----------
+    system_parameters : array_like of shape (4,)
+        Shared ``[mass, d1, d2, initial_speed]`` in kilograms, metres, metres, and metres per
+        second. Mass and both critical displacements must be positive, and speed must be
+        nonnegative, as :func:`car_crash_2d` checks.
+    maximum_acceleration : float
+        Positive finite peak-acceleration limit in metres per second squared.
+
+    Returns
+    -------
+    CrashGoodGeometry
+        Closed polygon vertices and the largest box ``[lower; upper]``, all in newtons.
+
+    Raises
+    ------
+    ValueError
+        If ``system_parameters`` fails the checks of :func:`car_crash_2d`. Also if
+        ``maximum_acceleration`` is not a positive finite real scalar. Also if the kinetic
+        energy or the permitted force is not finite. Also if the region of good designs is
+        empty because the permitted force cannot absorb the initial energy.
+
+    Notes
+    -----
+    The steps are:
+
+    1. The function computes the kinetic energy ``E = m*v0**2/2`` and the permitted force
+       ``M = m*maximum_acceleration``.
+    2. The constraints are ``d1*F1 + d2*F2 >= E`` and ``0 <= F1 <= F2 <= M``. With equal
+       forces, the smallest force that absorbs ``E`` is ``E/(d1 + d2)``. The region is empty
+       when ``M <= E/(d1 + d2)``.
+    3. The function builds the polygon. Its vertices are ``(E/(d1+d2), E/(d1+d2))``,
+       ``(M, M)``, and the point where the energy line meets ``F2 = M``. When that point has
+       ``F1 < 0``, the energy line meets ``F1 = 0`` first at ``F2 = E/d2``, and the region is
+       a quadrilateral.
+    4. Energy is smallest at the lower-left box corner ``(l, u)``. When ``l > 0``, the energy
+       boundary is tight there. Force order is tight at ``(u, u)``, the lower-right corner
+       when ``F1`` is horizontal and ``F2`` vertical. A maximal box therefore has the bounds
+       ``[l, u; u, M]``, with ``l = max(0, (E - d2*u)/d1)``. Its area is ``(u - l)*(M - u)``.
+    5. Before ``l`` reaches zero, at ``u = E/d2``, this quadratic is maximized at
+       ``u = (M + E/(d1 + d2))/2``. Afterwards, the area is ``u*(M - u)``, maximized at
+       ``u = M/2`` within that second interval. The function clamps each stationary point to
+       its interval and keeps the larger area.
+
+    The formulas use their plain form, so ordinary engineering magnitudes are the supported
+    domain.
+    """
+
+    car_crash_2d(np.empty((0, 2)), system_parameters)
+    mass, displacement_1, displacement_2, speed = (
+        float(value) for value in _vector(system_parameters, size=4, name="system_parameters")
+    )
+    limit_value = as_float_array(maximum_acceleration, name="maximum_acceleration")
+    if limit_value.ndim != 0 or not np.isfinite(limit_value) or limit_value <= 0.0:
+        raise ValueError("maximum_acceleration must be a positive finite real scalar")
+    # Step 1: kinetic energy E and permitted force M. Python float products overflow to inf.
+    energy = 0.5 * mass * speed * speed
+    maximum_force = mass * float(limit_value)
+    if not (np.isfinite(energy) and np.isfinite(maximum_force)):
+        raise ValueError("crash kinetic energy or permitted force is not finite")
+    # Step 2: the equal-force point absorbs E with the smallest forces on F1 = F2.
+    equal_force = energy / (displacement_1 + displacement_2)
+    if maximum_force <= equal_force:
+        raise ValueError(
+            "crash good region is empty: the acceleration limit cannot absorb the energy"
+        )
+    # Step 3: the energy line meets F2 = M at minimum_force_1 and F1 = 0 at transition.
+    minimum_force_1 = (energy - displacement_2 * maximum_force) / displacement_1
+    transition = energy / displacement_2
+    if minimum_force_1 >= 0.0:
+        polygon = [
+            [equal_force, equal_force],
+            [maximum_force, maximum_force],
+            [minimum_force_1, maximum_force],
+            [equal_force, equal_force],
+        ]
+    else:
+        polygon = [
+            [equal_force, equal_force],
+            [maximum_force, maximum_force],
+            [0.0, maximum_force],
+            [0.0, transition],
+            [equal_force, equal_force],
+        ]
+    # Step 5, first quadratic: it applies while the lower F1 bound is positive.
+    split_force = min((maximum_force + equal_force) / 2.0, transition, maximum_force)
+    split_force = max(split_force, equal_force)
+    lower_force_1 = max(0.0, (energy - displacement_2 * split_force) / displacement_1)
+    area = (split_force - lower_force_1) * (maximum_force - split_force)
+    # Step 5, second quadratic: it applies on the boundary F1 = 0.
+    if transition <= maximum_force:
+        alternative = max(maximum_force / 2.0, equal_force, transition)
+        if alternative * (maximum_force - alternative) > area:
+            split_force, lower_force_1 = alternative, 0.0
+    box = np.array([[lower_force_1, split_force], [split_force, maximum_force]])
+    return CrashGoodGeometry(np.array(polygon), box)
+
+
+def _car_crash_outputs(
+    force_1: FloatArray,
+    force_2: FloatArray,
+    mass: FloatArray | float,
+    displacement_1: FloatArray | float,
+    displacement_2: FloatArray | float,
+    speed: float,
+) -> FloatArray:
+    """Return the three crash measures from validated inputs and check that each is finite.
+
+    Parameters
+    ----------
+    force_1, force_2 : ndarray of shape (n_samples,)
+        Finite, nonnegative collapse forces for each row.
+    mass, displacement_1, displacement_2 : ndarray of shape (n_samples,) or float
+        Positive masses and finite, nonnegative critical displacements, per row or shared by
+        all rows.
+    speed : float
+        Finite, nonnegative shared impact speed. Use one consistent force, mass, length, and
+        time system.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 3)
+        Signed energy balance, peak acceleration, and first-minus-second force residual.
+
+    Raises
+    ------
+    ValueError
+        If the energy balance or the peak acceleration is not finite. The message names the
+        response.
+
+    Notes
+    -----
+    NumPy applies shared values to every row through broadcasting, which expands compatible axes.
+    Array operations evaluate all design rows together; this is vectorization.
+    The energy balance subtracts the two work terms in sequence. This order differs from
+    the grouping ``0.5*m*v0^2 - (F1*d1 + F2*d2)`` only by rounding.
+    The product ``speed * speed`` overflows to infinity for a Python float, but
+    ``speed**2`` raises OverflowError.
+    Overflow and invalid-operation warnings are suppressed during the formulas.
+    The finiteness check after the formulas is the single range signal.
+    The deformation order needs no check: for finite, nonnegative forces,
+    ``|F1 - F2| <= max(F1, F2)``, so the difference cannot overflow.
+    """
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        # Erem = 1/2*m*v0^2 - F1*d1 - F2*d2
+        energy_balance = (
+            0.5 * mass * speed * speed - force_1 * displacement_1 - force_2 * displacement_2
+        )
+        # amax = max(F1, F2)/m
+        peak_acceleration = np.maximum(force_1, force_2) / mass
+        # order = F1 - F2
+        deformation_order = force_1 - force_2
+    for name, values in (
+        ("energy balance", energy_balance),
+        ("peak acceleration", peak_acceleration),
+    ):
+        if not np.all(np.isfinite(values)):
+            raise ValueError(f"crash {name} is not finite")
+    return np.column_stack((energy_balance, peak_acceleration, deformation_order))
+
+
+def _samples(
+    value: ArrayLike,
+    *,
+    width: int | None = None,
+    name: str,
+) -> FloatArray:
+    """Convert input to a finite design matrix and check its column count.
+
+    Each row represents one design.
+    The function applies the shared sample validator before it checks this model's required
+    width.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        Value coercible to a floating-point NumPy array.
+    width : int or None, optional
+        Required number of columns, or ``None`` to accept any matrix width.
+    name : str
+        Input name used in validation errors.
+
+    Returns
+    -------
+    ndarray
+        Finite, two-dimensional ``float64`` view or copy.
+
+    Raises
+    ------
+    ValueError
+        If the input is complex, has the wrong matrix width, or contains nonfinite values.
+
+    Notes
+    -----
+    Coercible means NumPy can convert the input to an array. Float64 stores each
+    floating-point value in 64 bits.
+    """
+
+    samples = as_samples(value, name=name)
+    if samples.ndim != 2 or (width is not None and samples.shape[1] != width):
+        expected = "a matrix" if width is None else f"a sample-major matrix with {width} columns"
+        raise ValueError(f"{name} must be {expected}")
+    if np.any(~np.isfinite(samples)):
+        raise ValueError(f"{name} must contain finite values")
+    return samples
+
+
+def _vector(value: ArrayLike, *, size: int, name: str) -> FloatArray:
+    """Convert input to a finite vector with the specified number of entries.
+
+    The function applies the shared vector validator, then checks the required length.
+
+    Parameters
+    ----------
+    value : ArrayLike
+        Input convertible to a real-valued floating-point vector.
+    size : int
+        Required number of entries.
+    name : str
+        Input name used in validation errors.
+
+    Returns
+    -------
+    ndarray of shape (size,)
+        Finite real vector accepted by the physical model.
+
+    Raises
+    ------
+    ValueError
+        If the input is complex, has the wrong shape or length, or contains nonfinite values.
+
+    Notes
+    -----
+    Shared physical parameters use one vector for all design rows. Checking its length prevents
+    misinterpreting one quantity as another. Nonfinite values cannot describe the model's inputs.
+    """
+
+    vector = as_vector(value, name=name)
+    if vector.shape != (size,) or np.any(~np.isfinite(vector)):
+        raise ValueError(f"{name} must be a finite vector with {size} entries")
+    return vector
+
+
+def run(
+    *,
+    horizontal_distance: float = 10.0,
+    vertical_distance: float = 5.0,
+    number_points: int = 1001,
+    root_absolute_tolerance: float = 1e-14,
+    root_relative_tolerance: float = 1e-14,
+    max_iterations: int = 100,
+    endpoint_tolerance: float = 1e-8,
+    results_folder: str | Path | None = None,
+) -> tuple[BrachistochroneSolution, float]:
+    """Compare the cycloid reference with its sampled-polyline descent time.
+
+    Parameters
+    ----------
+    horizontal_distance, vertical_distance : float, default=10.0 and 5.0
+        Positive horizontal distance and downward drop, in metres.
+    number_points : int, default=1001
+        At least two quadratically spaced horizontal points for the polyline.
+    root_absolute_tolerance, root_relative_tolerance : float, default=1e-14
+        Absolute and relative angle tolerances of :func:`solve_brachistochrone`.
+    max_iterations : int, default=100
+        Positive iteration budget of the bracketed reference solve.
+    endpoint_tolerance : float, default=1e-8
+        Positive finite relative tolerance for each reconstructed endpoint coordinate.
+    results_folder : str | pathlib.Path | None, default=None
+        Optional run root. A timestamped ``engineering_applications`` folder records console
+        output. None creates no files. The console prints the run folder when one is created.
+
+    Returns
+    -------
+    solution, numerical_time : tuple[BrachistochroneSolution, float]
+        Cycloid parameters and the sampled-polyline time in seconds. Inspect these values
+        interactively or step through this function with a debugger.
+
+    Notes
+    -----
+    The polyline time converges to the cycloid's formula-based time as the grid is refined.
+    Solver convergence and the independent endpoint check remain separate result signals.
+    The run context restores console streams after success or an exception.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="engineering_applications", results_folder=Path(results_folder))
+    ) as archive:
+        if archive is not None:
+            print(f"Run folder: {archive.path}")
+        cycloid = solve_brachistochrone(
+            horizontal_distance,
+            vertical_distance,
+            root_absolute_tolerance=root_absolute_tolerance,
+            root_relative_tolerance=root_relative_tolerance,
+            max_iterations=max_iterations,
+            endpoint_tolerance=endpoint_tolerance,
+        )
+        numerical_time = float(
+            bead_slide_time(
+                [cycloid.absolute_height], [horizontal_distance, vertical_distance, number_points]
+            )[0]
+        )
+        print("brachistochrone", cycloid.radius, cycloid.terminal_angle, cycloid.travel_time)
+        print("sampled-polyline time", numerical_time)
+        return cycloid, numerical_time
+
+
+if __name__ == "__main__":
+    run()

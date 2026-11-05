@@ -1,0 +1,293 @@
+# designoptpy-truss
+
+This package provides truss analysis, plotting, and parametric design models.
+This package has its own installation and version. Import its functions through `designoptpy.truss`.
+
+- After publication, install with `python -m pip install designoptpy-truss`.
+- In the source workspace, run `uv sync --package designoptpy-truss`.
+- To install all DesignOptPy components, including X-Ray and optional workbook and palette support, install `designoptpy`.
+See the [workspace documentation](../../README.md) for development and release procedures.
+
+## Analyze one supported bar
+
+This bar has one free axial coordinate. Its fixed end has zero displacement.
+Use a numeric NaN to mark the free coordinate.
+
+```python
+import numpy as np
+
+from designoptpy.truss import TrussModel, analyze_truss
+
+model = TrussModel(
+    node_positions=[[0.0], [2.0]],
+    connectivity=[[0, 1]],
+    cross_section_areas=2.0,
+    young_moduli=100.0,
+    node_forces=[[0.0], [10.0]],
+    prescribed_displacements=[[0.0], [np.nan]],
+)
+result = analyze_truss(model)
+print(result.displacements[1, 0])  # 0.1
+```
+
+Axial stiffness is E*A/L, where E is Young's modulus, A is area, and L is length.
+Here, stiffness is 100 and applied force F is 10. The extension F*L/(E*A) is 0.1.
+The fixed end reacts with force -10. The bar carries `result.axial_force[0] = 10`.
+Positive extension, axial force, and stress indicate tension.
+
+## Mechanical model and units
+
+The solver returns nodal displacements, support reactions, bar axial forces, strain, and stress.
+Use one consistent unit system for coordinates, displacements, cross-section areas, loads, and Young's moduli.
+For example, use metres, square metres, newtons, and pascals.
+
+The direct-stiffness model assembles bar force/displacement relations into one stiffness matrix.
+It assumes small displacements and linear axial elasticity.
+`axial_force` holds one value per bar. Positive values are tension and negative values are compression.
+The compressive force of a bar is `max(-axial_force, 0)`.
+Stress is `axial_force / cross_section_areas`; `truss_stress` computes the same quotient for any force vector.
+Positive stress and strain indicate tension and satisfy `stress = young_moduli * strain`.
+`truss_strain` separately computes geometric strain from the change in element length.
+Geometric strain can differ from linear constitutive strain for large displacements.
+
+Require real mechanical arrays and material callback results before numeric conversion.
+Boolean support masks remain supported: `True` fixes a displacement coordinate at zero.
+Numeric `NaN` values mark free degrees of freedom (DOFs), meaning free nodal displacement coordinates.
+Movable-node definitions use `NaN` placeholders for design-dependent node coordinates.
+Complex values raise a `ValueError` that names the invalid input or estimator.
+
+## Rigidity and numerical accuracy
+
+The solver rejects unsupported mechanisms regardless of load values or positive material magnitudes.
+A mechanism is a free displacement pattern that produces no first-order axial extension.
+The compatibility matrix maps nodal displacement to first-order bar extension.
+Its rank checks whether the supported geometry prevents such motion.
+
+The solver finds equilibrium in four steps:
+
+1. It scales the stiffness equations by the square roots of their diagonal entries.
+   This scaling is equilibration; it reduces differences in equation magnitudes.
+2. It factors the scaled matrix and solves.
+   Small free systems use dense Cholesky factorization.
+   Larger systems use sparse LU (lower-upper) factorization with symmetric ordering and positive pivots.
+3. It applies one step of iterative refinement with the same factor.
+   It computes the residual of the solution and adds the solved correction.
+4. It checks two componentwise backward errors against a tolerance of `1e-8`.
+
+The difference between internal and applied forces is an equilibrium residual.
+The solver divides each residual by the sum of the magnitudes of the terms that form its equation.
+This ratio is a componentwise backward error: the smallest relative change of those terms that makes the equation exact.
+A correct solve gives a value near `1e-16`.
+The first check uses the solved stiffness equations `K u = f`, with the scale `|K| |u| + |f|`.
+The second check uses the equilibrium of the recovered bar forces.
+Its scale per bar is the stiffness times the summed magnitudes of the displacement terms that form the bar extension.
+The recovered force alone is not a suitable scale.
+In a bar that carries almost no force, those terms cancel, so the rounding error is large relative to the force.
+
+Positive definite stiffness permits stable factorization without pivot exchanges.
+One equation can still keep a relative error well above rounding level, even for a well-conditioned rigid truss.
+One step of iterative refinement in working precision makes the solve componentwise backward stable.
+This holds when the matrix is not too ill-conditioned (Skeel, 1980).
+The step costs one sparse matrix-vector product and one extra solve with the existing factors for each design.
+This cost is small next to the factorization.
+
+### Ill-conditioning
+
+Strong sensitivity to small input changes is ill-conditioning.
+Stable systems with verified equilibrium can remain usable despite ill-conditioning.
+
+- A condition number above `1e12` produces a warning.
+  It indicates sensitivity to perturbed input data.
+- A scaled condition number above `1 / eps` raises `TrussDesignRejectedError`.
+  Here, `eps` is the gap between one and the next larger double-precision number.
+  Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
+- The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
+- Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
+- Results include `conditioning_estimate` and `equilibrium_backward_error`.
+
+## Application models as mappings
+
+Application models return a `designoptpy.core.mapping.MappingResult`, so an evaluator can serve directly as a mapping.
+The result has a `performance` group, a `physical_feasibility` group, and `metadata`.
+The metadata is the tuple of performance column names.
+Use it to align requirements with output columns.
+
+The performance columns start with one `displacement_in_load_direction` column.
+Its value is `dot(force, displacement) / norm(force)` over the complete load case.
+For zero load, this value is zero.
+Mass, stress, and buckling columns follow in that order.
+Compression gives nonnegative buckling demand; tension gives zero buckling demand.
+
+Tube models return dimensionless `stress_to_yield_ratio[index]` columns.
+An upper acceptance limit of one represents the yield-strength condition.
+Their layout is `truss_performance_names(definition, normalized_stress=True)`.
+Their physical feasibility group holds one geometry deficit per bar: `thickness - radius`, or `+inf` when a radius, thickness, or material value of that bar is not positive.
+A deficit is nonpositive when its condition is satisfied.
+A supplied `material_feasibility_estimator` appends one material score per bar.
+The group ends with one structural-rejection column (see the next section).
+Each tube evaluator retains every supplied `material_feasibility_estimator`.
+This includes callable objects whose Boolean value is false. A callable object supports calls with parentheses, like a function.
+Only `None` omits the material-feasibility output group.
+Empty batches retain the defined output widths.
+
+Movable-node models return physical `stress[index]` columns in force-per-area units.
+They return the mass column only with `density`, and the buckling columns only with `moments_of_inertia`.
+The default `truss_performance_names(definition)` gives their complete layout; the result metadata names the returned columns.
+Their physical feasibility group has one structural-rejection column (see the next section).
+
+This example uses metres, newtons, kilograms, and pascals.
+Each design row holds `radius, thickness, modulus` for each of the two bars.
+
+```python
+import numpy as np
+
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.mapping import CallableMapping, MappingResult
+from designoptpy.truss import evaluate_truss_bar_properties_fixed_material, two_bar_definition
+
+definition = two_bar_definition()  # 60 kN downward load at the free node
+
+
+def evaluate(designs: FloatArray) -> MappingResult:
+    """Evaluate two-bar tube designs with fixed density and yield strength.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_designs, 6)
+        Finite real rows containing radius, wall thickness, and modulus for each bar.
+
+    Returns
+    -------
+    MappingResult
+        Displacement, mass, stress-to-yield ratios, buckling demand, and physical deficits.
+        Density is 7800 kg/m**3 and yield strength is 250 MPa for both bars.
+
+    Notes
+    -----
+    The direct-stiffness model assumes small displacements and linear axial elasticity.
+    Rejected designs retain the signals described in Response signals below.
+    """
+    return evaluate_truss_bar_properties_fixed_material(
+        designs, definition, density=7800.0, yield_strength=250e6
+    )
+
+
+result = CallableMapping(evaluate).response([[0.03, 0.003, 210e9, 0.03, 0.003, 210e9]])
+print(dict(zip(result.metadata, np.round(result.performance[0], 3))))
+```
+
+Both bars use half their yield strength (`stress_to_yield_ratio` 0.499).
+The compressed bar uses 0.185 of its Euler buckling load; the bar in tension has zero buckling demand.
+The physical feasibility group holds one wall-thickness deficit per bar, `thickness - radius`, here -0.027.
+Its last column is the structural-rejection value `-inf` of an evaluated design.
+
+## Response signals
+
+Every performance value of an evaluated design is finite: it cannot contain NaN or infinity.
+Every physical feasibility value is finite too, except the structural-rejection column.
+An evaluated design holds the acceptance marker `-inf` in that column.
+A design that the model cannot evaluate has `+inf` in every performance column and in its structural-rejection column.
+This value is a model rejection signal. The other rows of the batch remain usable.
+
+- A tube with `thickness > radius` in any bar has no physical tube.
+  Its inner radius `radius - thickness` is negative, so the section formulas would describe a fictitious annulus.
+  A wall with `thickness >= 2 * radius` would even give a nonpositive area.
+  The evaluator skips the section formulas and the solve for this design.
+  Its positive `thickness - radius` deficit and its `+inf` performance report it as infeasible.
+  A wall equal to the radius is a solid bar and is evaluated.
+- A finite nonpositive radius, thickness, modulus, density, or yield strength in a design row is a physically impossible design.
+  That bar gets the geometry deficit `+inf`, and the row skips the solve like a wall thicker than its radius.
+  The other rows continue, so a design-space bound at zero cannot abort a batch.
+  NaN or infinity in a design row is a caller error, not a design, so it raises `ValueError`.
+  Fixed `density` and `yield_strength` of `evaluate_truss_bar_properties_fixed_material` are model parameters: a nonpositive value raises.
+- A positive material score does not skip the solve.
+  The structure is still well defined, so the row keeps true structural predictions, and the material column reports the violation.
+- A known geometry or equilibrium failure, identified by `TrussDesignRejectedError` in the analysis, rejects only its design.
+  In movable-node models, a collapsed node or a mechanism is such a failure.
+- Every rejected design has `+inf` in the structural-rejection column, the last physical feasibility column.
+  Evaluated designs have `-inf` in this column.
+  This value is the neutral satisfied deficit: the check has no margin to report.
+
+A `+inf` performance value alone is not a reliable rejection signal.
+A lower-only performance limit, such as a minimum displacement, counts `+inf` as satisfied unless the deficit conversion rejects positive infinity.
+A physical feasibility deficit of `+inf` rejects the design for every performance-limit direction.
+
+Malformed inputs and numeric range failures remain `ValueError` diagnostics.
+A tube evaluator raises `TrussDesignRejectedError` for the whole call when its fixed geometry is a mechanism, because every design shares that geometry.
+
+For tube designs, specify radius and wall fraction with `thickness = radius * fraction` and `0 < fraction <= 1`.
+This parameterization avoids invalid independent radius and thickness draws.
+The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nearly equal squared radii.
+
+## Prepared geometry and repeated batches
+
+`TrussGeometry` derives lengths, directions, and assembly indices from coordinates and connectivity.
+Callers cannot supply those derived fields.
+`prepare_truss_geometry(model)` also checks supports with QR factorization of the compatibility matrix after scaling each column to unit length.
+QR expresses a matrix as an orthogonal matrix times an upper triangular matrix.
+Column pivoting orders the columns so that the diagonal of the triangular factor reveals the numerical rank.
+Each independent supported subsystem uses the threshold `eps * max(block.shape)`.
+The check computes only the triangular factor, because the rank certificate does not need the orthogonal factor.
+
+The QR factorization is dense.
+The check splits the free coordinates into blocks.
+Two free coordinates share a block when one bar extension depends on both, directly or through a chain of such bars.
+A connected truss usually forms one large block, but bars with axis-aligned directions can split it.
+The factorization of a block with `m` bars and `n` free coordinates costs `O(m n**2)` operations and `O(m n)` memory.
+This cost dominates the analysis of trusses with many hundreds of nodes.
+As one measured example on one development computer, the check of a braced lattice with 800 nodes took about 0.4 seconds.
+
+### Reuse
+
+- Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
+  Coordinates and connectivity must still match.
+- If supports change, the solver repeats their rigidity check.
+- Every solve rebuilds material stiffness and factorization.
+- The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
+
+### Factorization choice
+
+- Free systems with at most 100 coordinates use dense Cholesky factorization. The limit is 250 in three dimensions.
+- Larger systems use sparse LU with symmetric ordering and no pivot exchanges.
+  Positive pivots certify positive definiteness.
+- Global stiffness assembly remains sparse, even with many prescribed coordinates.
+- These choices change arithmetic at rounding level and keep the same equilibrium checks.
+
+### Condition number computation
+
+- The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
+- It solves every unit column in blocks of at most 64 columns, using the existing factorization.
+  This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
+- The calculation costs more than selected probes, but it cannot miss a locally singular joint.
+- `conditioning_estimate` reports the unscaled condition number. The field name reflects finite-precision arithmetic.
+- The separate equilibrium backward error checks force balance at the returned displacement.
+
+Definitions accept array-like source values.
+At construction, they validate force and support dimensions and exact integer connectivity within node bounds.
+For movable-node designs, fill the NaN coordinates and prepare geometry separately for each design.
+
+## Supported numeric domain
+
+The supported input domain is ordinary engineering magnitudes in double precision.
+The formulas use their plain form, for example `E*A/L` for axial stiffness.
+They do not rescale products that leave the double-precision range.
+A response that is not finite raises `ValueError` that names the quantity, such as stiffness, displacement, mass, or stress.
+This error is not a `TrussDesignRejectedError`, so a range failure never appears as a structural rejection.
+The tube section area and the second moment of area of every bar with a valid section (positive radius and thickness, wall no thicker than the radius) must also be positive and finite.
+The same holds for the Euler load of an evaluated design.
+Otherwise the evaluator raises `ValueError` that names the quantity.
+The section check also applies in a row that another value rejects.
+For example, radius `1e155` and thickness `1e-155` overflow the second moment of area.
+An infinite value would give a compressed bar zero buckling demand, which is a false "safe" signal.
+
+The load-direction displacement divides the forces by their largest magnitude before it normalizes them.
+This scaling keeps the load norm inside the double range.
+Extreme load scales such as `1e-200` or `1e200` then give the correct projection instead of zero.
+
+## Plotting on caller axes
+
+Plot functions draw on axes supplied by the caller.
+They validate inputs and build their line collections and marker settings before they add anything to the axes.
+An invalid input or option therefore raises `ValueError` and leaves the caller's axes unchanged.
+An error that Matplotlib raises while drawing can leave partly drawn objects.
+In both two and three dimensions, endpoint marker colors follow their element colors.

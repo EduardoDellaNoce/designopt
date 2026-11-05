@@ -1,0 +1,139 @@
+# Python interface changes
+
+## dev-del alignment
+
+- Remove the degenerate-distance policy from prepared, region, boundary, and compensation distance options.
+  Reject singular or ill-conditioned geometry without replacing the selected metric.
+
+## Performance continuation
+
+- Use the faster native matrix and surrogate routes. Preserve public options, callback order, winning distance bits, and deterministic tie rules within the documented numerical assumptions.
+
+## Unreleased
+
+- **Breaking.** The distribution and the import package are `designoptrs`, and the native module is `designoptrs._native`.
+  No alias keeps the earlier names. Install the `designoptrs` wheel and write `import designoptrs`.
+- **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases` use the batch-table schema of
+  `designopt-sso`: the headers `id` and `reference_id` and the option names of DesignOptPy as columns, with one Boolean column per
+  `save_*` array. The earlier column names fail as unknown columns. See `crates/designopt-sso/batch.md`.
+- **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, `read_xray_workbook`, and `XRaySession.write_workbook`
+  follow the native cell rules that DesignOptPy shares: a `number_samples` schedule vector, finite `maximum_batches`,
+  `physical_feasibility_columns` and `optimization_options` as spreadsheet literals instead of JSON, and the shared number,
+  Boolean, and color rules of the X-Ray sheets. Invalid cells raise `ValueError`. See the `designopt-sso` and
+  `designopt-xray` changelogs.
+- `ComponentTrimResult` and `ComponentLeannessResult` add `rank_deficient_trials`. `ComponentIterationRecord` adds
+  `trimming_rank_deficient_trials` and `leanness_rank_deficient_trials`. They count hull trials rejected because their
+  inside rows cannot span a full-dimensional hull (a point or a segment in 2D). Before, those trials were unavailable
+  trials, so `search_complete` was False and a seeded run could end with `geometry-unavailable`. Now the search stays complete.
+- `HullRegionOptions` accepts `fast_trial_membership` (default false). With it, component trimming takes hull trial
+  memberships from a guarded or a single-fit shortcut. Without it, every hull trial runs the exact full update.
+  Before, the single-fit shortcut was always on, and an unavailable preliminary fit could leave the search reported complete.
+- `ComponentTrimResult` and `ComponentLeannessResult` add `shortcut_trials`. `ComponentIterationRecord` adds
+  `trimming_shortcut_trials` and `leanness_shortcut_trials`.
+- `train_active` defaults `exploration_factor` to 0, as Python `train_active` and `gaussian_straddle_acquisition` do. It was 1.
+  Limit and top-down runs without this option now rank boundary proximity alone.
+- `train_active(strategy="bayesian-uncertainty")` evaluates the novel maximum of each output in each round, and rejects `batch_size`.
+  Before, it ranked the per-output maxima across outputs and evaluated only `batch_size` of them (default 1).
+- Add `common_bounds(regions)`: the box that contains every admissible shared design of native regions, or None when no shared design exists.
+  A nonempty box is an outer envelope for nonconvex regions, not a witness of a shared design.
+- `Surrogate("support-vector-regression")` takes `tolerance` (the maximal violating pair gap, default 1e-6) instead of `objective_tolerance`.
+  Its diagnostics report `maximum_violation` and `violation_history` instead of `maximum_pair_improvement` and `improvement_history`.
+  The native solver is now LIBSVM's second-order SMO. `initial_weight_scale` of the neural network now multiplies the Glorot uniform bound (default 1).
+- Follow the agreement with DesignOptPy: `barrier` with `barrier_function`, `nonfinite_policy`, `jacobian_step`, `hessian_step`, `options.initial_designs`, `generations`, `crossover_fraction`, `Omega0` to `Omega3`, one batch-table schema, the metric fields, and the names of `designoptrs/CHANGELOG.md`. Population `status` has the Python names, and `solver_status` keeps the detail. `violation_measure`, `violation_scale`, and `scaled_violation` are removed.
+- `optimize_constrained` applies the documented `1e-6` to every residual row when both tolerance families are omitted. Before, this call failed.
+- Follow the native audit remediation. Option values and native result names are hyphenated. `model_work`, the strategy limits, and `cross_validate_with_weights`, `select_model_with_weights`, and `select_model_with_policy` are gone. See the workspace changelog.
+- Expose row-wise `box_volumes` with checked real arrays and native scalar-kernel rounding.
+  Validate factors before empty-batch broadcasting. Keep the native positive-dimension requirement.
+- Expose box order/leanness/measure clocks, optional component trimming times, and applied box-component metadata.
+  Preserve missing timing as `None` instead of fabricating zero work.
+
+- Keep X-Ray evaluator and factory metadata parameters usable in evaluated runtime annotations.
+  Expose concrete numerical defaults through native Ackley, Branin, and candidate-slice signatures.
+
+### Shared guide migration
+
+- Refresh bounds, fitted stencils, callback counts, optional result evidence, current model/learning defaults,
+  typed family option payloads, candidate slices, and schema-3 X-Ray input/metadata contracts.
+- Separate raw geometry measures from finite DesignBox.measure results and document final geometry/family decisions.
+
+### Numerical interfaces and evidence
+
+- Expose fitted per-sample stencil layouts, independent surrogate trusted ranges, and complete membership metrics.
+  Remove scalar-only layout getters and retired distance-policy fields without aliases.
+- Add PointBounds, coordinate derivative controls, damped BFGS records, per-channel stencil admission and total-row counts,
+  solver_status, and optional final feasibility through applicable native adapters.
+- Document objective-then-constraint endpoint admission, late residual denial, corrected infeasible convergence statuses,
+  MMA probe/selection domains, recovery restarts, and accepted final residual witnesses.
+  Require accepted-witness and fresh feasibility together as an explicit conservative stateful-callback extension from the target.
+- Replace GP variance/bound controls with per-output standard-deviation, family-selection, and optimizer records.
+  Bind hierarchical stepwise terms, random-feature regression, explicit regression factories, and predicate-aware classifier resume.
+- Document strict GP likelihood decrease, full-step/last-gradient decisions, response-unit variance checks, mean-only family scoring,
+  observed-start reuse, truthful zero likelihood counts, and the disabled amplitude-aware extension.
+  Retain optional compensation feasibility, solver stop/time evidence, and membership_tolerance geometry status in shared schemas.
+- Remove obsolete learning caps/state updaters and expose productive updates, independent snapshots,
+  dimension-derived regional counts, explicit classifier counts, and actual internal-fit diagnostics.
+- Expose SSO stop facts, optional geometry/measure evidence, family verification, and resolved batch limits.
+- Use schema-3 X-Ray sessions, dtype-preserving numeric channels, independent input limits, and candidate-region slices.
+
+Shared exports, schemas, and native execution require coordinated qualification. These notes describe source changes.
+
+- Keep native wrapper storage compact and simplify internal conversions while preserving public callbacks and diagnostics.
+- Declare existing generic class-subscription methods and expose actual defaults in public native function signatures.
+- Include all maintained Markdown guides in source distributions and exclude generated Python-package build and debug files.
+- Reject accepted or in-flight callback models and estimators reused through clones of one template.
+  Keep failed and released identities reusable without retaining discarded models or changing callback APIs.
+- Add native component cut, component, and pass ranking hooks plus whole-trimmer delegation with lazy controlled queries and immutable caps.
+- Distinguish checked effective distance records from input options and include accepted NumPy ellipsoid geometry in type contracts.
+- Add independent validation fitting and diagnostic weights, intact quadratic matrices, and explicit transactional generalized-fit providers.
+- Bind component regions, optional certified bounds, component SSO, composite model work, and product-family workflows.
+- Add native callback coefficient recovery, scalarization, custom counted line searches, and constrained policy hooks.
+- Add covariance adaptation, brute-force and Pareto methods, integer physical domains, and standalone genetic operators.
+- Add native residual, trust-region, simplex, and constrained pattern workflows with method-specific result evidence.
+- Extend native surrogate families, custom Gaussian/nonlinear callbacks, explicit estimator factories, selection, acquisition, and learning.
+- Add grouped stencil plans, stored-response reuse, conditioning evidence, filter continuation, and auxiliary integration outputs.
+- Bind sample evaluation, structured grids, mapping setup, full sampling controls, and supplied or pooled distances.
+- Add parametric truss batches with copied material callbacks and row-specific rejection evidence.
+- Add bounded archives, workbook tables, numeric CSV input, literals, and transactional staged output.
+- Add native scientific SVG plots, sampled contours and isosurfaces, spatial scenes, and structural overlays.
+- Preserve opaque typed metadata identity while copying numerical inputs and outputs.
+- Keep dynamic native region holders thread-affine and preserve unavailable bounds as None.
+- Add native weighted box-measure policies and explicit finite solver residual conversion without changing raw rejection evidence.
+- Bind fixed-metric boundary selection, point ordering, bounded region rays, and radial growth with actual work evidence.
+- Add native Gaussian optimizer, Bayesian, physical mapping, and classifier lifecycle adapters with explicit collaborator protocols.
+- Add headless XRay sessions, captured-input factories, checked commits, persistence, diagnostics, and cooperative background jobs.
+- Preserve generic staged-output callback results by identity in the public type contract.
+
+## 0.1.0 — 2026-10-22
+
+- Add an optional PyO3 0.30 and NumPy 0.30 native extension.
+- Add checked box and evaluation records with copied array properties.
+- Expose native uniform box sampling and signed deficit scoring.
+- Add maturin wheel packaging and an independent `designoptrs` package.
+- Add native requirement conversion with scalar or vector controls and returned normalization factors.
+- Add box optimization and trimming with explicit termination and optional sampled diagnostics.
+- Add projected limited-memory BFGS with analytic or numerical gradients and bounded objective budgets.
+- Preserve original Python exceptions across model, derivative, measure, and progress callbacks.
+- Add structured typed result dictionaries, default-control queries, and owned callback arrays.
+- Reject complex, string, and object arrays before float64 conversion.
+- Expose native fixed-coordinate mappings and callable response-to-deficit evaluators with optional diagnostics.
+- Add native score-policy selection, Latin hypercube, factorial, and budgeted rejection sampling.
+- Add derivative-free pattern search with geometric convergence and optional poll history.
+- Add native finite-difference coefficients, signal derivatives, Jacobians, and Hessians.
+- Add fixed-grid coupled-state integration with optional custom explicit tableaux and stage history.
+- Add four native local gradient directions with explicit line policies, callbacks, and stationarity evidence.
+- Add native linear/simplex and convex quadratic/active-set interfaces with optional numerical certificates.
+- Add native penalty, log-barrier, and augmented-Lagrangian interfaces with independent physical endpoint evidence and exact callback counts.
+- Add seeded native differential evolution, particle swarm, and genetic search with optional variation histories and explicit invalid observations.
+- Add four native surrogate families with transactional fitting, updates, and explicit uncertainty conventions.
+- Add sparse truss analysis with reusable geometry, conditioning diagnostics, and distinct physical rejection errors.
+- Add checked headless X-Ray domains and synchronous native projections with full numerical channels, producing inputs, and cooperative limits.
+- Expose native box coordinates, ellipsoid geometry, fixed-parameter distances, interpolation curves, and functional-node reconstruction.
+- Reject numeric and NaN trimming labels instead of silently converting them into Boolean feasibility evidence.
+- Check scalar kind and dimensions before numeric protocols; reject complex/Boolean scalar observations and Boolean integer controls.
+- Validate nested scalar options and fixed coordinates through the same checked conversion boundary.
+- Classify malformed user prediction records as ValueError while retaining RuntimeError for generated numerical failures.
+- Keep surrogate instances thread-affine after native Gaussian models added mutable callback ownership.
+- Add native SVM and logistic classifiers with strict Boolean labels, optional weights, one-class evidence, copied predictions, and transactional fitting.
+
+- Accelerate guarded native pairwise norms, radial kernel ridge, and larger squared-exponential Gaussian prediction batches.
+  Permit validated numerical rounding differences while retaining stable selection/scalar paths and explicit numerical fallbacks.

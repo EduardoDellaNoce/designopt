@@ -1,0 +1,1380 @@
+//! Read the five-sheet Box X-Ray schema and optional stored observations through the bounded XLSX reader.
+//! Native workbooks add a configuration sheet for settings absent from the shared five-sheet schema.
+//! A blank violation color reads the fill of its cell, because the fill is the author's data.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::{
+    ConfigurationSource, DesignParameter, DesignVariable, MarkerCriterion, ProjectionView,
+    QuantityOfInterest, Result, XRayConfig, XRayError, XRayResourceLimits,
+};
+use designopt_core::DesignBox;
+use designopt_io::literals::{
+    LiteralLimits, SpreadsheetValue, format_spreadsheet_value, parse_spreadsheet_value,
+};
+use designopt_io::workbook::{
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_cell_fills, read_xlsx,
+    read_xlsx_without_sheets, write_xlsx,
+};
+use designopt_sso::batch::{
+    BatchOptionValue, BatchTableOptions, name_value_configuration, parse_batch_option,
+    prepare_box_options,
+};
+use designopt_sso::{BoxSsoOptions, RequirementSpace};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
+};
+
+/// Name of the sheet that holds stored observations.
+const STORED_SAMPLES_SHEET: &str = "Stored Samples";
+/// Name of the sheet that holds the performance quantities and their violation colors.
+const QUANTITIES_SHEET: &str = "Quantities of Interest";
+
+/// Other Options names that this reader implements, compared exactly.
+/// The first eight are shared with DesignOptPy. `batch_size` and `retain_raw_measures` are native only.
+/// Any other name is an error, even with a blank value, because the reader cannot honor it.
+const OTHER_OPTION_NAMES: [&str; 10] = [
+    "number_samples_per_plot",
+    "monitor",
+    "maximum_number_of_plots_per_row",
+    "marker_colors_criterion",
+    "initial_view",
+    "reuse_transposed_pair_samples",
+    "physical_feasibility_columns",
+    "optimization_options",
+    "batch_size",
+    "retain_raw_measures",
+];
+
+/// A workbook source with explicit compiled model identity and independent XLSX structural limits.
+pub struct WorkbookSource {
+    pub path: PathBuf,
+    pub evaluator_id: String,
+    pub evaluator_version: String,
+    pub workbook_limits: WorkbookLimits,
+}
+
+impl ConfigurationSource for WorkbookSource {
+    /// Read and validate a complete domain configuration without importing or running model code.
+    fn read_configuration(&self, limits: &XRayResourceLimits) -> Result<XRayConfig> {
+        read_xray_workbook(
+            &self.path,
+            &self.evaluator_id,
+            &self.evaluator_version,
+            limits,
+            &self.workbook_limits,
+        )
+    }
+}
+
+/// Return whether the workbook has a Stored Samples sheet, so that it needs no registered model.
+pub fn has_stored_samples(data: &WorkbookData) -> bool {
+    data.sheets
+        .iter()
+        .any(|sheet| sheet.name == STORED_SAMPLES_SHEET)
+}
+
+/// Read a workbook and bind it to a registered Rust evaluator or its Stored Samples sheet.
+/// A blank evaluator ID selects stored rows. Supplying both a model ID and stored rows fails.
+/// Sheet names are exact. Column headings match after removing ASCII punctuation and case.
+/// Other Options names in the Description column are exact, such as `monitor` and `initial_view`.
+/// An unknown or repeated name fails, even with a blank value. A blank, `[]`, or `[ ]` value keeps the default.
+/// Other Options values use the shared spreadsheet literal grammar of `designopt_io::literals`, as in DesignOptPy.
+/// `physical_feasibility_columns` is one name, such as `'mass'`, or a one-row or one-column cell of names, such as
+/// `{'mass','cost'}`. `optimization_options` is a name-value cell with box batch-table column names, such as
+/// `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`, over the defaults of the source.
+/// Number text in the numeric sheets is one number token after each comma becomes a period. The text `nan` means not given.
+/// Formula evaluation and Python literals are unavailable.
+/// A blank `Color of points where violated` cell uses its cell fill, and red when it has no fill.
+pub fn read_xray_workbook(
+    path: impl AsRef<Path>,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    workbook_limits: &WorkbookLimits,
+) -> Result<XRayConfig> {
+    let data = read_xlsx(&path, workbook_limits)?;
+    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
+    configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
+}
+
+/// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
+/// The sheet may be large or malformed. The `physical_feasibility_columns` value is not parsed, so a malformed value does not fail.
+/// The configuration sheets must still be valid. The evaluator ID must be blank.
+/// The file-level structural preflight of the XLSX reader still counts every sheet.
+pub fn read_xray_workbook_with_samples(
+    path: impl AsRef<Path>,
+    limits: &XRayResourceLimits,
+    workbook_limits: &WorkbookLimits,
+    sample_data: crate::XRaySampleData,
+) -> Result<XRayConfig> {
+    let data = read_xlsx_without_sheets(&path, workbook_limits, &[STORED_SAMPLES_SHEET])?;
+    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
+    configuration_with_fills(&data, "", "", limits, Some(sample_data), &fills)
+}
+
+/// Parse native workbook values into a validated domain, with explicit evaluator identity and independently bounded input parsing.
+/// A blank solution bound is the one-quarter (lower) or three-quarter (upper) point of the design interval,
+/// computed with `DesignBox::interpolate`. Blank quantity limits disable their respective sides.
+pub fn configuration_from_workbook(
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+) -> Result<XRayConfig> {
+    configuration_from_workbook_with_samples(data, evaluator_id, evaluator_version, limits, None)
+}
+
+/// Parse a bounded workbook value tree with optional replacement observations.
+/// A blank evaluator ID selects an available stored source. A nonblank ID and stored source conflict.
+/// Replacement observations ignore the Stored Samples values and their physical-column option.
+/// To avoid reading a large Stored Samples sheet from a file, use `read_xray_workbook_with_samples`.
+/// A value tree has no cell fills, so a blank violation color is red. `read_xray_workbook` reads the fills.
+pub fn configuration_from_workbook_with_samples(
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    sample_data: Option<crate::XRaySampleData>,
+) -> Result<XRayConfig> {
+    configuration_with_fills(
+        data,
+        evaluator_id,
+        evaluator_version,
+        limits,
+        sample_data,
+        &BTreeMap::new(),
+    )
+}
+
+/// Parse workbook values with the cell fills of the quantity sheet, keyed by zero-based row and column.
+/// Return a validated configuration. A blank violation color uses its fill, and red when it has no fill.
+fn configuration_with_fills(
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    sample_data: Option<crate::XRaySampleData>,
+    fills: &BTreeMap<(usize, usize), [u8; 3]>,
+) -> Result<XRayConfig> {
+    limits.validate()?;
+    let variables = Table::new(
+        data,
+        "Design Variables",
+        &[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Design Space Lower Bound",
+            "Design Space Upper Bound",
+            "Solution Box Lower Bound",
+            "Solution Box Upper Bound",
+        ],
+    )?;
+    let parameters = Table::new(
+        data,
+        "Constant Parameters",
+        &[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Value",
+        ],
+    )?;
+    let quantities = Table::new(
+        data,
+        QUANTITIES_SHEET,
+        &[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Critical Lower Value",
+            "Critical Upper Value",
+            "Text when violated",
+            "Color of points where violated",
+        ],
+    )?;
+    let pairs = Table::new(
+        data,
+        "Desired Plots",
+        &["Design Variable x-axis", "Design Variable y-axis"],
+    )?;
+    let options = Table::new(data, "Other Options", &["Description", "Value"])?;
+    let mut vars = Vec::new();
+    for row in &variables.rows {
+        let name = variables.text(row, "Variable Name")?;
+        let lower = variables.number(row, "Design Space Lower Bound", None)?;
+        let upper = variables.number(row, "Design Space Upper Bound", None)?;
+        // A bound that is not given is the one-quarter or three-quarter point of the design interval.
+        let solution_bound = |column: &str, unit: f64| -> Result<f64> {
+            match variables.given_number(row, column)? {
+                Some(value) => Ok(value),
+                None => interval_point(lower, upper, unit).map_err(|_| {
+                    invalid(format!(
+                        "variable {name} requires finite ordered design-space bounds"
+                    ))
+                }),
+            }
+        };
+        let box_lower = solution_bound("Solution Box Lower Bound", 0.25)?;
+        let box_upper = solution_bound("Solution Box Upper Bound", 0.75)?;
+        let mut variable = DesignVariable::new(name, lower, upper, box_lower, box_upper)?;
+        variable.display_name = variables.text(row, "Display Name")?;
+        variable.description = variables.text(row, "Description")?;
+        variable.unit = variables.text(row, "Unit")?;
+        vars.push(variable);
+    }
+    let mut qs = Vec::new();
+    let color_column = quantities.columns[&normalize("Color of points where violated")];
+    for (row, sheet_row) in quantities.rows.iter().zip(&quantities.sheet_rows) {
+        let mut quantity = QuantityOfInterest::new(
+            quantities.text(row, "Variable Name")?,
+            quantities.number(row, "Critical Lower Value", Some(f64::NEG_INFINITY))?,
+            quantities.number(row, "Critical Upper Value", Some(f64::INFINITY))?,
+        )?;
+        quantity.display_name = quantities.text(row, "Display Name")?;
+        quantity.description = quantities.text(row, "Description")?;
+        quantity.unit = quantities.text(row, "Unit")?;
+        quantity.violation_text = quantities.text(row, "Text when violated")?;
+        let color = quantities.text(row, "Color of points where violated")?;
+        if !color.trim().is_empty() {
+            quantity.violation_color = parse_color(&color)?;
+        } else if let Some(fill) = fills.get(&(*sheet_row, color_column)) {
+            quantity.violation_color = *fill;
+        }
+        if let Some(cell) = quantities.optional(row, "Active") {
+            quantity.active = parse_bool(cell)?;
+        }
+        qs.push(quantity);
+    }
+    // The optional native sheet preserves physical requirements, advanced options, and diagnostic settings.
+    let mut config = if let Some(sheet) = data
+        .sheets
+        .iter()
+        .find(|x| x.name == "Native Configuration")
+    {
+        let text =
+            sheet.rows.get(1).and_then(|r| r.get(1)).ok_or_else(|| {
+                invalid("Native Configuration requires its version 1 JSON record")
+            })?;
+        let mut config: XRayConfig = serde_json::from_str(&cell_text(text)?)
+            .map_err(|e| invalid(format!("invalid native configuration JSON: {e}")))?;
+        // The shared Other Options take their values only from the Other Options sheet, as in DesignOptPy.
+        // A blank or absent shared row then gives the default, also when the native sheet holds another value.
+        config.reset_shared_workbook_options();
+        config
+    } else {
+        XRayConfig::new(
+            vars.clone(),
+            qs.clone(),
+            if evaluator_id.is_empty() {
+                "stored-workbook"
+            } else {
+                evaluator_id
+            },
+        )?
+    };
+    config.variables = vars;
+    config.quantities = qs;
+    config.evaluator_id = evaluator_id.into();
+    config.evaluator_version = evaluator_version.into();
+    config.limits = limits.clone();
+    // The native sheet gives only the optimization fields that have no workbook key. See below.
+    let native_optimization = config.optimization_options.take();
+    config.parameters.clear();
+    for row in &parameters.rows {
+        let mut parameter = DesignParameter::new(
+            parameters.text(row, "Variable Name")?,
+            parameters.number(row, "Value", None)?,
+        )?;
+        parameter.description = parameters.text(row, "Description")?;
+        parameter.unit = parameters.text(row, "Unit")?;
+        config.parameters.push(parameter);
+    }
+    config.desired_pairs.clear();
+    for row in &pairs.rows {
+        let a = pairs.text(row, "Design Variable x-axis")?;
+        let b = pairs.text(row, "Design Variable y-axis")?;
+        let index = |name: &str| {
+            config
+                .variables
+                .iter()
+                .position(|x| x.name == name)
+                .ok_or_else(|| invalid(format!("unknown desired-plot variable {name}")))
+        };
+        config.desired_pairs.push([index(&a)?, index(&b)?]);
+    }
+    if config.desired_pairs.is_empty() {
+        config.desired_pairs = (0..config.variables.len())
+            .flat_map(|a| ((a + 1)..config.variables.len()).map(move |b| [a, b]))
+            .collect();
+    }
+    let mut seen = BTreeSet::new();
+    let mut physical_columns: Option<Vec<String>> = None;
+    let mut optimization_cell = None;
+    for row in &options.rows {
+        // The Description column holds the option name. Names compare exactly, without case or spacing changes.
+        let name = options.text(row, "Description")?;
+        if name.trim().is_empty() {
+            continue;
+        }
+        // Check the name before the value, so that an unknown name fails even when its value is blank.
+        if !OTHER_OPTION_NAMES.contains(&name.as_str()) {
+            return Err(invalid(format!(
+                "workbook option '{name}' has no native X-Ray implementation; the native names are {}",
+                OTHER_OPTION_NAMES.join(", ")
+            )));
+        }
+        if !seen.insert(name.clone()) {
+            return Err(invalid(format!("repeated workbook option: {name}")));
+        }
+        if name == "physical_feasibility_columns" && sample_data.is_some() {
+            continue;
+        }
+        let cell = options.cell(row, "Value");
+        let named = |error: XRayError| with_context(&format!("workbook option '{name}'"), error);
+        // Every value is read with the shared literal grammar first. A blank value or an empty matrix sets nothing.
+        let Some(literal) = option_literal(cell).map_err(named)? else {
+            continue;
+        };
+        match name.as_str() {
+            "physical_feasibility_columns" => {
+                physical_columns = Some(physical_names(literal).map_err(named)?);
+            }
+            "optimization_options" => optimization_cell = Some(batch_literal(cell).map_err(named)?),
+            _ => apply_other_option(&mut config, &name, cell, literal).map_err(named)?,
+        }
+    }
+    let stored_sheet = data
+        .sheets
+        .iter()
+        .find(|sheet| sheet.name == STORED_SAMPLES_SHEET);
+    if let Some(samples) = sample_data {
+        config.sample_data = Some(samples);
+    } else if let Some(sheet) = stored_sheet {
+        let names = physical_columns.unwrap_or_default();
+        if config
+            .physical_quantities
+            .iter()
+            .map(|item| &item.name)
+            .ne(names.iter())
+        {
+            config.physical_quantities = names
+                .iter()
+                .map(|name| QuantityOfInterest::new(name, f64::NEG_INFINITY, 0.0))
+                .collect::<Result<Vec<_>>>()?;
+        }
+        config.sample_data = Some(samples_from_sheet(sheet, &config, &names)?);
+    } else if physical_columns.is_some_and(|names| !names.is_empty()) {
+        return Err(invalid(
+            "physical_feasibility_columns requires the Stored Samples sheet",
+        ));
+    }
+    if config.sample_data.is_some() {
+        if !evaluator_id.is_empty() {
+            return Err(invalid(
+                "choose a registered model or stored observations, never both",
+            ));
+        }
+        config.evaluator_id.clear();
+        config.evaluator_version.clear();
+        config.align_stored_columns()?;
+    }
+    // The portable optimization fields come only from the `optimization_options` row, over the defaults of the source:
+    // `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap for stored observations.
+    // `effective_optimization_options` gives these defaults while the configuration holds no options.
+    // The native sheet gives only the fields without a workbook key: the scoring policies, the weights, and the history flag.
+    let mut base = config.effective_optimization_options();
+    if let Some(native) = &native_optimization {
+        base.performance_scoring = native.performance_scoring;
+        base.physical_scoring = native.physical_scoring;
+        base.performance_weights = native.performance_weights.clone();
+        base.physical_weights = native.physical_weights.clone();
+        base.retain_history = native.retain_history;
+    }
+    config.optimization_options = match optimization_cell {
+        Some(cell) => {
+            let options = optimization_options(&cell, &base)
+                .map_err(|error| with_context("workbook option 'optimization_options'", error))?;
+            // The configuration stays the only source of the requirement space, so the cell value moves there.
+            config.requirement_space = options.requirement_space;
+            Some(options)
+        }
+        None => native_optimization.map(|_| base),
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+/// Set the field of one shared or native Other Options value, other than the two cells that need the whole workbook.
+///
+/// `literal` is the value under the shared literal grammar. `cell` is the raw cell, which the real-scalar options need
+/// for the decimal-comma rule of the numeric sheets. The checks are the DesignOptPy checks:
+/// counts are positive integers, `marker_colors_criterion` and `initial_view` ignore surrounding white space and
+/// ASCII letter case, and a Boolean is a Boolean, the number 0 or 1, or the text `true` or `false`.
+fn apply_other_option(
+    config: &mut XRayConfig,
+    name: &str,
+    cell: &CellValue,
+    literal: SpreadsheetValue,
+) -> Result<()> {
+    match name {
+        "monitor" => config.monitor = positive_integer(&real_scalar(cell, literal))?,
+        "maximum_number_of_plots_per_row" => {
+            config.maximum_number_of_plots_per_row = positive_integer(&real_scalar(cell, literal))?
+        }
+        "number_samples_per_plot" => {
+            // A quoted empty text selects the automatic count, as `None` does in DesignOptPy.
+            config.samples_per_pair = match real_scalar(cell, literal) {
+                SpreadsheetValue::Text(text) if text.is_empty() => {
+                    XRayConfig::DEFAULT_SAMPLES_PER_PAIR
+                }
+                value => positive_integer(&value)?,
+            }
+        }
+        "batch_size" => config.batch_size = positive_integer(&real_scalar(cell, literal))?,
+        "marker_colors_criterion" => {
+            config.marker_criterion = match option_word(&literal)?.as_str() {
+                "worst" => MarkerCriterion::Worst,
+                "random" => MarkerCriterion::Random,
+                _ => return Err(invalid("the value must be worst or random")),
+            };
+        }
+        "initial_view" => {
+            // Text that is empty after trimming gives the default view, as in DesignOptPy.
+            config.projection_view = match option_word(&literal)?.as_str() {
+                "" | "normal" => ProjectionView::Normal,
+                "matrix" => ProjectionView::Matrix,
+                _ => return Err(invalid("the value must be normal or matrix")),
+            };
+        }
+        "reuse_transposed_pair_samples" => {
+            config.reuse_samples_of_equivalent_pairs = literal_bool(&literal)?
+        }
+        "retain_raw_measures" => config.retain_raw_measures = literal_bool(&literal)?,
+        _ => {
+            return Err(invalid(format!(
+                "workbook option '{name}' is listed but not read; this is a reader defect"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Read one Other Options value with the shared spreadsheet literal grammar.
+/// A numeric or Boolean cell keeps its value, and text is parsed. Return `None` for a value that sets nothing:
+/// a blank cell, white-space text, or an empty matrix (`[]` or `[ ]`). Error and date cells fail.
+fn option_literal(cell: &CellValue) -> Result<Option<SpreadsheetValue>> {
+    if blank(cell) {
+        return Ok(None);
+    }
+    Ok(match cell_literal(cell)? {
+        SpreadsheetValue::Matrix(values) if values.is_empty() => None,
+        value => Some(value),
+    })
+}
+
+/// Read one workbook cell as a shared spreadsheet literal. A numeric or Boolean cell keeps its value.
+/// Text is parsed with the default literal limits; a malformed literal fails. An empty cell is empty text.
+fn cell_literal(cell: &CellValue) -> Result<SpreadsheetValue> {
+    match cell {
+        CellValue::Empty => Ok(SpreadsheetValue::Text(String::new())),
+        CellValue::Number(value) => Ok(SpreadsheetValue::Number(*value)),
+        CellValue::Bool(value) => Ok(SpreadsheetValue::Bool(*value)),
+        CellValue::Text(text) => {
+            parse_spreadsheet_value(text, &LiteralLimits::default()).map_err(core_input)
+        }
+        CellValue::Error(error) => Err(invalid(format!("workbook cell error: {error}"))),
+        CellValue::DateTime(_) => Err(invalid("date cells are not X-Ray option values")),
+    }
+}
+
+/// Apply the decimal-comma rule of the numeric sheets to a real-scalar Other Options value.
+///
+/// A text cell that does not start with `[` is trimmed, and each comma becomes a period. If the result is one number
+/// token of the shared grammar, the value is that number: `2,0` is 2 and `1,000` is 1, so thousands separators are
+/// not supported. Otherwise, the literal value of the original text stays, and the option check rejects it.
+/// A text that starts with `[` stays a literal matrix, in which a comma separates entries.
+fn real_scalar(cell: &CellValue, literal: SpreadsheetValue) -> SpreadsheetValue {
+    if let CellValue::Text(text) = cell {
+        let text = text.trim();
+        if !text.starts_with('[')
+            && let Some(number) = number_token(&text.replace(',', "."))
+        {
+            return SpreadsheetValue::Number(number);
+        }
+    }
+    literal
+}
+
+/// Return the number of one number token of the shared spreadsheet literal grammar, or `None` for any other text.
+/// The token is an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D`
+/// exponent, or `inf`, `infinity`, or `nan` in any ASCII letter case. A decimal overflow gives a signed infinity.
+fn number_token(text: &str) -> Option<f64> {
+    match parse_spreadsheet_value(text, &LiteralLimits::default()) {
+        Ok(SpreadsheetValue::Number(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// Return a count from a number that is a finite whole number of at least 1. Any other value fails.
+fn positive_integer(value: &SpreadsheetValue) -> Result<usize> {
+    match value {
+        SpreadsheetValue::Number(number)
+            if number.is_finite()
+                && *number >= 1.0
+                && number.fract() == 0.0
+                && *number < usize::MAX as f64 =>
+        {
+            Ok(*number as usize)
+        }
+        _ => Err(invalid("the value must be a positive integer")),
+    }
+}
+
+/// Return the lowercase text of an enumerated option. Surrounding white space is removed, and only ASCII letters change case.
+/// Quoted text is allowed. A value that is not text fails.
+fn option_word(value: &SpreadsheetValue) -> Result<String> {
+    match value {
+        SpreadsheetValue::Text(text) => Ok(text.trim().to_ascii_lowercase()),
+        _ => Err(invalid("the value must be text")),
+    }
+}
+
+/// Return a Boolean from a Boolean, the number 0 or 1, or text that is `true` or `false` after the surrounding
+/// white space is removed, in any ASCII letter case. Quoted text is allowed, such as `'TRUE'`.
+/// Other values fail, for example `yes`, `on`, 2, or `1,0`.
+fn literal_bool(value: &SpreadsheetValue) -> Result<bool> {
+    match value {
+        SpreadsheetValue::Bool(flag) => Ok(*flag),
+        SpreadsheetValue::Number(number) if *number == 1.0 => Ok(true),
+        SpreadsheetValue::Number(number) if *number == 0.0 => Ok(false),
+        SpreadsheetValue::Text(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            _ => Err(invalid("the value must be true or false, or 1 or 0")),
+        },
+        _ => Err(invalid("the value must be true or false, or 1 or 0")),
+    }
+}
+
+/// Read the `physical_feasibility_columns` names from the value under the shared literal grammar.
+///
+/// One text value gives one name. A cell with one row, such as `{'mass','cost'}`, or one entry per row,
+/// such as `{'mass';'cost'}`, gives its names in row order. `{}` gives no names. Quotes are removed, and unquoted
+/// text keeps its original white space. A number, a Boolean, a numeric matrix, a nontext entry, a nested container,
+/// a cell with several rows and columns, an empty or white-space name, and a repeated name fail.
+/// A JSON list such as `["mass"]` is a malformed numeric matrix, so it fails before this function.
+fn physical_names(literal: SpreadsheetValue) -> Result<Vec<String>> {
+    let entries = match literal {
+        SpreadsheetValue::Text(name) => vec![SpreadsheetValue::Text(name)],
+        SpreadsheetValue::Cells(rows)
+            if rows.len() <= 1 || rows.iter().all(|row| row.len() == 1) =>
+        {
+            rows.into_iter().flatten().collect()
+        }
+        _ => {
+            return Err(invalid(
+                "the value must be one name or a one-row or one-column cell of names, such as {'mass','cost'}",
+            ));
+        }
+    };
+    let mut names = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let SpreadsheetValue::Text(name) = entry else {
+            return Err(invalid("each physical column name must be text"));
+        };
+        if name.trim().is_empty() {
+            return Err(invalid("a physical column name is empty"));
+        }
+        if names.contains(&name) {
+            return Err(invalid(format!("repeated physical column name {name}")));
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// Read an `optimization_options` text cell as a batch literal for the name-value reader. Other cell types fail.
+fn batch_literal(cell: &CellValue) -> Result<BatchOptionValue> {
+    match cell {
+        CellValue::Text(text) => {
+            parse_batch_option(text, &BatchTableOptions::default()).map_err(core_input)
+        }
+        _ => Err(invalid(
+            "the value must be a name-value cell, such as {'trimming_slack',0.25}",
+        )),
+    }
+}
+
+/// Build the optimization options of the `optimization_options` name-value cell over `base`, the source defaults.
+///
+/// The names are box batch-table columns, compared exactly, and the values follow the batch-table cell rules of
+/// `designopt_sso::batch`, through `prepare_box_options`. A name that is not a box column fails.
+/// `requirement_space` is one of these columns. The caller copies its value to `XRayConfig::requirement_space`.
+fn optimization_options(cell: &BatchOptionValue, base: &BoxSsoOptions) -> Result<BoxSsoOptions> {
+    let configuration = name_value_configuration(cell).map_err(core_input)?;
+    prepare_box_options(&configuration, base).map_err(core_input)
+}
+
+/// Return the point at unit coordinate `unit` of the interval `[lower, upper]`, with the interpolation rule of
+/// `DesignBox::interpolate`. For bounds of the same sign, the point is `lower + unit * (upper - lower)`.
+/// For opposite signs, it is `(1 - unit) * lower + unit * upper`. Equal bounds give the bound.
+/// Input domain: finite `lower <= upper` and `unit` in `[0, 1]`. Another interval gives an input error.
+fn interval_point(lower: f64, upper: f64, unit: f64) -> Result<f64> {
+    let interval = DesignBox::new(ndarray::array![lower], ndarray::array![upper])?;
+    Ok(interval.interpolate(ndarray::array![[unit]].view())?[(0, 0)])
+}
+
+/// Add a context prefix to an invalid-input message. Other error categories stay unchanged.
+fn with_context(context: &str, error: XRayError) -> XRayError {
+    match error {
+        XRayError::InvalidInput(message) => invalid(format!("{context}: {message}")),
+        XRayError::Core(designopt_core::DesignOptError::InvalidInput(message)) => {
+            invalid(format!("{context}: {message}"))
+        }
+        other => other,
+    }
+}
+
+/// Convert a core error. An invalid-input message becomes an X-Ray invalid input without the category prefix.
+/// Other error categories stay core errors.
+fn core_input(error: designopt_core::DesignOptError) -> XRayError {
+    match error {
+        designopt_core::DesignOptError::InvalidInput(message) => invalid(message),
+        other => XRayError::Core(other),
+    }
+}
+
+/// Write the portable fields of box options as the text of an `optimization_options` name-value cell.
+///
+/// The cell has rows of two entries, one per box batch-table column, in name order, such as
+/// `{'adaptive_growth',true;...;'trimming_slack',0.5}`. `save_evaluation_metadata` has no entry, because Rust results
+/// do not hold that array. `requirement_space` equals `XRayConfig::requirement_space` for valid options.
+/// `save_labels` gives the five label columns. `None` caps and empty schedules are `[]`. Enumerated values and
+/// `growth_adaptation` are quoted text. DesignOptPy and this reader read the cell back to the same fields.
+/// A count above 2^53 has no exact spreadsheet number, so it fails instead of changing.
+fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
+    let exact = |value: usize| -> Result<f64> {
+        // Compare the integers: the conversion to f64 rounds 2^53 + 1 down to 2^53.
+        if value as u128 > 1_u128 << 53 {
+            return Err(invalid(format!(
+                "optimization count {value} has no exact spreadsheet number"
+            )));
+        }
+        Ok(value as f64)
+    };
+    let count = |value: usize| exact(value).map(SpreadsheetValue::Number);
+    let empty = || SpreadsheetValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let cap = |value: Option<usize>| value.map_or_else(|| Ok(empty()), count);
+    let schedule = |values: &[usize]| -> Result<SpreadsheetValue> {
+        if values.is_empty() {
+            return Ok(empty());
+        }
+        let entries = values
+            .iter()
+            .map(|value| exact(*value))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(SpreadsheetValue::Matrix(
+            ndarray::Array2::from_shape_vec((1, entries.len()), entries)
+                .map_err(|error| invalid(error.to_string()))?,
+        ))
+    };
+    let number = SpreadsheetValue::Number;
+    let flag = SpreadsheetValue::Bool;
+    let word = |value: &str| SpreadsheetValue::Text(value.into());
+    let labels = options.save_labels;
+    // A sorted map gives the name order.
+    let entries: BTreeMap<&str, SpreadsheetValue> = [
+        ("adaptive_growth", flag(options.adaptive_growth)),
+        ("apply_leanness", word(options.apply_leanness.as_str())),
+        ("consolidation_purity", number(options.consolidation_purity)),
+        (
+            "consolidation_samples",
+            schedule(&options.consolidation_samples)?,
+        ),
+        (
+            "do_not_adapt_on_full_purity",
+            flag(options.do_not_adapt_on_full_purity),
+        ),
+        (
+            "exploration_geometry_tolerance",
+            number(options.exploration_geometry_tolerance),
+        ),
+        ("exploration_purity", number(options.exploration_purity)),
+        (
+            "exploration_samples",
+            schedule(&options.exploration_samples)?,
+        ),
+        (
+            "fixed_consolidation_iterations",
+            flag(options.fixed_consolidation_iterations),
+        ),
+        (
+            "fixed_exploration_iterations",
+            flag(options.fixed_exploration_iterations),
+        ),
+        (
+            "growth_adaptation",
+            word(options.growth_adaptation.as_str()),
+        ),
+        ("growth_rate", number(options.growth_rate)),
+        (
+            "maximum_consolidation_evaluations",
+            cap(options.maximum_consolidation_evaluations)?,
+        ),
+        (
+            "maximum_consolidation_iterations",
+            cap(options.maximum_consolidation_iterations)?,
+        ),
+        (
+            "maximum_exploration_evaluations",
+            cap(options.maximum_exploration_evaluations)?,
+        ),
+        (
+            "maximum_exploration_iterations",
+            cap(options.maximum_exploration_iterations)?,
+        ),
+        (
+            "maximum_function_evaluations",
+            cap(options.maximum_function_evaluations)?,
+        ),
+        (
+            "maximum_growth_factor",
+            number(options.maximum_growth_factor),
+        ),
+        ("maximum_growth_rate", number(options.maximum_growth_rate)),
+        ("maximum_iterations", cap(options.maximum_iterations)?),
+        (
+            "maximum_purity_for_adaptation",
+            number(options.maximum_purity_for_adaptation),
+        ),
+        (
+            "maximum_trimming_passes",
+            cap(options.trimming.maximum_passes)?,
+        ),
+        (
+            "minimum_growth_factor",
+            number(options.minimum_growth_factor),
+        ),
+        ("minimum_growth_rate", number(options.minimum_growth_rate)),
+        (
+            "minimum_purity_for_adaptation",
+            number(options.minimum_purity_for_adaptation),
+        ),
+        ("minimum_purity_reset", number(options.minimum_purity_reset)),
+        ("number_samples", count(options.number_samples)?),
+        (
+            "requirement_space",
+            word(options.requirement_space.as_str()),
+        ),
+        (
+            "save_candidate_box_after_trim",
+            flag(options.save_candidate_box_after_trim),
+        ),
+        (
+            "save_candidate_box_before_trim",
+            flag(options.save_candidate_box_before_trim),
+        ),
+        ("save_design_score", flag(labels)),
+        (
+            "save_evaluated_samples",
+            flag(options.save_evaluated_samples),
+        ),
+        ("save_evaluation", flag(options.save_evaluation)),
+        ("save_geometry_change", flag(options.save_geometry_change)),
+        ("save_is_acceptable", flag(labels)),
+        ("save_is_good_performance", flag(labels)),
+        ("save_is_physically_feasible", flag(labels)),
+        ("save_is_useful", flag(labels)),
+        (
+            "target_accepted_fraction",
+            number(options.target_accepted_fraction),
+        ),
+        ("trimming_order", word(options.trimming_order.as_str())),
+        ("trimming_passes", word(options.trimming.passes.as_str())),
+        ("trimming_slack", number(options.trimming.slack)),
+    ]
+    .into_iter()
+    .collect();
+    let rows = entries
+        .into_iter()
+        .map(|(name, value)| vec![word(name), value])
+        .collect();
+    format_spreadsheet_value(&SpreadsheetValue::Cells(rows), &LiteralLimits::default())
+        .map_err(core_input)
+}
+
+/// Convert a valid configuration to shared five-sheet values plus a native configuration extension.
+/// Explicit hex colors avoid dependence on spreadsheet formatting. Native settings retain their full JSON representation.
+/// The `Other Options` sheet holds the six shared display and sampling rows, then `optimization_options` when the
+/// configuration holds optimization options or a requirement space other than `Omega2`, then
+/// `physical_feasibility_columns` for stored data. These rows use the
+/// shared spreadsheet literal grammar, so DesignOptPy reads the same values.
+pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
+    config.validate()?;
+    let text = |value: &str| CellValue::Text(value.into());
+    let number = CellValue::Number;
+    let mut variables = Sheet {
+        name: "Design Variables".into(),
+        rows: vec![headers(&[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Design Space Lower Bound",
+            "Design Space Upper Bound",
+            "Solution Box Lower Bound",
+            "Solution Box Upper Bound",
+        ])],
+    };
+    for v in &config.variables {
+        variables.rows.push(vec![
+            text(&v.name),
+            text(&v.display_name),
+            text(&v.description),
+            text(&v.unit),
+            number(v.lower),
+            number(v.upper),
+            number(v.box_lower),
+            number(v.box_upper),
+        ]);
+    }
+    let mut parameters = Sheet {
+        name: "Constant Parameters".into(),
+        rows: vec![headers(&[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Value",
+        ])],
+    };
+    for p in &config.parameters {
+        parameters.rows.push(vec![
+            text(&p.name),
+            text(&p.name),
+            text(&p.description),
+            text(&p.unit),
+            number(p.value),
+        ]);
+    }
+    let mut quantities = Sheet {
+        name: "Quantities of Interest".into(),
+        rows: vec![headers(&[
+            "Variable Name",
+            "Display Name",
+            "Description",
+            "Unit",
+            "Critical Lower Value",
+            "Critical Upper Value",
+            "Text when violated",
+            "Color of points where violated",
+            "Active",
+        ])],
+    };
+    for q in &config.quantities {
+        let [r, g, b] = q.violation_color;
+        quantities.rows.push(vec![
+            text(&q.name),
+            text(&q.display_name),
+            text(&q.description),
+            text(&q.unit),
+            if q.lower.is_finite() {
+                number(q.lower)
+            } else {
+                CellValue::Empty
+            },
+            if q.upper.is_finite() {
+                number(q.upper)
+            } else {
+                CellValue::Empty
+            },
+            text(&q.violation_text),
+            text(&format!("#{r:02x}{g:02x}{b:02x}")),
+            CellValue::Bool(q.active),
+        ]);
+    }
+    let mut pairs = Sheet {
+        name: "Desired Plots".into(),
+        rows: vec![headers(&[
+            "Design Variable x-axis",
+            "Design Variable y-axis",
+        ])],
+    };
+    for &[a, b] in &config.desired_pairs {
+        pairs.rows.push(vec![
+            text(&config.variables[a].name),
+            text(&config.variables[b].name),
+        ]);
+    }
+    let mut options = Sheet {
+        name: "Other Options".into(),
+        rows: vec![
+            headers(&["Description", "Value"]),
+            vec![text("monitor"), number(config.monitor as f64)],
+            vec![
+                text("maximum_number_of_plots_per_row"),
+                number(config.maximum_number_of_plots_per_row as f64),
+            ],
+            vec![
+                text("number_samples_per_plot"),
+                number(config.samples_per_pair as f64),
+            ],
+            vec![
+                text("marker_colors_criterion"),
+                text(match config.marker_criterion {
+                    MarkerCriterion::Worst => "worst",
+                    MarkerCriterion::Random => "random",
+                }),
+            ],
+            vec![
+                text("initial_view"),
+                text(match config.projection_view {
+                    ProjectionView::Normal => "normal",
+                    ProjectionView::Matrix => "matrix",
+                }),
+            ],
+            vec![
+                text("reuse_transposed_pair_samples"),
+                CellValue::Bool(config.reuse_samples_of_equivalent_pairs),
+            ],
+        ],
+    };
+    // The row gives the portable optimization fields. The native sheet keeps the others.
+    // The row is the only workbook source of the requirement space, so a configuration without options but with
+    // another requirement space writes its effective options. They read back with the same effect.
+    if config.optimization_options.is_some()
+        || config.requirement_space != RequirementSpace::default()
+    {
+        options.rows.push(vec![
+            text("optimization_options"),
+            text(&optimization_options_text(
+                &config.effective_optimization_options(),
+            )?),
+        ]);
+    }
+    // Stored rows live in their named worksheet, rather than a duplicate giant JSON cell.
+    let configuration_metadata = XRayConfig {
+        variables: config.variables.clone(),
+        quantities: config.quantities.clone(),
+        physical_quantities: config.physical_quantities.clone(),
+        parameters: config.parameters.clone(),
+        desired_pairs: config.desired_pairs.clone(),
+        evaluator_id: config.evaluator_id.clone(),
+        evaluator_version: config.evaluator_version.clone(),
+        sample_data: None,
+        projection_sampling: config.projection_sampling.clone(),
+        monitor: config.monitor,
+        maximum_number_of_plots_per_row: config.maximum_number_of_plots_per_row,
+        projection_view: config.projection_view,
+        reuse_samples_of_equivalent_pairs: config.reuse_samples_of_equivalent_pairs,
+        samples_per_pair: config.samples_per_pair,
+        batch_size: config.batch_size,
+        requirement_space: config.requirement_space,
+        marker_criterion: config.marker_criterion,
+        retain_raw_measures: config.retain_raw_measures,
+        optimization_options: config.optimization_options.clone(),
+        limits: config.limits.clone(),
+    };
+    let native = Sheet {
+        name: "Native Configuration".into(),
+        rows: vec![
+            headers(&["Schema", "Configuration JSON"]),
+            vec![
+                text("designopt-xray-v1"),
+                text(
+                    &serde_json::to_string(&configuration_metadata)
+                        .map_err(|e| invalid(e.to_string()))?,
+                ),
+            ],
+        ],
+    };
+    let mut stored = None;
+    if let Some(data) = &config.sample_data {
+        let names: Vec<&str> = config
+            .variables
+            .iter()
+            .map(|item| item.name.as_str())
+            .chain(config.quantities.iter().map(|item| item.name.as_str()))
+            .chain(
+                config
+                    .physical_quantities
+                    .iter()
+                    .map(|item| item.name.as_str()),
+            )
+            .collect();
+        if names.iter().copied().collect::<BTreeSet<_>>().len() != names.len() {
+            return Err(invalid(
+                "Stored Samples design and measure names must be distinct",
+            ));
+        }
+        let mut sheet = Sheet {
+            name: "Stored Samples".into(),
+            rows: vec![headers(&names)],
+        };
+        for row in 0..data.number_rows() {
+            sheet.rows.push(
+                data.design_samples()
+                    .row(row)
+                    .iter()
+                    .chain(data.performance_measures().row(row).iter())
+                    .chain(data.physical_measures().row(row).iter())
+                    .map(|value| {
+                        if value.is_finite() {
+                            CellValue::Number(*value)
+                        } else {
+                            CellValue::Text(value.to_string())
+                        }
+                    })
+                    .collect(),
+            );
+        }
+        // A one-row cell of quoted names, such as {'mass','cost'}, or {} without physical columns.
+        let names: Vec<SpreadsheetValue> = config
+            .physical_quantities
+            .iter()
+            .map(|item| SpreadsheetValue::Text(item.name.clone()))
+            .collect();
+        let cell = SpreadsheetValue::Cells(if names.is_empty() {
+            vec![]
+        } else {
+            vec![names]
+        });
+        options.rows.push(vec![
+            text("physical_feasibility_columns"),
+            text(&format_spreadsheet_value(&cell, &LiteralLimits::default()).map_err(core_input)?),
+        ]);
+        stored = Some(sheet);
+    }
+    let mut sheets = vec![variables, parameters, quantities, pairs, options, native];
+    if let Some(sheet) = stored {
+        sheets.push(sheet);
+    }
+    Ok(WorkbookData { sheets })
+}
+
+/// Read exact named columns from a stored sheet. Design coordinates are finite and direct measures exclude NaN.
+/// Missing values fail. Other columns are ignored. Duplicate rows retain their original order.
+fn samples_from_sheet(
+    sheet: &Sheet,
+    config: &XRayConfig,
+    physical: &[String],
+) -> Result<crate::XRaySampleData> {
+    let requested: Vec<&str> = config
+        .variables
+        .iter()
+        .map(|item| item.name.as_str())
+        .chain(config.quantities.iter().map(|item| item.name.as_str()))
+        .chain(physical.iter().map(String::as_str))
+        .collect();
+    if requested.iter().copied().collect::<BTreeSet<_>>().len() != requested.len() {
+        return Err(invalid(
+            "Stored Samples design and measure names must be distinct",
+        ));
+    }
+    let header = sheet
+        .rows
+        .first()
+        .ok_or_else(|| invalid("Stored Samples has no header"))?;
+    let mut columns = BTreeMap::new();
+    for (index, cell) in header.iter().enumerate() {
+        let name = cell_text(cell)?;
+        if !name.is_empty() && columns.insert(name, index).is_some() {
+            return Err(invalid("Stored Samples has repeated column names"));
+        }
+    }
+    let indices = requested
+        .iter()
+        .map(|name| {
+            columns
+                .get(*name)
+                .copied()
+                .ok_or_else(|| invalid(format!("Stored Samples is missing column {name}")))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let rows: Vec<&Vec<CellValue>> = sheet
+        .rows
+        .iter()
+        .skip(1)
+        .filter(|row| row.iter().any(|cell| !blank(cell)))
+        .collect();
+    let values = rows
+        .iter()
+        .enumerate()
+        .flat_map(|(row_index, row)| {
+            indices.iter().zip(&requested).map(move |(column, name)| {
+                // A value that is not given, such as a blank cell or `nan`, is a missing measure.
+                sheet_number(row.get(*column).unwrap_or(&CellValue::Empty))
+                    .and_then(|value| value.ok_or_else(|| invalid("the value is missing")))
+                    .map_err(|error| {
+                        with_context(
+                            &format!("Stored Samples row {}, column {name}", row_index + 2),
+                            error,
+                        )
+                    })
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let all = ndarray::Array2::from_shape_vec((rows.len(), requested.len()), values)
+        .map_err(|error| invalid(error.to_string()))?;
+    let designs: Vec<usize> = (0..config.variables.len()).collect();
+    let performance: Vec<usize> =
+        (config.variables.len()..config.variables.len() + config.quantities.len()).collect();
+    let physical: Vec<usize> =
+        (config.variables.len() + config.quantities.len()..requested.len()).collect();
+    crate::XRaySampleData::new(
+        all.select(ndarray::Axis(1), &designs).view(),
+        all.select(ndarray::Axis(1), &performance).view(),
+        Some(all.select(ndarray::Axis(1), &physical).view()),
+        config
+            .variables
+            .iter()
+            .map(|item| item.name.clone())
+            .collect(),
+        config
+            .quantities
+            .iter()
+            .map(|item| item.name.clone())
+            .collect(),
+    )
+}
+
+/// Write a native X-Ray workbook to a new path. Refuse to overwrite an existing file.
+pub fn write_xray_workbook(
+    path: impl AsRef<Path>,
+    config: &XRayConfig,
+    limits: &WorkbookLimits,
+) -> Result<()> {
+    let path = path.as_ref();
+    if path.exists() {
+        return Err(XRayError::Io("workbook destination already exists".into()));
+    }
+    Ok(write_xlsx(path, &configuration_workbook(config)?, limits)?)
+}
+
+/// A normalized table view over nonblank workbook rows, retaining original cell values.
+struct Table<'a> {
+    sheet: &'a Sheet,
+    columns: BTreeMap<String, usize>,
+    rows: Vec<&'a Vec<CellValue>>,
+    /// The zero-based sheet row of each entry of `rows`.
+    sheet_rows: Vec<usize>,
+}
+impl<'a> Table<'a> {
+    /// Require one named sheet, unique normalized headers, and the complete shared column schema.
+    fn new(data: &'a WorkbookData, name: &str, required: &[&str]) -> Result<Self> {
+        let sheet = data
+            .sheets
+            .iter()
+            .find(|x| x.name == name)
+            .ok_or_else(|| invalid(format!("missing worksheet: {name}")))?;
+        let header = sheet
+            .rows
+            .first()
+            .ok_or_else(|| invalid(format!("worksheet {name} has no header")))?;
+        let mut columns = BTreeMap::new();
+        for (i, cell) in header.iter().enumerate() {
+            let key = normalize(&cell_text(cell)?);
+            if !key.is_empty() && columns.insert(key, i).is_some() {
+                return Err(invalid(format!(
+                    "worksheet {name} has repeated normalized headers"
+                )));
+            }
+        }
+        if required
+            .iter()
+            .any(|name| !columns.contains_key(&normalize(name)))
+        {
+            return Err(invalid(format!(
+                "worksheet {name} is missing required columns"
+            )));
+        }
+        let (sheet_rows, rows) = sheet
+            .rows
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, r)| r.iter().any(|x| !blank(x)))
+            .unzip();
+        Ok(Self {
+            sheet,
+            columns,
+            rows,
+            sheet_rows,
+        })
+    }
+    /// Return a required column cell; a missing tail cell remains empty.
+    fn cell<'b>(&self, row: &'b [CellValue], name: &str) -> &'b CellValue {
+        row.get(self.columns[&normalize(name)])
+            .unwrap_or(&CellValue::Empty)
+    }
+    /// Return an optional column cell if declared and populated.
+    fn optional<'b>(&self, row: &'b [CellValue], name: &str) -> Option<&'b CellValue> {
+        self.columns
+            .get(&normalize(name))
+            .and_then(|&i| row.get(i))
+            .filter(|x| !blank(x))
+    }
+    /// Convert a named text field without evaluating formulas or source text.
+    fn text(&self, row: &[CellValue], name: &str) -> Result<String> {
+        cell_text(self.cell(row, name))
+            .map_err(|e| with_context(&format!("{} / {name}", self.sheet.name), e))
+    }
+    /// Parse one numeric field with `sheet_number`. Return `None` when the value is not given.
+    fn given_number(&self, row: &[CellValue], name: &str) -> Result<Option<f64>> {
+        sheet_number(self.cell(row, name))
+            .map_err(|e| with_context(&format!("{} / {name}", self.sheet.name), e))
+    }
+    /// Parse one numeric field. A value that is not given takes `default`, and fails without one.
+    fn number(&self, row: &[CellValue], name: &str, default: Option<f64>) -> Result<f64> {
+        match self.given_number(row, name)? {
+            Some(value) => Ok(value),
+            None => default
+                .ok_or_else(|| invalid(format!("{} / {name} requires a number", self.sheet.name))),
+        }
+    }
+}
+/// Normalize shared workbook headers and option descriptions to lowercase ASCII letters and digits.
+fn normalize(text: &str) -> String {
+    text.chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|x| x.to_ascii_lowercase())
+        .collect()
+}
+/// Report whether a workbook cell is absent or contains only whitespace text.
+fn blank(cell: &CellValue) -> bool {
+    matches!(cell, CellValue::Empty) || matches!(cell,CellValue::Text(s) if s.trim().is_empty())
+}
+/// Read text and numeric cells without hiding workbook errors or date types.
+fn cell_text(cell: &CellValue) -> Result<String> {
+    match cell {
+        CellValue::Empty => Ok(String::new()),
+        CellValue::Text(x) => Ok(x.clone()),
+        CellValue::Number(x) => Ok(x.to_string()),
+        CellValue::Bool(x) => Ok(x.to_string()),
+        CellValue::Error(x) => Err(invalid(format!("workbook cell error: {x}"))),
+        CellValue::DateTime(_) => Err(invalid("date cells are not X-Ray scalar values")),
+    }
+}
+/// Read the number of a numeric sheet cell: a bound, a parameter value, a critical value, or a Stored Samples cell.
+///
+/// Return `None` when the value is not given: a blank cell, white-space text, or the text token `nan`
+/// in any ASCII letter case, with an optional sign. A numeric cell gives its value. A numeric NaN cell fails,
+/// because only a formula cache or a crafted file can produce one. Boolean, error, and date cells fail.
+/// Text is trimmed, each comma becomes a period, and the result must be one number token of the shared literal grammar:
+/// an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D` exponent,
+/// or `inf` or `infinity`. A decimal that overflows to infinity fails; only `inf` or `infinity` text gives infinity.
+/// Other text fails, for example `1_000`, `0x10`, or `1.000,5`. A comma is always a decimal separator.
+fn sheet_number(cell: &CellValue) -> Result<Option<f64>> {
+    if blank(cell) {
+        return Ok(None);
+    }
+    match cell {
+        CellValue::Empty => Ok(None),
+        CellValue::Number(value) if value.is_nan() => {
+            Err(invalid("a numeric NaN cell is not a workbook number"))
+        }
+        CellValue::Number(value) => Ok(Some(*value)),
+        CellValue::Text(text) => {
+            let token = text.trim().replace(',', ".");
+            let value =
+                number_token(&token).ok_or_else(|| invalid(format!("'{text}' is not a number")))?;
+            if value.is_nan() {
+                return Ok(None);
+            }
+            let unsigned = token.strip_prefix(['+', '-']).unwrap_or(&token);
+            if value.is_infinite()
+                && !unsigned.eq_ignore_ascii_case("inf")
+                && !unsigned.eq_ignore_ascii_case("infinity")
+            {
+                return Err(invalid(format!(
+                    "'{text}' overflows the double-precision range"
+                )));
+            }
+            Ok(Some(value))
+        }
+        CellValue::Bool(_) => Err(invalid("a Boolean cell is not a workbook number")),
+        CellValue::Error(error) => Err(invalid(format!("workbook cell error: {error}"))),
+        CellValue::DateTime(_) => Err(invalid("date cells are not X-Ray scalar values")),
+    }
+}
+/// Read an optional `Active` cell with the Boolean rule of the Other Options: a Boolean, the number 0 or 1,
+/// or the text `true` or `false` in any ASCII letter case, also when quoted.
+fn parse_bool(cell: &CellValue) -> Result<bool> {
+    literal_bool(&cell_literal(cell)?)
+}
+/// Parse a violation color text.
+///
+/// Surrounding white space is removed. The portable forms are `#` followed by six hexadecimal digits in any letter case;
+/// the names `red`, `green`, `blue`, `black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; the lowercase
+/// one-letter codes `r`, `g`, `b`, `k`, `y`, `c`, and `m`; and a numeric literal with three entries in `[0, 1]` in one row
+/// or one column, such as `[1 0 0]` or `[1;0;0]`. Names and codes have the Matplotlib values, as in DesignOptPy.
+/// Channels are `round(255 * value)`. Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
+fn parse_color(text: &str) -> Result<[u8; 3]> {
+    let text = text.trim();
+    if let Some(hex) = text.strip_prefix('#')
+        && hex.len() == 6
+        && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        let channel = |start: usize| {
+            u8::from_str_radix(&hex[start..start + 2], 16)
+                .map_err(|_| invalid("invalid RGB hex color"))
+        };
+        return Ok([channel(0)?, channel(2)?, channel(4)?]);
+    }
+    // One-letter codes are lowercase only. The Matplotlib values of `g`, `y`, `c`, and `m` use 0.5 or 0.75 per channel.
+    match text {
+        "r" => return Ok([255, 0, 0]),
+        "g" => return Ok([0, 128, 0]),
+        "b" => return Ok([0, 0, 255]),
+        "k" => return Ok([0, 0, 0]),
+        "y" => return Ok([191, 191, 0]),
+        "c" => return Ok([0, 191, 191]),
+        "m" => return Ok([191, 0, 191]),
+        _ => {}
+    }
+    match text.to_ascii_lowercase().as_str() {
+        "red" => return Ok([255, 0, 0]),
+        "green" => return Ok([0, 128, 0]),
+        "blue" => return Ok([0, 0, 255]),
+        "black" => return Ok([0, 0, 0]),
+        "yellow" => return Ok([255, 255, 0]),
+        "cyan" => return Ok([0, 255, 255]),
+        "magenta" => return Ok([255, 0, 255]),
+        _ => {}
+    }
+    let channels = match parse_spreadsheet_value(text, &LiteralLimits::default()) {
+        Ok(SpreadsheetValue::Matrix(values))
+            if values.len() == 3 && (values.nrows() == 1 || values.ncols() == 1) =>
+        {
+            values
+        }
+        _ => {
+            return Err(invalid(
+                "color requires #RRGGBB, a supported name or one-letter code, or a numeric literal of three RGB components, such as [1 0 0]",
+            ));
+        }
+    };
+    let mut result = [0; 3];
+    for (channel, value) in result.iter_mut().zip(channels.iter()) {
+        if !value.is_finite() || !(0.0..=1.0).contains(value) {
+            return Err(invalid("RGB components must lie in [0,1]"));
+        }
+        *channel = (value * 255.0).round() as u8;
+    }
+    Ok(result)
+}
+/// Build one workbook header row from literal text labels.
+fn headers(names: &[&str]) -> Vec<CellValue> {
+    names.iter().map(|x| CellValue::Text((*x).into())).collect()
+}
+/// Construct a contextual invalid-input failure for native workbook parsing.
+fn invalid(message: impl Into<String>) -> XRayError {
+    XRayError::InvalidInput(message.into())
+}

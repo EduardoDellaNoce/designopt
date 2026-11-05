@@ -1,0 +1,29 @@
+# Change log
+
+## Unreleased
+
+- Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs C library is missing: ...`,
+  `expected DesignOptRs C interface 1.0; ...`, and `DesignOptRs C interface returned status N`.
+  Only the message text changes. The exception types stay the same.
+- **Breaking.** The package and its module are `DesignOptRsWrapper`, with the same UUID. The environment variable that selects
+  the native library is `DESIGNOPTRS_LIBRARY`. No alias keeps the earlier names.
+- Follow the agreement with DesignOptPy. The native names and options of `designoptrs/CHANGELOG.md` reach Julia through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
+- Follow the native audit remediation: hyphenated names, no model-work evidence, and truss analysis through the generic call.
+- Keep later callback backtraces distinct when fieldless exceptions compare identical.
+  Reuse a nested trace only when the current stack identifies the wrapper's propagation function.
+- Accept packed Boolean arrays in pure error evidence without changing the native error category or message.
+- Treat unavailable optional error evidence as nothing and document failed-accessor snapshot replacement.
+- Defer busy finalizers through nonblocking queue locks and re-registration.
+- Keep original inner callback traces when nested operations rethrow the same exception.
+- Qualify fresh artifact copies and restore qualification environment settings after each run.
+
+- Add native numerical calls without Python or external Julia packages.
+- Add runtime registry documentation, native objects, and factory-only class namespaces.
+- Preserve missing values, nonfinite Float64 bits, logical array shape, and native solver outcomes.
+- Preserve rank-zero real and Boolean arrays through typed dense construction.
+- Copy strided arrays, retain explicit Boolean/index kinds, and restore Julia's logical index order.
+- Add synchronous callbacks, counted probes, scoped native callables, and original callback exception backtraces.
+- Keep copied pure error evidence and task-local `last_error_details()` snapshots.
+- Queue finalizer releases for the owner thread; add explicit close and release draining.
+- Load native symbols and callback addresses at runtime for safe package precompilation.
+- Add behavior suites and box, Rosenbrock, and Gaussian process examples.

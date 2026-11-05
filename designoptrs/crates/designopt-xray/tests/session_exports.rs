@@ -1,0 +1,209 @@
+//! Protect native export round-trips and preflight rejection without requiring a visible window.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
+use designopt_xray::{
+    JobControl, MeasuresEvaluator, XRayDomain, XRayError, XRayResourceLimits, XRaySession,
+    compute_projections, demo,
+};
+
+/// Return a small current session whose inactive requirements exercise explicit infinity encoding.
+fn current_session() -> XRaySession {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 16;
+    config.batch_size = 7;
+    config.quantities[0].active = false;
+    let domain = XRayDomain::new(config).unwrap();
+    let mut model = MeasuresEvaluator {
+        evaluator: demo::measures,
+    };
+    let result =
+        compute_projections(&domain, &mut model, 9, &JobControl::new(30.0).unwrap()).unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+    session
+}
+
+/// Portable JSON preserves signed infinity, full samples, current freshness, and explicit compiled model identity.
+#[test]
+fn session_roundtrip_retains_numeric_evidence_without_loading_model_code() {
+    let session = current_session();
+    let bytes = session.session_json().unwrap();
+    let text = std::str::from_utf8(&bytes).unwrap();
+    assert!(text.contains("-Infinity"));
+    assert!(!text.contains("NaN"));
+    let restored =
+        XRaySession::from_session_json(&bytes, &XRayResourceLimits::default(), &Default::default())
+            .unwrap();
+    assert!(restored.projections_current());
+    assert_ne!(restored.domain.identity(), session.domain.identity());
+    let a = session.projection_result().unwrap();
+    let b = restored.projection_result().unwrap();
+    assert_eq!(a.projections[0].samples, b.projections[0].samples);
+    assert_eq!(
+        a.projections[0].performance_deficit,
+        b.projections[0].performance_deficit
+    );
+    let csv = restored.results_csv().unwrap();
+    let reader = designopt_io::csv::CsvOptions {
+        max_rows: 100,
+        ..Default::default()
+    };
+    let rows = designopt_io::csv::read_csv(csv.as_slice(), &reader).unwrap();
+    assert_eq!(rows.len(), 49);
+    assert!(rows[0].contains(&"performance_measure:squared_radius".into()));
+    let svg = restored.projection_svg(0, 900, 600).unwrap();
+    assert_eq!(svg.plotted, 16);
+    assert_eq!(svg.skipped, 0);
+    assert!(svg.svg.contains("<path"));
+}
+
+/// Native workbook values retain all computational inputs while overriding evaluator identity explicitly.
+#[test]
+fn workbook_roundtrip_retains_labels_pairs_active_masks_and_native_settings() {
+    let session = current_session();
+    let config = session.domain.config();
+    let workbook = configuration_workbook(config).unwrap();
+    let restored = configuration_from_workbook(
+        &workbook,
+        "compiled.other",
+        "2",
+        &XRayResourceLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(restored.variables, config.variables);
+    assert_eq!(restored.quantities, config.quantities);
+    assert_eq!(restored.parameters, config.parameters);
+    assert_eq!(restored.desired_pairs, config.desired_pairs);
+    assert_eq!(restored.samples_per_pair, 16);
+    assert_eq!(restored.monitor, config.monitor);
+    assert_eq!(
+        restored.maximum_number_of_plots_per_row,
+        config.maximum_number_of_plots_per_row
+    );
+    assert_eq!(restored.evaluator_id, "compiled.other");
+    assert_eq!(restored.evaluator_version, "2");
+}
+
+/// Projection requests reject excessive work while configurations stay editable; stale exports preserve earlier evidence.
+#[test]
+fn resource_limits_reject_work_and_stale_exports_without_partial_results() {
+    let mut config = demo::configuration().unwrap();
+    config.samples_per_pair = 666_667;
+    let oversized = XRayDomain::new(config).unwrap();
+    assert!(oversized.config().plan_workload().is_err());
+    let mut session = current_session();
+    let mut changed = session.domain.config().clone();
+    changed.parameters[0].value = 2.0;
+    session.domain.replace_config(changed).unwrap();
+    assert!(matches!(session.results_csv(), Err(XRayError::StaleResult)));
+    assert!(matches!(
+        session.session_json(),
+        Err(XRayError::StaleResult)
+    ));
+    let mut registry = demo::registry().unwrap();
+    let mut config = demo::configuration().unwrap();
+    config.evaluator_id = "not.compiled".into();
+    assert!(registry.create(&config).is_err());
+    assert!(
+        registry
+            .register(
+                "demo.sphere",
+                "1",
+                std::sync::Arc::new(|| Box::new(MeasuresEvaluator {
+                    evaluator: demo::measures
+                }))
+            )
+            .is_err()
+    );
+}
+
+/// Native egui creates and tessellates actual cached sample shapes without creating a desktop window.
+#[cfg(feature = "gui")]
+#[test]
+fn native_gui_renders_all_visible_cached_samples_without_a_window() {
+    let session = current_session();
+    let mut app = designopt_xray::gui::XRayApp::new(session, demo::registry().unwrap(), 0);
+    let output = app.render_headless(1280.0, 1200.0).unwrap();
+    assert_eq!(output.displayed_panels, 3);
+    assert_eq!(output.displayed_samples, 48);
+    assert!(output.shapes > 50);
+    assert!(output.primitives > 0);
+    assert!(!app.is_busy());
+    assert!(app.last_error().is_none());
+    // Four tiles fit the tall panel as two rows of two, which gives larger plots than one row of three.
+    assert_eq!(output.displayed_columns, 2);
+    let mut config = app.session.domain.config().clone();
+    config.variables.truncate(2);
+    config.desired_pairs = vec![[0, 1]];
+    app.session.domain.replace_config(config).unwrap();
+    let historical = app.render_headless(1280.0, 1200.0).unwrap();
+    assert_eq!(historical.displayed_panels, 3);
+    assert!(!app.session.projections_current());
+}
+
+/// The shipped crash workbook maps its Other Options names without executing a model or importing Python.
+/// The regression is an option name that the reader no longer maps: the defaults would then replace 2, 4, and 1000.
+#[test]
+fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
+    let config = designopt_xray::workbook::read_xray_workbook(
+        path,
+        "examples.constant_force_crash",
+        "1",
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(config.variables.len(), 5);
+    assert_eq!(config.quantities.len(), 3);
+    assert_eq!(config.monitor, 2);
+    assert_eq!(config.maximum_number_of_plots_per_row, 4);
+    assert_eq!(config.samples_per_pair, 1000);
+    assert_eq!(config.evaluator_id, "examples.constant_force_crash");
+    // The sheet holds no color text. Its theme and direct cell fills are the author's colors.
+    // This protects against a reader that drops the fills and draws each quantity in the default color.
+    let colors: Vec<[u8; 3]> = config
+        .quantities
+        .iter()
+        .map(|q| q.violation_color)
+        .collect();
+    assert_eq!(colors, [[237, 125, 49], [208, 0, 178], [0, 176, 240]]);
+}
+
+/// Monitor planning and responsive grid planning are deterministic without accessing an actual display.
+#[cfg(feature = "gui")]
+#[test]
+fn monitor_and_grid_plans_preserve_requested_display_semantics() {
+    use designopt_xray::gui::{
+        MonitorGeometry, egui::Vec2, plan_monitor_placement, projection_grid,
+    };
+    let monitors = vec![
+        MonitorGeometry {
+            name: "Primary".into(),
+            origin: [0.0, 0.0],
+            size: [1920.0, 1080.0],
+            is_primary: true,
+        },
+        MonitorGeometry {
+            name: "Secondary".into(),
+            origin: [1920.0, 0.0],
+            size: [1920.0, 1080.0],
+            is_primary: false,
+        },
+    ];
+    let placement = plan_monitor_placement(&monitors, 9).unwrap();
+    assert_eq!(placement.selected_monitor, 2);
+    assert!(placement.physical_position[0] > 1920.0);
+    assert!(plan_monitor_placement(&monitors, 0).is_err());
+    let columns = |width: f32| {
+        projection_grid(Vec2::new(width, 800.0), 3, 6)
+            .unwrap()
+            .columns
+    };
+    assert_eq!(columns(1000.0), 3);
+    assert_eq!(columns(600.0), 2);
+}

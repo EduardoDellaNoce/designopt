@@ -1,0 +1,23 @@
+# Outputs and local state of the DesignOptPy workspace.
+# A leading slash anchors each rule to this folder, so authored source in a subfolder with the
+# same name, such as a package named build, lib, or site, stays visible to Git.
+# The repository-root .gitignore covers caches at every depth, such as __pycache__ and .pytest_cache.
+
+# Isolated environments: the uv development environment and the Nox session environments
+/.venv/
+/.nox/
+
+# Built wheels and source archives
+/dist/
+/build/
+
+# Generated documentation site
+/site/
+
+# Run folders of the local test, quality, and package checks
+/.artifacts/
+# Retained output from runs before the folder rename
+/artifacts/
+
+# Local credentials and environment settings
+/.env

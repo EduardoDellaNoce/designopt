@@ -1,0 +1,251 @@
+# Changelog
+
+## Unreleased
+
+### Batch-table cells mean the same in DesignOptPy and DesignOptRs
+
+- `number_samples` accepts a schedule vector, such as `[2 4]` or `{2,4}`, with the DesignOptPy meaning. A phase without its
+  own `exploration_samples` or `consolidation_samples` uses the vector, indexed by the phase iteration, and repeats its last
+  entry. Box cases copy the vector into each empty phase schedule and set `number_samples` to its first entry. Component cases
+  store it in `sample_schedule`. Before, a vector was an error. A scalar `number_samples` now also clears a `sample_schedule`
+  of the fixed component options, so the scalar applies as in DesignOptPy. Before, the fixed schedule silently kept precedence.
+- `growth_adaptation` `[]` selects the default `volume` policy, as `None` does in DesignOptPy. Before, `[]` was an error.
+  The column now has the same meaning in both readers.
+- **Breaking:** Inside `candidate_sampler_options`, `maximum_batches` must be a finite positive integer, as in DesignOptPy.
+  `Inf` and `[]` now fail; before, they removed the batch cap. `0` now fails before model work; before, the run stopped with
+  `work-limit` at the first sampler call. `maximum_refill_batch_size` keeps `Inf` and `[]` as no cap.
+- `maximum_sampler_evaluations` `0` in a table now fails before model work, as in DesignOptPy. Before, the run stopped with
+  `work-limit` at the first sampler call.
+- **Breaking:** When the fixed options remove the shape rows of a phase, a shape type column without
+  `use_shape_samples_<phase>` no longer turns the rows back on. A type applies only while the rows are on, as in DesignOptPy.
+  Before, a type column alone turned removed shape rows on.
+- Component `minimum_padding` and `maximum_padding` `[]` mean no padding limit, as in DesignOptPy. They now also set the
+  scalar `minimum_padding` field to 0 and `maximum_padding` to `None`. Before, `[]` fell back to a scalar limit of the fixed
+  options. Tables read with default fixed options do not change.
+- A box phase schedule, such as `exploration_samples`, rejects the empty cell `{}`, as DesignOptPy does. `[]` stays the
+  form for no schedule. Before, `{}` silently cleared the schedule.
+- Add `batch::prepare_box_options`, which applies one configuration over fixed box options, and
+  `batch::name_value_configuration`, which turns a name-value cell into a configuration. `prepare_box_batch_cases` and the
+  X-Ray `optimization_options` cell use them, so a box column means the same in both.
+
+### Batch tables use the option names (breaking)
+
+- Batch-table columns are the option names of DesignOptPy, such as `number_samples`, `maximum_function_evaluations`, and
+  `requirement_space`, compared exactly. The identifier headers are `id` and `reference_id`, and `write_batch_cases` writes them.
+  The earlier names, such as `NumberSamplesPerIteration` and `ID`, are unknown columns now. No alias keeps them.
+- `SaveIterationData` is removed. One Boolean `save_*` column requests each array, and there is no `all` shortcut.
+  Several columns can set one Rust field (`save_labels`, `retain_evaluations`, `retain_regions`). The field is true when at least
+  one nonblank column of its group is true, false when every nonblank one is false, and inherited when all are blank.
+  `save_evaluation_metadata`, `save_sampling_box_before_trim`, and `save_sampling_box_after_trim` accept only false or blank,
+  because Rust results do not hold those arrays. Before, the reader dropped such requests silently.
+- `TrimmingOperationOptions`, `TrimmingOrderOptions`, and `CandidateSpaceSamplingOptions` are removed. The direct columns
+  `trimming_passes`, `trimming_slack` (box), `maximum_trimming_passes`, `trimming_order`, and `maximum_sampler_evaluations`
+  (component) replace them. The component cell `candidate_sampler_options` takes only `maximum_batches` and `maximum_refill_batch_size`.
+- The new component column `save_trimming_diagnostics` sets `trimming.retain_diagnostics`.
+- A name-value cell also accepts rows of two entries, `{'a',1;'b',2}`. A later repeated name replaces the earlier one.
+- The reader checks every column name before it reads a value. An unknown column with only blank cells now fails. Before, it passed.
+- `shape_type` overrides `shape_type_exploration` and `shape_type_consolidation` in every column order, and `[]` in `shape_type`
+  means no override. Before, a phase column won because it sorted later. Only cases that set both kinds of column change.
+
+### Rank-deficient hull trials are rejected
+
+- Trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull, and count it in
+  `rank_deficient_trials` (`ComponentTrimResult`, `ComponentLeannessResult`) and in `trimming_rank_deficient_trials` and
+  `leanness_rank_deficient_trials` (`ComponentIterationRecord`). Such a trial records no unavailable status, so the search
+  stays complete. Before, it added to `unavailable_trials`, made the search incomplete, and gave `GeometryUnavailable`.
+- The rule applies to trials that rank a proposal. Proposal generation, evidence refresh, and the update of a selected
+  proposal keep their failures. A `Degenerate` failure on full-rank rows, such as a construction tolerance, stays unavailable.
+- The counts count executed trial attempts, as `shortcut_trials` does. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts.
+- Five seeds of the `component_hull_4d` settings (release, median of four runs): the 7, 6, 3, 3, and 3 unavailable trials of
+  seeds 0 to 4 are all rank-deficient. All trims are now complete. Seed 1 ends with `IterationLimit` instead of
+  `GeometryUnavailable`. Final measures and `trimming_candidates` are bit-identical. The five-seed time went from 4.45 s to 4.29 s, within noise.
+
+### Hull trial shortcuts become one option
+
+- Component trimming and leanness use hull trial shortcuts only with `HullRegionOptions::fast_trial_membership`, which is
+  false by default. Without it, an unavailable preliminary fit drops its proposal and makes the search incomplete.
+- Add `shortcut_trials` to `ComponentTrimResult` and `ComponentLeannessResult`, and `trimming_shortcut_trials` and
+  `leanness_shortcut_trials` to `ComponentIterationRecord`. They count trials whose hull membership came from a shortcut.
+  A complete search with a positive count relies on the shortcuts.
+- `trial_regions` and leanness `candidates_evaluated` count a single-fit shortcut as one construction and a guarded
+  shortcut as none. With the exact default, a failed hull trial now counts as an attempted construction, so
+  `trimming_candidates` can be a few higher than before on the same run (807 to 812 on one benchmark iteration).
+  The seeded `component_hull_4d` regions, measures, and statuses are unchanged.
+
+### Component trimming performance
+
+- Box and hull trimming skips a proposal whose retained rows equal those of an earlier proposal for the same target and component.
+  Such a trial refits the same rows, so it has the same membership and built-in rank, and an exact tie keeps the earlier proposal.
+  The selected cuts, regions, and evaluated rows do not change. `candidates_evaluated`, `trimming_candidates`, and `trial_regions` count fewer trials, because fewer trials run.
+  A custom cut ranker still ranks every proposal. On the `component_hull_4d` benchmark, about 60 percent of the hull trials were such repeats.
+- Sample counts of a proposal use one pass over the rows, and a proposal counts its rows once instead of twice.
+- With the planar proposal change of `designopt-regions`, the benchmark medians went from 2.21 s to 0.84 s (`component_hull_4d`), 2.26 s to 0.56 s (`component_planar_8d`), and 3.74 s to 0.70 s (`component_box_4d_large`). The seeded regions and evaluated rows are the same.
+
+### Agreement with DesignOptPy
+
+- An exhausted region sampler stops the run with `work-limit`, charges the attempted work, keeps the last accepted regions, and runs final leanness. Before, the run ended with an error. `sample_individual_feasible` reports the limit in `termination`.
+- The sampler batch cap counts per component, and it does not apply to fresh padding or shape fillers.
+- A dropped proposal sets `search_complete=false`, blocks convergence, and appears in the run status. Iteration leanness still runs, because the regions and the evidence stay valid. `ComponentTrimStatus::GeometryUnavailable` now also covers this case.
+- A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim. An unavailable final product measure is `None`. Before, each ended the run with an error.
+- `BoxMeasure` takes `Option<f64>`. A lean box without rows has `None`, the default measure is then unweighted, and a custom measure receives `None`.
+- An invalid consolidation batch records its own measure before the trim, and the accepted measure after the rollback.
+- Genetic assignment search: mutation `1 / variants` by default, `crossover_fraction` 0.8, two children per parent pair, field `generations`, and the stall rule of Python. The stall test runs after each generation, and any improvement updates the best cost. Seeded genetic results change.
+- `increase_binary_cardinality` returns patterns in descending order, so a budget stop tests the same patterns as DesignOptPy.
+- Batch case identifiers compare exactly.
+- A batch table has one schema, compared exactly, and an unknown column is an error. Rust dotted paths no longer work as columns. The section "Batch tables use the option names" describes the current names.
+- `Inf` on a cap means no limit. The text `none` no longer clears a field; `[]` does.
+- Requirement spaces are exactly `Omega0` to `Omega3` in every serialized and parsed form. The lowercase names no longer parse.
+- Batch metrics hold the per-iteration series of DesignOptPy, normalized by the configured domain measure, and component metrics keep their per-component uncertainty. `BoxOptimizationResult` adds `domain_measure`. Iteration records add `number_good` and `number_physically_feasible`, and box records add the interval sizes.
+- A non-finite box or domain measure in postprocessing keeps the completed run, and the metric is `None`. `final_box_volume` is now optional.
+- A callback stop stays a stop when final leanness is incomplete.
+
+- Convert `CommonDesignResult.reason`, `SubproblemEvidence.reason`, `FamilyDiagnostics.requested_method`, `.selected_method`, and compensation `status` and `solver_status` to enums. A family without regions now has no selected method.
+- Serialize every option and result enum with `kebab-case`. Batch tables take the same names, for example `never`.
+
+- Remove the model-work ledger: `model_work`, `ModelWorkContext`, `ModelWorkPolicy`, `WorkEvaluator`, `LeafEvaluator`, `evaluate_with_work`, and `optimize_box_with_work`.
+  Evaluators are plain `DesignEvaluator` values. Budgets of designs are the only caps. Evaluators report row counts as metadata.
+- Remove `ComponentStrategyLimits`, the membership admission records, `ComponentTrimmingOptions::maximum_candidates`, and the classification-row fields of `ComponentTrimResult`.
+- Component trimming defaults to `Reduced`, as DesignOptPy does. This can select other regions than `Full`.
+- One search serves `trim_components` and the custom strategies. Planar and corner proposals rank from masks when detachment is zero.
+  Accepted cuts of the selected pass apply once with `trial=false`, with a membership check. One trim adds one to the redundancy counter, so detailed proofs now run. Results can change.
+- Refresh regions before the search with an update that keeps evidence. Corner anchors and earlier extrema now reach the next shape rows.
+- A cut that removes the last viable row stays usable: the ranking decides, and the workflow reports `no-valid-sample`.
+- An unavailable trial drops only its proposal. The trim stays in use. `unavailable_trials` and `geometry_status` record the event.
+- Remove `ComponentTrimStatus::NoViableEvidence`.
+- The default sampler limit is 1000 batches per component and no proposal cap.
+- Add independent `leanness_ordering` callbacks with ascending scores by default. It takes one order. `ordering` now controls trimming only.
+- Add `geometry_change` to `ComponentSsoCallbacks`, and `optimize_components_from_box` for a numeric seed. A numeric seed cannot converge in its first accepted batch.
+- Component leanness receives evaluated rows only. `reuse_previous_samples` starts from the last accepted exploration rows.
+- Remove `ComponentPhasePolicy`, `ComponentGrowthPolicy`, `ComponentSsoOptions::native`, and `stop_on_pure_consolidation`.
+- Multi-fidelity defaults to `TrustLowFidelity`, as DesignOptPy does. Fewer rows reach high fidelity, and physical labels of unselected rows can change.
+- A compensation incumbent changes only for a start or a verified refinement. A solver trial point can no longer be selected.
+  Noisy mode evaluates each refinement again before it competes, and it adds no final evaluation.
+- Remove `CompensationSearchOptions`, `CoordinateCompensationOptimizer`, and the `options` argument of `CompensationOptimizer::optimize`.
+- Rename `CompensationCandidate::satisfying` to `valid`. Add `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` to each row.
+  Remove `number_initial_evaluations`, `final_evaluation_source`, `search_policy`, `optimizer`, and the options text of solver evidence.
+- `iter_batch_box` and `iter_batch_components` return `BatchRuns`, which holds the limit diagnostics.
+  Component batch tables accept ranking weights and scoring policies.
+- Genetic assignment search defaults to population 10 and tournaments of 2. Add `elite_count`, `stall_generations`, and `function_tolerance`.
+- Remove `maximum_classification_cells`, `maximum_objective_evaluations`, and `FamilyTermination::ClassificationLimit`, which have no reference. `ContinuousSearchOptions::maximum_evaluations` stays: it is a budget of designs.
+- Remove `CommonDesignResult::certificate`, which repeated `reason`.
+- Option checks accept equal purity bounds, and the target and upper purity limits apply only under adaptive growth.
+- Geometry-incomplete is appended to the reasons, and the status is computed separately.
+- Box workflow: a batch without a rejected row calls no custom trimmer, and scores may be negative infinity.
+
+- Correct component-local exclusion ranking. A cut receives credit only for rejected rows inside that component before the cut.
+  Previously outside rows no longer improve its rank. Seeded component searches can select different geometry.
+- Use only `score-ascending`, `score-descending`, `score-ascending-then-descending`, and `random` for trimming orders.
+  The Rust variants and serialized names use the same terms. Retired spellings have no aliases.
+- Report `geometry-incomplete` when the last attempted nonfixed exploration convergence comparison was unavailable.
+  Stronger reasons retain priority. Fixed-iteration diagnostics alone do not add this reason.
+- Replay safe native anchored component passes from the unanchored prefix. Reuse exact planar/corner proposals with equal state and masks.
+  Custom providers, custom rankers, and capped strategy schedules retain their complete calls. Logical pass counts remain unchanged.
+  Physical constructions and membership work count only operations that actually ran. Prefixes share unchanged regions within the call.
+- Separate exact-membership helper requests, successfully returned rows, and confirmed scored-classification calls from construction counts.
+  These coordinator counters remain available without detailed diagnostics. Opaque callback-internal work remains unobserved.
+- Pool advanced shape complements for uncapped built-in native sampling. Only needed complement components receive draws.
+  Custom, dynamic-provider, and capped routes retain their calls. This changes random draws and can change later seeded geometry.
+- Rank eligible convex-hull trials with the region's guarded exact-membership helper under the same geometry policy.
+  Admit its construction and classification cost before execution. Every selected helper result receives a complete final update.
+- Rename compensation controls to `do_not_optimize_if_initial_is_valid` and `include_invalid_in_closest`.
+  Add optional `retention.base_evaluations` and verified `base_evaluation_records_optimization` without extra model calls.
+- Retain the native explicit model-work API and the `Full` component-search default. DesignOptPy now omits its ledger and defaults to `Reduced`.
+  These native capabilities remain deliberate differences. No speedup is claimed without runtime measurements.
+
+- Add exact `as_str` and `from_name` workflow names for requirement spaces, trimming passes/order, leanness, and growth adaptation.
+  Share their mappings across adapters without changing search defaults or archive formats.
+
+- Resume anchored box passes at their first divergence from the unanchored search.
+  Retain full search, first-tie order, logical pass caps, completeness, and residual evidence.
+  Deterministic custom measures receive an ordered subsequence of previous calls.
+- Rank concrete box proposals with exact membership and build full selected updates with merged evidence.
+  Retain applied-component metadata independently of cut history. Count actual constructions and membership work.
+  A fixed construction cap can admit more search after this change.
+- Add independent component propose/rank/apply timing summaries and separate box order/trim/leanness/measure stages.
+  Preserve unavailable custom timing as `None` and provide native summaries with detailed history disabled.
+- Reuse checked deficit-conversion settings in prediction groups without weakening native arithmetic checks.
+
+### Final family result decisions
+
+- Support default box-only family cost solves with genuinely empty nonlinear channels.
+  Keep native SQP, physical bounds, and independent qualification without adding a dummy residual.
+- Apply declared product domains and authoritative membership signs. Independently verify starts and final proposals.
+- Retain call-local conclusive memo summaries, requested assignment/state counts, corrected clique/frontier traversal,
+  and physical random coverage without persistent public caches or collector item caps.
+- Preserve executed batch options and optional SSO measures with metrics-only retention.
+
+### Termination and measured evidence
+
+- Separate primary termination from all applicable stop facts and retained useful evidence.
+  Replace generic convergence and invalid-consolidation variants without aliases.
+- Report NotRun before WorkLimit when preflight refusal prevents every evaluated row.
+- Route unavailable capped component leanness measures through incomplete geometry results with measure=None.
+- Retain optional compensation feasibility, qualified and nominal solver stops, and elapsed time.
+- Retain growth rollback/adaptation/skip reasons and optional geometry change.
+  Make expensive geometry-change retention explicit and preserve unavailable measures.
+- Add independent conditional purity estimates with actual draw/evaluation counts and Wilson intervals.
+  Add reference-box weighted-volume measurement.
+- Screen independent prediction ranges and retain skipped-row validity.
+  Default compensation witness normalization on and retained-design count uncapped.
+
+### Family and batch decisions
+
+- Use one physical feasibility tolerance and native SQP refinement for common designs.
+  Qualify returned designs against exact bounds/membership and original residual evidence.
+- Add whole-family callbacks, restricted enumeration, and explicit search completion.
+  Remove the family solve cache and score-grouping interface without aliases.
+- Add common batch case limits, resolved executed options, and changed/equalized-case diagnostics.
+
+### Added
+
+- Independent component whole-trimmer and cut/component/pass ranking callbacks with lazy per-trial measure observations.
+- Counted mandatory strategy-output validation, separate optional opaque work, and explicit unknown/incomplete completion evidence.
+- Component strategy work retained without iteration history, plus reuse of qualified unchanged-output measurements.
+
+- Explicit empty, bounded, and unbounded certified family intersections with optional grouping bounds and proposal-support evidence.
+- Frozen component batch metadata exports retain registry dependencies without exporting executable callbacks or claiming portable restoration.
+- Explicit weighted volume and minimum-length box measures with positive scalar or per-axis weights.
+  Apply volume exponents and interval divisors before aggregation.
+- Prepare per-assignment family bounds and starts, with controlled caller continuous optimizers and independently verified final evidence.
+- Native CSV/XLSX batch configuration input/output with shared bounded literals, fixed-option inheritance, and typed box/component preparation.
+- Supplied, pooled, and mutable callback compensation distances with strict statistical preparation and retained effective geometry.
+- Full-component projection into A coordinates, plus preserved A bounds and full-initial-design A values.
+- Mutable shared-core ranking callbacks for compensation and uncertainty decisions without changing deficit-owned satisfaction.
+- Native sequential quadratic compensation with original physical constraints, rich callback failure propagation, and optional solver evidence.
+
+- Native box growth, seeded sampling, deficit labels, full greedy trimming, and leanness.
+- Stable score orders and deterministic measure/residual/viable tie-breaking.
+- Phase schedules, whole-batch budgets, growth adaptation, and explicit stopping evidence.
+- Optional retained arrays, timing, custom measures, and live progress callbacks.
+- Checked native sampler, trimmer, and growth-adaptation hooks, plus independent ranking policies and weights.
+- Contextual box evaluation with nested actual-model work caps, typed work-limit termination, and partial composite evidence.
+- Mutable good/bad ranking callbacks for both deficit groups and checked custom exclusion permutations.
+- Native multi-fidelity and compensation evaluators with physical verification and explicit actual-model accounting.
+- Component-region optimization, product-family search, and streaming batch studies with retained numerical evidence.
+- Explicit compensation selection policies with unchanged performance ranking by default and optional physical-violation priority.
+
+### Changed
+
+- Ignore the useful fraction in native minimum-length measures, including NaN and out-of-range values, matching Python.
+  The existing unweighted minimum-length function previously validated this unused argument.
+- Default compensation now uses native sequential quadratic programming, matching the Python default's constrained algorithm family.
+  Coordinate polling remains an explicit strategy. Search paths, model work, and selected compensation can change.
+
+### Fixed
+
+- Skip uncertified region bounds during family intersection pruning. Proposal boxes no longer act as membership certificates.
+- Disable dynamic family answer reuse without complete native dependency keys or an explicit complete geometry revision.
+- Reject lost positive box measures after zero underflow. Preserve true zero from fixed coordinates.
+  Recover weighted minimum lengths from overflowing endpoint differences and retain smaller finite intervals.
+- Keep unresolved family searches and cancelled common-design witnesses retryable across persistent cache invocations.
+- Validate prediction response widths against training-range evidence, including explicitly empty trusted subsets.
+- Reject malformed compensation optimizer observations before trusting their scores, labels, or response dimensions.
+  Retain completed compensation rows when a later warm-start distance callback fails.
+  Treat signed zero distances as equal during stable warm-start ranking.
+
+- Preserve unavailable final component measures as `None` in batch metrics, including initial measurement work limits.
+  Keep original termination, geometry status, measurement evidence, and actual model counts.
+- Preserve finite endpoint differences before scaling when the domain width overflows.
+  Nonzero growth can no longer produce a false exploration convergence signal.
+- Skip the retained final-leanness sample copy when leanness is disabled.
+- Keep retained and live trimming geometry, measures, and residual evidence consistent after leanness.

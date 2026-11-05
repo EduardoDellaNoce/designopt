@@ -1,0 +1,289 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Validate acquisition candidates and retain optimizer completion and selection evidence.
+
+A bounded finite candidate can remain useful when optimization reaches an iteration limit.
+The module keeps candidate coordinates separate from convergence status and applies the
+selected acceptance policy. A selection record keeps the selected designs together with the
+evidence of how they were chosen.
+
+An acquisition function assigns each proposed design a score for choosing the next
+expensive evaluation.
+Convergence means the optimizer met its numerical convergence criteria.
+Reaching an iteration limit alone does not establish convergence.
+Useful coordinates can exist before convergence.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal
+
+import numpy as np
+
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate.model_protocols import _real_numeric_array
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AcquisitionOptimizationResult(ImmutableArrayRecord):
+    """Retain useful coordinates separately from optimizer convergence.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_candidates, n_dimensions)
+        Finite candidate coordinates. The caller checks them against the bounds.
+    objective : ndarray of shape (n_candidates,), optional
+        Minimized negative acquisition, when supplied by the optimizer.
+    converged : bool or None
+        Whether all requested optimizations converged. None means a caller-supplied
+        coordinate-only function does not report convergence.
+    termination_reason : str
+        Stable status token, such as converged or iteration_limit.
+    predictor_rows, optimizer_iterations : int or None
+        Reported actual objective query rows and optimizer iterations; None
+        signals unavailable accounting for a custom implementation.
+    status_codes : tuple of int, default=()
+        Implementation status of each local optimization that reported one, in optimizer
+        invocation order. An empty tuple means no implementation statuses were reported.
+
+    Raises
+    ------
+    ValueError
+        If designs are not a finite matrix. If the objective is not one finite value per
+        design. If a count is negative or not an integer. If a status code is not an
+        integer.
+    TypeError
+        If ``converged`` is neither bool nor None.
+
+    Notes
+    -----
+    Acquisition is the score used to rank proposed designs. Its negative converts
+    maximization into minimization.
+    Convergence records whether the optimizer met its convergence criteria. A finite candidate
+    inside the bounds does not require convergence.
+    The record prevents field reassignment and stores independent, read-only arrays.
+    This makes its numeric results immutable through ordinary record access.
+    """
+
+    designs: FloatArray
+    objective: FloatArray | None = None
+    converged: bool | None = None
+    termination_reason: str = "unreported"
+    predictor_rows: int | None = None
+    optimizer_iterations: int | None = None
+    status_codes: tuple[int, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Validate optimizer coordinates and retain immutable completion evidence.
+
+        No call-time inputs.
+
+        The method reads ``designs``, the optional ``objective``, the convergence state,
+        work counts, and status codes. Designs are a finite real matrix. A supplied
+        objective has one finite value per row. Convergence is Boolean or None; optional
+        counts are nonnegative non-Boolean integers. Status codes are integers. The
+        method copies arrays into read-only storage. Boundedness remains the caller's
+        check, and finite coordinates alone do not establish convergence.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        designs = _real_numeric_array(self.designs, "optimizer designs")
+        if designs.ndim != 2 or np.any(~np.isfinite(designs)):
+            raise ValueError("optimizer designs must be a finite sample-major matrix")
+        object.__setattr__(self, "designs", designs)
+        if self.objective is not None:
+            objective = _real_numeric_array(self.objective, "optimizer objective")
+            if objective.shape != (designs.shape[0],) or np.any(~np.isfinite(objective)):
+                raise ValueError("optimizer objective must contain one finite value per design")
+            object.__setattr__(self, "objective", objective)
+        if self.converged is not None and not isinstance(self.converged, bool):
+            raise TypeError("optimizer converged must be bool or None")
+        for name in ("predictor_rows", "optimizer_iterations"):
+            value = getattr(self, name)
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, int) or value < 0
+            ):
+                raise ValueError(f"{name} must be a nonnegative integer or None")
+        if any(isinstance(code, bool) or not isinstance(code, int) for code in self.status_codes):
+            raise ValueError("status_codes must contain integer backend statuses")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CandidateSelection(ImmutableArrayRecord):
+    """Retain selected designs with their acquisition values and selection evidence.
+
+    Top-down candidate strategies and the six regional samplers return this record.
+    ``train_top_down`` evaluates the selected designs and keeps the record in its round
+    trace. Fields that a selection rule does not compute stay None, which means
+    unavailable, not zero or false.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_selected, n_dimensions)
+        Finite selected designs, one per row. Zero rows mean that no eligible design
+        remained.
+    acquisition : ndarray of shape (n_selected,), optional
+        Finite acquisition value of each selected design. None means that the selection
+        rule computed no acquisition value, for example a ranking by distance from the
+        training designs.
+    candidates : ndarray of shape (n_candidates, n_dimensions), optional
+        Saved candidate pool. Save it together with ``candidate_acquisition``.
+    candidate_acquisition : ndarray of shape (n_candidates,), optional
+        Acquisition value of each saved candidate.
+    is_in_requested_region : ndarray of bool, shape (n_selected,), optional
+        True where the predicted response of a selected design lies in the requested
+        response region. None means that the rule did not classify the designs.
+    used_region_fallback : bool or None, default=None
+        True when no eligible candidate lay in the requested region, so the rule selected
+        a design outside it. False when the rule selected without that fallback. None
+        means that the rule does not report fallback.
+    optimizer_result : AcquisitionOptimizationResult, optional
+        Convergence and work evidence of the optimizer that refined the candidates.
+
+    Raises
+    ------
+    ValueError
+        If selected designs or selected acquisition values are not finite. If acquisition
+        values, membership labels, or the saved pool do not match their designs.
+    TypeError
+        If ``used_region_fallback`` is neither bool nor None.
+
+    Notes
+    -----
+    An acquisition value is a score that ranks a design for its next expensive
+    evaluation. The requested region is a range of one predicted response, such as an
+    interval between two limits or the exterior beyond one limit. Membership uses model
+    predictions, which a new evaluation can contradict. A fallback keeps a useful
+    proposal when the region holds no candidate. The record states it, because such a
+    design is not a member of the requested region.
+
+    Saved pool designs and scores are checked for real numeric values and matching
+    shapes. This constructor does not check their finiteness or domain bounds.
+    """
+
+    designs: FloatArray
+    acquisition: FloatArray | None = None
+    candidates: FloatArray | None = None
+    candidate_acquisition: FloatArray | None = None
+    is_in_requested_region: BoolArray | None = None
+    used_region_fallback: bool | None = None
+    optimizer_result: AcquisitionOptimizationResult | None = None
+
+    def __post_init__(self) -> None:
+        """Validate shapes, finiteness, and evidence types, then store read-only copies.
+
+        No call-time inputs.
+
+        The method reads the selected designs and the optional acquisition, pool,
+        membership, and fallback evidence. Selected designs are a finite real matrix.
+        Acquisition values align with rows; membership is a Boolean row vector, and
+        fallback is Boolean or None. Pool designs and pool scores must be supplied
+        together with matching row counts. The method copies retained arrays into
+        read-only storage. This validates reported evidence without predicting responses
+        or establishing that a selected design satisfies true requirements.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        designs = _real_numeric_array(self.designs, "designs")
+        if designs.ndim != 2 or np.any(~np.isfinite(designs)):
+            raise ValueError("selected designs must be a finite sample-major matrix")
+        object.__setattr__(self, "designs", designs)
+        if self.acquisition is not None:
+            acquisition = _real_numeric_array(self.acquisition, "acquisition").reshape(-1)
+            if acquisition.shape != (designs.shape[0],) or np.any(~np.isfinite(acquisition)):
+                raise ValueError("acquisition must contain one finite value per selected design")
+            object.__setattr__(self, "acquisition", acquisition)
+        if self.is_in_requested_region is not None:
+            membership = np.asarray(self.is_in_requested_region)
+            if membership.dtype != np.bool_ or membership.shape != (designs.shape[0],):
+                raise ValueError("is_in_requested_region must contain one boolean per selected row")
+        if self.used_region_fallback is not None and not isinstance(
+            self.used_region_fallback, bool
+        ):
+            raise TypeError("used_region_fallback must be bool or None")
+        if self.candidates is not None or self.candidate_acquisition is not None:
+            if self.candidates is None or self.candidate_acquisition is None:
+                raise ValueError("candidate designs and scores must be saved together")
+            candidates = _real_numeric_array(self.candidates, "candidates")
+            candidate_scores = _real_numeric_array(
+                self.candidate_acquisition, "candidate_acquisition"
+            ).reshape(-1)
+            if candidates.ndim != 2 or candidate_scores.shape != (candidates.shape[0],):
+                raise ValueError("candidate designs and scores have incompatible shapes")
+            object.__setattr__(self, "candidates", candidates)
+            object.__setattr__(self, "candidate_acquisition", candidate_scores)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+def accepted_optimizer_designs(
+    result: AcquisitionOptimizationResult | FloatArray,
+    box: Box,
+    *,
+    nonconvergence: Literal["use_candidate", "error"] = "use_candidate",
+) -> FloatArray:
+    """Accept bounded useful candidates under an explicit nonconvergence policy.
+
+    Parameters
+    ----------
+    result : AcquisitionOptimizationResult or ndarray
+        Optimizer result or coordinate-only response from a caller-supplied function.
+    box : Box
+        Inclusive usable candidate domain.
+    nonconvergence : {"use_candidate", "error"}, default="use_candidate"
+        ``"use_candidate"`` keeps validated useful coordinates after ordinary
+        nonconvergence, and ``"error"`` raises a convergence error. Configuration and
+        callback errors propagate.
+
+    Returns
+    -------
+    ndarray
+        Accepted candidate matrix with one design per row.
+
+    Raises
+    ------
+    ValueError
+        If policy, coordinates, or domain alignment is invalid.
+    RuntimeError
+        If error policy rejects reported nonconvergence.
+
+    Notes
+    -----
+    The function validates coordinates against the inclusive box before it applies the
+    nonconvergence policy. Missing convergence information from coordinate-only callbacks
+    remains unknown.
+
+    Nonconvergence means the optimizer stopped without meeting its convergence criteria.
+    A finite coordinate contains neither NaN (not a number) nor infinity. Bounds include
+    their endpoints.
+    """
+    if nonconvergence not in {"use_candidate", "error"}:
+        raise ValueError("nonconvergence must be use_candidate or error")
+    designs = (
+        result.designs
+        if isinstance(result, AcquisitionOptimizationResult)
+        else _real_numeric_array(result, "optimizer designs")
+    )
+    if (
+        designs.ndim != 2
+        or designs.shape[1] != box.dimension
+        or np.any(~np.isfinite(designs))
+        or not np.all(box.classify(designs)[0])
+    ):
+        raise ValueError("optimizer designs must be finite and in bounds")
+    if (
+        isinstance(result, AcquisitionOptimizationResult)
+        and result.converged is False
+        and nonconvergence == "error"
+    ):
+        raise RuntimeError(f"acquisition_nonconvergence: {result.termination_reason}")
+    return designs

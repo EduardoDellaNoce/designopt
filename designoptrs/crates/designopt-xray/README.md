@@ -1,0 +1,692 @@
+# Native Box X-Ray
+
+This crate inspects design requirements with sampled or stored two-variable projections.
+The numerical engine accepts Rust closures and core `DesignEvaluator` implementations.
+It requires no Python interpreter or Python numerical package.
+The optional graphical user interface (GUI) uses egui/eframe.
+Box solution space optimization (SSO) grows and trims sampled boxes.
+Native exports include comma-separated values (CSV), Scalable Vector Graphics (SVG),
+and JavaScript Object Notation (JSON).
+
+Each projection samples its two displayed coordinates across the outer design space.
+It samples every other coordinate inside the selected solution box.
+This exposes how hidden design choices affect the displayed requirements.
+Finite samples provide evidence. They do not certify an entire continuous box.
+
+## Stored observations without a model
+
+`XRaySampleData::new` copies finite design coordinates and aligned direct response matrices.
+Performance needs at least one column. Physical measures can have zero columns.
+Measures may contain signed infinity, but never NaN. Positive infinity marks a rejected response.
+The conversion gives every positive-infinite measure a deficit of positive infinity, also in a quantity without an upper limit.
+A rejected row is never good, never physically feasible, and never valid.
+Optional unique variable and quantity names bind columns to configuration records.
+`XRayDomain::from_samples(configuration, data)` aligns those names and clears the model identity.
+`XRayDomain::from_stored_data(data, &StoredDataOptions::default())` builds the whole domain from the data.
+The design space is each observed range plus 2 percent of the range at each end.
+A constant column gets the half-width `max(|value|, 1) / 2`. Each bound is clipped to the finite float range.
+The solution box equals the design space. Quantity limits are infinite, so no requirement applies until the caller sets one.
+Missing names become `x1`, `x2`, ... and `q1`, `q2`, .... Quantity colors come from the Okabe-Ito palette `OKABE_ITO`.
+`StoredDataOptions` overrides the bounds, limits, colors, and projection pairs.
+Reordering records later reorders columns by name. A stored domain cannot bind an evaluator or sampler.
+Its source mode cannot change after construction.
+Physical columns retain their declared record order. Changing their names or order requires a new domain.
+
+`stored_evaluation` converts the direct measures using the current inclusive limits.
+The native conversion uses the same unit-weight, limit-based policy as `MeasuresEvaluator`.
+`compute_stored_projections` selects existing rows rather than generating designs.
+Each panel keeps rows inside the design space whose hidden coordinates lie inside the solution box.
+Panel counts can differ or equal zero. Duplicate observations stay separate and keep their original order.
+`Projection::source_indices` identifies each selected source row.
+The work plan reports `source_mode=stored`, exact `per_pair_counts`, and zero evaluator rows.
+Sampler calls, returned sampler rows, and evaluator batches are zero.
+The model-sampling cap does not limit existing observations.
+Native worker projection jobs need no registered model or sampler in this mode.
+
+`trim_stored_box` starts at the extent of observed valid rows inside the design space.
+Valid means good performance and physical feasibility, regardless of an intermediate requirement-space setting.
+It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
+The options come from `XRayConfig::optimization_options` when they are `Some`.
+When they are `None`, the stored-search default is reduced passes with a 200-pass cap.
+A workbook `optimization_options` name-value cell can be partial: its unset keys keep these defaults.
+When every row in the valid-row extent is valid, the trimmer does not run and the result reports zero passes.
+This explicit policy limits work and can select a smaller box than a longer search.
+Supplied options control trimming only. Growth and sample schedules do not run.
+The result does not certify any unobserved design. It changes no live domain bounds.
+The caller can install `candidate_box` separately with `set_solution_box`.
+Model `compute_optimization` rejects stored mode and names this distinct operation.
+
+Portable sessions use schema version 4 and retain the observations and source indices.
+Native stored-session command-line execution requires `--headless`; `--optimize` performs observed-only trimming.
+The optional native GUI also opens stored sources. It shows a read-only `Stored rows: N` line, and the class table of each plot counts its rows.
+It names the response `Stored response` and the rejected category `Rejected row`.
+Update Plot selects and labels the stored rows. The GUI Optimize command runs `trim_stored_box` with the stored defaults, without a model, and installs its box.
+A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XRaySession::commit_stored_trim` installs the box.
+
+The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
+Its design and performance headers match record names exactly, including case and punctuation.
+`physical_feasibility_columns` in `Other Options` names the additional stored columns of physical measures.
+Its value is one name, such as `'mass'` or `mass`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
+A blank value, `[]`, and `{}` mean no physical columns. Each name must match a `Stored Samples` header exactly.
+Missing measures fail instead of becoming satisfying evidence.
+`read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
+A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
+The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
+`configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
+`has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
+
+The Rust Python binding exposes `XRaySampleData` and
+`XRayDomain.from_samples(sample_data, configuration_json)`.
+The JSON supplies explicit names, boxes, direct-measure limits, and physical column records.
+`XRaySession(domain).compute_projections()` requires no evaluator for stored mode.
+Both the domain and session expose `trim_stored_box` with copied result fields.
+The returned `XRayEvaluation` exposes copied deficits and optional direct measures for inspection.
+
+## Run the compiled demo
+
+Use the compiler and environment settings in [PORTING.md](../../PORTING.md).
+Run these commands from `designoptrs`:
+
+```powershell
+cargo run -p designopt-xray --features gui -- --demo --seed 4
+cargo run -p designopt-xray -- --demo --headless --samples 100 --seed 4
+cargo run -p designopt-xray -- --demo --headless --sampler latin-hypercube --samples 100 --seed 4
+cargo run -p designopt-xray -- --demo --headless --optimize --output xray-study
+cargo run -p designopt-xray --features gui -- --demo --render-check --samples 100
+cargo run -p designopt-xray -- --demo --headless --optimize --retain-diagnostics --diagnostic-archive optimization.xray.zip
+```
+
+The command without `--headless` or `--render-check` opens an interactive native window when the GUI feature is enabled.
+The other commands create no window.
+`--render-check` computes and tessellates actual egui paint commands without a display.
+The demo evaluates squared radius and coordinate sum for three design variables.
+The `radius_scale` parameter changes the radius measure.
+The registry contains the actual compiled `demo.sphere` evaluator, version `1`.
+Use `--list-evaluators` to inspect the compiled registry.
+
+Use `--workbook FILE --evaluator REGISTERED_ID` to read workbook configuration.
+Use `--session FILE` to restore a saved native session.
+Use `--write-workbook NEW_FILE` to save configuration.
+Use `--output NEW_FOLDER` to export a headless result.
+Existing export files and folders are not overwritten.
+`--max-seconds` sets a cooperative per-calculation time limit.
+
+The examples crate provides the shipped crash workbook and its compiled crash evaluator:
+
+```powershell
+cargo run -p designopt-examples --bin application_crash_workbook -- --headless
+cargo run -p designopt-examples --features gui --bin application_crash_workbook -- --gui
+```
+
+The headless launcher evaluates all ten declared variable pairs.
+Its default workbook requests 1000 samples per pair.
+The interactive command opens a native window only when requested.
+The X-Ray crate does not depend on the examples crate.
+
+## Use the engine with Rust measures
+
+Rows contain designs. Columns contain variables or quantities in declared order.
+All numerical arrays use `ndarray` 0.17 and `f64`.
+
+```rust
+use designopt_xray::{
+    DesignVariable, QuantityOfInterest, XRayConfig, XRayDomain, XRaySession,
+    MeasuresEvaluator, MeasureResponse, JobControl, compute_projections,
+};
+use ndarray::{Array2, ArrayView2};
+
+fn main() -> designopt_xray::Result<()> {
+    let variables = vec![
+        DesignVariable::new("x", -1.0, 1.0, -0.3, 0.3)?,
+        DesignVariable::new("y", -1.0, 1.0, -0.3, 0.3)?,
+    ];
+    let quantities = vec![
+        QuantityOfInterest::new("squared_radius", f64::NEG_INFINITY, 0.5)?,
+    ];
+    let config = XRayConfig::new(variables, quantities, "my.compiled.model")?;
+    let domain = XRayDomain::new(config)?;
+    let mut model = MeasuresEvaluator {
+        evaluator: |samples: ArrayView2<'_, f64>, _parameters: &[f64]| {
+            let values = Array2::from_shape_fn((samples.nrows(), 1), |(r, _)| {
+                samples.row(r).iter().map(|x| x * x).sum()
+            });
+            Ok(MeasureResponse::performance_only(values))
+        },
+    };
+    let control = JobControl::new(60.0)?;
+    let result = compute_projections(&domain, &mut model, 4, &control)?;
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result)?;
+    assert!(session.projections_current());
+    Ok(())
+}
+```
+
+`MeasuresEvaluator` passes finite constant parameters in configuration order.
+It converts raw response measures using inclusive lower and upper quantity limits.
+For each active side, it calculates the normalized distance past that limit.
+The larger side deficit becomes the quantity deficit.
+Nonpositive deficits satisfy the requirement. Positive deficits violate it.
+Limit-based normalization stays independent of evaluation batch size.
+
+`DeficitEvaluator { evaluator }` adapts an existing core evaluator without raw measures.
+That evaluator owns its measure limits and conversion policy.
+Changing X-Ray quantity limits does not change a deficit evaluator's numerical conversion.
+Quantity activation still applies in the X-Ray engine.
+
+Implement `XRayEvaluator` directly for custom models that need complete configuration access.
+A matching mutable closure also implements that trait.
+Return `XRayEvaluation`, with core deficits and optional aligned raw-measure channels.
+Optional channels must keep their presence and column schema across every batch and pair.
+`NumericChannel` retains Boolean, integer, `f32`, or `f64` dtype with exact row-major bytes.
+In-memory metadata preserves complete per-batch payloads, chunk lengths, and batch metadata.
+Portable records declare availability and portable inputs. They do not pickle or reconstruct opaque payloads.
+Synchronous engine models need neither `Send` nor `Sync`.
+Python evaluator/result/session/registry/worker wrappers carry the caller's metadata type parameter.
+This typing preserves payload identity; portable serialization still stores declarations and availability only.
+
+## Labels and requirement colors
+
+Performance and physical-feasibility deficits remain separate.
+The selected SSO `RequirementSpace` supplies acceptable and useful labels.
+The default is `Omega2`: performance controls acceptance; physical feasibility controls usefulness.
+Positive infinity in either deficit group marks model rejection.
+Negative infinity disables an ordinary requirement.
+`performance_active` changes only performance labels, scores, and requirement markers.
+Every physical deficit remains mandatory. Positive-infinity rejection remains decisive.
+Primary deficit matrices preserve raw normalized margins; duplicate raw-deficit fields were removed.
+
+The default marker selects the largest violated active performance deficit.
+Ties select the first declared quantity.
+`MarkerCriterion::Random` selects a violated quantity using the run's native random generator.
+GUI and SVG categories use green for valid designs, gray for physical infeasibility, and amber for model rejection.
+In the GUI, valid designs are dots, physically infeasible rows are rings, and rejected rows are crosses.
+Each violated requirement has its own open marker: cross, plus, triangle, square, or diamond, in this order, and then again. The shape repeats the information of the color, so the plots stay readable without color.
+The categories are independent layers, drawn in the order infeasible, violated, rejected, valid, as in Python.
+A physically infeasible row that also violates a requirement shows both marks.
+A row with a physical response of positive infinity is both infeasible and rejected.
+Ordinary violations use the corresponding quantity's configured RGB color.
+Good performance uses green.
+Display categories do not replace the separately retained requirement-space labels.
+
+## Select projection sampling
+
+`XRayConfig::projection_sampling` records a compiled policy ID, version, and JSON object of numerical options.
+The default is `uniform`, version `1`, with empty options.
+`latin-hypercube`, version `1`, stratifies each free coordinate into equal-width intervals.
+Its `scramble` option defaults to true. False uses each interval midpoint.
+Fixed hidden coordinates keep their exact solution value.
+These built-in policies do not call a model or predictor.
+
+Use `compute_projections_with_sampler` to supply any native `ProjectionSampler`.
+The sampler receives the mixed projection/solution box, count, random generator, declared options, and cooperative control.
+A matching mutable callback can return `Array2<f64>` directly.
+The engine rejects a wrong row count, wrong width, nonfinite coordinate, or out-of-box coordinate before model evaluation.
+The sampler must declare its actual policy and numerical options in `projection_sampling`.
+Changing that declaration invalidates earlier numerical evidence.
+
+`ProjectionResult::sampling` and `JobProgress::sampling` count returned sampler calls and sample rows.
+`SamplingOutcome::prediction_work` optionally reports actual completed predictor rows and batches inside the policy.
+Plain matrix callbacks leave this information unavailable. Built-in policies report known zero predictor work.
+The engine never infers predictor work from the number of returned samples.
+Custom policies own allocations and work inside their callbacks. Long policies must check the supplied `JobControl`.
+The engine also checks cancellation and elapsed time immediately after each sampler return.
+
+For native background work, register custom policies in `EvaluatorRegistry::samplers`.
+`ProjectionSamplerRegistry::register` creates independent policy instances from copied numerical options.
+`register_with_inputs` also supplies frozen declared collaborator inputs to its factory.
+The GUI Settings tab selects these registered policies and edits their JSON options.
+The command-line demo accepts `--sampler ID` and `--sampler-options JSON` for its compiled policies.
+
+## Configuration and session freshness
+
+`XRayDomain` owns a validated configuration, identity, and revision.
+Edit `domain.config().clone()`, then call `replace_config`.
+Every replacement validates before changing the domain.
+Only a numerical change increments the revision.
+Numerical inputs include variable names and bounds, quantities and activation, constants, pairs, sampling, and solver options. The deadline and the evaluation batch size are work settings and are not numerical inputs.
+Display names, descriptions, units, violation colors and text, monitor selection, and grid columns preserve numerical currentness.
+Evaluators must treat these display fields as presentation metadata.
+`set_solution_box` checks dimension and containment before installing new bounds.
+Fixed solution coordinates are valid. Outer design intervals require positive finite width.
+Use `XRayConfig::with_pairs` to select a bounded pair subset in a larger domain.
+
+Computations copy their declared configuration and return complete results.
+They do not change the live session.
+`commit_projections` and `commit_optimization` reject different identities or changed declared inputs.
+Failed computations and rejected commits preserve earlier evidence.
+Numerical edits leave earlier evidence inspectable as historical data.
+Display-only edits preserve accepted projections, optimization evidence, and cached selection without new model work.
+Rendering and exports use current display metadata. Producing numerical evidence and its original metadata stay unchanged.
+Check `projections_current()` and `optimization_current()` before using retained evidence.
+
+`select_nearest` requires current projections and coordinates inside the displayed intervals.
+It divides coordinate differences by the corresponding design-space width.
+This avoids favoring a coordinate because its physical unit has larger numerical values.
+Selection copies full design values and cached quantities. It never evaluates the model.
+Replacing projections clears selection.
+`discard_optimization` removes obsolete optimization evidence and preserves the edited box.
+
+Configuration stamps describe declared inputs. They cannot verify hidden model state.
+Use an explicit evaluator version and declare all numerical inputs in the configuration.
+`ConfigurationStamp::configuration` retains full producing metadata.
+`numerical_configuration` and the optional collaborator declarations control numerical stamp comparisons.
+A domain serializes both configuration texts at most once per installed configuration, at its first stamp, and later stamps copy them.
+A stored configuration holds every observation, so this keeps a stamp cheap. The domain keeps both texts in memory.
+`XRayDomain::stamp_matches` gives the result of `stamp()? == *stamp` without a copy of the texts.
+A stamp of another revision cannot match, so the check then needs no texts. The freshness checks of `XRaySession` use it.
+Clones of `XRaySampleData` share their observations. A configuration edit therefore copies no stored row, and the
+revision check serializes the other numerical fields only. A bound edit with stored observations therefore copies and
+serializes no stored row. It still validates every row. With 50,000 stored rows, a bound edit takes about 0.2 ms.
+Do not compare full display JSON to decide numerical freshness.
+Native ChaCha8 seeds replay native draws for fixed versions and inputs.
+They do not reproduce NumPy random draws.
+
+## Declare evaluator inputs
+
+An optional `InputProvider` observes result-affecting evaluator values without a domain assignment.
+Bind it with `domain.set_evaluator_input_provider(Some(provider))`.
+It returns an owned `InputSnapshot { version, inputs, complete }`.
+`inputs` is a JSON object. `complete` records the author's explicit completeness claim.
+Declare coefficients and other numerical settings. Exclude runtime counters, caches, and timing.
+Signed zero remains distinct because it can change numerical responses.
+The engine captures declarations before computation and checks them during and after work.
+Commit and current exports compare them again. A changed offset therefore makes evidence stale without changing the domain revision.
+
+`projections_configuration_status` and `optimization_configuration_status` distinguish missing evidence, known changes, and verification availability.
+Matching undeclared closures can remain current, but `provenance_verifiable` stays false.
+Incomplete declarations also remain unverifiable. A declaration does not inspect or certify hidden executable state.
+Custom samplers can bind a separate observer with `set_sampler_input_provider`.
+Overall verification requires complete observable declarations for the evaluator and any custom sampler.
+
+Use `EvaluatorRegistry::register_with_inputs` for independent model snapshots.
+The live observer reports current source values. Its factory receives the copied `InputSnapshot` and must build from those values.
+Call `registry.bind_domain(&mut domain)` before computing.
+`domain.snapshot()` freezes declared values while preserving identity and numerical revision.
+`registry.create_for_domain(&snapshot)` constructs the model from that frozen declaration.
+A later source edit cannot change that independently constructed response.
+Ordinary `Clone` copies domain configuration and preserves live observer references.
+Background jobs freeze collaborators with input-aware factories. Shared collaborators keep live observers to detect numerical mutations.
+
+## Background work and cancellation
+
+`EvaluatorRegistry` maps explicit ID/version pairs to compiled Rust factories.
+Register a factory that creates an independent model instance for each job.
+Factories require `Send + Sync`; their produced worker models require `Send`.
+No module-name string, workbook, or session file loads executable model source.
+To use another model in a desktop launcher, compile and register it in that launcher.
+Pass the registry and session to `gui::run_native`.
+
+`XRayWorker` owns at most one job.
+Each job computes against a copied domain and returns a complete result.
+The GUI disables input-changing controls during model work.
+External edits still make a late result stale, so its commit fails.
+Progress counts completed model rows, projection pairs, and SSO iterations.
+Sampling progress reports sampler calls and separately available predictor work.
+It does not infer progress inside model code or trimming passes.
+
+Use `XRayWorker::poll_completion()` to collect final work without a live-progress polling race.
+It returns `Option<JobCompletion>`. `None` means idle or unfinished.
+`JobCompletion::result` contains the original `Result<JobResult>`.
+Its separate `progress: Result<JobProgress>` preserves completed work even when the calculation fails or is cancelled.
+The worker captures elapsed time before returning. Delayed polling does not increase that final elapsed time.
+Collection joins the finished worker before releasing ownership.
+A progress-lock failure remains a separate error. An uncaught shutdown panic makes final progress unavailable.
+Progress errors do not fabricate zero counts or replace the job result.
+Uncaught shutdown panics preserve the existing worker-error result.
+`poll()` keeps its existing result-only behavior and consumes the same completion.
+After either collection method, `progress()` returns `None` because the worker is idle.
+
+Cancellation and time limits are cooperative.
+Projection checks occur between batches and pairs, including after each model call.
+Sampler and declared-input observer returns also pass elapsed-time checks before any subsequent model call.
+SSO checks occur through its evaluator adapter and iteration callback.
+No check can interrupt model code already running.
+A model call that never returns can keep a worker active indefinitely.
+Closing the application requests cancellation and detaches the worker without waiting.
+The operating system ends remaining process threads when the application exits.
+No partial, cancelled, or over-deadline candidate is committed.
+
+## Native controls
+
+The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
+The left side is resizable. All tabs share one width, about one third of the window at the start, so a tab change never moves the plots. A drag on the panel edge resizes it for every tab.
+A panel too narrow for 13-point tab names shows the tabs in two columns.
+Content that is wider than the side scrolls inside it, so a tab never widens the side.
+**Hide inputs** (`I`) hides the left side, so the plots can use the whole width. **Show inputs** shows it again.
+Square plots in a wide panel would otherwise keep their column count and leave wide margins, so Hide inputs also turns on **Auto columns** while you have made no column choice in the session. A click on Auto columns or a change of **Max per row** is such a choice, and Hide inputs then keeps it. Show inputs turns the automatic Auto columns off again, and the hint line says so while it applies.
+
+| Tab | Content |
+| --- | --- |
+| Design Variables | **Undo** and **Redo**, then one panel per variable: four fields and a range slider. One header row names the field columns: design-space lower, box lower, box upper, and design-space upper. The box fields are wider and hold blue text, the color of the box in the plots. |
+| System Parameters | The model summary, then one row per constant parameter. Stored data has no parameters, so this tab is disabled there. |
+| Quantities of Interest | One panel per performance quantity: its violation text, active status, limits, and violation color. One header row names the columns. Physical feasibility quantities follow; they always apply. |
+| Values from Plot | The classification of the selected sample, **Copy sample**, its full design, each response with its configured limits and requirement state, its response, and its physical feasibility. A response without a raw measure shows its dimensionless deficit, labelled `(deficit)` and without a unit. The decimal points of each column line up. A click on a value copies its exact text, and `Copied` shows beside it. **Classes in this projection** counts the samples that the plot of the selected projection shows as each legend class, with the share of all samples and a bar in the class color. A row under the pointer emphasizes its class in the plots, as a legend row does. |
+| Post-processing | The optimization result first: its stopping reason with a visible explanation of what the reason implies, its work counts, the box before the optimization beside the box that it found, **Discard optimization result**, and the diagnostic archive. The box table rounds to four significant digits; a click on an interval copies its exact bounds. Then the results folder with **Save figures and data**, the configuration file to open, and a separate new workbook file for **Save inputs as workbook**. |
+| Settings | The run options of the native application: model, sampler, batch size, time limit, monitor, projection pairs, and optimization work. The projection pairs form a check matrix of the variables, with **All pairs** and **None**. **Plot order and axes** moves a pair in the plot order and swaps its axes. **Apply** validates the settings together, and **Apply and update plot** also starts an update. A marker shows unapplied changes, and **Revert** discards them. These controls stay above the scrolled settings. |
+
+The tabs form a fixed grid of equal buttons. Every tab keeps its position, so all tab names stay visible at every panel width and in every mode.
+A long tab shows **Go to** links when its content is taller than the panel. A link opens its section and scrolls it into view.
+Each path field has a **Browse…** button. It opens a file browser inside the window, which lists one folder at a time.
+The browser has breadcrumb buttons, a folder field, and named places. It lists folders first, in natural order, so `run-9` comes before `run-10`. Typed letters select a matching entry, Up and Down select an entry, Enter opens or chooses it, Backspace opens the parent folder, and Escape closes the browser.
+A long folder path shows its start and its end around an ellipsis while the folder field has no focus. The focused field holds the whole path.
+A save never overwrites a file: an existing name makes the save fail, and the status field says so.
+
+A field with a long exact value also states its four-digit form on hover.
+While a job runs, the tab fields, sliders, and check boxes are locked. They keep their values readable, have a gray fill, and say on hover why they are locked.
+A note with a lock icon at the top of the tab says how to stop the job.
+
+The lower row holds these controls:
+
+- **Update Plot** evaluates the current inputs. It has the accent color when no samples are shown or when the inputs changed.
+- **Optimize** runs native box SSO, or the trim of stored rows for a stored source, and then updates the projections of its new box.
+- **Cancel** requests that a running job stops. It has the accent color while a job runs.
+- The status field shows the outcome of the last operation. The application opens no outcome dialogs.
+  A caption beside the message names its kind: `Last operation`, `Running`, `Warning`, `Invalid input`, or `Error`.
+  The status text of an error starts with `Error:`, and the text of a warning starts with `Warning:`. A rejected input also carries `Invalid Input:`.
+  The field shows these prefixes as the caption, in red for an error and in dark orange for a warning.
+  An outcome with details has two parts: the outcome line, and smaller gray details below it.
+  For an optimization, the outcome line states the stopping reason and what it implies, for example `Convergence was not established.` in the warning color, and the caption and stripe of the field turn amber with the caption `Not converged`. The caption is underlined as a link; a click on it opens the optimization result in Post-processing. The Post-processing result then also carries a `Not converged` mark.
+  While a job runs, the field shows its progress: evaluated model rows with their percentage and completed projections for a plot update, with an estimate of the remaining time, and the completed iterations out of the most iterations for an optimization.
+  **History** lists the earlier status messages with their age, and its label counts them.
+- A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
+  Its hover text holds the complete notice. A click on the notice or on **Details**, or Enter while it has the focus, keeps that explanation open until **Close**.
+- **Samples per projection** sets the samples of each projection. While a job runs, its label says that it holds the requested count. A stored source shows `Stored rows: N` instead.
+
+Above the projections, a header names the source of the shown samples. It holds the display controls.
+They change only the display, so they also apply while a job runs, and every sample stays drawn and counted:
+
+- **Fit all** and **Larger plots** (`L`) choose the plot size. Fit all fits every plot in the panel.
+  Larger plots fill the panel width and the grid scrolls by rows. The column controls differ between the two:
+- With Fit all, **Max per row** sets the maximum column count, and the window chooses the count up to it that gives the
+  largest plots. When it shows fewer columns, `(N shown)` follows the field. Max per row is the workbook option
+  `maximum_number_of_plots_per_row`.
+- With Fit all, **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. Its hover text states the arrangement that it gives in the current panel. The header then shows the chosen count in place of the field. A second click restores the maximum.
+- With Larger plots, **Plots per row** sets the exact column count, so fewer plots per row give larger plots. Its
+  **Auto columns** chooses the count at which two whole rows fill the visible height, and the field shows that count.
+  A plot keeps at least 220 points of width while the panel is that wide, so a narrow panel holds fewer plots per row; `(N fit)` then follows the
+  field. This count belongs to the window session and does not change Max per row.
+- **Dense markers** draws smaller and lighter markers, so dense regions show their mixture.
+- **Display** sets the plot text size, the marker size and opacity, and the white outline of good dots.
+  The outline is automatic by default: it is on for at most 5000 samples per projection, because it adds drawing work for every dot.
+
+Below the header, one line shows a hint for the plot gestures of the current tab.
+It names the sample classes that the plots hide, and the class that the legend emphasizes.
+When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and a gray dashed line marks those two buttons. Solid blue stays the mark of a selection or the keyboard focus. The suggestion ends for the session once you use either control.
+While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of a plot update names its requested samples per projection. **Update Plot** stays in the command row below the plots.
+The line keeps its height in every state, so the plots do not move when a banner or a button in the line appears.
+
+The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
+With Fit all, the grid uses the column count that gives the largest tiles, up to `maximum_number_of_plots_per_row`.
+Auto columns lifts that maximum.
+With Larger plots, the grid uses the chosen plots per row, or the automatic count, and ignores that maximum.
+A grid that does not fit the panel scrolls, and it draws every sample without subsampling.
+In the normal view, a tile keeps at least 220 points of width while the panel is that wide, so narrow windows reduce
+the column count. The matrix view keeps its fixed column count, so its tiles can be narrower.
+
+Settings, **Projection pairs**, chooses the view:
+
+- **Normal** plots the checked pairs in the plot order of the list.
+- **Matrix** plots every ordered pair, one row per design variable. Row `i` holds variable `i` on the vertical axis of every plot, against each other variable on the horizontal axis, in variable order. With `n` variables the view has `n` rows of `n - 1` plots. The column count is fixed, so the header shows `Matrix view: n - 1 per row` in place of Auto columns and Max per row. The checked pairs stay for a return to the normal view.
+
+`projection_view` in the configuration, or `initial_view` (`normal` or `matrix`) in `Other Options`, selects the view at the start. The default is `normal`.
+
+**Reuse samples of equivalent pairs** shares one sample set between two pairs of the same two variables in the swapped axis order, so one plot is the transpose of the other. A pair list cannot repeat a pair in the same order. Both pairs sample their hidden coordinates in the same box and both displayed coordinates in the design space, so one sample set is a valid draw for both. The later pair copies the samples and the evaluations of the first and swaps its axes, so it costs no model evaluation: the matrix view of `n` variables evaluates `n (n - 1) / 2` pairs instead of `n (n - 1)`. The random draws of the later pairs then differ from a run without reuse. `reuse_samples_of_equivalent_pairs`, or `reuse_transposed_pair_samples` in `Other Options`, sets it; the default is on. Stored observations evaluate nothing, so it does not apply to them.
+The legend uses the free cells of the last grid row. Fit all compares three legend places and takes the one that gives the largest plots while every plot stays in view: a grid cell, a column beside the grid, or a band below the grid, whose class rows, keys, and explanation stand side by side, with the explanation in two columns and **Hide** beside the title. The band suits a wide panel with free height, for example with hidden inputs.
+Larger plots keep the legend in a fixed column beside the scrolled grid. Below the legend, **All projections** lists every projection with its count; a click scrolls that projection into view, and gray rows mark the projections in view.
+A tile has no title: its axis labels name its two variables. Its class table holds the counts.
+Larger tiles draw markers up to a quarter larger, and small tiles draw them slightly smaller.
+
+The bar icon left of the enlarge icon opens a pinned table of the plotted classes of that projection with counts, shares, and bars; its rows emphasize their classes like legend rows.
+The table stands beside its tile inside the plot panel, so the plot stays visible. It closes when its tile leaves the view, for example when another projection is enlarged; a frame marks that tile, and the table states when the shown samples come from earlier inputs. **Close**, `Escape`, or a click elsewhere closes it. A table opened from the keyboard gives the focus to its first class row, and closing it returns the focus to its button.
+A hovered tile names the action of its icons left of them.
+The corner icon of a tile enlarges that projection. An enlarged projection has larger markers and labels and light grid lines.
+**Previous** and **Next**, or the left and right arrow keys, step through the projections. The same icon or **Show all projections** returns to the grid.
+Below its legend, the enlarged view lists **All projections** with their counts; a click on a row enlarges that projection.
+
+The legend lists only the classes that some projection shows, each with a check box and the marker shape of the class.
+Good or valid designs are filled dots, physically infeasible designs are rings, and rejected evaluations are crosses in their own color.
+Each violated requirement has its own color and one of five open shapes: cross, plus, triangle, square, and diamond. An open shape leaves a dot under it visible.
+A bad sample with several violated performance requirements shows one performance marker: by default the requirement with the largest normalized deficit, or a random one when `marker_criterion` is `Random`.
+A physically infeasible sample shows its ring and, when it also violates a performance requirement or is rejected, that marker too. Such a sample counts in two classes, so class shares can add up to more than 100 %; the class tables then say so. Each deficit is divided by the scale of its requirement, so quantities with different units compare.
+The legend then shows the box lines, the selection marks, and an explanation in labelled lines: axes, other variables, counts, markers, evidence, and classes.
+When the explanation does not fit, the legend keeps a short form: which samples a plot shows, the evidence caution, the marker rule, and the class gestures. **How to read these plots** opens the full explanation.
+**Hide**, beside the legend title, collapses the legend, and **Show legend** on the hint line shows it again.
+
+- A click on a class in the legend hides or shows its markers. The counts and the labels do not change.
+- A class row under the pointer or with the keyboard focus emphasizes that class.
+  A white veil fades the other samples in every plot, the box tint stays, and the emphasized class is drawn again above the veil.
+  The emphasized markers sit on white disks, so a rare class stays easy to find. Nothing is removed, and the class tables keep their counts.
+- `Ctrl+click` on a class row keeps its emphasis after the pointer leaves the legend. **Clear emphasis** on the hint line ends it, and so does hiding that class.
+
+Each projection holds two kinds of box lines:
+
+- A black casing and thin black dashed extensions show the box of the shown samples.
+- The current box has solid blue edges, thin blue dashed extensions, and a light blue tint under the samples. You can drag its lines. A hollow handle marks the middle of each edge that is long enough to hold one.
+
+The two kinds separate when you move a bound. This shows that the samples do not describe the current box.
+Where the two boxes coincide, the black casing shows on both sides of the blue edge.
+
+Editing rules:
+
+- A field applies its value on Enter, on Tab, or when you click elsewhere. Escape discards the text.
+- Fields show the shortest decimal text that converts back to exactly the same number, so a field never rounds a value.
+  Each column of fields uses one font size, the largest that shows every digit of the column.
+- A box bound outside its allowed interval moves to the nearest end of that interval. The status reports `Input adjusted` as a warning.
+- A design-space bound that excludes part of the box also moves the box bound.
+- Rejected text returns to the accepted value. The status reports `Invalid Input` as an error, names the field, and states the value that stays.
+  A red frame marks the field, and a one-line note in the title row of its panel states the reason. The hover text of the note and the status field hold the whole message.
+  The mark stays until the field takes the focus or another status replaces the error.
+- Each slider track spans the design space of its variable, so moving one handle does not move the other handle.
+  The slider ticks are those of the plot axes.
+- A press on a box line or a slider handle grabs it. The line or handle follows the pointer from the first move, also a
+  move of one point. Every plot, slider, and field shows the new bound in the frame of the move.
+  A box line keeps its distance to the pointer from the press, so a press without a move does not change the bound.
+  A release ends the drag. When the plots move during a drag, for example when `I` hides the inputs or the window size
+  changes, the line returns under the pointer in the next frame and the drag goes on.
+- Field edits, moved sliders, dragged lines, and requirement toggles do not evaluate the model. They leave the retained samples historical until **Update Plot**.
+- A violation color, the display controls, and the plots per row change the display only, so current samples stay current.
+- **Undo** (`Ctrl+Z`) restores the bounds before the last bound edit or optimization. One slider or line drag is one step. **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`) applies the step again. Undo evaluates no model, so the samples become historical until **Update Plot**.
+
+Open **Values from Plot**, then click a projection to inspect the nearest sample.
+On the other tabs, `Ctrl+click` selects a sample and opens **Values from Plot**. A plain press can only start a line drag, so one gesture has one meaning.
+A black ring with a white halo and ticks on both axes mark the selected sample in its projection. A frame and a `Selected` badge mark that projection. A hollow diamond marks the position of the same design in the other projections; those projections did not evaluate it.
+Selection requires samples that describe the current inputs. After an input edit, a click shows a warning in the status field until **Update Plot** replaces the samples.
+The pointer shape shows when a press would grab a line, and the line under the pointer becomes thicker.
+
+Keyboard shortcuts are `U` for update, `O` for optimization, `S` for export, `I` for the input tabs, and `L` for the plot size, without modifier keys.
+`Escape` requests cancellation while a job runs. Without a job, it closes an open class table or a pinned explanation. The buttons show their keys.
+A text field that has the focus receives letter keys first, so typing never starts a command.
+
+Hovering and dragging stay fast with many samples, because the window converts the sample markers to triangles once.
+It repeats this only when the evidence, the plot size, a color, the markers, or the hidden classes change.
+The emphasized class has its own kept triangles, so the first frame of an emphasis builds them and later frames reuse them.
+A tab change that changes the panel width moves the kept triangles of every plot once. With 10 projections of 20,000 samples, such a frame takes about 4 ms longer.
+
+`monitor` is a one-based native monitor ordinal.
+The interactive launcher orders monitors by primary status, desktop position, and native identifier.
+It uses the final available monitor when the requested ordinal exceeds the monitor count.
+The launcher requests window placement inside that monitor, then requests maximization.
+The desktop manager can override these requests.
+Enumeration failures remain visible and leave the window at its operating-system position.
+Headless calculations and rendering never enumerate displays or request window placement.
+
+## Native exports and workbooks
+
+`export_csv` writes full sample designs, all labels, scores, raw normalized primary deficits, and available raw measures.
+`export_svg` writes one projection with category colors and a solution rectangle.
+`export_session` writes versioned JSON configuration and current evidence.
+The current portable session schema is version `3`. Earlier schemas are rejected.
+It separates producing numerical declarations from current display metadata and includes explicit freshness status.
+Restoration retains input declarations as data and does not attach a live observer or evaluator.
+It therefore remains unverifiable until the corresponding live declaration is bound.
+A different caller-selected deadline changes no number, so restored evidence stays current. The reader does not rewrite its producing inputs.
+Signed infinite numerical signals use `"+Infinity"` and `"-Infinity"` strings in JSON.
+JSON never silently changes these signals into null.
+Portable optimization evidence includes actual counts, termination, options, timing, and optional iteration metrics.
+Detailed optional native SSO arrays remain in `OptimizationResult::diagnostics` during the live session.
+The portable JSON omits these detailed arrays.
+Use `diagnostic_archive`, `diagnostic_archive_bytes`, or `export_diagnostics` to retain those actual native arrays separately.
+The native archive stores exact floating-point bit patterns through `designopt-io`.
+It preserves initial and candidate geometry, requested samples, deficits, labels, box snapshots, and trimming evidence.
+Typed metadata preserves producing inputs, accepted inputs, current inputs, options, counts, timing, and termination.
+Producing and accepted input stamps include optional evaluator and sampler declarations.
+Unavailable optional fields use `MetadataValue::Missing` and never become zero-filled arrays.
+Retained empty arrays preserve their exact shapes, including zero-column requirement groups.
+Historical diagnostic evidence remains exportable and is explicitly marked historical.
+`read_diagnostic_archive` reloads data for inspection under independent `ArchiveLimits` input controls.
+It does not restore an evaluator, install evidence into a session, or promise exact execution continuation.
+A session restored from portable JSON cannot fabricate the detailed arrays that JSON omitted.
+Diagnostic archives have a 16 MiB manifest cap and use the configured output/memory byte budgets.
+The GUI has a separate diagnostic archive path and export button.
+`export_bundle` writes CSV, JSON, and one SVG per pair into a new folder.
+It removes files from a failed bundle operation. X-Ray no longer imposes an encoded-output byte cap.
+Current projections are required for tables and SVG.
+Combined sessions also require any retained optimization evidence to be current.
+
+The native workbook adapter reads these shared sheets:
+
+- `Design Variables`.
+- `Constant Parameters`.
+- `Quantities of Interest`.
+- `Desired Plots`.
+- `Other Options`.
+
+The shared header schema is the same as in the DesignOptPy Box X-Ray workbook documentation.
+Sheet names are exact. Column headings match after removing case, spaces, and punctuation.
+Pair rows retain their order and axis orientation, including reversed pairs.
+An empty pair table selects all unordered pairs.
+
+The numeric sheets read the design-space and solution bounds, the parameter values, the critical values, and the
+`Stored Samples` cells with one rule, the same as in DesignOptPy:
+
+- A blank cell or white-space text is not given. A numeric cell gives its value. A numeric NaN cell fails.
+  Boolean, error, and date cells fail.
+- Text is trimmed, each comma becomes a period, and the result must be one number token of the shared spreadsheet
+  literal grammar: an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D`
+  exponent, or `inf`, `infinity`, or `nan` in any ASCII letter case. So `INF` and `1d3` are numbers.
+- The token `nan` is not given, as a blank cell is. A decimal that overflows to infinity, such as `1e999`, fails.
+  Other text fails, for example `1_000`, `0x10`, or `1.000,5`. A comma is always a decimal separator, so `1,000` is 1.
+- Design-space bounds and parameter values must be given and finite. A blank critical value disables that side.
+  A `Stored Samples` cell that is not given is a missing measure and fails. `+Inf` text marks a rejected response.
+- A blank solution bound is the one-quarter (lower) or three-quarter (upper) point of the design interval.
+  The reader computes it with `DesignBox::interpolate`, the box interpolation rule that DesignOptPy also uses,
+  so both readers give bit-identical default bounds. For the interval [0.3, 0.9], the defaults are 0.45 and 0.75.
+
+A violation color text is trimmed. It is `#` followed by six hexadecimal digits; one of the names `red`, `green`, `blue`,
+`black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; one of the lowercase one-letter codes `r`, `g`, `b`, `k`,
+`y`, `c`, and `m`; or a numeric literal with three entries in [0, 1] in one row or one column, such as `[1 0 0]`.
+Names and codes have the Matplotlib values, as in DesignOptPy: `y`, `c`, and `m` use 0.75 per channel, so `y` is
+(191, 191, 0), and `g` and `green` give 128 in the green channel. Each channel is `round(255 * value)`.
+Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
+DesignOptPy also accepts the other Matplotlib color forms. This reader rejects them.
+
+The optional `Active` column of `Quantities of Interest` uses the Boolean rule of the Other Options below.
+A blank cell keeps the quantity active.
+
+Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
+That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `projection_sampling`,
+the physical quantity limits, the optimization fields without a workbook key (the scoring policies, the weights, and
+`retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
+A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
+The same rule applies to `requirement_space`, which only the `optimization_options` cell sets.
+`configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
+`marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`. It then writes `optimization_options` when
+the configuration holds optimization options or a requirement space other than `Omega2`, and `physical_feasibility_columns`
+last for stored data.
+It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
+The caller always supplies the compiled evaluator ID and version explicitly.
+
+The `Description` column of `Other Options` holds the option name. Names compare exactly: case-sensitive and without trimming.
+The reader first reads every value with the shared spreadsheet literal grammar of `designopt_io::literals`, as DesignOptPy does.
+Numeric and Boolean cells keep their value. A blank cell, white-space text, `[]`, and `[ ]` set nothing.
+Then each option checks its value with the DesignOptPy rule:
+
+| Name | Field | Value |
+| --- | --- | --- |
+| `number_samples_per_plot` | `samples_per_pair` | Positive integer. A quoted empty text `''` selects the automatic count 3000. |
+| `monitor` | `monitor` | Positive one-based integer. |
+| `maximum_number_of_plots_per_row` | `maximum_number_of_plots_per_row` | Positive integer. |
+| `marker_colors_criterion` | `marker_criterion` | `worst` or `random`, in any ASCII letter case, with optional surrounding white space and quotes. |
+| `initial_view` | `projection_view` | `normal` or `matrix`, in any ASCII letter case, with optional surrounding white space and quotes. Empty text gives `normal`. |
+| `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean: a Boolean cell, the number 0 or 1, or the text `true` or `false` in any ASCII letter case, also quoted. |
+| `physical_feasibility_columns` | `physical_quantities` | One name, or a one-row or one-column cell of names. Needs the `Stored Samples` sheet. |
+| `optimization_options` | `optimization_options` | Name-value cell with box batch-table column names, over the source defaults. |
+| `batch_size` | `batch_size` | Positive integer. Native only. |
+| `retain_raw_measures` | `retain_raw_measures` | Boolean. Native only. |
+
+The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and `batch_size`) use the
+decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one number token after each comma
+becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a whole number.
+Text with unbalanced quotes, such as `'worst"`, is not a quoted text, so it fails.
+
+`physical_feasibility_columns` holds one text value, such as `'mass'` or `mass`, or a cell with one row, such as
+`{'mass','cost'}`, or with one entry per row, such as `{'mass';'cost'}`. Quotes are removed, and unquoted text keeps its
+original white space. `{}` means no names. A number, a Boolean, a numeric matrix, a nontext entry, a nested container,
+a cell with several rows and columns, an empty name, and a repeated name fail. The JSON list `["mass","cost"]` fails,
+because the grammar reads it as a malformed numeric matrix. The reader parses the value only when it reads the
+`Stored Samples` sheet. `configuration_workbook` writes a one-row cell, such as `{'mass','cost'}`, or `{}`.
+
+`optimization_options` is a name-value cell: one row of alternating names and values, such as
+`{'trimming_slack',0.25,'maximum_trimming_passes',Inf}`, or rows of two entries, such as
+`{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`. A later repeated name replaces the earlier one. `{}` gives no keys.
+The names are the box batch-table columns of `designopt_sso::batch` (see `crates/designopt-sso/batch.md`), compared exactly,
+and the values follow the batch-table cell rules. For example, `number_samples` takes a scalar or a schedule vector,
+`Inf` means no limit on the caps, and `[]` sets an optional field to `None`.
+The reader applies the cell with `designopt_sso::batch::prepare_box_options`, the function that box tables use.
+`requirement_space` (`Omega0` to `Omega3`) sets `XRayConfig::requirement_space`, the rule that labels samples acceptable
+and useful. The box optimization uses these labels, and the projection CSV export writes them as two columns.
+The plot categories do not use them. Without the key, the requirement space is `Omega2`.
+The choice matters only with physical feasibility requirements: without them, the four rules give the same labels.
+A key that is not a box column fails, as do the DesignOptPy-only box options. A JSON object fails.
+Unset keys keep the defaults of the source: `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap
+for stored observations, as fixed values that the cell can replace, for example with `[]` or `Inf` for no pass cap.
+`configuration_workbook` writes the cell with rows of two entries, one per portable column, in name order.
+A configuration without optimization options but with another requirement space gets a cell with its effective options,
+so the options read back as `Some` with the same values.
+
+The first eight names are shared with the DesignOptPy workbook reader, with the same value rules.
+Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.
+The plot, patch, sampling, and physical-limit options of DesignOptPy are such names.
+A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
+For `batch_size` and `retain_raw_measures`, the default is the value of the `Native Configuration` sheet when it exists.
+`read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
+The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
+It reads cached formula results and never calculates workbook formulas.
+`ConfigurationSource` provides an extension interface for other configuration loaders.
+
+## Work limits and qualification
+
+`XRayResourceLimits` contains only a positive finite cooperative deadline, defaulting to 3,600 seconds.
+It does not cap variables, quantities, pairs, retained arrays, evaluations, output bytes, or rendering samples.
+A running callback cannot be interrupted. Deadlines remain cooperative; the constant work-plan flag is removed.
+Configuration can remain editable above the request limit.
+A projection request admits at most 2,000,000 samples in total across selected pairs.
+Background submission checks this bound before starting a worker.
+
+Projection plans report exact pair, sample, evaluation, and figure counts.
+They also expose numeric channel layout and retained channel bytes.
+Optimization plans cap scheduled row upper bounds independently of iteration limits and retain the largest uncapped batch.
+These reports describe library-owned numeric storage; they do not cap callback allocations.
+
+Portable-session readers use independent `SessionInputLimits`, defaulting to 200 MiB of untrusted JSON.
+Native readers receive that input policy separately; Python readers use `input_limits`.
+Diagnostic archives use `ArchiveLimits`. Workbook readers retain their own archive, sheet, cell, and text limits.
+Removed execution/output caps have no compatibility aliases.
+
+The crate uses full native SSO trimming defaults.
+Reducing iteration, sampling, or trimming limits can reduce solution quality.
+The engine retains truthful solver termination and completed-work counts.
+It does not interpret every returned candidate as convergence or certification.
+
+Behavior checks live in `tests/`.
+The crash workbook in `tests/data` is a copy of the DesignOptPy example workbook.
+This copy keeps native component qualification independent of the Python source tree.
+Use `cargo test -p designopt-xray --features gui` to include headless egui qualification.
+Use `cargo test -p designopt-xray --no-default-features` for the engine-only build.
+Automated checks create no native window.
+This implementation does not claim complete parity with the DesignOptPy application.
+
+Toolkit API references are [eframe 0.33.3 App](https://docs.rs/eframe/0.33.3/eframe/trait.App.html)
+and [egui 0.33.3 Context](https://docs.rs/egui/0.33.3/egui/struct.Context.html).
+Monitor enumeration uses [display-info 0.5.9](https://docs.rs/display-info/0.5.9/display_info/struct.DisplayInfo.html).

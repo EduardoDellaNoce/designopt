@@ -1,0 +1,486 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Define controls for gradient methods, population methods, and initial feasibility recovery.
+
+The module validates control values before solver work. It keeps retention limits separate from
+iteration and callback work limits.
+
+Here, feasible means that the configured optimization constraints are satisfied.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Literal
+
+import numpy as np
+from numpy.random import Generator
+
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.validation import validate_integer
+from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
+from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.line_search import GoldenSectionOptions
+from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
+from designoptpy.point.results import StopCallback
+
+type ConstraintSelection = Literal["feasible-first", "scalar-merit"]
+
+
+def _positive_coordinate_control(value: object, name: str) -> float | FloatArray:
+    """Validate a positive finite scalar or a vector with one value per design variable.
+
+    Finite-difference steps and typical magnitudes apply per coordinate. A scalar applies to
+    every coordinate; a vector holds one entry per design variable. The options record does not
+    know the problem dimension, so the derivative functions check the vector length later.
+
+    Parameters
+    ----------
+    value : object
+        Candidate real scalar or one-dimensional array.
+    name : str
+        Field name used in the error messages.
+
+    Returns
+    -------
+    float | FloatArray
+        The scalar as ``float``, or the vector as a float64 array.
+
+    Raises
+    ------
+    ValueError
+        The value is complex, has more than one axis, is empty, or holds an entry that is not
+        finite and positive.
+    """
+    if isinstance(value, (bool, np.bool_)):
+        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
+    array = as_float_array(value, name=name)
+    if array.ndim > 1 or array.size == 0:
+        raise ValueError(f"{name} must be a positive finite real scalar or vector.")
+    if not np.all(np.isfinite(array)) or np.any(array <= 0.0):
+        raise ValueError(f"{name} must be finite and positive.")
+    return float(array) if array.ndim == 0 else array
+
+
+def _validate_rng(value: object, name: str = "rng") -> None:
+    """Validate one random-generator control before any solver work.
+
+    A random number generator (RNG) control accepts a NumPy ``Generator``, a nonnegative integer
+    seed, or None. A seed is an integer that sets the initial state of a new generator. The
+    solver later converts the value with ``numpy.random.default_rng``: a Generator is used
+    directly, an integer seed creates a new generator at each solve, and None draws fresh
+    operating-system entropy. Booleans are rejected, because ``True`` is not a meaningful seed.
+
+    Parameters
+    ----------
+    value : object
+        Candidate control value.
+    name : str
+        Field name used in the error messages.
+
+    Returns
+    -------
+    None
+        The function returns normally for an accepted random-generator control without advancing or
+        creating a generator.
+
+    Raises
+    ------
+    TypeError
+        ``value`` is not a Generator, a non-boolean integer, or None.
+    ValueError
+        ``value`` is a negative integer; NumPy seeds must be nonnegative.
+    """
+
+    if value is None or isinstance(value, Generator):
+        return
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
+        raise TypeError(f"{name} must be a numpy.random.Generator, an integer seed, or None.")
+    if value < 0:
+        raise ValueError(f"{name} integer seed must be nonnegative.")
+
+
+def _validate_constraint_selection(selection: object, evaluation: EvaluationOptions) -> None:
+    """Validate a population constraint-selection mode against the merit terms of its policy.
+
+    Feasible-first selection ranks designs by their constraint excess, so it never reads a merit
+    term. A penalty, barrier, multiplier, or merit weight would then have no effect. The function
+    rejects that combination, so no option is silently ignored.
+
+    Parameters
+    ----------
+    selection : object
+        Candidate mode, compared exactly: ``"feasible-first"`` or ``"scalar-merit"``.
+    evaluation : EvaluationOptions
+        Scalarization and merit policy of the same options record.
+
+    Returns
+    -------
+    None
+        The function returns normally for an accepted combination.
+
+    Raises
+    ------
+    ValueError
+        The mode is another value, or ``"feasible-first"`` is combined with a merit term.
+    """
+    if selection not in ("feasible-first", "scalar-merit"):
+        raise ValueError("constraint_selection must be 'feasible-first' or 'scalar-merit'.")
+    if selection == "scalar-merit":
+        return
+    merit_terms = [
+        name
+        for name in ("inequality_penalty", "equality_penalty", "inequality_barrier")
+        if getattr(evaluation, name) is not None
+    ] + [
+        name
+        for name in (
+            "penalty_constant",
+            "inequality_lagrange",
+            "equality_lagrange",
+            "inequality_merit_weight",
+            "equality_merit_weight",
+        )
+        if np.any(np.asarray(getattr(evaluation, name)) != 0.0)
+    ]
+    if merit_terms:
+        raise ValueError(
+            f"constraint_selection='feasible-first' does not read {merit_terms}; "
+            "use constraint_selection='scalar-merit' or remove these terms."
+        )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FeasibleStartOptions(ImmutableArrayRecord):
+    """Scoped recovery controls used before a wrapper's main solver.
+
+    The options set separate recovery work limits, randomness, and optional callback row limits.
+    Recovery is opt-in: ``solve`` runs it only when it receives this record
+    (``feasible_start=None`` is the default). The recovery phase minimizes positive
+    nonlinear inequality residuals plus squared nonlinear equality residuals. It keeps the bounds,
+    the linear constraints, and the integer variables as hard requirements. This is the standard
+    phase-one formulation: the linear rows are exact for SLSQP and SciPy differential evolution,
+    so the objective measures only the nonlinear part. The main solver continues from the
+    returned candidate even if the recovery attempt remains infeasible. Recovery termination and
+    original residual feasibility are separate evidence.
+
+    Polishing runs a local solver after population search.
+    A random number generator (RNG) stores and advances the state used to produce reproducible
+    draws. A seed is an integer that sets the initial state of a new generator.
+
+    Parameters
+    ----------
+    continuous_max_iterations : int
+        Sequential Least Squares Programming (SLSQP) recovery iterations;
+        default 200. Its ftol remains the constraint
+        tolerance floored at ``1e-12``.
+    integer_max_iterations : int
+        Differential-evolution recovery iterations; default 50. A nonnegative integer.
+    integer_population_size : int
+        Differential-evolution population multiplier per variable; default 8. A positive integer.
+    integer_polish : bool
+        Whether to enable differential-evolution local polishing; default False.
+    rng : numpy.random.Generator | int | None
+        Recovery random generator: a Generator, a nonnegative integer seed, or None. None uses
+        the ``rng`` of the main solver options when that record has one. ``solve`` converts that
+        main ``rng`` into one Generator before the run, so the same generator advances through
+        the recovery and the main solver, and one integer seed reproduces both phases. Only
+        integer recovery (SciPy differential evolution) draws random values.
+    evaluation_budget : EvaluationBudget | None
+        Independent total recovery callback row cap. The enclosing problem's cap
+        also applies to the entire workflow, including recovery and final checks.
+    """
+
+    continuous_max_iterations: int = 200
+    integer_max_iterations: int = 50
+    integer_population_size: int = 8
+    integer_polish: bool = False
+    rng: Generator | int | None = None
+    evaluation_budget: EvaluationBudget | None = None
+
+    def __post_init__(self) -> None:
+        """Validate recovery counts, random generator, and independent callback budget.
+
+        The method requires discrete work limits before model evaluation.
+        It validates the random generator control; None remains allowed for it and for the
+        callback budget. Recovery uses its own settings while the enclosing workflow can impose a
+        total row cap.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`FeasibleStartOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this FeasibleStartOptions instance in place. It
+            returns no value.
+        """
+        # Store built-in integers: later arithmetic on a narrow NumPy integer can overflow.
+        for name, minimum in (
+            ("continuous_max_iterations", 0),
+            ("integer_max_iterations", 0),
+            ("integer_population_size", 1),
+        ):
+            object.__setattr__(
+                self, name, validate_integer(getattr(self, name), name, minimum=minimum)
+            )
+        if not isinstance(self.integer_polish, bool):
+            raise TypeError("integer_polish must be a boolean.")
+        _validate_rng(self.rng)
+        if self.evaluation_budget is not None and not isinstance(
+            self.evaluation_budget, EvaluationBudget
+        ):
+            raise TypeError("evaluation_budget must be EvaluationBudget or None.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LocalOptions(ImmutableArrayRecord):
+    """Shared controls for local derivative-based methods.
+
+    The options control derivative-based solver work, direction calculation, stop rules, and
+    retained records. Separate retention controls preserve work counts when callers discard
+    detailed trace data.
+
+    Steepest descent, conjugate gradient, quasi-Newton, and modified Newton use two stop
+    tolerances. ``gradient_tolerance`` is the first-order stationarity test. After each gradient
+    evaluation, before the line search, the solver measures the infinity norm of the projected
+    gradient: the gradient g with each blocked component set to zero. A component is blocked
+    when the design lies at its lower bound and ``g_i > 0``, or at its upper bound and
+    ``g_i < 0``; the negative gradient then points out of the box. The norm is zero exactly when
+    no bound-feasible first-order descent remains, which is first-order stationarity for a box.
+    A norm at most ``gradient_tolerance * max(1, ||pg_0||_inf)`` gives CONVERGED, where ``pg_0``
+    is the projected gradient at the initial design. ``objective_tolerance`` decides when
+    progress has become small. When that stop rule fires, the next pass computes the gradient at
+    the accepted design: the stationarity test then gives CONVERGED, otherwise STALLED, which is
+    not a success. This pass runs also after the last permitted iteration.
+
+    The Hessian contains second derivatives. float64 eps is the gap between 1 and the next larger
+    double-precision value. A stride keeps records at a chosen iteration spacing.
+
+    Attributes
+    ----------
+    history_stride : int
+        The history retains the first, latest, and each stride-th iteration; one keeps the
+        full trace. Stop callbacks still observe every completed iteration. A positive integer.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning. None keeps
+        every selected record; a positive cap keeps the most recent records.
+    retain_evaluations : bool
+        Whether to retain objective decomposition records at accepted endpoints.
+    retain_line_search : bool
+        Whether to retain the detailed line-search evaluation trace.
+    retain_derivatives : bool
+        Whether to retain gradients, directions, and method curvature matrices. False
+        stores empty arrays and disables corresponding trace visualizations.
+    max_iterations : int
+        Maximum number of algorithm iterations. A nonnegative integer.
+    objective_tolerance : float
+        Finite nonnegative tolerance on the absolute change of the evaluator scalar between
+        accepted designs; default ``1e-6``. A change at most this value stops the search.
+        The stop is a success only if the projected-gradient check also passes.
+    gradient_tolerance : float
+        Finite nonnegative relative tolerance of the stationarity test; default ``1e-6``. The
+        test passes when the infinity norm of the projected gradient, with blocked components
+        zero, is at most
+        ``gradient_tolerance * max(1, ||pg_0||_inf)``. The projected gradient keeps gradient
+        units, so the tolerance means the same in every box, also in a box narrower than the
+        tolerance. The relative scale keeps the test reachable for large objective magnitudes,
+        where finite-difference rounding noise of about ``eps * |f| / h`` exceeds an absolute
+        ``1e-6``. Below an initial norm of one the threshold is absolute. The relative rule is
+        less strict for badly scaled large objectives; lower the tolerance or supply
+        ``gradient_function`` there. Zero accepts only an exactly stationary design.
+    gradient_step : float | FloatArray
+        Positive finite relative finite-difference step of the gradient, one scalar or one
+        value per design variable; default ``cbrt(eps)``, about ``6.1e-6``. Coordinate i uses
+        ``gradient_step[i] * max(|x_i|, typical_x[i])``. A three-point difference has truncation
+        error ``O(h**2)`` and rounding error ``O(eps / h)``; ``cbrt(eps)`` balances them.
+    hessian_step : float | FloatArray
+        Positive finite relative finite-difference step of the modified-Newton Hessian, one
+        scalar or one value per design variable; default ``1e-4``. A second difference has
+        rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
+        truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
+        takes the gradient from the Hessian probes and saves the gradient probes.
+    typical_x : float | FloatArray
+        Positive finite typical magnitude of the design coordinates, one scalar or one value per
+        design variable; default ``1.0``. It sets the finite-difference
+        step scale where ``|x_i|`` is smaller, for example near zero.
+    curvature_tolerance : float
+        Finite nonnegative curvature threshold used by quasi-Newton updates;
+        default ``1e-12``.
+    normalize_direction : bool
+        Whether the search direction is rescaled to unit norm before the line search.
+        Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
+        unnormalized projected direction. A line search that selects the same point for any
+        positive direction scale, such as an exact search, then gives the same iterates in
+        exact arithmetic. The default golden-section search is not such a search: its first
+        trial is the absolute multiplier ``line_search.initial_step``, so a rescaled direction
+        moves that trial to another design and can change the selected step.
+    line_search : GoldenSectionOptions
+        Controls for the golden-section line search along the descent direction.
+    evaluation : EvaluationOptions
+        Scalarization, constraint penalties, barriers, and merit weights.
+    stop_callback : StopCallback | None
+        Optional user callback invoked each iteration to request early termination.
+    """
+
+    history_limit: int | None = None
+    history_stride: int = 1
+    max_iterations: int = 100
+    objective_tolerance: float = 1e-6
+    gradient_tolerance: float = 1e-6
+    gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
+    hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    typical_x: float | FloatArray = 1.0
+    curvature_tolerance: float = 1e-12
+    retain_evaluations: bool = True
+    retain_line_search: bool = True
+    retain_derivatives: bool = True
+    normalize_direction: bool = False
+    line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
+    evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
+    stop_callback: StopCallback | None = None
+
+    def __post_init__(self) -> None:
+        """Validate derivative steps, stopping controls, and retained-history settings.
+
+        The method requires finite tolerances, positive derivative steps, and matching option
+        records. Discrete retention controls change stored evidence rather than completed solver
+        work. The per-coordinate controls must hold one scalar or one value per variable; the
+        solver checks their length against the problem dimension.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`LocalOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this LocalOptions instance in place. It returns
+            no value.
+        """
+        _normalize_real_fields(self)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
+            raise ValueError("objective_tolerance must be finite and nonnegative.")
+        if self.gradient_tolerance < 0.0 or not np.isfinite(self.gradient_tolerance):
+            raise ValueError("gradient_tolerance must be finite and nonnegative.")
+        for name in ("gradient_step", "hessian_step", "typical_x"):
+            object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
+        if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
+            raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        if not isinstance(self.line_search, GoldenSectionOptions):
+            raise TypeError("line_search must be GoldenSectionOptions.")
+        if not isinstance(self.evaluation, EvaluationOptions):
+            raise TypeError("evaluation must be EvaluationOptions.")
+        for name in ("retain_evaluations", "retain_line_search", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
+        if not isinstance(self.normalize_direction, bool):
+            raise TypeError("normalize_direction must be a boolean.")
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PopulationOptions(ImmutableArrayRecord):
+    """Shared controls for population methods.
+
+    The options control population size, random sampling, stopping rules, and retained
+    generations. A population maintains several candidate designs rather than one local iterate.
+
+    ``constraint_selection`` selects how constraints enter the comparison of two designs. The
+    default ``"feasible-first"`` compares a feasible design before an infeasible one. Feasible
+    pairs compare the objective. Infeasible pairs compare the largest tolerance-adjusted excess,
+    then the objective. Thus no penalty factor must balance two units, and the result is the best
+    feasible design when one was observed. ``"scalar-merit"`` compares only the scalar merit of
+    ``evaluation``. A problem without constraints gives the same run in both modes.
+
+    Tradeoff of the default: results on a directly constrained problem differ from a scalar
+    comparison, and a run can use more evaluations, because the default convergence test cannot
+    stop a population that holds an infeasible member.
+
+    The random number generator (RNG) stores the random state used for sampling and variation.
+    The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
+    converted generator before its first draw in ``initial_rng_state`` of the result.
+    A supplied Generator advances with each solve. An integer seed creates a new generator at
+    each solve, so repeated solves with the same options give the same draws.
+
+    Attributes
+    ----------
+    history_stride : int
+        The history retains the first, latest, and each stride-th iteration; one keeps the
+        full trace. Stop callbacks still observe every completed iteration. A positive integer.
+    history_limit : int | None
+        Maximum retained iteration records after stride thinning. None keeps
+        every selected record; a positive cap keeps the most recent records.
+    max_iterations : int
+        Maximum number of algorithm iterations. A nonnegative integer.
+    population_size : int
+        Number of candidate solutions maintained in the population. A positive integer.
+    population_tolerance : float
+        Convergence tolerance on the spread of objective values across the population.
+        Only the default criterion uses it; a supplied convergence_function does not.
+        ``convergence_options={"tolerance": value}`` of the method replaces it.
+        A one-member population has a spread of zero in every generation, so its default
+        criterion is the best-objective change instead: convergence when two successive best
+        objectives differ by at most 1e-6. ``convergence_options={"tolerance": value}`` also
+        changes that tolerance.
+    evaluation : EvaluationOptions
+        Scalarization, and under ``constraint_selection="scalar-merit"`` the constraint
+        penalties, barriers, multipliers, and merit weights. Setting a merit term under
+        ``"feasible-first"`` raises ValueError, because that mode would not read it.
+    constraint_selection : {"feasible-first", "scalar-merit"}
+        Comparison of two designs, compared exactly; default ``"feasible-first"``. See above.
+    rng : Generator | int | None
+        Random generator of the initial sampling and the variation steps: a NumPy Generator,
+        a nonnegative integer seed, or None for fresh operating-system entropy.
+    stop_callback : StopCallback | None
+        Optional user callback invoked each iteration to request early termination.
+    """
+
+    history_limit: int | None = None
+    history_stride: int = 1
+    max_iterations: int = 100
+    population_size: int = 40
+    population_tolerance: float = 1e-5
+    evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
+    rng: Generator | int | None = None
+    stop_callback: StopCallback | None = None
+    constraint_selection: ConstraintSelection = "feasible-first"
+
+    def __post_init__(self) -> None:
+        """Validate population size, work limits, stopping controls, and the random generator.
+
+        The method requires discrete counts and a finite nonnegative convergence tolerance.
+        The random generator control owns its random state instead of changing NumPy's global
+        state.
+
+        The method has no explicit inputs. It reads the initialized fields documented on
+        :class:`PopulationOptions`.
+
+        Returns
+        -------
+        None
+            The method validates and initializes this PopulationOptions instance in place. It
+            returns no value.
+        """
+        _normalize_real_fields(self)
+        if self.history_limit is not None:
+            validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.history_stride, "history_stride", minimum=1)
+        validate_integer(self.max_iterations, "max_iterations", minimum=0)
+        validate_integer(self.population_size, "population_size", minimum=1)
+        if self.population_tolerance < 0.0 or not np.isfinite(self.population_tolerance):
+            raise ValueError("population_tolerance must be finite and nonnegative.")
+        if not isinstance(self.evaluation, EvaluationOptions):
+            raise TypeError("evaluation must be EvaluationOptions.")
+        _validate_constraint_selection(self.constraint_selection, self.evaluation)
+        _validate_rng(self.rng)
+        if self.stop_callback is not None and not callable(self.stop_callback):
+            raise TypeError("stop_callback must be callable when supplied.")
+        ImmutableArrayRecord.__post_init__(self)

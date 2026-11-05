@@ -1,0 +1,1236 @@
+//! Validate complete configurations and estimate work before allocating projection arrays.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use crate::inputs::InputSource;
+use crate::{
+    ConfigurationStatus, InputProvider, InputSnapshot, ProjectionSampling, Result, XRayError,
+};
+use designopt_core::DesignBox;
+use designopt_sso::{BoxSsoOptions, RequirementSpace, TrimOptions, TrimmingPasses};
+use ndarray::Array1;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
+
+/// One finite design interval and its contained, possibly fixed, solution interval.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DesignVariable {
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub unit: String,
+    pub lower: f64,
+    pub upper: f64,
+    pub box_lower: f64,
+    pub box_upper: f64,
+}
+
+impl DesignVariable {
+    /// Construct a named finite variable; require lower < upper and contained solution bounds.
+    /// Return a validated record. Display name defaults to the machine-readable name.
+    pub fn new(
+        name: impl Into<String>,
+        lower: f64,
+        upper: f64,
+        box_lower: f64,
+        box_upper: f64,
+    ) -> Result<Self> {
+        let name = name.into();
+        let value = Self {
+            display_name: name.clone(),
+            name,
+            description: String::new(),
+            unit: String::new(),
+            lower,
+            upper,
+            box_lower,
+            box_upper,
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    /// Validate nonempty names, representable positive design width, and contained solution bounds.
+    pub fn validate(&self) -> Result<()> {
+        valid_name(&self.name)?;
+        if [self.lower, self.upper, self.box_lower, self.box_upper]
+            .iter()
+            .any(|x| !x.is_finite())
+            || self.lower >= self.upper
+            || !(self.upper - self.lower).is_finite()
+            || self.box_lower < self.lower
+            || self.box_lower > self.box_upper
+            || self.box_upper > self.upper
+        {
+            return Err(XRayError::InvalidInput(format!(
+                "variable {} requires finite ordered, contained bounds and finite positive design width",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+
+    /// Return the display name and optional physical unit for axes and inspection.
+    pub fn label(&self) -> String {
+        let name = if self.display_name.is_empty() {
+            &self.name
+        } else {
+            &self.display_name
+        };
+        if self.unit.is_empty() {
+            name.clone()
+        } else {
+            format!("{name} [{}]", self.unit)
+        }
+    }
+}
+
+/// One quantity of interest, with inclusive measure limits and display metadata.
+/// Signed infinite limits remove a side. An inactive quantity still preserves model rejection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuantityOfInterest {
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub unit: String,
+    #[serde(with = "crate::wire::float")]
+    pub lower: f64,
+    #[serde(with = "crate::wire::float")]
+    pub upper: f64,
+    pub active: bool,
+    pub violation_color: [u8; 3],
+    pub violation_text: String,
+}
+
+impl QuantityOfInterest {
+    /// Construct a named quantity with ordered non-NaN limits, active by default, with a red violation color.
+    /// Return a validated record. Infinite limits disable the corresponding side.
+    pub fn new(name: impl Into<String>, lower: f64, upper: f64) -> Result<Self> {
+        let name = name.into();
+        let value = Self {
+            display_name: name.clone(),
+            name,
+            description: String::new(),
+            unit: String::new(),
+            lower,
+            upper,
+            active: true,
+            violation_color: [255, 0, 0],
+            violation_text: "violated".into(),
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    /// Reject an empty name, NaN limits, reversed limits, or restrictive infinite limits.
+    /// Positive infinite lower and negative infinite upper limits have no finite satisfying measure.
+    pub fn validate(&self) -> Result<()> {
+        valid_name(&self.name)?;
+        if self.lower.is_nan()
+            || self.upper.is_nan()
+            || self.lower > self.upper
+            || self.lower == f64::INFINITY
+            || self.upper == f64::NEG_INFINITY
+        {
+            return Err(XRayError::InvalidInput(format!(
+                "quantity {} requires ordered inclusive limits",
+                self.name
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One named finite constant, passed in declared order to measure evaluators.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DesignParameter {
+    pub name: String,
+    pub value: f64,
+    pub unit: String,
+    pub description: String,
+}
+
+impl DesignParameter {
+    /// Construct a named finite scalar parameter; return an error for empty names or nonfinite values.
+    pub fn new(name: impl Into<String>, value: f64) -> Result<Self> {
+        let result = Self {
+            name: name.into(),
+            value,
+            unit: String::new(),
+            description: String::new(),
+        };
+        valid_name(&result.name)?;
+        if !value.is_finite() {
+            return Err(XRayError::InvalidInput("parameter must be finite".into()));
+        }
+        Ok(result)
+    }
+}
+
+/// Cooperative background-job deadline. Workbook and archive readers own their input-security limits.
+/// This record does not cap domain size, retained arrays, output bytes, or rendering work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct XRayResourceLimits {
+    pub maximum_wall_time_seconds: f64,
+}
+
+impl Default for XRayResourceLimits {
+    /// Use a one-hour cooperative deadline. A running evaluator call cannot be interrupted.
+    fn default() -> Self {
+        Self {
+            maximum_wall_time_seconds: 3600.0,
+        }
+    }
+}
+
+impl XRayResourceLimits {
+    /// Require a positive finite deadline representable by the native duration type.
+    pub fn validate(&self) -> Result<()> {
+        if !self.maximum_wall_time_seconds.is_finite()
+            || self.maximum_wall_time_seconds <= 0.0
+            || std::time::Duration::try_from_secs_f64(self.maximum_wall_time_seconds).is_err()
+        {
+            return Err(XRayError::InvalidInput(
+                "the cooperative deadline must be positive, finite, and representable".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Fixed admission limit for one projection request, summed over every selected pair.
+pub const MAXIMUM_TOTAL_PROJECTION_SAMPLES: usize = 2_000_000;
+
+/// Security bound for untrusted portable session input. It never limits session output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionInputLimits {
+    pub maximum_bytes: usize,
+}
+
+impl Default for SessionInputLimits {
+    /// Admit at most 200 MiB of untrusted session JSON before deserialization.
+    fn default() -> Self {
+        Self {
+            maximum_bytes: 200 * 1024 * 1024,
+        }
+    }
+}
+
+impl SessionInputLimits {
+    /// Require a positive byte bound with room for a read sentinel.
+    pub fn validate(&self) -> Result<()> {
+        if self.maximum_bytes == 0 || self.maximum_bytes == usize::MAX {
+            return Err(XRayError::InvalidInput(
+                "session input maximum_bytes must be positive and smaller than usize::MAX".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Choose the requirement color for a sample violating several performance quantities.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MarkerCriterion {
+    /// Select the largest active deficit; the first tied requirement wins.
+    #[default]
+    Worst,
+    /// Choose uniformly among the active violated requirements using the run generator.
+    Random,
+}
+
+/// Which projections X-Ray computes and how the native window arranges them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProjectionView {
+    /// The pairs of `XRayConfig::desired_pairs`, in their order.
+    #[default]
+    Normal,
+    /// One row per design variable: row `i` holds variable `i` on the vertical axis of every
+    /// plot, against each other variable on the horizontal axis, in variable order. With `n`
+    /// variables this gives `n` rows of `n - 1` plots.
+    Matrix,
+}
+
+/// Complete declared numerical and display inputs. Edit a copy, then install it atomically.
+/// Evaluator IDs identify registered Rust code. They never import Python or dynamic source text.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct XRayConfig {
+    pub variables: Vec<DesignVariable>,
+    pub quantities: Vec<QuantityOfInterest>,
+    pub physical_quantities: Vec<QuantityOfInterest>,
+    pub parameters: Vec<DesignParameter>,
+    pub desired_pairs: Vec<[usize; 2]>,
+    pub evaluator_id: String,
+    pub evaluator_version: String,
+    /// Named direct observations. Some selects stored mode and requires an empty evaluator ID.
+    #[serde(default)]
+    pub sample_data: Option<crate::XRaySampleData>,
+    /// Compiled projection sampler and copied numerical options. The default is independent uniform box sampling.
+    #[serde(default)]
+    pub projection_sampling: ProjectionSampling,
+    /// One-based native monitor ordinal. The interactive launcher clamps it to the available monitor count.
+    #[serde(default = "default_monitor")]
+    pub monitor: usize,
+    /// Maximum projection columns in the native GUI. Narrow windows reduce this count without dropping samples.
+    #[serde(default = "default_plot_columns")]
+    pub maximum_number_of_plots_per_row: usize,
+    /// The projections to compute. `Normal` uses `desired_pairs`; `Matrix` uses every ordered pair,
+    /// row by row. Default: `Normal`.
+    #[serde(default)]
+    pub projection_view: ProjectionView,
+    /// Equivalent pairs share one set of samples. Two pairs are equivalent when they hold the same
+    /// two variables in the swapped axis order, so one pair is the transpose of the other. The pair
+    /// validation rejects exact duplicates, so no two pairs share the same order. Both draw their hidden coordinates
+    /// from the same box and both displayed coordinates from the design space, so one sample set
+    /// is a valid draw for both; the later pair copies the samples and evaluations of the first.
+    /// This saves model evaluations, but it changes the random draws of the later pairs, so the
+    /// samples differ from a run without reuse. Stored observations evaluate nothing, so the flag
+    /// has no effect for them. Default: true.
+    #[serde(default = "default_true")]
+    pub reuse_samples_of_equivalent_pairs: bool,
+    pub samples_per_pair: usize,
+    pub batch_size: usize,
+    /// Boolean combination of performance and physical feasibility that labels samples acceptable and useful.
+    /// This field is the only source of the requirement space, also for optimization.
+    /// The box optimization uses these labels. The projections keep them as data, but the plot categories do not use them.
+    /// A workbook sets this field with the `requirement_space` key of its `optimization_options` cell.
+    pub requirement_space: RequirementSpace,
+    pub marker_criterion: MarkerCriterion,
+    pub retain_raw_measures: bool,
+    /// Box optimization options. `None` selects the defaults of the source: `BoxSsoOptions::default()` for a model,
+    /// and reduced trimming with a 200-pass cap for stored observations. `Some` is used as given in both modes.
+    /// Its `requirement_space` must equal the field `requirement_space` of this configuration.
+    #[serde(default)]
+    pub optimization_options: Option<BoxSsoOptions>,
+    pub limits: XRayResourceLimits,
+}
+
+impl XRayConfig {
+    /// Default number of designs per evaluator call.
+    pub const DEFAULT_BATCH_SIZE: usize = 10_000;
+    /// Default number of samples per projection pair. A quoted empty `number_samples_per_plot` workbook value selects it.
+    pub const DEFAULT_SAMPLES_PER_PAIR: usize = 3000;
+
+    /// Reset the fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
+    /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
+    /// `reuse_samples_of_equivalent_pairs`, and `requirement_space`, which the `optimization_options` cell sets.
+    /// The workbook reader calls it after it reads the native sheet, so a blank or absent shared value gives the
+    /// default, as in DesignOptPy, and the native sheet supplies no hidden value.
+    pub(crate) fn reset_shared_workbook_options(&mut self) {
+        self.monitor = default_monitor();
+        self.maximum_number_of_plots_per_row = default_plot_columns();
+        self.samples_per_pair = Self::DEFAULT_SAMPLES_PER_PAIR;
+        self.marker_criterion = MarkerCriterion::default();
+        self.projection_view = ProjectionView::default();
+        self.reuse_samples_of_equivalent_pairs = default_true();
+        self.requirement_space = RequirementSpace::default();
+    }
+
+    /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
+    /// Select all unordered variable pairs. Require at least two variables. The projection request admits its work later.
+    pub fn new(
+        variables: Vec<DesignVariable>,
+        quantities: Vec<QuantityOfInterest>,
+        evaluator_id: impl Into<String>,
+    ) -> Result<Self> {
+        let pairs = (0..variables.len())
+            .flat_map(|i| ((i + 1)..variables.len()).map(move |j| [i, j]))
+            .collect();
+        Self::with_pairs(variables, quantities, evaluator_id, pairs)
+    }
+
+    /// Construct defaults with an explicit ordered pair subset, avoiding unnecessary all-pair work in large domains.
+    /// Require distinct valid indices per pair, no exact duplicate pairs, and positive scalar work settings.
+    pub fn with_pairs(
+        variables: Vec<DesignVariable>,
+        quantities: Vec<QuantityOfInterest>,
+        evaluator_id: impl Into<String>,
+        pairs: Vec<[usize; 2]>,
+    ) -> Result<Self> {
+        let result = Self {
+            variables,
+            quantities,
+            physical_quantities: vec![],
+            parameters: vec![],
+            desired_pairs: pairs,
+            evaluator_id: evaluator_id.into(),
+            evaluator_version: "1".into(),
+            sample_data: None,
+            projection_sampling: ProjectionSampling::default(),
+            monitor: default_monitor(),
+            maximum_number_of_plots_per_row: default_plot_columns(),
+            projection_view: ProjectionView::Normal,
+            reuse_samples_of_equivalent_pairs: true,
+            samples_per_pair: Self::DEFAULT_SAMPLES_PER_PAIR,
+            batch_size: Self::DEFAULT_BATCH_SIZE,
+            requirement_space: RequirementSpace::Omega2,
+            marker_criterion: MarkerCriterion::Worst,
+            retain_raw_measures: true,
+            optimization_options: None,
+            limits: XRayResourceLimits::default(),
+        };
+        result.validate()?;
+        Ok(result)
+    }
+
+    /// Validate records, unique names and pairs, evaluator identity, options, and positive scalar work settings.
+    pub fn validate(&self) -> Result<()> {
+        self.limits.validate()?;
+        if let Some(data) = &self.sample_data {
+            if !self.evaluator_id.is_empty() {
+                return Err(XRayError::InvalidInput(
+                    "choose stored observations or a model evaluator, never both".into(),
+                ));
+            }
+            data.validate_for_config(self)?;
+        } else {
+            valid_name(&self.evaluator_id)?;
+            valid_name(&self.evaluator_version)?;
+        }
+        self.projection_sampling.validate()?;
+        if self.monitor == 0 || self.maximum_number_of_plots_per_row == 0 {
+            return Err(XRayError::InvalidInput(
+                "monitor must be one-based and projection columns must be positive".into(),
+            ));
+        }
+        if self.variables.len() < 2 {
+            return Err(XRayError::InvalidInput(
+                "X-Ray requires at least two design variables".into(),
+            ));
+        }
+        unique_names(self.variables.iter().map(|x| x.name.as_str()))?;
+        unique_names(
+            self.quantities
+                .iter()
+                .chain(&self.physical_quantities)
+                .map(|x| x.name.as_str()),
+        )?;
+        unique_names(self.parameters.iter().map(|x| x.name.as_str()))?;
+        for x in &self.variables {
+            x.validate()?;
+        }
+        for x in self.quantities.iter().chain(&self.physical_quantities) {
+            x.validate()?;
+        }
+        for x in &self.parameters {
+            if !x.value.is_finite() {
+                return Err(XRayError::InvalidInput(
+                    "parameter values must be finite".into(),
+                ));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for &[a, b] in &self.desired_pairs {
+            if a >= self.variables.len()
+                || b >= self.variables.len()
+                || a == b
+                || !seen.insert([a, b])
+            {
+                return Err(XRayError::InvalidInput(
+                    "projection pairs require distinct valid indices and no exact duplicates"
+                        .into(),
+                ));
+            }
+        }
+        if self.desired_pairs.is_empty() || self.batch_size == 0 || self.samples_per_pair == 0 {
+            return Err(XRayError::InvalidInput(
+                "select at least one pair, positive samples per pair, and a positive evaluation batch size".into(),
+            ));
+        }
+        if let Some(options) = &self.optimization_options {
+            options.validate()?;
+            if options.requirement_space != self.requirement_space {
+                return Err(XRayError::InvalidInput(
+                    "optimization_options.requirement_space must equal the configuration requirement_space".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the projection pairs of the configured view, in plot order. Each pair holds the
+    /// horizontal variable index, then the vertical one.
+    pub fn projection_pairs(&self) -> Vec<[usize; 2]> {
+        match self.projection_view {
+            ProjectionView::Normal => self.desired_pairs.clone(),
+            ProjectionView::Matrix => matrix_pairs(self.variables.len()),
+        }
+    }
+
+    /// Return, for each pair of `projection_pairs`, the index of the earlier equivalent pair whose
+    /// samples it reuses, or `None` when the pair draws its own samples. Without
+    /// `reuse_samples_of_equivalent_pairs`, and for stored observations, every entry is `None`.
+    pub fn sample_sources(&self) -> Vec<Option<usize>> {
+        let pairs = self.projection_pairs();
+        let reuse = self.reuse_samples_of_equivalent_pairs && self.sample_data.is_none();
+        let mut first = BTreeMap::new();
+        pairs
+            .iter()
+            .enumerate()
+            .map(|(k, &[a, b])| {
+                if !reuse {
+                    return None;
+                }
+                let key = [a.min(b), a.max(b)];
+                match first.get(&key) {
+                    Some(&source) => Some(source),
+                    None => {
+                        first.insert(key, k);
+                        None
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Return whether two pairs of `projection_pairs` hold the same two variables in the swapped
+    /// axis order. Only then can `reuse_samples_of_equivalent_pairs` change a draw.
+    pub fn has_equivalent_pairs(&self) -> bool {
+        let mut seen = BTreeSet::new();
+        !self
+            .projection_pairs()
+            .into_iter()
+            .all(|[a, b]| seen.insert([a.min(b), a.max(b)]))
+    }
+
+    /// Return the box optimization options that a run of this configuration uses.
+    /// A stored configuration without options trims with reduced passes and a 200-pass cap.
+    /// A model configuration without options uses `BoxSsoOptions::default()`.
+    /// The requirement space of the result always equals `self.requirement_space`.
+    pub fn effective_optimization_options(&self) -> BoxSsoOptions {
+        let mut options = match &self.optimization_options {
+            Some(options) => options.clone(),
+            None if self.sample_data.is_some() => BoxSsoOptions {
+                trimming: TrimOptions {
+                    passes: TrimmingPasses::Reduced,
+                    maximum_passes: Some(200),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            None => BoxSsoOptions::default(),
+        };
+        options.requirement_space = self.requirement_space;
+        options
+    }
+
+    /// Count and admit one projection request before samples or evaluator arrays are allocated.
+    /// Configuration edits remain valid above this limit. Only a request applies the fixed two-million-row rule.
+    /// Return exact pair, row, and panel counts. The first evaluator batch adds its numeric channel layout.
+    pub fn plan_workload(&self) -> Result<XRayWorkPlan> {
+        if self.sample_data.is_some() {
+            return Ok(self.plan_stored_workload()?.0);
+        }
+        if self.samples_per_pair == 0 {
+            return Err(XRayError::InvalidInput(
+                "samples per pair must be positive".into(),
+            ));
+        }
+        let pairs = self.projection_pairs();
+        let rows = checked_mul(pairs.len(), self.samples_per_pair)?;
+        if rows > MAXIMUM_TOTAL_PROJECTION_SAMPLES {
+            return Err(XRayError::InvalidInput(format!(
+                "{} projection pairs with {} samples each require {} total projection samples; the limit is {}. Select fewer pairs or fewer samples per pair.",
+                pairs.len(),
+                self.samples_per_pair,
+                rows,
+                MAXIMUM_TOTAL_PROJECTION_SAMPLES
+            )));
+        }
+        // A pair that reuses the samples of an equivalent pair draws and evaluates nothing.
+        let drawn = self
+            .sample_sources()
+            .iter()
+            .filter(|source| source.is_none())
+            .count();
+        Ok(XRayWorkPlan {
+            figure_count: pairs.len(),
+            pairs,
+            samples_per_pair: self.samples_per_pair,
+            sample_count: rows,
+            evaluation_count: checked_mul(drawn, self.samples_per_pair)?,
+            numeric_channel_layout: Vec::new(),
+            retained_numeric_bytes: 0,
+            source_mode: crate::XRaySourceMode::Model,
+            per_pair_counts: vec![],
+        })
+    }
+
+    /// Plan a stored-data request, and return the eligible source rows of each pair with the plan.
+    /// Output: the plan with the actual row count per pair, and one ascending row-index list per pair, in pair order.
+    /// The stored arrays are validated once for all pairs. `compute_stored_projections` keeps the row lists,
+    /// so one request selects the rows of each pair only once.
+    pub(crate) fn plan_stored_workload(&self) -> Result<(XRayWorkPlan, Vec<Vec<usize>>)> {
+        let pair_rows = crate::stored::pair_row_indices(self)?;
+        let per_pair_counts: Vec<usize> = pair_rows.iter().map(Vec::len).collect();
+        let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
+            total.checked_add(*count).ok_or_else(overflow)
+        })?;
+        let pairs = self.projection_pairs();
+        let plan = XRayWorkPlan {
+            figure_count: pairs.len(),
+            pairs,
+            samples_per_pair: 0,
+            sample_count,
+            evaluation_count: 0,
+            numeric_channel_layout: vec![],
+            retained_numeric_bytes: 0,
+            source_mode: crate::XRaySourceMode::Stored,
+            per_pair_counts,
+        };
+        Ok((plan, pair_rows))
+    }
+
+    /// Return whether projections evaluate a model or select direct stored observations.
+    pub fn source_mode(&self) -> crate::XRaySourceMode {
+        if self.sample_data.is_some() {
+            crate::XRaySourceMode::Stored
+        } else {
+            crate::XRaySourceMode::Model
+        }
+    }
+
+    /// Align stored columns to current records before installing or reading a complete configuration.
+    pub(crate) fn align_stored_columns(&mut self) -> Result<()> {
+        if let Some(data) = &self.sample_data {
+            let variables = self
+                .variables
+                .iter()
+                .map(|item| item.name.clone())
+                .collect::<Vec<_>>();
+            let quantities = self
+                .quantities
+                .iter()
+                .map(|item| item.name.clone())
+                .collect::<Vec<_>>();
+            if data.variable_names() != variables.as_slice()
+                || data.quantity_names() != quantities.as_slice()
+            {
+                self.sample_data = Some(data.aligned(&variables, &quantities)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the finite outer design box with one coordinate per declared variable.
+    pub fn design_space(&self) -> Result<DesignBox> {
+        Ok(DesignBox::new(
+            Array1::from_iter(self.variables.iter().map(|x| x.lower)),
+            Array1::from_iter(self.variables.iter().map(|x| x.upper)),
+        )?)
+    }
+
+    /// Return the contained selected solution box. Fixed solution coordinates are valid.
+    pub fn solution_box(&self) -> Result<DesignBox> {
+        Ok(DesignBox::new(
+            Array1::from_iter(self.variables.iter().map(|x| x.box_lower)),
+            Array1::from_iter(self.variables.iter().map(|x| x.box_upper)),
+        )?)
+    }
+
+    /// Serialize only result-affecting configuration, including sampler and optimization options.
+    /// Display names, descriptions, units, colors, violation text, monitor, and grid layout do not change numerical evidence.
+    /// The projection view enters only through the pairs it selects, so a normal view whose pairs
+    /// equal the matrix pairs has the same identity as the matrix view. Sample reuse enters only
+    /// when some pairs are equivalent, because only then does it change the draws.
+    /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
+    /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
+    pub fn numerical_configuration(&self) -> Result<String> {
+        serialized_text(&self.numerical_record())
+    }
+
+    /// Return the copy of this configuration that `numerical_configuration` serializes: the
+    /// result-affecting fields keep their values, and every other field takes a fixed value.
+    fn numerical_record(&self) -> XRayConfig {
+        let mut numerical = self.clone();
+        numerical.desired_pairs = self.projection_pairs();
+        numerical.projection_view = ProjectionView::Normal;
+        if self.sample_data.is_some() || !self.has_equivalent_pairs() {
+            numerical.reuse_samples_of_equivalent_pairs = true;
+        }
+        numerical.monitor = default_monitor();
+        numerical.maximum_number_of_plots_per_row = default_plot_columns();
+        numerical.limits = XRayResourceLimits::default();
+        numerical.batch_size = XRayConfig::DEFAULT_BATCH_SIZE;
+        for variable in &mut numerical.variables {
+            variable.display_name.clear();
+            variable.description.clear();
+            variable.unit.clear();
+        }
+        for quantity in numerical
+            .quantities
+            .iter_mut()
+            .chain(&mut numerical.physical_quantities)
+        {
+            quantity.display_name.clear();
+            quantity.description.clear();
+            quantity.unit.clear();
+            quantity.violation_color = [0, 0, 0];
+            quantity.violation_text.clear();
+        }
+        for parameter in &mut numerical.parameters {
+            parameter.description.clear();
+            parameter.unit.clear();
+        }
+        numerical
+    }
+
+    /// Apply current display fields by stable record name while preserving all producing numerical inputs.
+    /// Unmatched historical records retain their producing labels. This never changes bounds, activation, limits, or sample data.
+    pub fn with_display_from(&self, current: &Self) -> Self {
+        let mut displayed = self.clone();
+        displayed.monitor = current.monitor;
+        displayed.maximum_number_of_plots_per_row = current.maximum_number_of_plots_per_row;
+        for variable in &mut displayed.variables {
+            if let Some(source) = current
+                .variables
+                .iter()
+                .find(|source| source.name == variable.name)
+            {
+                variable.display_name.clone_from(&source.display_name);
+                variable.description.clone_from(&source.description);
+                variable.unit.clone_from(&source.unit);
+            }
+        }
+        for (quantities, sources) in [
+            (&mut displayed.quantities, &current.quantities),
+            (
+                &mut displayed.physical_quantities,
+                &current.physical_quantities,
+            ),
+        ] {
+            for quantity in quantities {
+                if let Some(source) = sources.iter().find(|source| source.name == quantity.name) {
+                    quantity.display_name.clone_from(&source.display_name);
+                    quantity.description.clone_from(&source.description);
+                    quantity.unit.clone_from(&source.unit);
+                    quantity.violation_color = source.violation_color;
+                    quantity.violation_text.clone_from(&source.violation_text);
+                }
+            }
+        }
+        for parameter in &mut displayed.parameters {
+            if let Some(source) = current
+                .parameters
+                .iter()
+                .find(|source| source.name == parameter.name)
+            {
+                parameter.description.clone_from(&source.description);
+                parameter.unit.clone_from(&source.unit);
+            }
+        }
+        displayed
+    }
+}
+
+/// Exact admitted row/panel counts and retained numeric channel bytes. No memory or export heuristic appears here.
+/// In-process evaluation cannot enforce a hard deadline during an evaluator call.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct XRayWorkPlan {
+    pub pairs: Vec<[usize; 2]>,
+    pub samples_per_pair: usize,
+    pub sample_count: usize,
+    pub evaluation_count: usize,
+    pub figure_count: usize,
+    pub numeric_channel_layout: Vec<crate::NumericChannelLayout>,
+    pub retained_numeric_bytes: usize,
+    pub source_mode: crate::XRaySourceMode,
+    /// Actual eligible rows per stored panel. Empty for equally sized model panels.
+    pub per_pair_counts: Vec<usize>,
+}
+
+/// A validated domain with identity and an increasing revision counter.
+/// Cloning retains identity so background jobs can compute against an independent snapshot.
+#[derive(Debug, Clone)]
+pub struct XRayDomain {
+    config: XRayConfig,
+    /// The serialized texts of `config` that each configuration stamp copies. The first stamp of
+    /// an installed configuration builds them, and `replace_config` discards them.
+    serialized: OnceLock<SerializedConfiguration>,
+    identity: u64,
+    revision: u64,
+    evaluator_inputs: InputSource,
+    sampler_inputs: InputSource,
+}
+
+impl XRayDomain {
+    /// Validate a complete configuration and assign a fresh process-local domain identity.
+    pub fn new(mut config: XRayConfig) -> Result<Self> {
+        config.align_stored_columns()?;
+        config.validate()?;
+        Ok(Self {
+            config,
+            serialized: OnceLock::new(),
+            identity: NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed),
+            revision: 0,
+            evaluator_inputs: InputSource::Undeclared,
+            sampler_inputs: InputSource::Undeclared,
+        })
+    }
+    /// Create a data-only domain using explicit variable records and raw-measure limits from configuration.
+    /// Stored arrays are copied and aligned by name. The model identity is cleared; no model can share this source.
+    pub fn from_samples(mut config: XRayConfig, data: crate::XRaySampleData) -> Result<Self> {
+        config.evaluator_id.clear();
+        config.evaluator_version.clear();
+        config.sample_data = Some(data);
+        Self::new(config)
+    }
+    /// Return the immutable live configuration; callers edit a clone before replacement.
+    pub fn config(&self) -> &XRayConfig {
+        &self.config
+    }
+    /// Return the process-local identity used to reject cross-domain results.
+    pub fn identity(&self) -> u64 {
+        self.identity
+    }
+    /// Return the numerical-input revision. Display-only replacements preserve this value.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    /// Validate and atomically install a complete replacement. Failure leaves the domain unchanged.
+    pub fn replace_config(&mut self, mut config: XRayConfig) -> Result<()> {
+        if config.source_mode() != self.config.source_mode() {
+            return Err(XRayError::InvalidInput(
+                "source mode cannot change within an existing domain; construct a new domain"
+                    .into(),
+            ));
+        }
+        if self.config.sample_data.is_some()
+            && config
+                .physical_quantities
+                .iter()
+                .map(|item| &item.name)
+                .ne(self
+                    .config
+                    .physical_quantities
+                    .iter()
+                    .map(|item| &item.name))
+        {
+            return Err(XRayError::InvalidInput("stored physical columns retain their declared order; construct a new domain to change their names or order".into()));
+        }
+        if config.desired_pairs == self.config.desired_pairs {
+            config.desired_pairs = pairs_following_names(&self.config, &config);
+        }
+        config.align_stored_columns()?;
+        config.validate()?;
+        let revision = if same_numerical_text(&self.config, &config)? {
+            self.revision
+        } else {
+            self.revision.checked_add(1).ok_or_else(overflow)?
+        };
+        self.serialized = OnceLock::new();
+        self.config = config;
+        self.revision = revision;
+        Ok(())
+    }
+    /// Replace solution bounds after checking dimensions and containment; return a new revision.
+    pub fn set_solution_box(&mut self, bounds: &DesignBox) -> Result<()> {
+        if bounds.dimension() != self.config.variables.len() {
+            return Err(XRayError::InvalidInput(
+                "solution box dimension mismatch".into(),
+            ));
+        }
+        let mut config = self.config.clone();
+        for (i, x) in config.variables.iter_mut().enumerate() {
+            x.box_lower = bounds.lower()[i];
+            x.box_upper = bounds.upper()[i];
+        }
+        self.replace_config(config)
+    }
+    /// Bind an optional live evaluator-input observer without importing executable code.
+    /// Validate a declaration before installation. Future declared changes invalidate evidence without a domain revision change.
+    pub fn set_evaluator_input_provider(&mut self, provider: Option<InputProvider>) -> Result<()> {
+        if self.config.sample_data.is_some() && provider.is_some() {
+            return Err(XRayError::InvalidInput(
+                "stored observations cannot bind an evaluator".into(),
+            ));
+        }
+        let source = provider.map_or(InputSource::Undeclared, InputSource::Live);
+        let _ = source.capture()?;
+        self.evaluator_inputs = source;
+        Ok(())
+    }
+    /// Bind optional live input declarations for a custom sampler. Exclude counters and caches from this record.
+    pub fn set_sampler_input_provider(&mut self, provider: Option<InputProvider>) -> Result<()> {
+        if self.config.sample_data.is_some() && provider.is_some() {
+            return Err(XRayError::InvalidInput(
+                "stored observations cannot bind a sampler".into(),
+            ));
+        }
+        let source = provider.map_or(InputSource::Undeclared, InputSource::Live);
+        let _ = source.capture()?;
+        self.sampler_inputs = source;
+        Ok(())
+    }
+    /// Copy the evaluator's declared input values. None means no declaration, rather than a verified empty model.
+    pub fn evaluator_input_snapshot(&self) -> Result<Option<InputSnapshot>> {
+        self.evaluator_inputs.capture()
+    }
+    /// Copy a custom sampler's declared input values. Built-in code requires no external mutable collaborator.
+    pub fn sampler_input_snapshot(&self) -> Result<Option<InputSnapshot>> {
+        self.sampler_inputs.capture()
+    }
+    /// Freeze declared collaborator values and copy configuration while retaining domain identity and numerical revision.
+    /// Pair this copy with a registry input-aware factory to construct an independent evaluator from the frozen values.
+    pub fn snapshot(&self) -> Result<Self> {
+        self.snapshot_collaborators(true, true)
+    }
+    /// Freeze only collaborators whose factories accept captured inputs; retain live observers for shared collaborators.
+    pub(crate) fn snapshot_collaborators(&self, evaluator: bool, sampler: bool) -> Result<Self> {
+        let mut snapshot = self.clone();
+        if evaluator {
+            snapshot.evaluator_inputs = InputSource::Captured(self.evaluator_input_snapshot()?);
+        }
+        if sampler {
+            snapshot.sampler_inputs = InputSource::Captured(self.sampler_input_snapshot()?);
+        }
+        Ok(snapshot)
+    }
+    /// Report whether an explicitly attached evaluator observer is live rather than imported data.
+    pub(crate) fn evaluator_input_observer_live(&self) -> bool {
+        self.evaluator_inputs.is_live()
+    }
+    /// Report whether an explicitly attached sampler observer is live rather than imported data.
+    pub(crate) fn sampler_input_observer_live(&self) -> bool {
+        self.sampler_inputs.is_live()
+    }
+    /// Retain archived declarations without attaching a live model. Restoration cannot certify current executable inputs.
+    pub(crate) fn restore_input_snapshots(
+        &mut self,
+        evaluator: Option<InputSnapshot>,
+        sampler: Option<InputSnapshot>,
+    ) -> Result<()> {
+        if let Some(inputs) = &evaluator {
+            inputs.validate()?;
+        }
+        if let Some(inputs) = &sampler {
+            inputs.validate()?;
+        }
+        self.evaluator_inputs = InputSource::Captured(evaluator);
+        self.sampler_inputs = InputSource::Captured(sampler);
+        Ok(())
+    }
+    /// Compare producing numerical inputs to live observations. Unknown collaborator inputs remain explicitly unverifiable.
+    pub fn configuration_status(
+        &self,
+        producing: Option<&ConfigurationStamp>,
+    ) -> Result<ConfigurationStatus> {
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        let inputs_match = match producing {
+            Some(stamp) => self.matches_with_inputs(stamp, &evaluator_inputs, &sampler_inputs)?,
+            None => false,
+        };
+        if self.config.sample_data.is_some() {
+            return Ok(ConfigurationStatus {
+                producing_inputs_available: producing.is_some(),
+                inputs_match,
+                inputs_changed: producing.is_some() && !inputs_match,
+                provenance_verifiable: producing.is_some() && inputs_match,
+                evaluator_inputs_verifiable: producing.is_some() && inputs_match,
+                sampler_inputs_verifiable: producing.is_some() && inputs_match,
+                results_are_stale: producing.is_some() && !inputs_match,
+            });
+        }
+        let evaluator_inputs_verifiable = self.evaluator_inputs.is_live()
+            && evaluator_inputs
+                .as_ref()
+                .is_some_and(|inputs| inputs.complete)
+            && producing
+                .and_then(|stamp| stamp.evaluator_inputs.as_ref())
+                .is_some_and(|inputs| inputs.complete);
+        let producing_builtin_sampler = producing
+            .map(|stamp| {
+                serde_json::from_str::<XRayConfig>(&stamp.numerical_configuration)
+                    .map(|config| config.projection_sampling.is_builtin())
+                    .map_err(|error| {
+                        XRayError::InvalidInput(format!(
+                            "invalid producing numerical configuration: {error}"
+                        ))
+                    })
+            })
+            .transpose()?
+            .unwrap_or(false);
+        let sampler_inputs_verifiable = (self.config.projection_sampling.is_builtin()
+            && producing_builtin_sampler)
+            || (self.sampler_inputs.is_live()
+                && sampler_inputs
+                    .as_ref()
+                    .is_some_and(|inputs| inputs.complete)
+                && producing
+                    .and_then(|stamp| stamp.sampler_inputs.as_ref())
+                    .is_some_and(|inputs| inputs.complete));
+        Ok(ConfigurationStatus {
+            producing_inputs_available: producing.is_some(),
+            inputs_match,
+            inputs_changed: producing.is_some() && !inputs_match,
+            provenance_verifiable: producing.is_some()
+                && evaluator_inputs_verifiable
+                && sampler_inputs_verifiable,
+            evaluator_inputs_verifiable,
+            sampler_inputs_verifiable: producing.is_some() && sampler_inputs_verifiable,
+            results_are_stale: producing.is_some() && !inputs_match,
+        })
+    }
+    /// Capture full producing metadata separately from numerical inputs used for freshness.
+    /// Only declared collaborator values can be compared. Captures do not include runtime counters or caches unless misdeclared.
+    /// The configuration texts are copies of the serialization that the first stamp of the installed
+    /// configuration made. They equal a new serialization, because the configuration changes only
+    /// through `new` and `replace_config`.
+    pub fn stamp(&self) -> Result<ConfigurationStamp> {
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        let texts = self.texts()?;
+        Ok(ConfigurationStamp {
+            domain_identity: self.identity,
+            domain_revision: self.revision,
+            configuration: texts.full.clone(),
+            numerical_configuration: texts.numerical.clone(),
+            evaluator_inputs,
+            sampler_inputs,
+        })
+    }
+
+    /// Return whether `stamp` equals a new stamp of this domain. The result and the capture errors
+    /// are those of `self.stamp()? == *stamp`.
+    ///
+    /// A stamp of another domain or of another revision differs in a compared field, so this check
+    /// returns false without the configuration texts. A bound edit therefore never serializes the
+    /// configuration for this check. A stamp of the current revision is compared with the kept
+    /// texts, without a copy of them.
+    pub fn stamp_matches(&self, stamp: &ConfigurationStamp) -> Result<bool> {
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        self.matches_with_inputs(stamp, &evaluator_inputs, &sampler_inputs)
+    }
+
+    /// Return whether `stamp` equals a stamp of this domain with the given captured inputs.
+    fn matches_with_inputs(
+        &self,
+        stamp: &ConfigurationStamp,
+        evaluator_inputs: &Option<InputSnapshot>,
+        sampler_inputs: &Option<InputSnapshot>,
+    ) -> Result<bool> {
+        if stamp.domain_identity != self.identity || stamp.domain_revision != self.revision {
+            return Ok(false);
+        }
+        Ok(stamp.matches(
+            self.identity,
+            self.revision,
+            &self.texts()?.numerical,
+            evaluator_inputs,
+            sampler_inputs,
+        ))
+    }
+
+    /// Return the serialized texts of the installed configuration. The first call builds them.
+    fn texts(&self) -> Result<&SerializedConfiguration> {
+        if let Some(texts) = self.serialized.get() {
+            return Ok(texts);
+        }
+        let texts = SerializedConfiguration::new(&self.config)?;
+        Ok(self.serialized.get_or_init(|| texts))
+    }
+}
+
+impl XRayDomain {
+    /// Observe a declaration inside the job clock. A slow observer cannot permit an over-deadline model call.
+    pub(crate) fn stamp_checked(&self, control: &crate::JobControl) -> Result<ConfigurationStamp> {
+        control.check()?;
+        let stamp = self.stamp()?;
+        control.check()?;
+        Ok(stamp)
+    }
+}
+/// The serialized texts of one installed configuration, kept with the domain.
+///
+/// A stored-data configuration holds every observation. Its serialization costs time in proportion to the data,
+/// and each projection request takes two stamps. The domain therefore serializes an installed configuration at most
+/// once: its first stamp builds this record, and later stamps copy the texts. A bound edit installs a configuration
+/// without this record, so a drag of a bound serializes no stored observation. The configuration field of `XRayDomain` is private and
+/// changes only through `new` and `replace_config`, which both discard this record. So the texts always equal a new
+/// serialization. The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
+#[derive(Debug, Clone)]
+struct SerializedConfiguration {
+    /// The complete configuration, as `serde_json::to_string`.
+    full: String,
+    /// The result-affecting configuration, as `XRayConfig::numerical_configuration`.
+    numerical: String,
+}
+
+impl SerializedConfiguration {
+    /// Serialize the complete configuration and its result-affecting part.
+    /// Input: the installed configuration. Output: both texts.
+    fn new(config: &XRayConfig) -> Result<Self> {
+        Ok(Self {
+            full: serialized_text(config)?,
+            numerical: config.numerical_configuration()?,
+        })
+    }
+}
+
+/// Serialize a configuration record to compact JSON text.
+fn serialized_text(config: &XRayConfig) -> Result<String> {
+    serde_json::to_string(config).map_err(|error| XRayError::InvalidInput(error.to_string()))
+}
+
+/// Return whether two configurations have the same `numerical_configuration` text.
+///
+/// Behavior: when both configurations hold clones of one stored-data value, the comparison
+/// serializes their result-affecting fields without the stored observations. Otherwise it compares
+/// the two complete numerical texts. A bound edit of a stored-data configuration therefore
+/// serializes no stored observation.
+///
+/// Theory: the numerical text is one JSON object with the same fields in the same order for every
+/// configuration. Two such texts are equal exactly when the text of each field is equal. Clones of
+/// one stored-data value give the same text for that field, so only the other fields can differ.
+fn same_numerical_text(old: &XRayConfig, new: &XRayConfig) -> Result<bool> {
+    let shared = matches!(
+        (&old.sample_data, &new.sample_data),
+        (Some(old), Some(new)) if old.shares_observations_with(new)
+    );
+    if !shared {
+        return Ok(old.numerical_configuration()? == new.numerical_configuration()?);
+    }
+    let without_observations = |config: &XRayConfig| {
+        let mut numerical = config.numerical_record();
+        numerical.sample_data = None;
+        serialized_text(&numerical)
+    };
+    Ok(without_observations(old)? == without_observations(new)?)
+}
+
+/// Declared producing inputs for freshness checks. Model-internal hidden state is outside this contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigurationStamp {
+    pub domain_identity: u64,
+    pub domain_revision: u64,
+    pub configuration: String,
+    pub numerical_configuration: String,
+    pub evaluator_inputs: Option<InputSnapshot>,
+    pub sampler_inputs: Option<InputSnapshot>,
+}
+
+impl ConfigurationStamp {
+    /// Return whether this stamp equals a stamp with the given compared fields, as `==` decides.
+    /// `XRayDomain::stamp_matches` uses it to compare without a copy of the configuration texts.
+    fn matches(
+        &self,
+        domain_identity: u64,
+        domain_revision: u64,
+        numerical_configuration: &str,
+        evaluator_inputs: &Option<InputSnapshot>,
+        sampler_inputs: &Option<InputSnapshot>,
+    ) -> bool {
+        self.domain_identity == domain_identity
+            && self.domain_revision == domain_revision
+            && self.numerical_configuration == numerical_configuration
+            && self.evaluator_inputs == *evaluator_inputs
+            && self.sampler_inputs == *sampler_inputs
+    }
+}
+
+impl PartialEq for ConfigurationStamp {
+    /// Compare identity, numerical revision, numerical inputs, and collaborator declarations; ignore display-only differences.
+    fn eq(&self, other: &Self) -> bool {
+        self.matches(
+            other.domain_identity,
+            other.domain_revision,
+            &other.numerical_configuration,
+            &other.evaluator_inputs,
+            &other.sampler_inputs,
+        )
+    }
+}
+impl Eq for ConfigurationStamp {}
+
+/// Load a configuration from an external source such as a native workbook reader.
+pub trait ConfigurationSource {
+    /// Read source data, apply the supplied resource limits, and return a validated complete configuration.
+    fn read_configuration(&self, limits: &XRayResourceLimits) -> Result<XRayConfig>;
+}
+
+/// Return the projection pairs of `current` with each pair tied to its variable names, as indices into `replacement`.
+/// Use this when the replacement keeps the pair indices of `current`, so a reordered variable list cannot move a pair.
+/// If a named variable no longer exists, no pair survives and all unordered pairs of the replacement are chosen.
+fn pairs_following_names(current: &XRayConfig, replacement: &XRayConfig) -> Vec<[usize; 2]> {
+    let position = |index: usize| {
+        let name = &current.variables.get(index)?.name;
+        replacement.variables.iter().position(|v| &v.name == name)
+    };
+    let mapped: Option<Vec<[usize; 2]>> = current
+        .desired_pairs
+        .iter()
+        .map(|&[a, b]| Some([position(a)?, position(b)?]))
+        .collect();
+    mapped.unwrap_or_else(|| {
+        let count = replacement.variables.len();
+        (0..count)
+            .flat_map(|i| ((i + 1)..count).map(move |j| [i, j]))
+            .collect()
+    })
+}
+
+/// Reject a blank machine-readable name.
+fn valid_name(name: &str) -> Result<()> {
+    if name.trim().is_empty() {
+        Err(XRayError::InvalidInput(
+            "names must contain non-space text".into(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+/// Reject blank or repeated names within one declared record group.
+fn unique_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        valid_name(name)?;
+        if !seen.insert(name) {
+            return Err(XRayError::InvalidInput(format!("duplicate name: {name}")));
+        }
+    }
+    Ok(())
+}
+/// Multiply bounded work counts without wrapping platform-sized integers.
+pub(crate) fn checked_mul(a: usize, b: usize) -> Result<usize> {
+    a.checked_mul(b).ok_or_else(overflow)
+}
+/// Describe count arithmetic overflow without allocating an array.
+fn overflow() -> XRayError {
+    XRayError::InvalidInput("requested work exceeds addressable size".into())
+}
+
+/// Return the pairs of the matrix view of `n` variables, in plot order. Row `y` holds variable
+/// `y` on the vertical axis against every other variable `x`, in variable order, so the view has
+/// `n` rows of `n - 1` pairs `[x, y]`. One or zero variables give no pair.
+pub(crate) fn matrix_pairs(n: usize) -> Vec<[usize; 2]> {
+    (0..n)
+        .flat_map(|y| (0..n).filter(move |&x| x != y).map(move |x| [x, y]))
+        .collect()
+}
+
+/// Reuse the samples of equivalent pairs when serialized inputs omit this preference.
+fn default_true() -> bool {
+    true
+}
+
+/// Select the first native monitor when serialized inputs omit this display preference.
+fn default_monitor() -> usize {
+    1
+}
+/// Arrange at most three projection columns when serialized inputs omit the layout preference.
+fn default_plot_columns() -> usize {
+    3
+}

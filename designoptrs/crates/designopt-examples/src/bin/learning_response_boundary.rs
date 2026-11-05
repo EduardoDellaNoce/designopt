@@ -1,0 +1,120 @@
+//! Add native model observations near an uncertain requirement boundary and retain explicit learning work.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin learning_response_boundary -- --diagnostics`.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_examples::LessonOptions;
+use designopt_plotting::{PlotOptions, surrogate_svg};
+use designopt_surrogate::{
+    GaussianProcessOptions, GaussianProcessSurrogate, LearningRunOptions, LimitCandidateStrategy,
+    PredictionModel, ResponseLimits, regression_metrics, train_active,
+};
+use ndarray::{Array2, array};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
+
+/// Learn the dimensionless response `y=x^2` on `[-1, 1]`, with the requirement `y <= 0.25`.
+/// Three initial observations and six one-row updates use at most nine expensive response rows.
+/// The exact acceptable interval is `[-0.5, 0.5]`. Acquisition scores guide learning and do not certify classification.
+fn main() -> Result<()> {
+    let command = LessonOptions::from_env()?;
+    let domain = DesignBox::new(array![-1.0], array![1.0])?;
+    let initial = array![[-1.0], [0.0], [1.0]];
+    let mut strategy = LimitCandidateStrategy {
+        limits: ResponseLimits::broadcast(f64::NEG_INFINITY, 0.25, 1)?,
+        exploration_factor: 2.0,
+        candidate_count: 128,
+        retain_candidates: command.diagnostics,
+    };
+    let options = LearningRunOptions {
+        iterations: 6,
+        initial_evaluations: 3,
+        batch_size: 1,
+        max_evaluations: Some(9),
+        retain_history: command.diagnostics,
+        retain_training_snapshots: command.diagnostics,
+        ..Default::default()
+    };
+    // Each round predicts a fresh candidate pool, ranks uncertain boundary locations, evaluates selected rows, and refits.
+    // A finite random pool can miss a better acquisition location. Increasing it spends more prediction work.
+    let result = train_active(
+        || {
+            // Keep one kernel and trend family so this lesson isolates boundary sampling.
+            // General Gaussian defaults also compare model families before fitting each output.
+            GaussianProcessSurrogate::new(GaussianProcessOptions {
+                kernel_candidates: None,
+                basis_candidates: None,
+                retain_history: command.diagnostics,
+                ..Default::default()
+            })
+        },
+        |samples| Ok(samples.mapv(|value| value * value)),
+        &domain,
+        initial.view(),
+        &mut strategy,
+        &options,
+        &mut ChaCha8Rng::seed_from_u64(31),
+    )?;
+    println!(
+        "Learning termination: {:?}; completed rounds: {}; actual response rows: {}; fits: {}; elapsed {:.6} seconds",
+        result.stop_reason,
+        result.completed_rounds,
+        result.evaluated_rows,
+        result.model_fits,
+        result.elapsed_seconds
+    );
+    let model = result
+        .model
+        .as_ref()
+        .ok_or_else(|| DesignOptError::Evaluation("learning returned no fitted model".into()))?;
+    let validation = Array2::from_shape_fn((200, 1), |(row, _)| -0.995 + row as f64 * 0.01);
+    let truth = validation.mapv(|x| x * x);
+    let prediction = model.predict(validation.view())?;
+    let metrics = regression_metrics(truth.view(), prediction.mean.view(), None, None)?;
+    let classification_errors = truth
+        .iter()
+        .zip(prediction.mean.iter())
+        .filter(|(observed, estimated)| (**observed <= 0.25) != (**estimated <= 0.25))
+        .count();
+    println!(
+        "Fixed midpoint-grid root-mean-square error: {:.6e}; classification errors: {classification_errors}/200",
+        metrics.rmse[0]
+    );
+    println!(
+        "Exact acceptable interval: [-0.5, 0.5]. Finite validation does not certify the entire interval."
+    );
+    if let Some(history) = &result.history {
+        for record in history {
+            println!(
+                "Round {}: designs {}, response rows {}, fits {}",
+                record.iteration,
+                record.selection.designs,
+                record.evaluated_rows,
+                record.model_fits
+            );
+        }
+    }
+    if command.output_directory.is_some() {
+        let observed = truth.column(0).to_vec();
+        let predicted = prediction.mean.column(0).to_vec();
+        let deviation = prediction
+            .standard_deviation
+            .as_ref()
+            .map(|values| values.column(0).to_vec());
+        command.write_svg(
+            "learned_boundary.svg",
+            &surrogate_svg(
+                &observed,
+                &predicted,
+                deviation.as_deref(),
+                &PlotOptions {
+                    title: "Response validation after sequential learning".into(),
+                    ..Default::default()
+                },
+            )?,
+        )?;
+    }
+    Ok(())
+}

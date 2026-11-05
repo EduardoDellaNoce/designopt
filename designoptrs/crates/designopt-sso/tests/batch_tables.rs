@@ -1,0 +1,614 @@
+//! Protect native batch tables, shared literal parsing, and fixed-option inheritance.
+
+// Copyright 2026 Eduardo Rodrigues Della Noce
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use designopt_core::Result;
+use designopt_sso::batch::*;
+use designopt_sso::components::{ComponentShapeType, ComponentSsoOptions};
+use designopt_sso::{
+    BoxSsoOptions, GrowthAdaptation, LeannessPolicy, OptimizationPhase, RequirementSpace,
+    TrimmingOrderMode, TrimmingPasses,
+};
+use ndarray::array;
+use std::path::PathBuf;
+
+/// Isolate table files in a unique temporary directory and remove them after the test.
+struct TableDirectory(PathBuf);
+
+impl TableDirectory {
+    /// Create an empty fixture directory below the operating system temporary directory.
+    fn new() -> std::io::Result<Self> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "designopt-batch-tables-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for TableDirectory {
+    /// Remove only this fixture's directory, including files created by native readers and writers.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Round-trip CSV and XLSX without executing literals, and preserve fixed defaults under blank case cells.
+#[test]
+fn native_batch_tables_preserve_literals_references_and_fixed_option_inheritance()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let csv = directory.0.join("cases.csv");
+    std::fs::write(
+        &csv,
+        "\u{feff}id,reference_id,number_samples,growth_rate,exploration_samples,maximum_exploration_iterations,maximum_consolidation_iterations,trimming_slack,apply_leanness\n reference ,,4,,[2 4],0,1,0.25,never\ncomparison,reference,,0.0,,,,,\n",
+    )?;
+    let limits = BatchTableOptions::default();
+    let cases = read_batch_cases(&csv, &limits)?;
+    assert_eq!(cases[0].id, "reference");
+    assert_eq!(cases[1].reference_id.as_deref(), Some("reference"));
+    assert_eq!(
+        cases[0].options["exploration_samples"],
+        BatchOptionValue::Matrix(array![[2.0, 4.0]])
+    );
+    let fixed = BoxSsoOptions {
+        number_samples: 6,
+        growth_rate: 0.125,
+        ..BoxSsoOptions::default()
+    };
+    let prepared = prepare_box_batch_cases(&cases, &fixed)?;
+    assert_eq!(prepared[0].options.number_samples, 4);
+    assert_eq!(prepared[0].options.growth_rate, 0.125);
+    assert_eq!(prepared[0].options.exploration_samples, vec![2, 4]);
+    assert_eq!(prepared[0].options.maximum_exploration_iterations, Some(0));
+    assert_eq!(
+        prepared[0].options.maximum_consolidation_iterations,
+        Some(1)
+    );
+    assert_eq!(prepared[0].options.trimming.slack, 0.25);
+    assert_eq!(prepared[0].options.apply_leanness, LeannessPolicy::Never);
+    assert_eq!(prepared[1].options.number_samples, 6);
+    assert_eq!(prepared[1].options.growth_rate, 0.0);
+    assert_eq!(fixed.growth_rate, 0.125);
+    for extension in ["csv", "xlsx"] {
+        let path = directory.0.join(format!("roundtrip.{extension}"));
+        write_batch_cases(&path, &cases, &limits)?;
+        let reread = read_batch_cases(&path, &limits)?;
+        assert_eq!(reread.len(), cases.len());
+        for (original, restored) in cases.iter().zip(&reread) {
+            assert_eq!(original.id, restored.id);
+            assert_eq!(original.reference_id, restored.reference_id);
+            assert_eq!(original.options, restored.options);
+        }
+    }
+    assert_eq!(parse_batch_option("  ", &limits)?, BatchOptionValue::Blank);
+    assert_eq!(
+        parse_batch_option("''", &limits)?,
+        BatchOptionValue::Text(String::new())
+    );
+    assert_eq!(
+        parse_batch_option("{true,[1 2];'a''b',[]}", &limits)?,
+        BatchOptionValue::Cells(vec![
+            vec![
+                BatchOptionValue::Boolean(true),
+                BatchOptionValue::Matrix(array![[1.0, 2.0]])
+            ],
+            vec![
+                BatchOptionValue::Text("a'b".into()),
+                BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)))
+            ],
+        ])
+    );
+    Ok(())
+}
+
+/// Prepare repeat-last component schedules and reject invalid options and table structure before model work.
+#[test]
+fn component_table_configuration_preserves_phase_options_and_rejects_invalid_inputs()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let directory = TableDirectory::new()?;
+    let csv = directory.0.join("components.csv");
+    std::fs::write(
+        &csv,
+        "id,reference_id,exploration_samples,maximum_exploration_iterations,maximum_consolidation_iterations,maximum_function_evaluations,requirement_space,use_shape_samples_exploration\ncase,,[2 4],1,0,Inf,Omega3,false\n",
+    )?;
+    let limits = BatchTableOptions::default();
+    let cases = read_batch_cases(&csv, &limits)?;
+    let prepared = prepare_component_batch_cases(&cases, &ComponentSsoOptions::default())?;
+    let options = &prepared[0].options;
+    assert_eq!(options.maximum_exploration_iterations, Some(1));
+    assert_eq!(options.maximum_consolidation_iterations, Some(0));
+    assert_eq!(options.sample_count(OptimizationPhase::Exploration, 0)?, 2);
+    assert_eq!(options.sample_count(OptimizationPhase::Exploration, 8)?, 4);
+    assert_eq!(options.maximum_function_evaluations, None);
+    assert_eq!(options.requirement_space, RequirementSpace::Omega3);
+    assert!(options.shape_exploration.is_none());
+    let mut invalid = cases.clone();
+    invalid[0]
+        .options
+        .insert("unknown_control".into(), BatchOptionValue::Boolean(true));
+    let error = prepare_component_batch_cases(&invalid, &ComponentSsoOptions::default())
+        .expect_err("unknown option rejects");
+    assert!(error.to_string().contains("case"));
+    assert!(error.to_string().contains("unknown_control"));
+    let mut bounded = limits.clone();
+    bounded.literals.max_elements = 1;
+    assert!(parse_batch_option("[1 2]", &bounded).is_err());
+    let unavailable_output = directory.0.join("rejected.csv");
+    assert!(write_batch_cases(&unavailable_output, &cases, &bounded).is_err());
+    assert!(!unavailable_output.exists());
+    bounded = limits.clone();
+    bounded.csv.max_rows = 1;
+    assert!(read_batch_cases(&csv, &bounded).is_err());
+    for table in [
+        "id,reference_id,id\ncase,,x\n",
+        "id,reference_id\ncase,missing\n",
+        "id,reference_id\n ,\n",
+        "ID,ReferenceID\ncase,\n",
+    ] {
+        std::fs::write(&csv, table)?;
+        assert!(read_batch_cases(&csv, &limits).is_err());
+    }
+    Ok(())
+}
+
+/// Translate one table of option names into both Rust option records, with exact values.
+/// Regression: a column name or an enumerated value matched in another letter case, or a cap ignored `Inf`,
+/// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers,
+/// or padding `[]` fell back to a fixed scalar padding limit instead of meaning no limit.
+#[test]
+fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> {
+    let table = |column: &str, value: BatchOptionValue| {
+        BatchCase::new(
+            "case",
+            None,
+            [(column.to_owned(), value)].into_iter().collect(),
+        )
+    };
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let spaces = [table("requirement_space", text("Omega1"))?];
+    let boxes = prepare_box_batch_cases(&spaces, &BoxSsoOptions::default())?;
+    let components = prepare_component_batch_cases(&spaces, &ComponentSsoOptions::default())?;
+    assert_eq!(boxes[0].options.requirement_space, RequirementSpace::Omega1);
+    assert_eq!(
+        components[0].options.requirement_space,
+        RequirementSpace::Omega1
+    );
+    for rejected in ["omega1", "OMEGA1"] {
+        let cases = [table("requirement_space", text(rejected))?];
+        assert!(prepare_box_batch_cases(&cases, &BoxSsoOptions::default()).is_err());
+    }
+    // `Inf` on a cap means no limit. The text `none` does not clear a field, and an earlier column name is unknown.
+    let fixed = BoxSsoOptions {
+        maximum_function_evaluations: Some(10),
+        ..BoxSsoOptions::default()
+    };
+    let unlimited = [table(
+        "maximum_function_evaluations",
+        BatchOptionValue::Number(f64::INFINITY),
+    )?];
+    assert_eq!(
+        prepare_box_batch_cases(&unlimited, &fixed)?[0]
+            .options
+            .maximum_function_evaluations,
+        None
+    );
+    for (column, value) in [
+        ("maximum_function_evaluations", text("none")),
+        ("MaxEvaluations", BatchOptionValue::Number(3.0)),
+        ("Number_Samples", BatchOptionValue::Number(3.0)),
+        ("growth_rate", BatchOptionValue::Number(f64::INFINITY)),
+    ] {
+        assert!(prepare_box_batch_cases(&[table(column, value)?], &fixed).is_err());
+    }
+    // A shape column belongs to component options, so it is an error on a box table.
+    let shape = [table("shape_type", text("simple"))?];
+    assert!(prepare_box_batch_cases(&shape, &fixed).is_err());
+    let prepared = prepare_component_batch_cases(&shape, &ComponentSsoOptions::default())?;
+    assert!(prepared[0].options.shape_exploration.is_some());
+    let saved = [table("save_design_score", BatchOptionValue::Boolean(true))?];
+    let prepared = prepare_box_batch_cases(&saved, &fixed)?;
+    assert!(prepared[0].options.save_labels);
+    assert!(!prepared[0].options.save_geometry_change);
+    // `growth_adaptation` takes the exact policy text. `[]` selects the default `volume`, as `None` does in DesignOptPy.
+    let fixed_linear = BoxSsoOptions {
+        growth_adaptation: GrowthAdaptation::Linear,
+        ..BoxSsoOptions::default()
+    };
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let reset = [table("growth_adaptation", empty)?];
+    assert_eq!(
+        prepare_box_batch_cases(&reset, &fixed_linear)?[0]
+            .options
+            .growth_adaptation,
+        GrowthAdaptation::Volume
+    );
+    let conservative = [table("growth_adaptation", text("volume-conservative"))?];
+    assert_eq!(
+        prepare_component_batch_cases(&conservative, &ComponentSsoOptions::default())?[0]
+            .options
+            .growth_adaptation,
+        GrowthAdaptation::VolumeConservative
+    );
+    let error = prepare_box_batch_cases(&[table("growth_adaptation", text("Volume"))?], &fixed)
+        .expect_err("growth_adaptation compares exactly");
+    assert!(error.to_string().contains("volume-conservative"), "{error}");
+    // Padding `[]` means no limit, also when the fixed options hold scalar padding limits.
+    let padded = ComponentSsoOptions {
+        minimum_padding: 2,
+        maximum_padding: Some(5),
+        ..ComponentSsoOptions::default()
+    };
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let cleared = BatchCase::new(
+        "case",
+        None,
+        [
+            ("minimum_padding".to_owned(), empty.clone()),
+            ("maximum_padding".to_owned(), empty),
+        ]
+        .into_iter()
+        .collect(),
+    )?;
+    let options = &prepare_component_batch_cases(&[cleared], &padded)?[0].options;
+    assert_eq!(options.padding_limits(0)?, (0, None));
+    Ok(())
+}
+
+/// Protects the `number_samples` schedule meaning of DesignOptPy in both workflows.
+/// Regression: a vector failed, a fixed component `sample_schedule` hid a case scalar, or `{}` cleared a box schedule.
+#[test]
+fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result<()> {
+    use designopt_sso::components::ComponentCountSchedule;
+    let case = |columns: &[(&str, BatchOptionValue)]| {
+        BatchCase::new(
+            "case",
+            None,
+            columns
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    let row = BatchOptionValue::Matrix(array![[2.0, 4.0]]);
+    let column = BatchOptionValue::Matrix(array![[2.0], [4.0]]);
+    let exploration = OptimizationPhase::Exploration;
+    let consolidation = OptimizationPhase::Consolidation;
+    let boxes = prepare_box_batch_cases(
+        &[case(&[
+            ("number_samples", row.clone()),
+            ("exploration_samples", BatchOptionValue::Blank),
+        ])?],
+        &BoxSsoOptions::default(),
+    )?;
+    let options = &boxes[0].options;
+    assert_eq!(options.sample_count(exploration, 0), 2);
+    assert_eq!(options.sample_count(exploration, 3), 4);
+    assert_eq!(options.sample_count(consolidation, 0), 2);
+    // A phase with its own schedule keeps it. Column order has no effect.
+    let boxes = prepare_box_batch_cases(
+        &[case(&[
+            ("number_samples", row.clone()),
+            (
+                "exploration_samples",
+                BatchOptionValue::Matrix(array![[5.0]]),
+            ),
+        ])?],
+        &BoxSsoOptions::default(),
+    )?;
+    assert_eq!(boxes[0].options.sample_count(exploration, 0), 5);
+    assert_eq!(boxes[0].options.sample_count(consolidation, 0), 2);
+    assert_eq!(boxes[0].options.sample_count(consolidation, 3), 4);
+    let components = prepare_component_batch_cases(
+        &[case(&[("number_samples", column)])?],
+        &ComponentSsoOptions::default(),
+    )?;
+    let options = &components[0].options;
+    assert_eq!(options.sample_count(exploration, 0)?, 2);
+    assert_eq!(options.sample_count(exploration, 3)?, 4);
+    assert_eq!(options.sample_count(consolidation, 0)?, 2);
+    // A case scalar replaces a fixed schedule.
+    let fixed = ComponentSsoOptions {
+        sample_schedule: Some(ComponentCountSchedule::Values(vec![9])),
+        ..ComponentSsoOptions::default()
+    };
+    let components = prepare_component_batch_cases(
+        &[case(&[("number_samples", BatchOptionValue::Number(3.0))])?],
+        &fixed,
+    )?;
+    assert_eq!(components[0].options.sample_count(exploration, 0)?, 3);
+    for value in [
+        BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0))),
+        BatchOptionValue::Matrix(array![[2.0, 0.0]]),
+    ] {
+        let cases = [case(&[("number_samples", value)])?];
+        let error = prepare_box_batch_cases(&cases, &BoxSsoOptions::default())
+            .expect_err("an empty or zero count fails");
+        assert!(error.to_string().contains("number_samples"), "{error}");
+        assert!(prepare_component_batch_cases(&cases, &ComponentSsoOptions::default()).is_err());
+    }
+    // `[]` is the only empty schedule. An empty cell `{}` is no vector in either workflow.
+    let cases = [case(&[(
+        "exploration_samples",
+        BatchOptionValue::Cells(Vec::new()),
+    )])?];
+    assert!(prepare_box_batch_cases(&cases, &BoxSsoOptions::default()).is_err());
+    assert!(prepare_component_batch_cases(&cases, &ComponentSsoOptions::default()).is_err());
+    Ok(())
+}
+
+/// Protects the shared cap rules of `candidate_sampler_options` and `maximum_sampler_evaluations`.
+/// Regression: `Inf` silently removed the batch cap in DesignOptRs only, and a zero cap ran until the first sampler call.
+#[test]
+fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let sampler = |key: &str, value: BatchOptionValue| {
+        BatchCase::new(
+            "case",
+            None,
+            [(
+                "candidate_sampler_options".to_owned(),
+                BatchOptionValue::Cells(vec![vec![text(key), value]]),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let fixed = ComponentSsoOptions::default();
+    let refill = prepare_component_batch_cases(
+        &[sampler(
+            "maximum_refill_batch_size",
+            BatchOptionValue::Number(f64::INFINITY),
+        )?],
+        &fixed,
+    )?;
+    assert_eq!(refill[0].options.sampling.batch_size, None);
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    for value in [
+        BatchOptionValue::Number(f64::INFINITY),
+        empty,
+        BatchOptionValue::Number(0.0),
+    ] {
+        let error = prepare_component_batch_cases(&[sampler("maximum_batches", value)?], &fixed)
+            .expect_err("maximum_batches must be a finite positive integer");
+        assert!(
+            error.to_string().contains("candidate_sampler_options"),
+            "{error}"
+        );
+    }
+    let zero = BatchCase::new(
+        "case",
+        None,
+        [(
+            "maximum_sampler_evaluations".to_owned(),
+            BatchOptionValue::Number(0.0),
+        )]
+        .into_iter()
+        .collect(),
+    )?;
+    let error = prepare_component_batch_cases(&[zero], &fixed)
+        .expect_err("a zero proposal cap fails before model work");
+    assert!(
+        error.to_string().contains("maximum_sampler_evaluations"),
+        "{error}"
+    );
+    Ok(())
+}
+
+/// Protects the order-independent table rules: save groups, the `shape_type` override, and name checks on blank cells.
+/// Regression: a Rust field shared by several save columns took the value of the last sorted column,
+/// a phase shape column overrode `shape_type`, and a misspelled column with only blank cells passed silently.
+/// Regression: a type column turned shape rows back on that the fixed options removed.
+#[test]
+fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let flag = BatchOptionValue::Boolean;
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let case = |columns: &[(&str, BatchOptionValue)]| {
+        BatchCase::new(
+            "case",
+            None,
+            columns
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    let fixed_box = BoxSsoOptions {
+        save_labels: true,
+        ..BoxSsoOptions::default()
+    };
+    // `save_labels` is true when any nonblank column of its group is true, whatever the column order.
+    let labels = |columns: &[(&str, BatchOptionValue)]| -> Result<bool> {
+        Ok(prepare_box_batch_cases(&[case(columns)?], &fixed_box)?[0]
+            .options
+            .save_labels)
+    };
+    assert!(labels(&[
+        ("save_design_score", flag(false)),
+        ("save_is_useful", flag(true))
+    ])?);
+    assert!(labels(&[
+        ("save_is_useful", flag(true)),
+        ("save_design_score", flag(false))
+    ])?);
+    assert!(!labels(&[
+        ("save_design_score", flag(false)),
+        ("save_is_useful", BatchOptionValue::Blank)
+    ])?);
+    assert!(labels(&[("save_design_score", BatchOptionValue::Blank)])?);
+    // Rust results hold no evaluation metadata, so only false or blank is accepted.
+    let unsupported = "save_evaluation_metadata";
+    assert!(prepare_box_batch_cases(&[case(&[(unsupported, flag(false))])?], &fixed_box).is_ok());
+    let error = prepare_box_batch_cases(&[case(&[(unsupported, flag(true))])?], &fixed_box)
+        .expect_err("an unsupported save request fails");
+    assert!(error.to_string().contains(unsupported));
+    let trimming = prepare_box_batch_cases(
+        &[case(&[
+            ("trimming_passes", text("single")),
+            ("trimming_order", text("score-descending")),
+            (
+                "maximum_trimming_passes",
+                BatchOptionValue::Number(f64::INFINITY),
+            ),
+        ])?],
+        &BoxSsoOptions::default(),
+    )?;
+    assert_eq!(trimming[0].options.trimming.passes, TrimmingPasses::Single);
+    assert_eq!(
+        trimming[0].options.trimming_order,
+        TrimmingOrderMode::ScoreDescending
+    );
+    assert_eq!(trimming[0].options.trimming.maximum_passes, None);
+
+    let fixed_component = ComponentSsoOptions {
+        shape_exploration: None,
+        ..ComponentSsoOptions::default()
+    };
+    let component = |columns: &[(&str, BatchOptionValue)]| -> Result<ComponentSsoOptions> {
+        Ok(
+            prepare_component_batch_cases(&[case(columns)?], &fixed_component)?[0]
+                .options
+                .clone(),
+        )
+    };
+    let options = component(&[
+        ("save_evaluation", flag(true)),
+        (
+            "save_candidate_regions_before_trim",
+            BatchOptionValue::Blank,
+        ),
+        ("save_candidate_regions_after_trim", flag(false)),
+        ("save_trimming_diagnostics", flag(true)),
+        ("shape_type_exploration", text("advanced")),
+        ("shape_type", text("simple")),
+        ("use_shape_samples_exploration", flag(true)),
+        (
+            "candidate_sampler_options",
+            BatchOptionValue::Cells(vec![
+                vec![text("maximum_batches"), BatchOptionValue::Number(5.0)],
+                vec![
+                    text("maximum_refill_batch_size"),
+                    BatchOptionValue::Number(7.0),
+                ],
+            ]),
+        ),
+        (
+            "maximum_sampler_evaluations",
+            BatchOptionValue::Number(f64::INFINITY),
+        ),
+    ])?;
+    assert!(options.retain_evaluations);
+    assert!(!options.retain_regions);
+    assert!(options.trimming.retain_diagnostics);
+    assert_eq!(options.shape_exploration, Some(ComponentShapeType::Simple));
+    assert_eq!(
+        options.shape_consolidation,
+        Some(ComponentShapeType::Simple)
+    );
+    assert_eq!(options.sampling.maximum_batches, Some(5));
+    assert_eq!(options.sampling.batch_size, Some(7));
+    assert_eq!(options.sampling.maximum_proposals, None);
+    let options = component(&[
+        ("use_shape_samples_exploration", flag(true)),
+        ("use_shape_samples_consolidation", flag(false)),
+    ])?;
+    assert_eq!(
+        options.shape_exploration,
+        Some(ComponentShapeType::Advanced)
+    );
+    assert_eq!(options.shape_consolidation, None);
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let options = component(&[
+        ("shape_type", empty.clone()),
+        ("shape_type_consolidation", text("advanced")),
+    ])?;
+    assert_eq!(options.shape_exploration, None);
+    assert_eq!(
+        options.shape_consolidation,
+        Some(ComponentShapeType::Advanced)
+    );
+    // The fixed options remove the exploration shape rows. A type column alone does not turn them back on.
+    let options = component(&[("shape_type_exploration", text("simple"))])?;
+    assert_eq!(options.shape_exploration, None);
+    let options = component(&[("shape_type", text("simple"))])?;
+    assert_eq!(options.shape_exploration, None);
+    assert_eq!(
+        options.shape_consolidation,
+        Some(ComponentShapeType::Simple)
+    );
+    for (column, value) in [
+        ("save_sampling_box_after_trim", flag(true)),
+        ("save_candidate_box_before_trim", flag(false)),
+        ("trimming_slack", BatchOptionValue::Number(0.1)),
+        ("shape_type", text("Simple")),
+        (
+            "candidate_sampler_options",
+            BatchOptionValue::Cells(vec![vec![
+                text("maximum_proposals"),
+                BatchOptionValue::Number(5.0),
+            ]]),
+        ),
+    ] {
+        assert!(component(&[(column, value)]).is_err(), "{column} must fail");
+    }
+
+    // A column with only blank cells is still checked by name.
+    let directory = TableDirectory::new()?;
+    let csv = directory.0.join("blank.csv");
+    let limits = BatchTableOptions::default();
+    for (header, workflow_box) in [
+        ("NotAnOption", true),
+        ("use_padding", true),
+        ("trimming_slack", false),
+    ] {
+        std::fs::write(
+            &csv,
+            format!("id,reference_id,number_samples,{header}\ncase,,4,\n"),
+        )?;
+        let cases = read_batch_cases(&csv, &limits)?;
+        let error = if workflow_box {
+            prepare_box_batch_cases(&cases, &BoxSsoOptions::default())
+                .expect_err("blank unknown box column")
+        } else {
+            prepare_component_batch_cases(&cases, &ComponentSsoOptions::default())
+                .expect_err("blank unknown component column")
+        };
+        assert!(error.to_string().contains(header));
+    }
+    let output = directory.0.join("written.csv");
+    write_batch_cases(&output, &read_batch_cases(&csv, &limits)?, &limits)?;
+    assert!(std::fs::read_to_string(&output)?.starts_with("id,reference_id,"));
+    Ok(())
+}
+
+/// Keep generic configuration preparation available for caller-owned options and function registries.
+#[test]
+fn generic_batch_preparation_checks_all_cases_and_can_resolve_caller_options() -> Result<()> {
+    let cases = [BatchCase::new(
+        "custom",
+        None,
+        [("count".into(), BatchOptionValue::Number(3.0))]
+            .into_iter()
+            .collect(),
+    )?];
+    let prepared = prepare_batch_cases(
+        &cases,
+        &2_usize,
+        |options, name, value| {
+            assert_eq!(name, "count");
+            assert_eq!(value, &BatchOptionValue::Number(3.0));
+            *options = 3;
+            Ok(())
+        },
+        |_| Ok(()),
+    )?;
+    assert_eq!(prepared[0].options, 3);
+    Ok(())
+}

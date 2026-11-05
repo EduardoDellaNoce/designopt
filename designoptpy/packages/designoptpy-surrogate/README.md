@@ -1,0 +1,797 @@
+# designoptpy-surrogate
+
+This package provides response approximation models, classifiers, validation metrics, plots, and active-learning workflows.
+Regression predicts numeric responses. Classification assigns labels, such as whether a design meets its response limits.
+This package has its own installation and version. Import its functions through `designoptpy.surrogate`.
+
+- After publication, install with `python -m pip install designoptpy-surrogate`.
+- In the source workspace, run `uv sync --package designoptpy-surrogate`.
+- To install all DesignOptPy components, including X-Ray and optional workbook and palette support, install `designoptpy`.
+
+See the [workspace documentation](../../README.md) for development and release procedures.
+
+Import behavior:
+
+- Importing `designoptpy.surrogate` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+- Python imports a package before its submodules, so an import of any `designoptpy.surrogate` submodule also runs this eager import.
+- Plots are available only from `designoptpy.surrogate.plotting`, `designoptpy.surrogate.classifier_plotting`, and `designoptpy.surrogate.boundary_plotting`.
+- scikit-learn is a required dependency.
+  Its modules load when a function first needs one of its models, so a missing installation raises its import error at that call.
+
+## Fit and predict a model
+
+A surrogate predicts response measures from design coordinates using previously evaluated observations.
+Training arrays contain one row per design and one column per input coordinate or response measure.
+This layout is sample-major. Models preserve the pairing between design rows and response rows.
+
+```python
+import numpy as np
+from designoptpy.surrogate import LinearSurrogate
+
+x = np.array([[0.0], [1.0], [2.0]])
+model = LinearSurrogate().fit(x, 1.0 + 2.0 * x)
+model.update([[3.0]], [[7.0]])
+prediction = model.predict([[0.5]])
+print(prediction.mean)  # [[2.]]
+print(prediction.standard_deviation)  # None
+```
+
+`LinearSurrogate` fits `y = b0 + b1*x1 + ... + bd*xd` by least squares.
+Least squares chooses the coefficients that minimize the sum of squared residuals.
+The three observations lie on `y = 1 + 2x`, so the fit recovers `b0 = 1` and `b1 = 2`.
+The prediction at `x = 0.5` is therefore 2.
+`update` appends the observation `(3, 7)` and refits. That point lies on the same line, so the coefficients stay the same.
+A linear model has no uncertainty estimate, so `standard_deviation` is `None`.
+
+Prediction returns a `Prediction` record with aligned means and, when supported, standard deviations.
+
+- Unavailable uncertainty remains `None`. A zero deviation describes a deterministic prediction.
+- Fitting removes rows that contain NaN or infinity, so retained training data are finite.
+- Complex, Boolean, and nonnumeric designs and measures raise `ValueError` before numeric conversion.
+- Prediction uses the configuration retained at the last successful fit.
+  Changing a configuration field does not change the fitted model until the next fit.
+
+Workflows request only the model capabilities that they use.
+These capability interfaces are protocols: a class satisfies one by providing its methods, without inheritance.
+
+| Protocol | Required members | Used by |
+| --- | --- | --- |
+| `PredictionModel` | `predict` | `predict_measures`, `validate_uncertainty_threshold` |
+| `TrainableModel` | `predict`, `fit` | `cross_validate` |
+| `UpdatingModel` | `predict`, `fit`, `update` | Base of `SurrogateModel` |
+| `RetainedPredictionModel` | `predict`, `design_samples`, `measures` | Regional samplers, candidate strategies, `find_uncertainty_score`, `plot_surrogate_boundary` |
+| `SurrogateModel` | `predict`, `fit`, `update`, `design_samples`, `measures` | Active-learning trainers, `plot_top_down_iteration_progress` |
+
+## Prediction and training
+
+### Selecting outputs
+
+`predict_measures` and `select_prediction` accept zero-based numeric output indices or a Boolean vector.
+
+- Numeric indices preserve order and repeated columns. `None` and empty numeric sequences select every output.
+- A Boolean vector must have one entry per output. An all-false vector returns one row per query and zero columns.
+- Fractional indices raise `ValueError`.
+- Selection preserves the named uncertainty kind.
+- A model that provides `predict_selected(design_samples, measure_index)` computes only the selected outputs.
+  The GP and scikit-learn adapters provide it.
+  Other models receive `predict(design_samples)`, and `predict_measures` selects the columns.
+- Gaussian-process and estimator-adapter predictions bypass their backends for zero selected columns or zero query rows.
+- Empty queries retain the selected output width.
+  Available uncertainty keeps the same empty dimensions. Unavailable uncertainty remains `None`.
+
+### Model families and estimator adapters
+
+Built-in model families are `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
+An estimator is a Python object with fitting and prediction methods.
+`SklearnRegressorSurrogate` gives scikit-learn estimators the shared surrogate interface. This interface translation is the adapter pattern.
+It clones one estimator for each response column.
+The factories `kernel_surrogate`, `regression_tree_surrogate`, `ensemble_tree_surrogate`, `svm_regression_surrogate`, and `neural_network_surrogate` return it.
+They accept `parameter_space`, `search_method`, and `search_options` for grid or randomized parameter search.
+By default (`parameter_space="auto"`), each factory tunes its estimator over a preset hyperparameter space.
+Each factory docstring lists its ranges.
+
+Cost of the default search:
+
+- Randomized search tries 50 configurations, each scored by 5-fold cross-validated mean squared error, and refits the best one.
+- That is about 251 estimator fits per output for every fit and update.
+- `parameter_space=None` fits once without search. This is much cheaper but untuned.
+
+Other factories:
+
+- `kernel_surrogate` is a kernel-approximation learner.
+  It standardizes the designs, builds random Fourier features of a Gaussian kernel, and fits a linear support-vector regression with the epsilon-insensitive loss.
+  The kernel is `exp(-||u - u'||**2 / kernel_scale**2)` on designs standardized by the weighted mean and sample standard deviation.
+  Observation weights are normalized, so a common weight factor does not change the fit.
+- For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
+- `hyperparameter_search_surrogate` wraps any estimator in the same search.
+- `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
+  It is classical stepwise regression with partial F-tests.
+  It starts from the constant model and adds or removes one linear or pairwise-interaction term per step (`p_enter=0.05`, `p_remove=0.10`, `upper="interactions"`).
+- Construct the cascade-forward network directly with `CascadeForwardSurrogate`.
+  Its `rng` field (default 0) sets the initial weights. An integer seed gives equal networks for equal data.
+- Support-vector classifiers fit boundaries using selected training points called support vectors.
+
+### Gaussian processes
+
+Gaussian processes model unknown responses through covariance between observed and queried designs.
+Covariance describes how modeled responses vary together around their means.
+A covariance kernel `k` calculates this relationship from design coordinates. Its length scales control correlation decay with coordinate separation.
+A mean basis `h` supplies functions whose fitted combination describes the response trend.
+The built-in kernels are squared exponential, exponential, Matérn 3/2, Matérn 5/2, and rational quadratic; a callable kernel is also accepted.
+The bases are zero, constant, linear, and quadratic.
+Select them by their exact names: `"squared_exponential"`, `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"zero"`, `"constant"`, `"linear"`, `"quadratic"`.
+Other spellings, such as `"squaredexponential"` or `"pureQuadratic"`, raise `ValueError`.
+Every built-in kernel fits one length scale per coordinate, so no name selects one shared length scale.
+
+Independent outputs:
+
+- Each response column is an independent GP with its own kernel and basis families, length scales, signal and noise standard deviations, and Cholesky factor.
+- Outputs share only the training rows and the design standardization, so the prediction of one output never depends on another output.
+- Design measures are often different physical quantities with different smoothness and noise.
+  Independent outputs keep a rough output from distorting a smooth one.
+
+Design standardization:
+
+- `standardize=True` (the default) centers each design column by its training mean and divides it by its sample standard deviation (divisor `n - 1`).
+- A column whose standard deviation is below `sqrt(eps)` (about `1.49e-8`) stays unchanged, which includes every constant column.
+- Primary, scoring, and recovery fits apply this rule to their own training rows.
+- The other surrogate families keep their own design scaling.
+
+With standardized designs (the default) and responses in their own units, the prediction of one output at a design `x` is
+
+```text
+mean(x)            = h(x) @ beta + k(x) @ inv(K + s2 * I) @ (y - H @ beta)
+latent_variance(x) = k(x, x) - k(x) @ inv(K + s2 * I) @ k(x)
+response_variance  = latent_variance(x) + s2
+```
+
+Here `K` is the training covariance matrix, `k(x)` holds the covariances to the training designs, and `s2` is the noise variance.
+A native kernel is `sf**2` times its correlation, where `sf` is the fitted signal standard deviation.
+For every covariance setting, generalized least squares (GLS) gives the trend coefficients `beta` that maximize the likelihood; the fit inserts them, which is a profile likelihood.
+The `"zero"` basis has no coefficients, so its prior mean is zero in response units. Responses are never centered, so no hidden intercept enters.
+A rank-deficient basis, for example a linear basis with a constant design column, gets the minimum-norm coefficients.
+The fitted values at the training rows do not depend on this choice.
+Only a query that changes the constant coordinate gives a different value.
+Remove such columns, or use the `"zero"` or `"constant"` basis.
+
+Prediction holds `beta` and the covariance settings fixed.
+The deviations therefore exclude uncertainty from estimating `beta`, the length scales, and the noise.
+
+Latent and response uncertainty:
+
+- Latent uncertainty describes the underlying response function.
+- Response uncertainty also includes modeled observation noise.
+- `GaussianProcessSurrogate` predictions use response uncertainty by default.
+- `GaussianProcessSurrogate.predict_latent` returns `predict(design_samples, uncertainty_kind="latent")`.
+- Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
+  An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
+
+### Gaussian-process training
+
+Gaussian process (GP) training selects covariance settings from observation density after integrating over unknown function values.
+That integration is marginalization.
+The resulting density is the marginal likelihood, and its logarithm is the log marginal likelihood.
+Density describes probability spread across continuous response values.
+The default fit of each output has two stages:
+
+1. Discrete selection. The fit scores every pair of a kernel candidate and a basis candidate.
+   - `kernel_candidates` defaults to `"exponential"`, `"matern32"`, `"matern52"`, `"rational_quadratic"`, and `"squared_exponential"`.
+   - `basis_candidates` defaults to `"zero"`, `"constant"`, `"linear"`, and `"quadratic"`.
+   - The score is the held-out mean squared error of 5 deterministic modulo folds.
+   - The fit keeps the first pair with the smallest score.
+   - A pair whose fit fails scores infinity.
+   - A nonfinite held-out prediction or loss raises `ValueError`. This occurs only for responses far outside ordinary magnitudes. Scale such responses.
+2. Continuous fit. The fit adjusts the length scales, the signal standard deviation, the rational-quadratic shape, and the noise standard deviation of the selected pair.
+   It maximizes the marginal likelihood. This is type-II maximum likelihood.
+
+The selection records `model_selection_scores`, `model_selection_fit_count`, `selected_kernel`, and `selected_basis`, one entry per output.
+The 20 pairs and 5 folds cost 100 scoring fits plus the final fit per output, about 100 times one fit.
+Pass `kernel_candidates=None` and `basis_candidates=None` to fit only `kernel` and `basis`. This is much cheaper but compares no families.
+Cross-validation compares bases with different coefficient counts fairly. The marginal likelihood of a larger basis can only grow.
+The section [Fitting metadata and model selection](#fitting-metadata-and-model-selection) states the partition and loss.
+
+### Continuous fit
+
+- The continuous fit starts from data-based values.
+  The length scale is `max(1e-3, std(x_j))` per standardized coordinate.
+  The signal and noise standard deviations are `max(1e-3, std(y) / sqrt(2))`.
+- The noise standard deviation has the lower bound `max(1e-3, 0.01 * std(y))` in response units (`noise_standard_deviation_lower_bound`).
+  The bound keeps the covariance well conditioned.
+  For responses that vary by less than about 0.1, the absolute part `1e-3` dominates. Set a smaller bound or rescale such responses.
+- `optimizer_starts` (default 1) is the number of marginal-likelihood optimizations per output.
+  The first start uses the configured or data-based values.
+  Each further start draws its length scales and noise from a search range with `rng` (default seed 0).
+  The fit keeps the start with the largest log marginal likelihood.
+  One start can stop in a poor local optimum. Each further start adds one optimization.
+- For a native kernel, the optimizer receives the analytic gradient of the negative log marginal likelihood.
+  A callable kernel uses finite differences.
+  A finite-difference gradient divides the rounding error of the likelihood by its small step, so near the maximum its error can be as large as the gradient itself.
+- A start counts as converged when the optimizer reports success.
+  It also counts as converged when L-BFGS-B ends with an `ABNORMAL` line-search stop at an iterate whose likelihood is larger than at its start.
+- An iteration or evaluation limit is a recognized nonconvergence failure, because the fitted settings are then not the maximum-likelihood estimate.
+  `fit_failure_kinds` records `"convergence"`.
+- `fitted_length_scale`, `fitted_signal_standard_deviation`, `fitted_noise_standard_deviation`, `fitted_rational_quadratic_alpha`, and `fitted_log_marginal_likelihood` report the settings of each output.
+- `hyperparameters_at_bounds` flags an output whose fitted noise ended at its lower bound.
+
+### Fit failure and recovery
+
+When covariance factorization or numerical optimization fails for one output, GP training refits only that output once.
+
+- The recovery fit applies `fallback_options` to a copy of the configuration.
+  The default fits a squared-exponential kernel with a constant basis, without family selection.
+  It uses one maximum marginal-likelihood optimization (`optimizer_starts=1`) from the data-based values.
+- Its length scales and noise therefore come from the data. The other outputs keep their primary fits.
+- `NonlinearSurrogate` instead falls back to an intercept-plus-linear least-squares fit for the failed output.
+  Its optimizer nonconvergence, such as the iteration limit, is a fitting failure.
+- A custom `model_function` requires `initial_parameters`. Construction raises `ValueError` otherwise.
+  The automatic seed describes only the parameters of the default quadratic model.
+- Only numerical failures or reported optimizer nonconvergence permit either fallback.
+  `fit_failure_action="error"` disables recovery.
+- `used_fallback`, `fit_failures`, and `fit_failure_kinds` report, per output, whether recovery occurred and why.
+- Invalid options, malformed responses, and unrelated callback errors propagate through direct fitting and model selection.
+- If the recovery fit also fails, the fit raises `RuntimeError`. Its message names both failures, and its exception chain keeps them.
+- Numerical recovery adds a bounded attempt with a simpler model. It does not establish model accuracy.
+- GP, nonlinear, and cascade models accept an optional `optimizer` callable for integration and controlled failure tests.
+  It must accept the arguments and return the result attributes of the corresponding SciPy optimizer.
+  The GP optimizer also receives `jac`, the analytic gradient callable, or None for a callable kernel or a gradient-free method.
+
+### Memory and cost of Gaussian processes
+
+- A GP fit with `n` training rows and `m` outputs stores one `n`-by-`n` Cholesky factor per output, about `8 * m * n**2` bytes.
+- The factorization takes on the order of `n**3` operations, and every likelihood evaluation repeats it.
+  The fit is always exact, at any row count.
+- The library does not limit `n`.
+- Prediction processes query rows in fixed blocks of about 32 MiB of temporaries.
+
+### Polynomial surrogate limits
+
+A total-degree polynomial basis in `d` dimensions has `comb(d + p, p)` terms for degree `p`. Degree 0 is the constant mean model.
+
+- `maximum_terms` (default 100,000) is the enumeration budget for this combinatorial count.
+  It counts every term, including the intercept, so it equals the coefficient count of each output.
+- Fitting stores an `n_samples`-by-`n_terms` feature matrix and solves least squares on it.
+- `maximum_feature_bytes` (default 536,870,912 bytes, 512 MiB) bounds the estimated model-owned feature arrays of each fit and each prediction call.
+  For `n_rows` design rows, the estimate is `8 * ((2 * n_rows + 3 * d + 2) * (n_terms - 1) + n_rows)` bytes.
+  A larger estimate raises `ValueError` that names `maximum_feature_bytes` before the features are allocated.
+- The term count alone does not bound memory, because the feature matrix also grows with the row count.
+  For example, 100,000 query rows with a 1,000-term basis need about 800 MB of features.
+- The estimate covers the feature and exponent matrices. Coefficients, predictions, and the least-squares workspace lie outside it.
+- A default candidate pool of 1,000,000 rows passes the default budget in one prediction call only for a basis of at most 34 terms.
+  A quadratic in six variables (28 terms) is an example.
+  Split a larger prediction query into row batches, or raise the budget explicitly.
+
+### Overflow checks
+
+- A monomial feature that overflows float64 in a fit or a prediction raises `ValueError` ("polynomial features overflow float64; ...").
+  The public `polynomial_features` still returns the infinite feature.
+- A prediction mean that overflows raises `ValueError` ("prediction mean is not finite: ...").
+  Every surrogate builds its `Prediction` through one check, so the linear, polynomial, and Gaussian-process models give the same message.
+  NumPy overflow warnings are suppressed, so the owned error is the only signal.
+
+### Cascade-forward networks
+
+Cascade-forward networks connect original inputs and earlier hidden outputs directly to each later layer.
+Hidden activations are unit outputs after applying their configured activation functions.
+Training uses every accepted row and minimizes the mean squared error.
+`l2_regularization` (default 0) optionally adds a squared-weight penalty.
+This is L2 regularization, also called weight decay.
+It reduces overfitting on noisy data and biases the weights toward zero.
+
+## Classification
+
+`classify_designs` labels a row `True` when every measure lies inside its inclusive lower and upper limits.
+Scalar limits broadcast over every output. A NaN limit marks an unavailable bound.
+Negative infinity satisfies an upper-only requirement and violates a finite lower bound.
+Positive infinity rejects the row, even when all bounds are disabled.
+Measures that contain NaN raise `ValueError`.
+
+`train_svm_classifier` fits a support-vector machine (SVM) from Boolean or finite 0/1 labels. Other labels raise `ValueError`.
+With both labels, it fits a two-class classifier.
+With one label, it fits a one-class classifier around the observed designs and retains the represented label.
+This one-class bootstrap lets active learning start before both labels have been observed.
+The returned `SklearnSvmClassifier` provides `predict` and a positive-for-`True` `decision_function`.
+Its `support_vectors_` are in original design coordinates, including for a model fitted through a standardizing pipeline.
+The classifier boundary and training-data plots accept this adapter directly.
+
+### Preprocessing and kernel
+
+The SVM classifier standardizes the designs and gives each class the same prior weight.
+
+- It normalizes the observation weights so each class has the same total weight.
+  It standardizes each design column with the weighted mean and weighted standard deviation of these weights.
+- A column without spread is only centered.
+  An exactly constant column gets its constant as the center and the scale 1, so rounding in the weighted mean cannot produce a tiny scale that magnifies query changes.
+- The adapter stores `center` and `scale` and applies them before every prediction, so callers pass original coordinates.
+- The same class weights set the per-observation box constraints, so a rare requirement-satisfying class retains its influence.
+  With unit weights this equals scikit-learn `class_weight="balanced"`.
+- Both fitting paths use the radial basis function (RBF) kernel `exp(-gamma * ||u - v||**2)` with the explicit `gamma = 1 / s**2` for kernel scale `s`.
+  The kernel acts on the standardized designs `u` and `v`, so `s` and a `gamma` option are in units of the column standard deviation, not in design units.
+  The default scale `s = sqrt(d)` for `d` design variables keeps typical kernel values of order one as the dimension grows.
+- One-class fitting uses `nu=0.05`, so the bootstrap boundary encloses about 95 percent of the observed class.
+  See the [scikit-learn one-class SVM reference](https://scikit-learn.org/stable/modules/generated/sklearn.svm.OneClassSVM.html) for these bounds.
+
+### Hyperparameter search
+
+Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross-validated random search.
+
+- `hyperparameter_trials` (default 50) pairs are drawn log-uniformly from `[1e-3, 1e3]` for both.
+- The rows are assigned once to `K = min(5, n_rows)` stratified folds.
+  The rows of each label are shuffled, the label groups follow each other, and one continuous modulo-K sequence deals all rows to the folds.
+- When each label has at least two rows, every training part keeps both labels.
+  The rule also accepts labels with fewer rows than folds, for example three rows of each label with five folds, which scikit-learn `StratifiedKFold` rejects.
+- Each pair is scored once by the balanced accuracy of all its out-of-fold predictions together (the pooled score).
+  The best pair is refitted on all rows.
+  A pooled score gives each row the same weight, so it is steadier than a mean of fold scores when the folds are small, as early in active learning.
+- With `sample_weight`, the balanced accuracy weights each row.
+- Each fold repeats the class weighting and the standardization on its own training rows.
+- The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
+- `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
+- The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
+- `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
+  This is cheaper and can classify worse.
+- A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
+
+These classifier controls affect fitted boundaries. They do not certify accuracy on unseen designs.
+
+## Active learning
+
+Active learning selects new designs from model predictions before invoking the expensive response evaluator.
+After evaluation, workflows append accepted observations and update or refit the model.
+Bottom-up mappings return the result forms of the [core result contract](../designoptpy-core/README.md#evaluator-and-mapping-results).
+Mapping routes use `measure_choice` to select the measures that the model learns.
+The other group and the mapping metadata remain available in the result.
+
+### Selection rules
+
+Each route selects designs by its own rule and returns its own result record:
+
+| Route | Selection rule | Result record |
+| --- | --- | --- |
+| `train_active` | Largest eligible acquisition score in a random candidate pool | `ActiveLearningResult` |
+| `train_bayesian_uncertainty` | Largest optimized predictive standard deviation, separately for each output | `BayesianUncertaintyResult` |
+| `train_top_down`, `train_top_down_mapping` | Limit and exploration candidate strategies | `TopDownActiveLearningResult` |
+| `train_svm_active` | Up to `number_new_samples_per_iteration` candidates nearest the classifier decision boundary | `SvmActiveLearningResult` |
+
+Limit routes rank predicted response boundaries with a configurable acquisition score.
+The default `gaussian_straddle_acquisition` scores each output as `k*sigma - d`:
+
+- `k` is the exploration factor.
+- `sigma` is the predictive standard deviation.
+- `d` is the nearest-boundary distance, the absolute difference between the predicted mean and its nearest finite response limit.
+- The design score is the largest output score. An output without finite limits contributes `k*sigma`.
+
+Behavior of the exploration factor:
+
+- On bounded outputs, the default `k=0` favors means nearest a boundary, including means outside the response limits.
+- At zero, an unbounded output can dominate negative bounded-output scores and produce tied design rankings.
+- A positive factor expands an uncertainty band. For bounded outputs, a positive score means this band reaches across the nearest boundary.
+- Positive infinity selects only the largest predictive deviation.
+- The score is a margin, not a probability. Response units and output scales affect it.
+- The default score still requires predictive standard deviations, even when `k=0`.
+
+Exploration routes seek high uncertainty or designs far from known observations within a requested response region.
+
+`train_bayesian_uncertainty` starts `batch_size` local searches for each output.
+The `UncertaintyOptimizer`, by default `scipy_uncertainty_optimizer`, maximizes that output's predictive standard deviation.
+`BayesianMeasureSelection` records the starts, optimized designs, scores, selected design, and optimizer result.
+
+The SVM route labels designs with the selected inclusive limits, as `classify_designs` does.
+The SVM route needs explicit limits:
+
+- Its `lower_limits` and `upper_limits` are required. `None` leaves a side unrestricted.
+- It fits Boolean labels, so infinite response signals never become numerical training targets.
+- Its initial `candidate_count` is a strict request, validated before physical evaluation or fitting.
+- If a round's pool contains no eligible design, a retry draws `max(C, min(10 * C, 2_000_000, floor(67_108_864 / (3 * d + 8))))` candidates for `C = candidate_count`.
+  This keeps the retry pool within an estimated 512 MiB.
+  The effective options of the result record the retry count.
+- If the retry pool also holds no novel design, the run stops with `no-novel-designs`.
+
+The result's `predicate`, a `ClassificationPredicate`, records the selected measures and the normalized limits that labeled the data.
+A resumed run with `initial_model` requires `resume_predicate`, usually the earlier `predicate`.
+The run raises `ValueError` before any sampling or evaluation when the selected measures or the limits differ.
+Limits are compared after NaN becomes infinity and after broadcasting to a common width, so a scalar limit equals a vector of equal values.
+Labels from two feasibility rules would make the classifier answer neither question.
+
+### Known designs and the evaluation ledger
+
+Known designs are not evaluated again by default, because `allow_repeated_evaluations=False`.
+Exact coordinates identify known designs. Nearby coordinates remain distinct.
+Set `allow_repeated_evaluations=True` to collect repeated observations of noisy functions, including duplicates within one batch.
+Each run keeps a ledger of the training designs and every design evaluated in the run, also rows that fitting dropped.
+The result returns it as `evaluation_ledger`. The ledger contains no responses, so it cannot fit a model or supply classifier labels.
+A resumed run starts its ledger from the retained training rows of the model only.
+It can therefore evaluate a design again whose earlier response the model did not retain.
+The trainers accept no input ledger.
+
+Selection with known designs:
+
+- Bayesian training chooses the maximum among novel optimized rows, so a known maximum cannot hide a novel candidate.
+- Top-down strategies rank novel rows before they truncate a candidate pool, including optimizer refinements.
+- `CandidateRequest` passes the evaluation ledger and the repetition policy to each strategy.
+- An exhausted pool returns an empty selection, and no expensive evaluation occurs.
+
+Regional samplers:
+
+- Standalone regional samplers permit repeats by default.
+  Pass `evaluation_ledger` and `allow_repeated_evaluations=False` to filter known rows before regional ranking.
+- Top-down training passes its ledger and repetition policy to every regional sampler, also to a wrapped one such as a `functools.partial`.
+  A custom regional sampler must therefore accept the keywords `evaluation_ledger` and `allow_repeated_evaluations`.
+- Top-down training validates the width, finiteness, and box membership of every selected design before evaluation.
+
+Initialization drops duplicate rows of its batch unless repeats are allowed. A new run starts without known designs, so at least one row remains.
+Only `train_top_down` with an empty `(0, n_dimensions)` initial matrix returns `model=None`, empty observations,
+zero physical rows and fits, and `stop_reason="no-novel-designs"`.
+No responses, labels, or model fits are fabricated.
+
+### Budgets and stop reasons
+
+Two budgets and one fixed rule stop a learning run:
+
+| Rule | Unit | Stop reason |
+| --- | --- | --- |
+| `iterations` | requested rounds | `iterations-completed` |
+| `max_evaluations` | new expensive evaluations, including initialization | `evaluation-budget` |
+| first round without a novel design (Bayesian, SVM, and `train_active`; top-down only with `stop_without_progress=True`) | rounds | `no-novel-designs` |
+
+`stop_reason` is a `LearningStopReason`, a string enumeration whose values are the strings in this table.
+`no-novel-designs` also reports a `train_top_down` initialization without a design.
+
+Rounds without a novel design:
+
+- The Bayesian, SVM, and basic trainers stop at their first round without a novel design, also in the last round.
+  Their next round would draw the same kind of proposal from the same model, so it is unlikely to find a novel design.
+- By default, top-down training continues after such a round. It keeps the record and logs a warning.
+  Its cadences alternate the samplers and each round draws new starts or pools, so a later round can still find a novel design.
+- `train_top_down(..., stop_without_progress=True)` and `train_top_down_mapping(..., stop_without_progress=True)` stop after such a round instead, with `no-novel-designs`.
+  This saves the acquisition work of the later rounds. It can also miss designs that a later round would find, so the default is `False`.
+  A round without a scheduled request never triggers the stop. Rust `LearningWorkflowOptions.stop_without_progress` has the same meaning.
+- Top-down training also skips, with a warning, a round for which its cadences schedule no candidate request.
+  Such a round makes no record.
+  A run without any finite limit and with the default cadences therefore evaluates only its initial designs.
+
+Budget arithmetic:
+
+- The trainers count every model fit in `model_fits` but do not limit them.
+- A round starts only while one evaluation remains.
+- The trainers truncate each proposal batch to the remaining evaluation budget.
+  For example, rounds of two designs under `max_evaluations=3` evaluate two designs and then one design.
+- The run spends the budget exactly and never exceeds it.
+- The same rule decides, before the update, whether a round is the final round.
+- Budgets limit cost. Reaching one does not establish model accuracy or convergence.
+
+Learning results retain `evaluated_rows`, `model_fits`, `completed_rounds`, `stop_reason`, and `elapsed_seconds`.
+
+- `evaluated_rows` counts only rows evaluated in the current call, including initialization. Resumed observations are not charged again.
+- `completed_rounds` counts the rounds that evaluated at least one design and updated the model, in every trainer.
+  A round that requested designs but evaluated none keeps its record in the trace, where it shows what was requested, but it does not count.
+- `train_active` also reports `proposal_rounds`, because an all-known candidate pool uses a proposal round but completes no round.
+- `elapsed_seconds` is the wall-clock time of the whole call, including initialization, measured with `time.perf_counter`.
+- `effective_options` is an immutable `LearningRunOptions` record.
+  It holds the effective budgets, candidate count, repetition policy, trace retention, initial random-generator state, and route options.
+- These records stay available independently of the history mode, so a short retained history does not hide the actual work.
+
+Random generators:
+
+- Every trainer, regional sampler, and validator with an `rng` parameter accepts a NumPy `Generator`, an integer seed, or `None`. `numpy.random.default_rng` converts it.
+- A Generator is used directly and advances. An integer seed creates a new seeded generator. `None` draws fresh operating-system entropy.
+- The strategy callbacks that a trainer calls with its own generator require a Generator: `uniform_box_sampler`, `uniform_design_box_sampler`, `random_initial_point_selector`, `uniform_direction_sampler`, `scipy_uncertainty_optimizer`, and `scipy_internal_acquisition_optimizer`.
+
+Progress logging:
+
+- The Bayesian, classifier, and top-down trainers report the start and the end of each round and, at the end, the completed rounds and the stop reason.
+- They log a warning for a round without a novel design. The top-down trainer also logs a warning for a round that schedules no request.
+- `logging_level=None` or `"off"` disables progress logging.
+
+### Retained history and snapshots
+
+The trace is the sequence of training-round records.
+The Bayesian, classifier, and top-down trainers also record a round that evaluated nothing; `train_active` records only rounds that evaluated a design.
+Set `retain_trace=False` and supply `trace_sink` to pass each record to a caller-supplied function without storing it.
+Final training data and the round counts remain available.
+
+Retained history costs memory. A trace record stores the selected designs and responses of one round.
+Options that store candidate pools multiply this cost.
+`save_candidates` in the built-in candidate strategies and `retain_candidates` in `train_svm_active`
+store about `8 * number_candidates * (n_dimensions + 1)` bytes per round.
+`save_candidate_acquisition` in `train_active` stores only the scores, `8 * candidate_count` bytes per round.
+
+`ActiveLearningSnapshotPolicy` selects which pre-update model state the record of each model update keeps.
+The `cadence` counts completed model updates:
+
+| `SnapshotMode` | Retained state |
+| --- | --- |
+| `METRICS_ONLY` | No model state |
+| `PARAMETERS` | The result of the supplied `parameter_snapshotter` at the first update and every `cadence`-th update |
+| `CHECKPOINTS` | A deep copy of the model at the first update and every `cadence`-th update |
+| `FULL_MODELS` (default) | A deep copy of the model at every update |
+
+The default keeps every pre-update model, so a reader can plot iteration progress and reconstruct earlier predictions from any run.
+Select `SnapshotMode.METRICS_ONLY` for long runs or large models when that history is not needed. The fitted models and selected designs do not change.
+Deep copying recursively copies nested data, so later model updates cannot change the saved state.
+The final post-update model is always `result.model`.
+
+Which updates keep a snapshot:
+
+- A round without an update (no novel design) keeps its record but no snapshot, so no unchanged model is copied twice.
+- The first update holds the initial model, so the parameter and checkpoint modes keep it.
+- The prior model of update `k * cadence` is the model before that completed update.
+- With `retain_final=True`, the default, parameter and checkpoint modes also keep the actual final update when it is off cadence.
+
+The final checkpoint:
+
+- Bayesian, top-down, and classifier results expose the pre-update record of the final update as `final_checkpoint`, also when `retain_trace=False`.
+- `final_checkpoint` is `None` in metrics-only mode, with `retain_final=False`, or when no update runs.
+- The iteration count or the evaluation budget can end the run. The trainer then knows before the update that it is final, so the live `trace_sink` event of the final update already carries its snapshot.
+- A round without a novel design can follow any update and end the run. The trainer cannot know this before the update.
+- The trainers therefore hold the pre-update state of each update that the cadence skips as a pending snapshot until the next update.
+- When the run ends, `final_checkpoint` is a copy of the record of the final update with this pending snapshot attached.
+- The record in `iterations` and the streamed event keep the cadence decision. The record of a round without an update holds no snapshot.
+
+Memory:
+
+- A full-model snapshot of a Gaussian process with `n` training rows and `m` outputs holds one `n`-by-`n` covariance factor per output, about `8 * m * n**2` bytes.
+- `FULL_MODELS` keeps one such copy per update. Checkpoints keep the first update, one copy per `cadence` updates, and the final update.
+- With `retain_final=True`, the pending snapshot makes checkpoint mode copy the model at every update. It makes parameter mode call its snapshotter at every update. At most one pending copy exists at a time.
+- Pass `retain_final=False` to copy only on the cadence.
+- The library does not limit this memory. Choose the snapshot mode, the cadence, and the iteration count to fit the available memory.
+
+Result records prevent field reassignment and protect copied numeric arrays against ordinary writes. These numeric results are immutable.
+
+### Acquisition optimizers and regional samplers
+
+The built-in acquisition optimizers return `AcquisitionOptimizationResult`.
+It keeps finite candidate coordinates separately from convergence information.
+It reports objective values, `converged`, a `termination_reason` token, and actual query rows and iterations when available.
+Convergence means the optimizer met its numerical convergence criteria. An iteration limit alone does not establish convergence.
+Useful coordinates can exist before convergence.
+The regional optimal samplers and `train_bayesian_uncertainty` default to `nonconvergence="use_candidate"`, which keeps those coordinates.
+Choose `"error"` to reject reported nonconvergence.
+Coordinate-only callbacks report `converged=None`. Their valid bounded candidates remain usable under either policy.
+Configuration errors and callback failures still propagate to the caller.
+On a fixed box, whose lower and upper bounds are equal, SciPy skips the optimization and reports no iteration count or status.
+The SciPy optimizers then return the only design with `optimizer_iterations=None`.
+With a constraint, `scipy_internal_acquisition_optimizer` accepts only SLSQP (the default), trust-constr, COBYLA, or COBYQA.
+Other SciPy methods ignore constraints with only a warning, so the optimizer rejects them before any acquisition call.
+The directional line optimizer divides each direction by its largest coordinate magnitude before its norm.
+This keeps huge and tiny finite directions on the same bounded search ray.
+
+The six regional samplers return a `CandidateSelection`: zero or one selected design and the evidence of its selection.
+Exploration samplers report `is_in_requested_region` and `used_region_fallback`. A fallback design lies outside the requested region.
+The optimal-acquisition samplers report the acquisition value of the selected design and an `optimizer_result` that combines every trial optimization.
+Random and line-search samplers rank by distance and report `acquisition=None`.
+Limit samplers request no response region, so they report membership and fallback as `None`, which means not reported.
+A custom sampler can return a bare design matrix. Its evidence fields are then `None`.
+`TopDownIteration.acquisition` stores NaN, not zero, for an evaluated design without an acquisition value.
+
+Exploration routes share one region-membership rule for a predicted response `y`.
+Two limits request the closed interval `lower <= y <= upper`, so the boundary belongs to the acceptable interval.
+One limit requests the open exterior `y > upper` or `y < lower`, the rejected side of that boundary.
+Every exploration sampler and `ExplorationCandidateStrategy` apply this rule. An exploration request without any limit raises `ValueError`.
+The optimal-acquisition exploration sampler constrains its optimizer with the closed condition `residual <= 0`, because a constrained optimum need not exist on an open set.
+It then classifies the optimized designs with the shared rule, so a prediction equal to a one-sided limit is not reported as in the region.
+
+A random regional pool of `n` candidates in `d` dimensions stores about `8 * n * (4 * d + 8)` bytes while it is ranked.
+Without a count (`acquisition_parameters=None`), the random and line-search samplers use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091 / (3 * d + 8)))`.
+For example, 20 design variables give 789,516 candidates.
+This default resolves predicted boundaries finely. Its prediction work and memory grow with the count, up to about 546 MiB per pool.
+`sample_limit_optimal_acquisition` uses the exploration factor 0.5 when `acquisition_parameters=None`.
+Proposal bounds can be narrower than historical training bounds. Line samplers project selected starts without changing observations.
+Their default start selector samples with replacement, so ray starts can use repeated training rows.
+Set `initial_point_selection_options={"replace": False}` for distinct indices when enough training rows are available.
+A smaller start pool reduces work and can miss useful boundary candidates.
+
+### Top-down options
+
+Omitted top-down limits leave their side unrestricted. Pass `upper_limits=0` to learn the zero boundary.
+
+High-level top-down mapping binds `point_candidate_count` to the random samplers `sample_limit_random` and `sample_exploration_random`, the point-prediction defaults.
+When it is omitted, they use the default count above, up to one million candidates per route.
+This is up to 1000 times more prediction work than a pool of 1000 candidates, with a finer boundary resolution; pass a smaller count for a cheaper, coarser search.
+An `acquisition_parameters` entry in the route options takes precedence. `effective_options.candidate_count` records the count used.
+
+`individual_limit_cadence` (default 3) sets the interval of rounds that sample each finite limit separately.
+Infinity disables these split-limit rounds and keeps combined-limit rounds. `None` disables all limit sampling.
+NaN, zero, negative, and fractional cadences raise `ValueError`.
+Exploration rounds from `pure_exploration_cadence` supplement limit rounds; infinity or `None` disables them.
+
+Top-down requests carry no acquisition state, and the trainers have no acquisition-state update callback.
+Each sampler owns its settings.
+Bind a setting in the route options, for example `sampling_limits_options={"acquisition_parameters": {"ExplorationFactor": 0.8}}`.
+A custom regional sampler receives `(model, design_space, measure_index, lower_limit, upper_limit)` and the keywords `rng`, `evaluation_ledger`, and `allow_repeated_evaluations`.
+
+The regression trainers accept signed infinity in the selected measures as a rejected design, for example after a failed analysis.
+Such a row gives no regression information, but its rejection is an expected result, not malformed data.
+
+- The trainer evaluates, counts, and records the row and adds it to the evaluation ledger.
+- The complete-row filter of the model fit or update leaves the row out.
+- The result `design_samples` and `measures` of the Bayesian and top-down trainers are the rows that the final model fitted.
+  `train_active` keeps every evaluated row in evaluation order.
+- A fit or an update batch without any finite selected row still raises `ValueError` ("no finite training samples are available").
+  One round whose every design is rejected therefore ends the run.
+- NaN is always an error.
+- The other group can hold signed infinite requirement signals.
+  It does not enter the model and stays unchanged in the records.
+
+## Observed classification uncertainty
+
+Uncertainty validation returns the maximum absolute predicted score among observed classification errors.
+This value is the uncertainty threshold. Scores with `abs(score) <= threshold` are uncertain.
+
+- If the validation observes no error, the threshold is `None` and the status is `NoErrorsObserved`.
+- Otherwise the status is `ObservedErrors`.
+- A `None` threshold does not imply trust. Use physical evaluation by default.
+- An empirical trust policy needs an explicit caller choice and an explicit score band.
+- The result describes observed coverage. It does not establish reliability for unsampled designs.
+
+Results report `tested_rows`, `error_count`, and `tested_absolute_score_range`, the checked absolute-score range.
+That range describes the checked designs. It does not certify an interval.
+
+`validate_uncertainty_threshold` checks supplied validation designs.
+`find_uncertainty_score` draws candidates, sorts them by absolute predicted score, and evaluates evenly spaced ranks.
+The checked one-based ranks are `round(linspace(1, n, m))`, rounded half away from zero, so the checks cover small and large scores symmetrically.
+It samples the training-derived box by default. `validation_region`, a `Box` of the training dimension, replaces that box, for example to probe extrapolation beyond the training designs.
+It limits expensive physical evaluations to `maximum_evaluations=500` rows by default and checks every candidate when the pool fits.
+The evaluation budget and the candidate count are positive, so the search always checks at least one row.
+Its `evaluation_batch_size` defaults to 64 rows per mapping call.
+The evaluation budget is separate from cheap candidate prediction and batch storage.
+Unchecked candidates keep NaN evaluated scores and labels, so the result shows its coverage explicitly.
+These defaults control cost; they do not guarantee statistical reliability.
+
+Both validators accept the core `DeficitConversionPolicy` and `DeficitScoringPolicy`, and retain the effective policies.
+Observed and predicted measures use the same conversion and scoring policies.
+Calibration truth can contain signed infinities, but it cannot contain NaN.
+Negative infinity satisfies an upper-only requirement; a finite lower limit rejects it.
+Positive infinity rejects a design even when its limits are disabled.
+Predictions and regression-training measures remain finite.
+Observed-measure normalization is inferred once and then frozen, so both score scales share one divisor.
+The standalone validator infers it from its evaluated measures; the search uses the model's training measures.
+`normalization_reference` selects another observed reference explicitly.
+Score-stratified searches select evenly spaced positions across candidates ordered by their absolute predicted score.
+These searches do not assume errors change in only one direction with score rank.
+Classification errors need not increase or decrease consistently with the predicted score.
+
+## Fitting metadata and model selection
+
+Estimator fitting accepts observation weights and `FitMetadataPolicy`.
+Every weighted interface names its observation weights `sample_weight`, as scikit-learn does:
+the `fit` and `update` methods of `LinearSurrogate`, `SklearnRegressorSurrogate`, and `train_svm_classifier`,
+`regression_metrics`, and the `ModelSelectionPolicy` field.
+`LinearSurrogate` also accepts a weight matrix under that name.
+Metadata is additional fitting data or controls, such as weights and row-specific offsets.
+The policy separates fixed fit options from metadata associated with individual rows.
+Filtering, appending, and cross-validation preserve the association between each observation and its metadata.
+An update with omitted weights uses unit weights for its new rows, and its metadata keys must match the retained keys.
+Pipeline weights route to the final step by default; `sample_weight_parameter` selects another fit keyword.
+Unsupported metadata raises through the estimator. Global scikit-learn metadata routing is unchanged.
+
+Each validation fold is a group withheld from its training fit, then used to assess predictions.
+Repeating fitting and prediction across withheld folds is cross-validation. Each out-of-fold prediction excludes its own fold from training.
+`cross_validate` accepts a balanced fold count or one positive fold label per sample through `data_validation_partition` (default 5).
+A fold count shuffles rows; without a supplied generator, it uses `CROSS_VALIDATION_PARTITION_SEED`, so reported metrics are reproducible.
+Cross-validation subsets training weights and diagnostic weights independently.
+Training weights influence fitted predictions; diagnostic weights influence reported validation statistics.
+Each fold passes its training weights to the model's `fit` as `sample_weight`.
+A training-weight covariance matrix is subset on both training-row axes.
+Every held-out fold needs positive diagnostic weight. The check runs before any model is created or fitted.
+`fit_metadata` follows each training fold, and `fit_adapter` supports other fitting interfaces.
+Each `CrossValidationFold` retains its data, fitted model, predictions, and metrics; `save_only_performance_metrics=True` omits these records.
+The result model is always refitted to all observations.
+`logging_level` reports one progress record per fold. `None`, the default, or `"off"` reports none.
+
+`ModelSelectionPolicy` configures GP validation partitions and scoring.
+Defaults preserve deterministic folds and raw unweighted mean squared error (MSE).
+The GP selects the families of each output separately, so the policy scores one output column at a time and has no weight across outputs.
+The default assigns rows to folds by their index remainder, so identical row order gives identical groups.
+Grouped partitions keep related observations together, and custom scoring can apply a different loss.
+A loss is a scalar measure of prediction error; smaller values receive priority during model selection.
+`maximum_model_selection_fits` (default 256) caps the kernel-by-basis-by-fold scoring fits plus the final fit of one output.
+The default selection plans 101 fits per output.
+Only scoring fits that run count. With fewer than two folds, for example with one training row, no scoring fit runs.
+Each scoring fit raises on numerical failure instead of using the squared-exponential fallback.
+A fallback would score another kernel under the candidate's name. A candidate that cannot be fitted therefore scores infinity.
+If no candidate can be fitted, every score is infinite and the first pair is kept.
+The final fit on all rows then decides: it keeps `fit_failure_action`, so its failure uses the recovery fit or raises.
+
+Estimator search defaults to random selection of 50 configurations per output with `cv=5` and `random_state=0`.
+Override `n_iter` and `random_state` through `search_options`. Grid search evaluates every configured combination.
+`random_state` is the scikit-learn parameter name, so the scikit-learn wrappers keep it; DesignOptPy's own parameters use `rng`.
+Both searches set `error_score="raise"` unless `search_options` supplies another value.
+A candidate setting whose fit fails then stops the search with its error.
+scikit-learn's own default (`error_score=nan`) only warns and returns a fitted model, which hides an invalid setting.
+Increasing `n_iter` adds fitting work and can improve selection, but cannot guarantee a better fit.
+See the [scikit-learn randomized-search reference](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.RandomizedSearchCV.html) for sampling details.
+The neural-network wrapper supplies one hidden layer of 10 hyperbolic-tangent units, `alpha=0`, the L-BFGS solver, and at most 1000 iterations.
+It also supplies standardized inputs and outputs and `random_state=0`. An untuned comparison on four smooth responses favored this base in 10 of 12 cases.
+Tradeoff: this smaller full-batch fit costs less per candidate than the scikit-learn defaults (100 units and Adam), with less capacity for an untuned fit.
+Override these through estimator keyword options. Wider layers add capacity and work; larger iteration caps permit more optimization.
+Neither change guarantees lower validation error, and an iteration cap alone does not establish convergence.
+The ensemble-tree wrapper supplies 100 trees and `random_state=0`. More trees add work and can reduce averaging variability.
+
+## Plots
+
+`plot_surrogate_boundary` draws the predicted level set of one output on caller-supplied axes.
+It supports one, two, or three free design coordinates. Training extrema define the default plotting box.
+With the fitted model from [Fit and predict a model](#fit-and-predict-a-model), the level 2 is crossed at `x = 0.5`:
+
+```python
+import matplotlib.pyplot as plt
+from designoptpy.surrogate.boundary_plotting import plot_surrogate_boundary
+
+figure, axes = plt.subplots()
+try:
+    artists = plot_surrogate_boundary(axes, model, 2.0)
+    print(artists[0].get_xdata())  # [0.5]
+finally:
+    plt.close(figure)
+```
+
+One free coordinate returns crossing-marker lines; interpolation locates each crossing, and an exact sampled root appears once.
+The marker line is empty when the level is not crossed.
+Two free coordinates return the contour set, or an empty tuple when the level lies outside the predicted range.
+Three free coordinates return a one-element tuple with the isosurface collection.
+The function never closes caller-created figures or axes.
+`plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
+Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.
+The three-dimensional default scores 68,921 designs.
+Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
+`plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
+It returns one new figure per measure and iteration that has a fitted model.
+Functions that create figures close them if rendering fails. The caller owns and closes returned figures.
+
+## Regression metric behavior
+
+`regression_metrics` excludes zero-weight observations before weighted arithmetic, scale estimation, and logarithmic-domain checks.
+Maximum error remains the unweighted maximum across every supplied row.
+The positive weights are divided by their largest value and then by their sum.
+A common positive weight scale, also near 1e308, therefore leaves every weighted metric unchanged.
+
+Mean absolute percentage error (MAPE) averages absolute residuals divided by absolute observations, then multiplies by 100.
+Symmetric mean absolute percentage error (SMAPE) divides by the mean of absolute observed and predicted responses.
+It also multiplies by 100, giving a percentage range from zero to 200.
+Each denominator has a floor: the floating-point spacing at the largest effective response magnitude.
+The floor prevents division by zero. MAPE near zero observations can still be very large.
+If all effective observations of an output are zero, the floor is the smallest positive double, and MAPE overflows to `+inf` for any residual of ordinary size.
+The weighted median orders absolute residuals and locates half the cumulative positive weight.
+At a half-weight boundary within rounding tolerance, it averages the two adjacent residuals.
+
+Mean squared logarithmic error (MSLE) and root mean squared logarithmic error (RMSLE) are undefined for negative effective observations.
+They use natural-log residuals `log(1+observed) - log(1+predicted)`.
+This transform reduces the influence of large absolute response differences.
+Negative effective observations or predictions make these outputs return `NaN` with a warning.
+A zero-weight negative observation does not invalidate logarithmic metrics.
+
+`n_predictors=None` means the predictor count is unknown.
+Ordinary R-squared remains available, but adjusted R-squared is `NaN` until a model or caller supplies a count.
+R-squared compares squared prediction error with observed response variation.
+Adjusted R-squared also accounts for the number of predictors used by the model.
+Adjusted R-squared uses the positive-weight observation count.
+It is also unavailable when that count is at most `n_predictors + 1`.
+R-squared is `1 - SS_res/SS_tot`. `SS_res` is the weighted sum of squared residuals.
+`SS_tot` is the weighted sum of squared deviations of the observations from their mean.
+`SS_tot = 0` when all effective observations are equal; R-squared is then 0/0.
+R-squared and explained variance are `NaN` when the range of the effective observations is at most one floating-point spacing at their largest magnitude.
+This includes `SS_tot = 0`. At one spacing, the rounding error of the mean is as large as the variation, so `SS_tot` has no correct digits.
+These statistical `NaN` values mean "undefined"; they differ from invalid `NaN` inputs, which raise errors.
+
+## Supported numeric domain
+
+The supported numeric domain of `regression_metrics` is finite double-precision data whose residuals and centered values are also finite.
+Variances subtract the mean before squaring, which keeps ordinary accuracy for responses with a large offset.
+Root mean squares divide each column by its largest absolute value before squaring and multiply the root by that value afterward.
+A positive scale does not change a root mean square or a ratio of two of them, so this per-column scaling gives the textbook value.
+It keeps the squares of residuals near 1e-200 from underflowing to zero; without it, a perfect fit of data near 1e-200 would give R-squared 0/0 = `NaN` instead of one.
+It also keeps the squares of residuals near 1e200 finite.
+The weights are divided by their largest value before their sum is formed, so weights near 1e308 keep a finite sum.
+RMSE, R-squared, explained variance, and the residual standard deviation use the scaled roots; R-squared is evaluated as `1 - (RMSE/s_y)**2`, where `s_y` is the root mean square of the centered observations.
+`MSE` is `RMSE**2`: it is `+inf` above an RMSE of about 1.34e154 and underflows to zero below about 1.6e-162, while the scaled-root metrics stay valid.
+R-squared or explained variance is `-inf` when RMSE or the residual standard deviation exceeds `s_y` by a factor above about 1.34e154.
+A residual, the maximum error, a centered residual, or a centered observation beyond the double range (about 1.8e308) is not representable.
+`regression_metrics` then raises `ValueError` that names that quantity. A named error replaces `inf` or `NaN` metrics, because `NaN` R-squared already means a constant target.
+An SMAPE denominator `(abs(y) + abs(p))/2` that overflows also raises `ValueError`, because the overflow would turn its SMAPE term into a wrong zero.
+
+The built-in GP kernels also accept far finite queries.
+When scaled squared distances overflow, the kernels subtract coordinates first and add squared distances in logarithmic space.
+Matérn kernels use their zero-covariance limit when the exponential decay underflows.
+Rational-quadratic covariance adds its terms in logarithmic space, which keeps small increments for large shape values.
+A far query therefore returns the prior trend and the prior deviation instead of an overflow error.
+A kernel matrix that is not finite raises `ValueError`.

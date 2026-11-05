@@ -1,0 +1,206 @@
+# Changelog
+
+## Unreleased
+
+- **Breaking:** the distribution is `designoptpy-sso` and the import namespace is `designoptpy.sso`. Before, they were
+  `designopt-sso` and `designopt.sso`. No alias keeps the old names.
+- **Breaking:** SSO batch tables and `sso_stochastic_options` name every option with the field name of the selected option record,
+  `BoxSsoOptions` or `ComponentSsoOptions`, plus `<field>_options` for the keywords of a configured function.
+  Before, they used CamelCase names, such as `NumberSamplesPerIteration`, and translated them. The translation table is deleted, so
+  each option has one name: for example `number_samples`, `maximum_function_evaluations`, `requirement_space`, and `trimmer_options`.
+  The identifier headers are `id` and `reference_id` instead of `ID` and `ReferenceID`, also for generic `run_batch` tables.
+  A table header must also be nonblank. Names are exact, and an unknown column fails before model work, also when its cells are blank.
+  A field of the other workflow, such as `use_padding` on a box table, is an unknown column; before, some were ignored.
+  `BatchCase.from_table` now only selects the table cell rules below; the option names are the same for constructed cases.
+- **Breaking:** the `SaveIterationData` column and its value `all` are removed. Each retained array has its own Boolean column,
+  such as `save_design_score` or `save_candidate_box_before_trim`.
+- **Breaking:** names inside a `<field>_options` cell are the exact keywords of the configured function, such as `slack`, `passes`,
+  `mode`, `weight`, `selection_criteria`, `number_candidate_samples`, `steps_per_sample`, and `boundary_refinement_steps`.
+  The CamelCase-to-snake conversion and its aliases (`trimming_slack`, `passes_criterion`, `order_preference`, `max_iterations`, and others) are removed.
+  A nested configured function takes `<keyword>_options`: `measure_options`, `cut_cost_options`, `component_choice_options`,
+  `optimal_choice_options`, and `candidate_sampler_options`; the sampler options stay `sampling_method_options`.
+  `selection` values are passed unchanged, so a hyphen no longer becomes an underscore, and `boundary_refinement_steps` takes a plain integer instead of a one-element cell.
+  The component alias `sampler` for `padding_sampler` is removed; a component table uses `padding_sampler` and `padding_sampler_options`.
+- **Breaking:** enumerated batch values are exact. `requirement_space`, `apply_leanness`, `trimming_passes`, `trimming_order`,
+  and the `passes` and `mode` keywords no longer fold letter case. For example, `omega2` and `End-Only` now raise `ValueError`.
+- Batch cells follow new value rules. `[]` sets an optional field to `None` and replaces the fixed value, while a blank cell still
+  inherits it; `[]` for a field without a `None` setting raises `ValueError`. Before, `[]` raised for every field.
+  A one-row or one-column matrix is a vector, so `[2 4]` is a valid schedule; before, it failed validation.
+  A one-row cell, such as `{2,4}`, is a flat vector too. Whole numbers inside name-value cells become integers, so `{'maximum_batches',50}` reaches an integer keyword.
+- Name-value cells accept one row of alternating names and values, `{'mode','score-ascending'}`, and rows of one name and one value.
+  Before, a one-row cell reached the configured function as one positional argument and failed at the first call.
+- **Breaking:** Box X-Ray workbooks name each Other Options row with the exact `XRayDomain` field name, such as
+  `number_samples_per_plot`, `monitor`, and `maximum_number_of_plots_per_row`. The table of workbook names (`_OPTION_ALIASES`)
+  and the normalized name matching are removed. An unknown name raises `ValueError` before its value is read, also when the value is blank.
+  `physical_feasibility_columns` replaces `Physical Feasibility Columns`. `evaluator`, `sample_data`, `sampling_method`,
+  `performance_deficit_options`, and `physical_deficit_options` are no longer workbook names, because no cell can express them;
+  `XRayDomain.configure` still accepts them. A row whose name holds only white space is ignored, as an empty name is.
+  Sheet names and column headings are unchanged. `physical_feasibility_columns` also accepts a one-row or one-column cell of names.
+- A blank Other Options value or `[]` keeps the value of the supplied `domain_configuration`, and the field default only when
+  no domain is supplied. Before, the field default replaced the supplied value, so a supplied
+  `optimization_options={'maximum_iterations': 3}` became `None`. The quoted empty text `''` is text and reaches option
+  validation; before, it counted as blank. Whole numbers inside a workbook `sampling_options` cell reach the sampler as
+  integers, so `{'max_iterations',5}` no longer fails an integer check.
+- **Breaking:** X-Ray plot option keys are passed unchanged to Matplotlib, in `XRayDomain.configure`, direct assignment, and workbooks.
+  The key normalization and the alias tables are removed. Use the Matplotlib keyword names: for the sample classes `s`, the marker area
+  in points squared, `facecolors`, `edgecolors`, `linewidths`, and `color`; for lines `markersize`, the marker diameter in points,
+  `linewidth`, and `linestyle`; for labels `fontsize`. Before, a `MarkerSize` diameter `d` became the scatter area `d**2`.
+  A file now gives the area directly, so an earlier `MarkerSize` 4 becomes `s` 16. `sampling_options` keys are exact sampler keywords.
+  `XRayDomain` and workbook Booleans no longer accept `yes`, `no`, `on`, and `off`. The one-row name-value cell
+  `{'color','red','linewidth',2}` is accepted; before, it raised `TypeError`.
+- **Breaking:** `parse_xray_workbook` builds the `optimization_options` cell while it reads the workbook. An unknown key or an invalid
+  value now raises `ValueError` before any projection or optimization, and the supplied domain stays unchanged. Before, the error
+  came from the first optimization.
+- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell accept `growth_adaptation` as the exact text
+  `linear`, `volume`, or `volume-conservative`. The text selects `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, or
+  `growth_rate_adaptation_volume_conservative`, the same policies as in DesignOptRs. `[]` selects the default volume policy (`None`).
+  **Breaking:** `CommonSsoOptions` raises `TypeError` for a `growth_adaptation` that is neither callable nor `None`. Before, such a
+  value passed construction and failed at the first growth update, or was ignored when `adaptive_growth` was false.
+- Inside `candidate_sampler_options`, `maximum_refill_batch_size` `Inf` means no cap (`None`), as in DesignOptRs. Before, it failed
+  at the first sampler call. `maximum_batches` and `maximum_refill_batch_size` are checked when the options are built, so a table
+  with `0`, a fraction, or `Inf` for `maximum_batches` fails before the first case runs.
+- X-Ray Other Options numbers accept a decimal comma, as the numeric sheets and DesignOptRs do: `monitor` `2,0` is 2, and
+  `patch_alpha` `0,5` is 0.5. A comma is always a decimal separator, so `1,000` is 1. Before, such text failed.
+- **Breaking:** number text in the X-Ray sheets uses the number token of the shared spreadsheet literal grammar after the
+  decimal-comma replacement, as in DesignOptRs. `1d3` is now a number. Python-only forms, such as `1_000`, now fail. A decimal that
+  overflows to infinity, such as `1e999`, now fails, and so does a numeric NaN cell. The text `nan` still means not given.
+- `marker_colors_criterion` ignores surrounding white space, as `initial_view` does. Both, and the X-Ray Booleans, compare ASCII
+  letter case only, as in DesignOptRs. Text that matches only under Unicode case folding, such as `false` written with the long s
+  (U+017F), is no longer a Boolean.
+- The X-Ray reader reads the optional `Active` column of `Quantities of Interest`, as DesignOptRs does. A false value makes the
+  quantity inactive, and a blank value keeps it active. Before, every imported quantity was active, also in a workbook written by
+  DesignOptRs with an inactive quantity.
+- A violation color text ignores surrounding white space.
+- **Breaking:** workbook text cells and batch identifiers follow one rule, as in DesignOptRs. A number gives its shortest decimal
+  text without an exponent, so 1e-7 gives `0.0000001` instead of `1e-07`, and a Boolean gives `true` or `false`. A Boolean, date,
+  or error cell in `id` or `reference_id` fails, and so does a date or error cell in an X-Ray text column. A numeric
+  `Stored Samples` header now names a column; before, the reader ignored it. An Excel batch table also rejects a header that is
+  not a text cell, and an error or date cell in any column, as DesignOptRs does; an error cell in an X-Ray `Other Options` value
+  fails too.
+
+- New Box X-Ray option `reuse_transposed_pair_samples`, true by default (the workbook uses the same name). A pair `(b, a)` after a pair `(a, b)` then shows the samples of `(a, b)` with the axes swapped, so each unordered pair is evaluated once. Both orientations sample the same distribution: the two plotted variables over the design space and the other variables inside the solution box. The transposed projection is therefore a valid projection, and the matrix view of the X-Ray application costs half the model evaluations. Tradeoff: the two projections are no longer independent samples, so they show the same sampling noise. Seeded runs whose `desired_pairs` hold both orientations of a pair change their samples; set the option to false for separate samples. `XRayWorkPlan.reused_pair_count` counts the reused pairs, and `evaluation_count` excludes them. Stored-data sessions select rows and evaluate nothing, so the option changes none of their rows.
+- New Box X-Ray option `initial_view` (`"normal"`, the default, or `"matrix"`; the workbook uses the same name). It selects the first view of the X-Ray application and changes no computation input.
+- `XRaySession.evaluate_projections`, `XRaySession.compute_projections`, and `XRayDomain.plan_workload` accept an explicit `pairs` list, such as every ordered pair of a matrix view. The list leaves `desired_pairs` and the freshness of results unchanged. New `XRaySession.restore_projection_result` shows an earlier projection result again, current or not, and `XRaySession.rearranged_result` arranges a result for other pairs without new samples; a missing pair takes the transposed projection of its pair when the option above is on.
+- Box X-Ray result freshness compares input values only. `XRayDomain.configuration_snapshot` no longer holds the revision counter, and `XRaySession.is_current` no longer compares it. Before, an edit followed by its reverse, such as a bound changed and set back, left the projections and the optimization result stale although every input matched again, so the X-Ray window still reported changed inputs and a save refused. Every assignment that increments the revision also changes a value of the snapshot, so a real change is still detected. A background result whose domain changed while it ran is still discarded by its recorded revision.
+- New `XRaySession.projection_rows_current()` reports whether each retained projection row still holds its current values. It compares every declared input except the design-space and solution-box bounds, because a bound decides only where samples are drawn. The X-Ray window uses it to keep sample selection available after a bound edit.
+- Component trimming and leanness reject a rank-deficient hull trial instead of recording unavailable geometry. A trial is rank-deficient when the rows that its hull fit needs (the new inside rows of a mixed-label update, or the merged inside evidence) have at most `d` rows or a numerical affine rank below `d`, with the existing rank test of `ConvexHullRegion.apply_trimming`. Such a trial region is lower-dimensional, with zero measure: the geometry is well defined, but a hull region cannot represent it, so it can never be the best proposal. Before, the trial was dropped and recorded as `arithmetic-unavailable`, which made the search incomplete and the run end `geometry-unavailable`; that label was false. Now the search skips the proposal and counts it, and it stays complete when every other trial is available. The new counts are `ComponentTrimResult.rank_deficient_trials`, `ComponentIterationRecord.trimming_rank_deficient_trials`, and `ComponentIterationRecord.leanness_rank_deficient_trials`; the last record also counts the final leanness. A repeated trial in an anchored pass counts again, as `shortcut_trials` does. `apply_trimming` raises the new `RankDeficientEvidenceError` (in `designoptpy.sso.regions.base`), a subclass of `TrimmingGeometryUnavailableError`, so other callers keep their behavior: evidence refresh, the update of a selected proposal, and a direct `apply_trimming` call still raise or record unavailable geometry. Real fit failures on full-rank evidence (Qhull, `hull-consistency`, facet coefficients outside the floating-point range, an unavailable measure) stay unavailable. `component_trimming_leanness` no longer raises for a rank-deficient proposal. With `fast_trial_membership=True`, the single-fit shortcut now also applies the rank test of the full trial to the new inside rows with their repeats; before, it could give a membership to a trial that the full trial rejects, because repeated rows raise the rank tolerance. With exact trials (the default), a trial that the old rank test rejected is still not ranked, so the regions of ordinary runs do not change; the seeded benchmark runs below gave identical regions. Near the floating-point range the rank test now decides differently: rows that the old test called rank-deficient only because its arithmetic overflowed, such as `0` and `8e307` on `[0, 1e308]`, are now fitted and can be selected, or they report unavailable geometry. With `fast_trial_membership=True`, the single-fit shortcut now leaves such a trial to the full trial, which rejects it, so another proposal can be selected and regions can change. The rank test reports unavailable geometry (`arithmetic-unavailable`), not rank deficiency, when a scaled offset or a singular value overflows, for example for ten rows at `1e308`; for one variable it compares the smallest and the largest value, which cannot overflow, as the DesignOptRs hull does. Seeded runs that ended `geometry-unavailable` only through such trials now continue; with fixed iterations they report the same regions and measures. Runs with convergence checks can now converge where the incomplete search blocked convergence. On a reconstruction of `component_hull_4d` (seeds 0-4), the `arithmetic-unavailable` evidence of seeds 0, 3, and 4 is gone, with 8, 3, and 1 rejected trials and identical final measures.
+- `PlanarRegion.sampling_box` no longer raises `ValueError: unit_samples must have box width and lie in [0, 1]` after
+  plane-direction growth. Growth moves each stored coordinate optimum to the grown envelope face only up to rounding, so a
+  point could lie one rounding step outside, and its unit coordinate was then `-1.1e-16`. Component SSO with planar regions
+  stopped on this error, for example on seed 1 of an 8-variable benchmark with four pairs. The placeholder unit coordinates
+  of the stored optima are now clipped to `[0, 1]`; the stored points replace them, so no value changes. DesignOptRs
+  copies reused points directly, without interpolation.
+- A `ConvexHullRegion.fit` whose physical volume underflows to zero or overflows keeps its facets and membership, and its `volume` and `measure` are `None`. Before, a normalized fit raised `GeometryUnavailableError` (`arithmetic-unavailable`), so a hull trial on a tiny domain, such as a triangle of physical area 5e-327 on `[0, 1e-155]**2`, was dropped although its membership was valid, and the search reported incomplete geometry. The rule applies with and without `normalize_variables`: in physical coordinates, an overflowing Qhull volume, such as `1e360 / 720` of the six-dimensional simplex with edges `1e60`, gives `None` instead of `ValueError`. A normalized fit forms its physical volume with `designoptpy.core.geometry.box_measure`, so the side-length product cannot overflow before the final value: on `[0, 1e155]**2` the hull area `5e299` stays available although the domain area `1e310` overflows. Normalized volumes can change by two units in the last place, because the product is formed in another order. Only a physical facet coefficient outside the floating-point range still makes the fit unavailable. Component trimming ranks such a trial by its membership. A ranking that reads a measure drops it and records `arithmetic-unavailable`, and a returned region without a measure makes `trim_components` raise `GeometryUnavailableError`, so component SSO keeps its last accepted regions. The final result reports such a region with an unavailable measure instead of its sampling-box measure. Seeded `component_hull_4d` runs are unchanged.
+- With `fast_trial_membership=True`, the single-fit shortcut needs prior evidence. Without it (an uninitialized hull or a flat pending box), the full trial is one fit already, and the shortcut skipped no fit, but `shortcut_trials` counted it. The full trial now gives that membership, so the count holds only trials that skipped a fit. Component trimming refreshes the evidence before its trials, so seeded `component_hull_4d` runs are unchanged.
+- Hull trial membership is exact by default: `trial_membership` runs the full two-fit trial update and returns `None` for unavailable trial geometry, so the caller records the reason. The single-fit shortcut no longer runs by default, because it can succeed where the preliminary fit of the full trial is unavailable, and the search then reported complete. Component trimming stores a private read-only copy of each stated trial membership per region object and labels, and reuses it for a repeated trial in anchored passes, so a region that returns a reusable buffer cannot change a stored result. Seeded `component_hull_4d` runs give identical regions, evaluated rows, and search signals to the exact two-fit rule, with a median of 11.1 s (24.1 s before the reuse; 10.1 s with the former default single-fit shortcut).
+- New `ConvexHullRegion(fast_trial_membership=False)` option and `shortcut_trial_membership` method. When the option is true, component trimming first asks the method: a guarded shortcut that returns the trial labels without a fit (one to three coordinates, automatic or zero `classification_tolerance`, no variant score), then the single-fit shortcut, then the full trial. `ComponentTrimResult.shortcut_trials` and `ComponentIterationRecord.trimming_shortcut_trials` count the trials that a shortcut decided. Tradeoff: `component_hull_4d` runs about 3.3 times as fast (median 11.1 s to 3.3 s) with identical results on the benchmark seeds. The guard assumes an uncertified facet bound of `1024*eps*E`, and a skipped fit records no failure, so a search can report complete where the exact rule reports it incomplete.
+- Box trimming computes the boundary moves of each trimming state once (box, inside samples, removal sample) and only applies the anchor filter per pass. One integer product counts the inside, viable, and requested rows of every move. The state cache is used only when at least two passes can run, and it keeps at most 32 MiB of states, with least-recently-used eviction. A stored state keeps copies of its count rows, not views of the product matrix, so it stays within the estimate, and a state larger than 32 MiB is not stored. Results are identical; `box_4d` runs about 3 times, `box_12d` about 2.3 times, and `box_4d_defaults` about 1.7 times as fast.
+- One update per trim: planar and corner passes rank from masks and only record their accepted cuts. The selected pass applies them once per region with `trial=False`, so one trim adds one to the redundancy count, and no redundancy program runs for a discarded pass. An update that disagrees with the masks raises `ValueError`, and an unavailable update keeps its region and sets the search incomplete. Retained diagnostics and custom pass choosers read temporary copies. Seeded component runs change, and the default cadence of 5 now means every fifth trim.
+- `sample_individual_feasible` batches hold `number_samples` proposals, limited by the new `maximum_refill_batch_size` and the budgets. Tradeoff: more membership tests per filled sample at high acceptance, and tolerance of acceptance near `1/1000` instead of `ln(N)/1000`.
+- Padding is a prefix of the proposal stream: every rejected row of earlier batches stays, and the final batch stops at its last needed accepted row. The padding count no longer depends on the batch size. Seeded runs that refill change.
+- A dropped proposal still blocks convergence, but iteration leanness now runs. Only a trim that kept its regions skips leanness.
+- Corner measure is exact when the anchor-coordinate cells fit the new `measure_maximum_cells`, default 100000, and their arithmetic is representable. Otherwise it stays the Monte Carlo estimate. Tradeoff: reported measures and growth inputs shift slightly, with no sampling error for small cell counts.
+- A stored planar optimum stays when it satisfies the cuts added since its solve, so an optimum on an earlier plane solves no new program. Sampling boxes can change by rounding.
+- A lean box without rows has fraction `None`. The default measure is then unweighted, where it was zero. A custom measure receives `None`.
+- A numeric seed cannot converge in its first accepted batch. Only runs with `fixed_exploration_iterations=False` change.
+- Add `leanness_orderer`, independent of `trimming_orderer`, with the default ascending order. A custom trimming order no longer changes leanness.
+- Growth moves the cuts of a region without evidence, and its anchors become evidence.
+- Cheap planar pruning has only the equal-normal rule, and the stronger cut keeps its own position. A cut that retains or excludes the domain gets no special rule. Membership does not change.
+- Corner growth uses the domain width and a scaled unit vector, without an absolute floor on a width or a norm. A zero vector stays zero.
+- `PlanarCut` rejects a normalization entry at or below zero.
+- A box batch without a rejected row makes no trimmer call and reports zero passes.
+- `trimming_order` accepts a score of negative infinity. NaN stays an error.
+- `make_box_lean` returns early when every inside row is kept.
+- Remove `maximum_candidates` from `PlanarTrimmingOptions`, `CornerTrimmingOptions`, and the proposal functions. The `convex_hull` combination cap stays.
+- `LeannessPolicy.END_ONLY` has the value `end-only`.
+- `geometry-incomplete` is appended to `termination_reasons`, and it replaces only a lone `iteration-limit` as `termination_reason`.
+- Compensation metadata reports `termination`, `attempted_starts`, `attempted_refinements`, `skipped_starts`, and `skipped_refinements` per row.
+- Add `ComponentSsoOptions.geometry_change`, as in box mode.
+- A family proposal that is not finite records `invalid-design` and keeps the verified start.
+- A cancelled inner common-design search ends `clique_compatible_groups` with `stop_reason="cancelled"`. It is not evidence about a subset.
+- Every family classification checks a declared `membership_box`, and a contradiction raises `ValueError`.
+- A workbook batch table without a named sheet uses its first sheet, not the saved active sheet.
+- A non-finite final or design-space measure in postprocessing keeps the completed run. `final_measure` and the matching normalized series are `None`.
+- Planar growth moves every cut before the deletion test, and an analytical region without a score function reports the box score, or NaN without a box.
+- Component leanness uses evaluated rows only, so padding and shape rows cannot change a cut. Seeded component runs can change.
+- `trial_membership` shortcuts are checked against the applied membership, and box-volume factors are validated before broadcasting.
+- Enum options accept the member or its exact value only, so `trimming_order` takes `"score-ascending"` but not `"SCORE_ASCENDING"`.
+- `XRayOptimizationWorkPlan.hard_deadline_enforced` is removed. It was always false. The in-process worker cannot stop a running evaluator.
+- The local exclusion count of a component cut holds only the rows that the cut removes from that component. The default
+  ranking gave credit for excluded rows already outside the component, so a seeded component run can trim differently.
+
+First-release summary. No version of `designoptpy-sso` has been released yet.
+This distribution provides Solution Space Optimization (SSO), product-family design, and the Box X-Ray engine.
+SSO searches for regions of acceptable designs instead of one optimum. Import it through `designoptpy.sso`.
+
+- Box SSO: `optimize_box` grows and trims a box of designs that the sampled evidence labels acceptable.
+  The `rng` keyword is the only source of randomness, and the result records the initial generator state.
+- Component SSO: `optimize_components` returns one region per component of a `ComponentLayout`.
+  The candidate regions are bounding boxes, convex hulls, corner-removal regions, planar regions, and analytical regions.
+- Evaluator adapters: `MappingEvaluator`, `MultiFidelityEvaluator`,
+  `FastForwardEvaluator`, and `CompensationEvaluator` implement the core `DesignEvaluator` protocol.
+  Per-design evaluation metadata retains compensation costs and multifidelity decisions.
+- Result signals: `termination_reasons` keeps every triggered reason in priority order.
+  `estimate_solution_space_purity` checks a returned region with fresh samples and reports a Wilson interval.
+- Batch studies: `run_batch`, `designoptpy.sso.batch.batch_sso_stochastic_analysis`, and `iter_batch_sso_stochastic_analysis`
+  give every case the same starting random state. `read_batch_cases` reads cases from CSV, XLSX, or XLSM tables.
+- Product families (`designoptpy.sso.family`): assignment enumeration with work controls, shared boxes, and witness search
+  for a common design. A bounded search miss does not certify that no shared design exists.
+- Projections and plots: `evaluate_selective_projection` evaluates two-variable projections.
+  `designoptpy.sso.plotting` and `designoptpy.sso.batch_plotting` draw them.
+- Box X-Ray engine (`designoptpy.sso.xray`): domain configuration, a workbook reader with optional stored observations, sessions with
+  result-freshness checks, and CSV and NPZ exports. It runs without a display.
+- Optional extras: `io` (workbook reading through `designoptpy-core[io]`) and `all`.
+- Requirements: Python 3.12 to 3.14, `designoptpy-core`, NumPy, SciPy 1.12 or later, and Matplotlib 3.11 or later.
+- Limits: sampled evidence does not prove that every unsampled design is acceptable.
+  A model-based X-Ray projection request admits at most 2,000,000 total samples.
+  The supported numeric domain is ordinary engineering magnitudes in double precision.
+
+The [README](README.md) states the method, the options, the result signals, and the resource limits.
+
+### Evaluation records and names
+
+- Remove the shared model-work ledger, its public policy/summary/error classes, and `model_work` options and result fields.
+  Evaluated-design budgets remain. `save_evaluation_metadata` retains per-design compensation costs and multifidelity decisions.
+- Name evaluation records `*EvaluationMetadata` and retained fields `evaluation_metadata`.
+  Compensation records now keep full designs, deficits, and the base evaluation metadata.
+  Compensation options name valid initial designs, invalid closest starts, A-space order starts, and deficit weights directly.
+- Rename projection styles to `valid_options` and X-Ray styles to `plot_options_valid`.
+  Projection legends say "Valid design" when physical feasibility requirements exist, and "Good design" otherwise.
+  Compact projections retain the requirement-layout flag, so their legend does not depend on retained raw arrays.
+  CSV classifications now distinguish `Valid`, `Bad`, `PhysicallyInfeasible`, and `Rejected`; `is_valid` records the full valid-design rule.
+- Rename `XRayWorkPlan.numeric_channel_layout` to `numeric_array_layout`.
+- Explain the different fractions used for optimizer box measures, trimming candidates, and final leanness.
+
+### Runtime and stored-data follow-up
+
+- Add `XRaySampleData` and `XRayDomain.from_sample_data` for named stored observations.
+  Panels filter the supplied rows without sampling or model evaluation. Quantity and variable reorders preserve column identity.
+  A domain accepts one source, and an existing session keeps its source mode.
+- Read an optional Stored Samples workbook sheet. An explicit `sample_data` replaces that sheet and its physical-column declaration.
+  Blank physical-column declarations mean none; malformed declarations raise an error.
+- Stored-data optimization trims the valid-row extent without growth. `XRayStoredBoxResult` retains actual row counts and search completion.
+  NPZ archives retain all source rows and panel source indices. Unsampled designs remain untested.
+- Add `design_samples` to `evaluate_selective_projection` to evaluate supplied designs once and filter them per pair.
+- Add planar and corner `shape_definition` choices. Planar defaults to `none`; corner keeps `extremes-and-anchors`.
+  Change planar detailed-check cadence from 1 to 5. Both choices can change seeded searches and region quality.
+  Set the earlier options explicitly for the earlier policy.
+- Reuse feasible planar coordinate optima, derive shifted-plane masks from one deficit pass, and defer rank tests until vertex feasibility.
+  Tighten corner sampling bounds with a bounded face search while retaining the membership envelope.
+  Add `sampling_box_maximum_points=100000` and `redundancy_neighbor_count=24`; an incomplete proof keeps safe geometry.
+  Detailed-check cadence advances only when an update adds cuts.
+  Hull trials skip a redundant fit only when their final inside coordinates are provably identical.
+- Replay anchored component trimming from its unanchored prefix under built-in selectors.
+  Reuse exact-mask proposals for equal inputs. Custom selectors retain complete passes.
+  Pool independent shape contexts for the uncapped built-in sampler; custom and capped samplers retain their per-component calls.
+- Add `geometry-incomplete` when an attempted final convergence comparison is unavailable.
+  Stronger termination reasons retain priority, and `termination_reason` remains the first recorded reason.
+- Remove the constant compensation base-record `status` field. Retained records already describe checked evaluations.
+- The real-valued shared options, such as `growth_rate`, `exploration_purity`, and `trimming_slack`, raise `TypeError` for a Boolean.
+  Before, Python read `True` as 1, while DesignOptRs rejects a Boolean there.
+- An enumerated option text that names no setting raises a `ValueError` that names the option and lists its settings,
+  for example `apply_leanness must be the exact text 'always', 'end-only', 'never'; got 'unknown'`.
+- `parse_xray_workbook` raises `ValueError` for a workbook value of the wrong type for its option, such as the number `1` for
+  `optimization_options`. Before, some of these raised `TypeError`. The supplied `sample_data`, the evaluator of the
+  domain (from `evaluator` or from `domain_configuration`), and an inherited `sampling_method` keep `TypeError`: the
+  reader checks them first.

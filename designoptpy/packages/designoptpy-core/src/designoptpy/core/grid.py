@@ -1,0 +1,256 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Evaluate scalar supplied function outputs on a structured design-space grid.
+
+One to three dimensions vary over the box. The remaining dimensions stay fixed. Grid coordinates
+retain the relation between each design point and its objective or constraint values.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+import numpy as np
+from numpy.typing import ArrayLike
+
+from designoptpy.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    as_integer_array,
+    as_samples,
+)
+from designoptpy.core.geometry.box import Box
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class DesignSpaceGridData(ImmutableArrayRecord):
+    """Store evaluated grid points, scalar outputs, and supplied function metadata.
+
+    Each output has one row per evaluated point. Metadata stores additional information
+    returned by the function without interpreting it.
+
+    Parameters
+    ----------
+    points_evaluated : numpy.ndarray
+        Full design matrix passed to the supplied function, with one row per sample.
+    function_values : numpy.ndarray
+        Primary scalar output, kept as a one-column sample matrix.
+    secondary_function_values : numpy.ndarray, optional
+        Secondary scalar output (normally equality constraints), or an empty matrix when
+        that constraint output is absent.
+    function_metadata : object, optional
+        Uninterpreted auxiliary supplied function output.
+    """
+
+    points_evaluated: FloatArray
+    function_values: FloatArray
+    secondary_function_values: FloatArray | None = None
+    function_metadata: object | None = field(
+        default=None,
+        metadata={"immutable": "opaque"},
+    )
+
+
+def compute_design_space_grid_value(
+    function: Callable[..., object],
+    design_space: Box,
+    *,
+    number_points: int | Sequence[int] = 100,
+    fixed_variables: ArrayLike | None = None,
+    role: Literal["scalar", "objective", "constraint"] = "scalar",
+    callback_options: Mapping[str, object] | None = None,
+) -> tuple[FloatArray | tuple[FloatArray, FloatArray], DesignSpaceGridData]:
+    """Evaluate a supplied function on a structured grid with one to three free dimensions.
+
+    The role selects how returned values represent an objective, inequalities, or equalities.
+    Each returned value matrix has one row per grid point.
+
+    The supplied function is a callback, invoked by this grid evaluator for the caller. Calling
+    it once with all grid points is vectorized evaluation. Additional data describing those
+    evaluations is metadata; the grid record retains it without interpretation.
+
+    Parameters
+    ----------
+    function : callable
+        Objective, constraint, or scalar function called once with all grid points.
+    design_space : Box
+        Axis-aligned bounds for the full design vector.
+    number_points : int or sequence of int, default=100
+        Positive grid count for each free dimension, as one value for all or one value per
+        free dimension. Two or more points span the bounds, including both ends; one point
+        lies at the midpoint.
+    fixed_variables : array_like, optional
+        One value per design dimension. NaN marks a free dimension; finite entries fix a
+        dimension within its bounds. Exactly one to three dimensions must remain free.
+    role : {"scalar", "objective", "constraint"}, default="scalar"
+        Scalar supplied functions return one scalar output. Objectives may return
+        ``(values, metadata)``. Constraints may return inequalities alone or
+        ``(inequalities, equalities[, metadata])``; constraints always produce an inequality
+        grid and an equality grid.
+    callback_options : mapping, optional
+        Dictionary-like keyword/value pairs passed to the supplied function, regardless of
+        its role.
+
+    Returns
+    -------
+    grid : numpy.ndarray or tuple of numpy.ndarray
+        Structured array whose final axis holds the free coordinates followed by the scalar
+        output. Constraints return separate inequality and equality grids; an absent or
+        zero-column equality group gives coordinates only. With two or three free dimensions,
+        the grid axes follow ``numpy.meshgrid`` ``"xy"`` indexing. The first axis runs along
+        the second free dimension, and the second axis runs along the first free dimension.
+    data : DesignSpaceGridData
+        Flattened evaluated points, raw outputs with one sample per row, and metadata. The
+        rows follow the flattened grid order.
+
+    Raises
+    ------
+    ValueError
+        If fixed variables, grid counts, supplied function rows, or scalar-output
+        requirements are invalid, or the role is unknown.
+    TypeError
+        If the supplied function, bounds, or supplied option containers have invalid types.
+
+    Notes
+    -----
+    A single-output constraint is interpreted as inequalities with an empty equality output.
+    """
+
+    if not callable(function):
+        raise TypeError("function must be callable")
+    if not isinstance(design_space, Box):
+        raise TypeError("design_space must be a Box")
+    if not isinstance(role, str) or role not in {"scalar", "objective", "constraint"}:
+        raise ValueError("role must be scalar, objective, or constraint")
+    if callback_options is not None and not isinstance(callback_options, Mapping):
+        raise TypeError("callback_options must be a mapping or None")
+    options = dict(callback_options) if callback_options is not None else {}
+    fixed = (
+        np.full(design_space.dimension, np.nan)
+        if fixed_variables is None
+        else as_float_array(fixed_variables, name="fixed_variables").reshape(-1)
+    )
+    if fixed.shape != (design_space.dimension,) or np.any(np.isinf(fixed)):
+        raise ValueError("fixed_variables must contain one finite value or NaN per dimension")
+    specified = ~np.isnan(fixed)
+    if np.any(fixed[specified] < design_space.lower[specified]) or np.any(
+        fixed[specified] > design_space.upper[specified]
+    ):
+        raise ValueError("fixed variables must lie within the design space")
+    free = np.flatnonzero(np.isnan(fixed))
+    if not 1 <= free.size <= 3:
+        raise ValueError("one, two, or three dimensions must remain free")
+    raw_counts = as_integer_array(number_points, name="number_points", minimum=1)
+    counts = (
+        np.full(free.size, int(raw_counts), dtype=np.int64)
+        if raw_counts.ndim == 0
+        else raw_counts.reshape(-1)
+    )
+    if counts.shape != (free.size,) or np.any(counts < 1):
+        raise ValueError("number_points must be positive and match the free dimensions")
+    intervals = [
+        Box(design_space.lower[[index]], design_space.upper[[index]]).interpolate(
+            (
+                np.asarray([0.5])
+                if counts[position] == 1
+                else np.linspace(0.0, 1.0, counts[position])
+            )[:, None]
+        )[:, 0]
+        for position, index in enumerate(free)
+    ]
+    grids = np.meshgrid(*intervals, indexing="xy" if free.size > 1 else "ij")
+    free_points = np.column_stack([grid.reshape(-1) for grid in grids])
+    points = np.tile(fixed, (free_points.shape[0], 1))
+    points[:, free] = free_points
+    raw = function(points, **options)
+    metadata: object | None = None
+    secondary: FloatArray | None = None
+    if isinstance(raw, tuple):
+        if role == "scalar":
+            raise ValueError("scalar grid function must return one scalar output")
+        if (role == "objective" and len(raw) != 2) or (
+            role == "constraint" and len(raw) not in {2, 3}
+        ):
+            raise ValueError("grid function tuple does not match the selected role")
+        primary_raw = raw[0]
+        if role == "objective":
+            metadata = raw[1]
+        else:
+            secondary = _grid_values(raw[1], points.shape[0], "secondary values")
+            metadata = raw[2] if len(raw) == 3 else None
+    else:
+        primary_raw = raw
+    primary = _grid_values(primary_raw, points.shape[0], "function values")
+    if primary.shape[1] != 1 or (secondary is not None and secondary.shape[1] not in {0, 1}):
+        raise ValueError("grid visualization requires scalar primary and secondary outputs")
+
+    def full_grid(values: FloatArray) -> FloatArray:
+        """Append a scalar output to the grid coordinates.
+
+        If the output has no columns, return coordinates alone.
+
+        Parameters
+        ----------
+        values : numpy.ndarray
+            Scalar output matrix with one row per grid point. A matrix with zero columns
+            requests coordinates without an output.
+
+        Returns
+        -------
+        numpy.ndarray
+            Structured grid whose final axis contains the free coordinates and, when
+            present, the scalar output values.
+        """
+        grid_shape = grids[0].shape
+        coordinates = [grid.reshape(grid_shape) for grid in grids]
+        if values.shape[1] == 0:
+            return np.stack(coordinates, axis=-1)
+        return np.stack((*coordinates, values[:, 0].reshape(grid_shape)), axis=-1)
+
+    primary_grid = full_grid(primary)
+    result: FloatArray | tuple[FloatArray, FloatArray]
+    if secondary is None and role != "constraint":
+        result = primary_grid
+    else:
+        if secondary is None:
+            secondary = np.empty((points.shape[0], 0), dtype=np.float64)
+        result = primary_grid, full_grid(secondary)
+    return result, DesignSpaceGridData(points, primary, secondary, metadata)
+
+
+def _grid_values(value: ArrayLike, count: int, name: str) -> FloatArray:
+    """Convert a grid output to a finite matrix with one sample per row.
+
+    Changing supported vectors or matrices to the required floating-point matrix is coercion.
+    Checking its row count ensures each row still belongs to the same grid point.
+
+    Parameters
+    ----------
+    value : array_like
+        Finite response vector or matrix with one sample per row.
+    count : int
+        Expected number of evaluated design points.
+    name : str
+        Output group name used in validation diagnostics.
+
+    Returns
+    -------
+    numpy.ndarray
+        Finite matrix with one sample per row. Scalar-width checks belong to the caller.
+
+    Raises
+    ------
+    ValueError
+        If an output is nonreal, NaN, infinite, or has a mismatched row count.
+    """
+    values = as_float_array(value, name=name)
+    if values.ndim == 1:
+        values = values[:, None]
+    values = as_samples(values, name=name)
+    if values.shape[0] != count:
+        raise ValueError(f"{name} must be finite with one row per grid point")
+    return values

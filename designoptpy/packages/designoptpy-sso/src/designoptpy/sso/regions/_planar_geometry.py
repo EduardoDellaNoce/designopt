@@ -1,0 +1,268 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
+
+Membership tolerances use the products for each point and each plane. Reconstruction
+uses unit-box coordinates and removes cuts satisfied throughout the box. Growth steps of hull,
+planar, and corner evidence stop at the first unit-box face along their rays.
+
+Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
+their plain form. A projection or normalized coefficient that is not finite raises
+:class:`GeometryUnavailableError` with status ``arithmetic-unavailable`` instead of a label.
+This finite check cannot detect precision loss in a finite result.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from designoptpy.core.arrays import FloatArray
+from designoptpy.core.geometry import Box
+
+from ..geometry_policy import GeometryUnavailableError
+
+if TYPE_CHECKING:
+    from .planar import PlanarCut
+
+
+def planar_deficits(
+    cuts: Sequence[PlanarCut], points: FloatArray, tolerance: float | None
+) -> FloatArray:
+    """Return signed, tolerance-adjusted deficits for all point-plane pairs.
+
+    For a cut with anchor ``a`` and direction ``w``, the projection of a point ``x`` is
+    ``(a - x) @ w``. It is positive on the excluded side of the plane. An explicit tolerance
+    is subtracted from every projection. ``None`` subtracts the pair's own rounding allowance
+    ``10 * eps * (|a - x| @ |w|)``, where ``eps`` is the float64 machine epsilon.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Half-spaces in the point coordinate order.
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+    tolerance : float or None
+        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+
+    Returns
+    -------
+    FloatArray
+        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
+
+    Notes
+    -----
+    The allowance covers the rounding error of the pair's differences, products, and sum.
+    For ``d`` coordinates, that error is at most about ``(d + 1) * eps / 2`` times
+    ``|a - x| @ |w|``. Ten epsilons therefore cover up to 19 coordinates.
+    An on-plane point, such as the cut anchor itself, then stays inside.
+    The equivalent threshold form ``a @ w - x @ w`` rounds two dot products separately.
+    Its error follows ``|a|`` and ``|x|`` instead of their difference, so it can exclude
+    the anchor. Other query rows and domain widths cannot change a pair's allowance.
+    """
+    epsilon = np.finfo(float).eps
+    result = np.empty((points.shape[0], len(cuts)), dtype=float)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for column, cut in enumerate(cuts):
+            direction = cut.direction
+            difference = cut.anchor - points
+            allowance = (
+                10.0 * epsilon * (np.abs(difference) @ np.abs(direction))
+                if tolerance is None
+                else tolerance
+            )
+            result[:, column] = difference @ direction - allowance
+    if not np.all(np.isfinite(result)):
+        raise GeometryUnavailableError(
+            "planar projection is outside the floating-point range",
+            status="arithmetic-unavailable",
+        )
+    return result
+
+
+def unit_directions(vectors: FloatArray) -> FloatArray:
+    """Normalize finite row vectors without an absolute small-vector cutoff.
+
+    Zero rows remain zero. Each row is divided by its largest magnitude before its
+    Euclidean norm. This step keeps tiny and large finite rows from losing their
+    direction. It also fixes the rounding of every growth and trimming direction,
+    so removing it would change in-domain results.
+
+    Parameters
+    ----------
+    vectors : FloatArray
+        Finite matrix with one vector per row and at least one coordinate.
+
+    Returns
+    -------
+    FloatArray
+        Equal-shaped matrix. Nonzero rows have Euclidean length one.
+    """
+    maximum = np.max(np.abs(vectors), axis=1, keepdims=True)
+    scaled = np.divide(vectors, maximum, out=np.zeros_like(vectors), where=maximum > 0.0)
+    norm = np.linalg.norm(scaled, axis=1, keepdims=True)
+    return np.divide(scaled, norm, out=np.zeros_like(scaled), where=norm > 0.0)
+
+
+def face_limited_steps(
+    unit_points: FloatArray, directions: FloatArray, growth_rate: float
+) -> FloatArray:
+    """Return each growth step, limited by the first unit-box face along its ray.
+
+    A row starts at ``unit_points[i]`` and moves along ``directions[i]`` in unit-domain
+    coordinates. Its step is ``min(growth_rate, t_i)``, where ``t_i`` is the distance along the
+    ray to the first face of the unit box ``[0, 1]^d``. A zero direction has no face and keeps
+    the full step, which moves the row nowhere.
+
+    Parameters
+    ----------
+    unit_points : FloatArray, shape (n_rows, dimension)
+        Start points in unit-domain coordinates, inside ``[0, 1]^d``.
+    directions : FloatArray, shape (n_rows, dimension)
+        Finite growth directions in unit-domain coordinates, one per row.
+    growth_rate : float
+        Nonnegative requested step.
+
+    Returns
+    -------
+    FloatArray, shape (n_rows,)
+        Nonnegative steps. ``unit_points + steps[:, None] * directions`` stays in the unit box
+        up to rounding, which the caller clips.
+
+    Notes
+    -----
+    Per-coordinate clipping of a full step would bend the motion of a row that reaches a face:
+    the clipped coordinate stops and the others continue. Stopping the whole step at the first
+    face keeps the moved row on its own ray. Convex-hull vertices, planar evidence, and corner
+    evidence share this ray rule.
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        distance: FloatArray = np.where(
+            directions > 0,
+            (1.0 - unit_points) / directions,
+            np.where(directions < 0, -unit_points / directions, np.inf),
+        )
+    return np.minimum(growth_rate, np.min(distance, axis=1))
+
+
+def normalized_halfspaces(
+    cuts: Sequence[PlanarCut],
+    box: Box,
+    origin: FloatArray,
+    active: np.ndarray,
+    tolerance: float,
+    reference_box: Box,
+) -> tuple[FloatArray, FloatArray, bool]:
+    """Return nonredundant unit-box inequalities and a certified-empty flag.
+
+    ``origin`` supplies lower bounds for free coordinates and values for fixed
+    coordinates. ``active`` selects free coordinates with nonzero width. Rows
+    encode ``matrix @ unit_point >= threshold``. Constant rows use the reference
+    box's projection scale when checking the requested plane tolerance. Bounds
+    receive a separate machine-precision tolerance in reconstruction.
+
+    Parameters
+    ----------
+    cuts : sequence of PlanarCut
+        Physical half-spaces to reduce.
+    box : Box
+        Proposal bounds used to map free coordinates into ``[0, 1]``.
+    origin : FloatArray
+        Lower endpoints for free coordinates and prescribed values for fixed coordinates.
+    active : numpy.ndarray
+        Integer indices of free coordinates with positive proposal width.
+    tolerance : float
+        Nonnegative relative allowance for constant-plane contradictions.
+    reference_box : Box
+        Outer domain supplying the constant-plane projection scale.
+
+    Returns
+    -------
+    tuple of numpy.ndarray, numpy.ndarray, and bool
+        Coefficient matrix, thresholds, and completed-empty flag. Each matrix row defines
+        ``matrix @ unit_point >= threshold``. A constant contradiction returns empty arrays
+        and true.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A unit-box coefficient, threshold, or reference projection is not finite.
+        Its status is ``arithmetic-unavailable``.
+
+    Notes
+    -----
+    Substitute ``x = origin + width * u`` into ``x @ w >= anchor @ w``. The unit point
+    ``u`` then satisfies ``(width * w) @ u >= (anchor - origin) @ w``.
+    A cut is redundant only if its smallest box projection satisfies its threshold.
+    This removal proof uses no tolerance. Remaining inequalities use a positive common scale.
+    """
+    widths = box.upper - box.lower
+    reference_widths = reference_box.upper - reference_box.lower
+    rows: list[FloatArray] = []
+    thresholds: list[float] = []
+    for cut in cuts:
+        direction = cut.direction
+        with np.errstate(over="ignore", invalid="ignore"):
+            coefficients = (widths * direction)[active]
+            threshold = float(np.sum((cut.anchor - origin) * direction))
+            reference = float(np.sum(np.abs(reference_widths * direction)))
+        if not (
+            np.all(np.isfinite(coefficients)) and np.isfinite(threshold) and np.isfinite(reference)
+        ):
+            raise GeometryUnavailableError(
+                "planar normalization is outside the floating-point range",
+                status="arithmetic-unavailable",
+            )
+        if not np.any(coefficients):
+            if threshold > tolerance * reference:
+                return np.empty((0, active.size)), np.empty(0), True
+            continue
+        # The smallest projection over [0, 1] is the sum of negative coefficients.
+        # This proof has no tolerance: a removed cut cannot exclude any box point.
+        if float(np.sum(np.minimum(coefficients, 0.0))) >= threshold:
+            continue
+        scale = max(float(np.max(np.abs(coefficients))), abs(threshold))
+        rows.append(coefficients / scale)
+        thresholds.append(threshold / scale)
+    return (
+        np.asarray(rows, dtype=float).reshape(len(rows), active.size),
+        np.asarray(thresholds),
+        False,
+    )
+
+
+def cut_restricts_box(cut: PlanarCut, box: Box) -> bool:
+    """Return whether a cut can exclude a point from the closed box.
+
+    Both partial exclusion and complete exclusion retain the cut. A cut proved
+    satisfied throughout the box is redundant and returns false.
+
+    Parameters
+    ----------
+    cut : PlanarCut
+        Physical half-space to test.
+    box : Box
+        Closed box in the cut's coordinate order.
+
+    Returns
+    -------
+    bool
+        Whether the cut excludes any box point.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        Bounded half-space arithmetic is outside the floating-point range.
+    """
+    matrix, _, empty = normalized_halfspaces(
+        (cut,), box, box.lower, np.flatnonzero(box.lower < box.upper), 0.0, box
+    )
+    return empty or bool(matrix.shape[0])
