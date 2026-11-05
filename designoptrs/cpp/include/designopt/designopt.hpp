@@ -128,7 +128,7 @@ struct ObjectOut {
     if (error && dopt_error_message(error, &bytes, &length) == DOPT_OK && (bytes || length == 0)) {
         fail(status, length == 0 ? std::string{} : std::string(bytes, length), details);
     }
-    fail(status, "DesignOpt binding failed with status " + std::to_string(status), details);
+    fail(status, "DesignOptRs binding failed with status " + std::to_string(status), details);
 }
 
 /// Check one ABI result and copy its pure evidence before throwing. Successful conversions leave the snapshot intact.
@@ -900,7 +900,7 @@ T Value::as() const {
     } else if constexpr (std::is_same_v<T, Value>) {
         return *this;
     } else {
-        static_assert(detail::unsupported_type<T>, "unsupported DesignOpt value conversion");
+        static_assert(detail::unsupported_type<T>, "unsupported DesignOptRs value conversion");
     }
 }
 
@@ -1209,7 +1209,7 @@ inline void require_abi() {
     detail::Invocation invocation;
     const auto version = dopt_abi_version();
     if ((version >> 16) != 1) {
-        throw Unsupported("DesignOpt C++ wrapper requires C ABI major version 1");
+        throw Unsupported("DesignOptRs C++ wrapper requires C ABI major version 1");
     }
 }
 

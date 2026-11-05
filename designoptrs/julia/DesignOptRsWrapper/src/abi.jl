@@ -142,7 +142,7 @@ function _find_library()::String
         Sys.isapple() ? "libdesignopt_c.dylib" : "libdesignopt_c.so"
     path = joinpath(release, filename)
     isfile(path) || throw(ArgumentError(
-        "DesignOpt C library is missing: $path. Set DESIGNOPTRS_LIBRARY to its absolute path.",
+        "DesignOptRs C library is missing: $path. Set DESIGNOPTRS_LIBRARY to its absolute path.",
     ))
     return path
 end
@@ -161,7 +161,7 @@ function _initialize_library!()
         _library[] = handle
         version = @capi dopt_abi_version UInt32 ()
         version == _ABI_VERSION || throw(ABIMisuseError(
-            "expected DesignOpt C interface 1.0; received version $(string(version; base=16))",
+            "expected DesignOptRs C interface 1.0; received version $(string(version; base=16))",
         ))
         _library_file[] = path
     catch
@@ -249,7 +249,7 @@ end
 
 """Copy native error text and optional plain evidence, then consume the owned error handle exactly once."""
 function _take_error(status::Integer, error::Ptr{Cvoid}; read_details::Bool=true)
-    message = "DesignOpt C interface returned status $status"
+    message = "DesignOptRs C interface returned status $status"
     details = nothing
     try
         if error != C_NULL

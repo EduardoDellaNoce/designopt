@@ -6,7 +6,7 @@
 #include <cstring>
 
 #ifdef NDEBUG
-#error "Build plain-assert DesignOpt tests without NDEBUG."
+#error "Build plain-assert DesignOptRs tests without NDEBUG."
 #endif
 
 namespace {

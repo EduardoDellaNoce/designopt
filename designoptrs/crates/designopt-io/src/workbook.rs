@@ -324,7 +324,7 @@ fn decode_text(text: String, limits: &WorkbookLimits) -> Result<CellValue> {
         value if value.starts_with("text:") => CellValue::Text(value[5..].to_owned()),
         value if value.starts_with("error:") => CellValue::Error(value[6..].to_owned()),
         value if value.starts_with("datetime:") => CellValue::DateTime(value[9..].to_owned()),
-        _ => return Err(invalid("unknown DesignOpt workbook cell marker")),
+        _ => return Err(invalid("unknown DesignOptRs workbook cell marker")),
     })
 }
 

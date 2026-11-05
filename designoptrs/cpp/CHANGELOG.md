@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs binding failed with status N`,
+  `DesignOptRs C++ wrapper requires C ABI major version 1`, and the compile-time texts
+  `unsupported DesignOptRs value conversion` and `Build plain-assert DesignOptRs tests without NDEBUG.`
+  Only the message text changes. The exception types and the status codes stay the same.
 - **Breaking.** The CMake project is `DesignOptRs`, and applications link the target `DesignOptRs::DesignOptRs`.
   No alias keeps the earlier target name. The header `designopt/designopt.hpp`, the namespace `designopt`, and the C library
   `designopt_c` do not change.

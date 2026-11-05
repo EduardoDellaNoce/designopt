@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Error messages name DesignOptRs instead of DesignOpt, for example `DesignOptRs C library is missing: ...`,
+  `expected DesignOptRs C interface 1.0; ...`, and `DesignOptRs C interface returned status N`.
+  Only the message text changes. The exception types stay the same.
 - **Breaking.** The package and its module are `DesignOptRsWrapper`, with the same UUID. The environment variable that selects
   the native library is `DESIGNOPTRS_LIBRARY`. No alias keeps the earlier names.
 - Follow the agreement with DesignOptPy. The native names and options of `designoptrs/CHANGELOG.md` reach Julia through the runtime operation metadata. The operation `brute_force_sampling` is now `sampling`.
