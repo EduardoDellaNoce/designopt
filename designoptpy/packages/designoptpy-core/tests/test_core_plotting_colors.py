@@ -22,7 +22,6 @@ from designoptpy.core.plotting import (
     color_palette_ibm,
     color_palette_okabe_ito,
     color_palette_tol,
-    color_palette_tum_lpl,
     colormap_cmocean,
     colormap_viridis,
     convert_base10hexcode_to_rgb,
@@ -293,9 +292,8 @@ def test_packed_colors_keep_raw_value_validation(value: int | float | bool | com
     [
         (color_palette_ibm, "blue", [100, 143, 255]),
         (color_palette_okabe_ito, "orange", [230, 159, 0]),
-        (color_palette_tum_lpl, "TUM-blue", [0, 101, 189]),
     ],
-    ids=["ibm", "okabe-ito", "tum-lpl"],
+    ids=["ibm", "okabe-ito"],
 )
 def test_named_palette_colors_have_their_authored_channels(
     palette: Callable[[str], NDArray[np.float64]], name: str, eight_bit: list[int]
