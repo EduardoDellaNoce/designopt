@@ -344,9 +344,6 @@ def parse_xray_workbook(
     limits = InputLimits() if input_limits is None else input_limits
     if not isinstance(limits, InputLimits):
         raise TypeError("input_limits must be InputLimits or None")
-    # The supplied objects are checked first. Every later TypeError then comes from a workbook
-    # value, and the domain check below reports it as ValueError.
-    _validated_evaluator(evaluator)
     if sample_data is not None and not isinstance(sample_data, XRaySampleData):
         raise TypeError("sample_data must be XRaySampleData or None")
     resource_limits = (
@@ -393,6 +390,10 @@ def parse_xray_workbook(
         values["sample_data"] = _samples_from_rows(
             sheets["Stored Samples"], variables, quantities, physical_columns
         )
+    # The supplied objects are checked first: the sample data above, and here the evaluator
+    # that the domain receives, from the argument or from domain_configuration. Every later
+    # TypeError then comes from a workbook value, and it is reported as ValueError.
+    _validated_evaluator(values.get("evaluator"))
     try:
         parsed = XRayDomain(**values)
     except TypeError as error:

@@ -1572,7 +1572,7 @@ class CommonSsoOptions:
             "trimming_order",
             _coerce_enum(self.trimming_order, TrimmingOrderMode),
         )
-        # A Boolean is an int in Python, so True would pass the range checks as 1.
+        # A Boolean passes the range checks as 1 or 0, so it is rejected first.
         for name in (
             "growth_rate",
             "minimum_growth_rate",
@@ -1587,7 +1587,7 @@ class CommonSsoOptions:
             "exploration_purity",
             "consolidation_purity",
         ):
-            if isinstance(getattr(self, name), bool):
+            if isinstance(getattr(self, name), (bool, np.bool_)):
                 raise TypeError(f"{name} must be a real number, not a Boolean")
         for name in ("growth_rate", "minimum_growth_rate", "maximum_growth_rate"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0:
@@ -1851,7 +1851,7 @@ class BoxSsoOptions(CommonSsoOptions):
             "trimming_passes",
             _coerce_enum(self.trimming_passes, TrimmingPasses),
         )
-        if isinstance(self.trimming_slack, bool):
+        if isinstance(self.trimming_slack, (bool, np.bool_)):
             raise TypeError("trimming_slack must be a real number, not a Boolean")
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")

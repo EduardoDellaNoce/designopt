@@ -9,6 +9,7 @@ evaluation budgets. Each test checks a derived plan or a rejected input.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from designoptpy.sso import (
@@ -373,6 +374,8 @@ def test_invalid_schedules_and_ranges_are_rejected() -> None:
         BoxSsoOptions(growth_rate=True)
     with pytest.raises(TypeError, match="trimming_slack"):
         BoxSsoOptions(trimming_slack=False)
+    with pytest.raises(TypeError, match="exploration_purity"):
+        ComponentSsoOptions(exploration_purity=np.bool_(True))
     with pytest.raises(ValueError, match="growth_factor"):
         BoxSsoOptions(minimum_growth_factor=2.0, maximum_growth_factor=1.0)
     with pytest.raises(ValueError, match="minimum_padding"):
