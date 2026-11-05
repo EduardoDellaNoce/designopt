@@ -313,6 +313,21 @@ pub struct XRayConfig {
 impl XRayConfig {
     /// Default number of designs per evaluator call.
     pub const DEFAULT_BATCH_SIZE: usize = 10_000;
+    /// Default number of samples per projection pair. A quoted empty `number_samples_per_plot` workbook value selects it.
+    pub const DEFAULT_SAMPLES_PER_PAIR: usize = 3000;
+
+    /// Reset the six fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
+    /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
+    /// and `reuse_samples_of_equivalent_pairs`. The workbook reader calls it after it reads the native sheet,
+    /// so a blank or absent shared row gives the default, as in DesignOptPy, and the native sheet supplies no hidden value.
+    pub(crate) fn reset_shared_workbook_options(&mut self) {
+        self.monitor = default_monitor();
+        self.maximum_number_of_plots_per_row = default_plot_columns();
+        self.samples_per_pair = Self::DEFAULT_SAMPLES_PER_PAIR;
+        self.marker_criterion = MarkerCriterion::default();
+        self.projection_view = ProjectionView::default();
+        self.reuse_samples_of_equivalent_pairs = default_true();
+    }
 
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
     /// Select all unordered variable pairs. Require at least two variables. The projection request admits its work later.
@@ -349,7 +364,7 @@ impl XRayConfig {
             maximum_number_of_plots_per_row: default_plot_columns(),
             projection_view: ProjectionView::Normal,
             reuse_samples_of_equivalent_pairs: true,
-            samples_per_pair: 3000,
+            samples_per_pair: Self::DEFAULT_SAMPLES_PER_PAIR,
             batch_size: Self::DEFAULT_BATCH_SIZE,
             requirement_space: RequirementSpace::Omega2,
             marker_criterion: MarkerCriterion::Worst,
@@ -1091,11 +1106,12 @@ fn overflow() -> XRayError {
     XRayError::InvalidInput("requested work exceeds addressable size".into())
 }
 
-/// Select the first native monitor when serialized inputs omit this display preference.
+/// Reuse the samples of equivalent pairs when serialized inputs omit this preference.
 fn default_true() -> bool {
     true
 }
 
+/// Select the first native monitor when serialized inputs omit this display preference.
 fn default_monitor() -> usize {
     1
 }

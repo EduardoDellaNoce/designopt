@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Workbook cell values mean the same in DesignOptPy and DesignOptRs (breaking)
+
+- `physical_feasibility_columns` uses the shared spreadsheet literal grammar, as in DesignOptPy: one name, such as `'mass'`,
+  or a one-row or one-column cell of names, such as `{'mass','cost'}`. A blank value, `[]`, and `{}` mean no names. The JSON
+  list `["mass","cost"]` now fails. `configuration_workbook` writes `{'mass','cost'}`, or `{}` without physical columns,
+  instead of a JSON list, so DesignOptPy reads the same names.
+- `optimization_options` is a name-value cell with the box batch-table column names, as in DesignOptPy: one row of
+  alternating names and values, or rows of two entries, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
+  Its values follow the batch-table cell rules of `designopt_sso::batch`. The JSON object of Rust field paths, such as
+  `{"trimming": {"slack": 0.25}}`, now fails. A key that is not a box column also fails, and so does `requirement_space`.
+  Unset keys keep the source defaults: `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap for
+  stored observations. `configuration_workbook` writes an `optimization_options` row in this form when the configuration
+  holds optimization options. For these options, the `Native Configuration` sheet keeps only the scoring policies, the
+  weights, and `retain_history`.
+- The shared Other Options take their values only from the `Other Options` sheet. A blank or absent row gives the default,
+  as in DesignOptPy, also when the `Native Configuration` sheet holds another value. That sheet keeps only the native settings.
+- Other Options values are read with the shared spreadsheet literal grammar first, and then checked with the DesignOptPy
+  rules. A Boolean is a Boolean cell, the number 0 or 1, or the text `true` or `false`, also when quoted.
+  `marker_colors_criterion` and `initial_view` ignore surrounding white space and ASCII letter case. A quoted empty
+  `initial_view` gives `normal`, and a quoted empty `number_samples_per_plot` gives the automatic count. `[ ]` means no value,
+  as `[]` does. Text with unbalanced quotes now fails. The count options accept a decimal comma, so `monitor` `2,0` is 2.
+- Number text in the five X-Ray sheets uses the number token of the shared spreadsheet literal grammar after the
+  decimal-comma replacement, as in DesignOptPy. `INF` and `1d3` are now numbers. The text `nan` means not given, as a
+  blank cell does: a blank solution bound takes its default, and a blank critical value removes that side. Before, `nan`
+  failed. A numeric cell with NaN still fails. A decimal that overflows to infinity, such as `1e999`, now fails.
+- A blank solution bound uses the interpolation rule of `DesignBox::interpolate`, as in DesignOptPy. Some default bounds
+  change in the last bit. For the interval [0.3, 0.9], the default lower bound is 0.45 instead of 0.44999999999999996.
+- Violation colors given by the letters `y`, `c`, and `m` use the Matplotlib values (0.75 per channel), as in DesignOptPy.
+  A three-component color must be a numeric literal, such as `[1 0 0]`; bare and parenthesized triples now fail.
+  One-letter codes are lowercase. A `#` color needs six hexadecimal digits; before, `#+f0000` passed.
+- The optional `Active` column of `Quantities of Interest` uses the same Boolean rule as the Other Options.
+- Add `XRayConfig::DEFAULT_SAMPLES_PER_PAIR` (3000), the default and automatic count of samples per projection pair.
+
 ### Workbook option names are exact (breaking)
 
 - The `Other Options` reader compares option names exactly. The names are `number_samples_per_plot`, `monitor`,

@@ -297,8 +297,7 @@ fn stored_workbook_roundtrip_preserves_named_observations() {
         .iter_mut()
         .find(|sheet| sheet.name == "Other Options")
         .unwrap();
-    option.rows.last_mut().unwrap()[1] =
-        designopt_io::workbook::CellValue::Text("not a JSON list".into());
+    option.rows.last_mut().unwrap()[1] = designopt_io::workbook::CellValue::Text("{broken".into());
     let config = designopt_xray::workbook::configuration_from_workbook_with_samples(
         &replaced,
         "",
@@ -408,22 +407,114 @@ fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaul
         .unwrap();
     options.rows.push(vec![
         CellValue::Text("optimization_options".into()),
-        CellValue::Text(r#"{"trimming": {"slack": 0.25}}"#.into()),
+        CellValue::Text("{'trimming_slack',0.25}".into()),
     ]);
     workbook
         .sheets
         .retain(|sheet| sheet.name != "Native Configuration");
-    let config = designopt_xray::workbook::configuration_from_workbook(
-        &workbook,
-        "",
-        "",
-        &XRayResourceLimits::default(),
-    )
-    .unwrap();
+    let read = |workbook: &designopt_io::workbook::WorkbookData| {
+        designopt_xray::workbook::configuration_from_workbook(
+            workbook,
+            "",
+            "",
+            &XRayResourceLimits::default(),
+        )
+    };
+    let config = read(&workbook).unwrap();
     let trimming = config.optimization_options.unwrap().trimming;
     assert_eq!(trimming.slack, 0.25);
     assert_eq!(trimming.passes, TrimmingPasses::Reduced);
     assert_eq!(trimming.maximum_passes, Some(200));
+    // The keys are box batch-table columns. A JSON object of Rust fields, a Rust field name, and
+    // a second requirement space fail. This protects against a JSON-only reader that DesignOptPy files fail in.
+    for rejected in [
+        r#"{"trimming": {"slack": 0.25}}"#,
+        "{'trimming',1}",
+        "{'requirement_space','Omega2'}",
+    ] {
+        let mut changed = workbook.clone();
+        let options = changed
+            .sheets
+            .iter_mut()
+            .find(|sheet| sheet.name == "Other Options")
+            .unwrap();
+        options.rows.last_mut().unwrap()[1] = CellValue::Text(rejected.into());
+        let error = read(&changed).expect_err(rejected);
+        assert!(
+            error.to_string().contains("optimization_options"),
+            "{rejected}: {error}"
+        );
+    }
+}
+
+/// Protects the shared literal forms of `physical_feasibility_columns` in the reader and the writer.
+/// Regression: the reader accepted only a JSON list and the writer wrote one, so a DesignOptPy workbook failed here.
+#[test]
+fn physical_feasibility_columns_use_the_literal_name_forms() {
+    let variables = ["a", "b"]
+        .into_iter()
+        .map(|name| DesignVariable::new(name, -1.0, 1.0, -0.5, 0.5).unwrap())
+        .collect();
+    let mut config = XRayConfig::new(
+        variables,
+        vec![QuantityOfInterest::new("response", f64::NEG_INFINITY, 1.0).unwrap()],
+        "unused-model",
+    )
+    .unwrap();
+    for name in ["mass", "cost"] {
+        config
+            .physical_quantities
+            .push(QuantityOfInterest::new(name, f64::NEG_INFINITY, 0.0).unwrap());
+    }
+    let data = XRaySampleData::new(
+        array![[0.0, 0.0], [0.5, 0.5]].view(),
+        array![[0.0], [2.0]].view(),
+        Some(array![[-1.0, -1.0], [-1.0, 1.0]].view()),
+        vec![],
+        vec![],
+    )
+    .unwrap();
+    let domain = XRayDomain::from_samples(config, data).unwrap();
+    let workbook = designopt_xray::workbook::configuration_workbook(domain.config()).unwrap();
+    let with_value = |value: &str| {
+        let mut changed = workbook.clone();
+        let options = changed
+            .sheets
+            .iter_mut()
+            .find(|sheet| sheet.name == "Other Options")
+            .unwrap();
+        let row = options.rows.last_mut().unwrap();
+        assert_eq!(
+            row[0],
+            CellValue::Text("physical_feasibility_columns".into())
+        );
+        assert_eq!(row[1], CellValue::Text("{'mass','cost'}".into()));
+        row[1] = CellValue::Text(value.into());
+        designopt_xray::workbook::configuration_from_workbook(
+            &changed,
+            "",
+            "",
+            &XRayResourceLimits::default(),
+        )
+    };
+    let names = |value: &str| -> Vec<String> {
+        with_value(value)
+            .unwrap()
+            .physical_quantities
+            .iter()
+            .map(|item| item.name.clone())
+            .collect()
+    };
+    assert_eq!(names("{'mass';'cost'}"), ["mass", "cost"]);
+    assert_eq!(names("'mass'"), ["mass"]);
+    assert!(names("{}").is_empty());
+    for rejected in [r#"["mass"]"#, "{'mass','mass'}"] {
+        let error = with_value(rejected).expect_err(rejected);
+        assert!(
+            error.to_string().contains("physical_feasibility_columns"),
+            "{rejected}: {error}"
+        );
+    }
 }
 
 /// A row can belong to several display layers. An infeasible row that also violates a requirement draws both marks.

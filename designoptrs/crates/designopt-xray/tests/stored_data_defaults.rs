@@ -112,7 +112,7 @@ fn replacement_rows_skip_the_stored_samples_sheet_of_a_workbook() {
         .iter_mut()
         .find(|sheet| sheet.name == "Other Options")
         .unwrap();
-    options.rows.last_mut().unwrap()[1] = CellValue::Text("not a JSON list".into());
+    options.rows.last_mut().unwrap()[1] = CellValue::Text("{broken".into());
     let path = std::env::temp_dir().join(format!(
         "designopt-xray-skip-stored-{}.xlsx",
         std::process::id()

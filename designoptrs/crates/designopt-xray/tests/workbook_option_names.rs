@@ -38,6 +38,7 @@ fn read(workbook: &WorkbookData) -> designopt_xray::Result<XRayConfig> {
 
 /// Protects exact option names: snake_case names map to their fields, and any other name fails, blank or not.
 /// The regression is a reader that accepts spelling variants, or that skips an unknown name when its value is blank.
+/// Regression: the two readers accepted different Boolean and enumerated text for the same option.
 #[test]
 fn other_options_names_are_exact_and_checked_before_values() {
     let workbook = crash_workbook();
@@ -51,13 +52,48 @@ fn other_options_names_are_exact_and_checked_before_values() {
     let config = read(&changed).unwrap();
     assert_eq!(config.projection_view, ProjectionView::Matrix);
     assert!(config.reuse_samples_of_equivalent_pairs);
-    // `[]` and a blank value keep the default. A row without a name is ignored.
+    // Values go through the shared literal grammar first, then the DesignOptPy checks:
+    // surrounding white space and ASCII letter case do not matter, and a quoted or numeric Boolean is a Boolean.
+    let option = |name: &str, value: &str| {
+        read(&with_option(&workbook, name, CellValue::Text(value.into())))
+    };
+    assert_eq!(
+        option("initial_view", " Matrix ").unwrap().projection_view,
+        ProjectionView::Matrix
+    );
+    assert_eq!(
+        option("initial_view", "''").unwrap().projection_view,
+        ProjectionView::Normal
+    );
+    for flag in ["'TRUE'", "1.0"] {
+        assert!(
+            option("reuse_transposed_pair_samples", flag)
+                .unwrap()
+                .reuse_samples_of_equivalent_pairs,
+            "{flag}"
+        );
+    }
+    for (name, value) in [
+        ("reuse_transposed_pair_samples", "yes"),
+        ("reuse_transposed_pair_samples", "2"),
+        ("marker_colors_criterion", "'worst\""),
+        ("marker_colors_criterion", "''"),
+        ("initial_view", "sideways"),
+    ] {
+        let error = option(name, value).expect_err(value);
+        assert!(error.to_string().contains(name), "{name} {value}: {error}");
+    }
+    // `[]`, `[ ]`, and a blank value keep the default. A row without a name is ignored.
     let unchanged = with_option(
         &with_option(&workbook, "batch_size", CellValue::Text("[]".into())),
         "  ",
         CellValue::Text("ignored".into()),
     );
     assert_eq!(read(&unchanged).unwrap().batch_size, base.batch_size);
+    assert_eq!(
+        option("batch_size", "[ ]").unwrap().batch_size,
+        base.batch_size
+    );
     for name in [
         "Monitor",
         "Initial View",
@@ -77,13 +113,20 @@ fn other_options_names_are_exact_and_checked_before_values() {
 
 /// Protects the writer names: a written workbook uses the reader's names and reads back to the same options.
 /// The regression is a writer row that its own reader rejects, or a lost value.
+/// Regression: the reader accepted only JSON optimization options, and the writer lost them for DesignOptPy.
+/// Regression: the native sheet silently supplied a shared option value that DesignOptPy cannot see.
 #[test]
 fn written_other_options_use_the_reader_names() {
     let mut config = read(&crash_workbook()).unwrap();
     config.monitor = 3;
     config.maximum_number_of_plots_per_row = 5;
     config.projection_view = ProjectionView::Matrix;
-    let mut workbook = configuration_workbook(&config).unwrap();
+    let mut optimization = config.effective_optimization_options();
+    optimization.trimming.slack = 0.3;
+    optimization.exploration_samples = vec![10, 20];
+    optimization.trimming.maximum_passes = None;
+    config.optimization_options = Some(optimization);
+    let workbook = configuration_workbook(&config).unwrap();
     let options = workbook
         .sheets
         .iter()
@@ -105,15 +148,40 @@ fn written_other_options_use_the_reader_names() {
             "marker_colors_criterion",
             "initial_view",
             "reuse_transposed_pair_samples",
+            "optimization_options",
         ]
     );
     // Without the native JSON sheet, the Other Options rows alone carry these values.
-    workbook
+    let mut shared = workbook.clone();
+    shared
         .sheets
         .retain(|sheet| sheet.name != "Native Configuration");
-    let reread = read(&workbook).unwrap();
+    let reread = read(&shared).unwrap();
     assert_eq!(reread.monitor, 3);
     assert_eq!(reread.maximum_number_of_plots_per_row, 5);
     assert_eq!(reread.samples_per_pair, config.samples_per_pair);
     assert_eq!(reread.projection_view, ProjectionView::Matrix);
+    let restored = reread.optimization_options.as_ref().unwrap();
+    assert_eq!(restored.trimming.slack, 0.3);
+    assert_eq!(restored.exploration_samples, [10, 20]);
+    assert_eq!(restored.trimming.maximum_passes, None);
+    // Every portable field reads back. The other fields are the defaults on both sides.
+    assert_eq!(
+        serde_json::to_value(restored).unwrap(),
+        serde_json::to_value(config.optimization_options.as_ref().unwrap()).unwrap()
+    );
+    // With the native sheet, a blank shared row gives the default, as in DesignOptPy.
+    let mut blank_monitor = workbook.clone();
+    let options = blank_monitor
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Other Options")
+        .unwrap();
+    let row = options
+        .rows
+        .iter_mut()
+        .find(|row| row[0] == CellValue::Text("monitor".into()))
+        .unwrap();
+    row[1] = CellValue::Empty;
+    assert_eq!(read(&blank_monitor).unwrap().monitor, 1);
 }

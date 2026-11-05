@@ -48,7 +48,7 @@ Valid means good performance and physical feasibility, regardless of an intermed
 It uses the existing greedy box trimmer and returns actual retained valid and other row counts.
 The options come from `XRayConfig::optimization_options` when they are `Some`.
 When they are `None`, the stored-search default is reduced passes with a 200-pass cap.
-A workbook `optimization_options` record can be partial: its unset keys keep these defaults.
+A workbook `optimization_options` name-value cell can be partial: its unset keys keep these defaults.
 When every row in the valid-row extent is valid, the trimmer does not run and the result reports zero passes.
 This explicit policy limits work and can select a smaller box than a longer search.
 Supplied options control trimming only. Growth and sample schedules do not run.
@@ -65,8 +65,10 @@ A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XR
 
 The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
 Its design and performance headers match record names exactly, including case and punctuation.
-`physical_feasibility_columns` in `Other Options` is a JSON list of additional stored column names.
-A blank value means no physical columns. Missing measures fail instead of becoming satisfying evidence.
+`physical_feasibility_columns` in `Other Options` names the additional stored columns of physical measures.
+Its value is one name, such as `'mass'` or `mass`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
+A blank value, `[]`, and `{}` mean no physical columns. Each name must match a `Stored Samples` header exactly.
+Missing measures fail instead of becoming satisfying evidence.
 `read_xray_workbook_with_samples` reads a file and uses explicit replacement data. It leaves the Stored Samples sheet unread.
 A large or malformed stored sheet cannot block the replacement, and its physical-column option is not parsed.
 The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
@@ -532,39 +534,95 @@ The native workbook adapter reads these shared sheets:
 
 The shared header schema is the same as in the DesignOptPy Box X-Ray workbook documentation.
 Sheet names are exact. Column headings match after removing case, spaces, and punctuation.
-The reader accepts decimal commas, explicit color text, and unit-interval RGB triples.
-Blank solution bounds select interval quartiles.
-Blank quantity limits disable that side.
 Pair rows retain their order and axis orientation, including reversed pairs.
 An empty pair table selects all unordered pairs.
-Native workbooks add `Native Configuration` for physical quantities and additional native settings.
-The five shared sheets override their corresponding fields when reading that extension.
+
+The numeric sheets read the design-space and solution bounds, the parameter values, the critical values, and the
+`Stored Samples` cells with one rule, the same as in DesignOptPy:
+
+- A blank cell or white-space text is not given. A numeric cell gives its value. A numeric NaN cell fails.
+  Boolean, error, and date cells fail.
+- Text is trimmed, each comma becomes a period, and the result must be one number token of the shared spreadsheet
+  literal grammar: an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D`
+  exponent, or `inf`, `infinity`, or `nan` in any ASCII letter case. So `INF` and `1d3` are numbers.
+- The token `nan` is not given, as a blank cell is. A decimal that overflows to infinity, such as `1e999`, fails.
+  Other text fails, for example `1_000`, `0x10`, or `1.000,5`. A comma is always a decimal separator, so `1,000` is 1.
+- Design-space bounds and parameter values must be given and finite. A blank critical value disables that side.
+  A `Stored Samples` cell that is not given is a missing measure and fails. `+Inf` text marks a rejected response.
+- A blank solution bound is the one-quarter (lower) or three-quarter (upper) point of the design interval.
+  The reader computes it with `DesignBox::interpolate`, the box interpolation rule that DesignOptPy also uses,
+  so both readers give bit-identical default bounds. For the interval [0.3, 0.9], the defaults are 0.45 and 0.75.
+
+A violation color text is trimmed. It is `#` followed by six hexadecimal digits; one of the names `red`, `green`, `blue`,
+`black`, `yellow`, `cyan`, and `magenta` in any ASCII letter case; one of the lowercase one-letter codes `r`, `g`, `b`, `k`,
+`y`, `c`, and `m`; or a numeric literal with three entries in [0, 1] in one row or one column, such as `[1 0 0]`.
+Names and codes have the Matplotlib values, as in DesignOptPy: `y`, `c`, and `m` use 0.75 per channel, so `y` is
+(191, 191, 0), and `g` and `green` give 128 in the green channel. Each channel is `round(255 * value)`.
+Bare and parenthesized triples, such as `0.5 0.5 0.5`, fail.
+DesignOptPy also accepts the other Matplotlib color forms. This reader rejects them.
+
+The optional `Active` column of `Quantities of Interest` uses the Boolean rule of the Other Options below.
+A blank cell keeps the quantity active.
+
+Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
+That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `requirement_space`, `projection_sampling`,
+the physical quantity limits, the optimization fields without a workbook key (the scoring policies, the weights, and
+`retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
+A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
 `configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
-`marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`, and `physical_feasibility_columns` last for stored data.
+`marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`. It then writes `optimization_options` when
+the configuration holds optimization options, and `physical_feasibility_columns` last for stored data.
 It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
 The caller always supplies the compiled evaluator ID and version explicitly.
 
 The `Description` column of `Other Options` holds the option name. Names compare exactly: case-sensitive and without trimming.
-The reader accepts these names:
+The reader first reads every value with the shared spreadsheet literal grammar of `designopt_io::literals`, as DesignOptPy does.
+Numeric and Boolean cells keep their value. A blank cell, white-space text, `[]`, and `[ ]` set nothing.
+Then each option checks its value with the DesignOptPy rule:
 
 | Name | Field | Value |
 | --- | --- | --- |
-| `number_samples_per_plot` | `samples_per_pair` | Positive integer. |
+| `number_samples_per_plot` | `samples_per_pair` | Positive integer. A quoted empty text `''` selects the automatic count 3000. |
 | `monitor` | `monitor` | Positive one-based integer. |
 | `maximum_number_of_plots_per_row` | `maximum_number_of_plots_per_row` | Positive integer. |
-| `marker_colors_criterion` | `marker_criterion` | `worst` or `random`, in any letter case. |
-| `initial_view` | `projection_view` | `normal` or `matrix`, in any letter case. |
-| `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean cell, `true` or `false` in any letter case, or 1 or 0. |
-| `physical_feasibility_columns` | `physical_quantities` | JSON list of stored column names. Needs the `Stored Samples` sheet. |
-| `optimization_options` | `optimization_options` | JSON object of `BoxSsoOptions` fields, overlaid on the source defaults. |
+| `marker_colors_criterion` | `marker_criterion` | `worst` or `random`, in any ASCII letter case, with optional surrounding white space and quotes. |
+| `initial_view` | `projection_view` | `normal` or `matrix`, in any ASCII letter case, with optional surrounding white space and quotes. Empty text gives `normal`. |
+| `reuse_transposed_pair_samples` | `reuse_samples_of_equivalent_pairs` | Boolean: a Boolean cell, the number 0 or 1, or the text `true` or `false` in any ASCII letter case, also quoted. |
+| `physical_feasibility_columns` | `physical_quantities` | One name, or a one-row or one-column cell of names. Needs the `Stored Samples` sheet. |
+| `optimization_options` | `optimization_options` | Name-value cell with box batch-table column names, over the source defaults. |
 | `batch_size` | `batch_size` | Positive integer. Native only. |
 | `retain_raw_measures` | `retain_raw_measures` | Boolean. Native only. |
 
-The first eight names are shared with the DesignOptPy workbook reader.
-The value grammar of `physical_feasibility_columns` and `optimization_options` differs between the two readers, so these two cells are not portable.
+The count options (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, and `batch_size`) use the
+decimal-comma rule of the numeric sheets: a text cell that does not start with `[` and is one number token after each comma
+becomes a period gives that number. So `2,0` is 2, and `1,5` fails because a count is a whole number.
+Text with unbalanced quotes, such as `'worst"`, is not a quoted text, so it fails.
+
+`physical_feasibility_columns` holds one text value, such as `'mass'` or `mass`, or a cell with one row, such as
+`{'mass','cost'}`, or with one entry per row, such as `{'mass';'cost'}`. Quotes are removed, and unquoted text keeps its
+original white space. `{}` means no names. A number, a Boolean, a numeric matrix, a nontext entry, a nested container,
+a cell with several rows and columns, an empty name, and a repeated name fail. The JSON list `["mass","cost"]` fails,
+because the grammar reads it as a malformed numeric matrix. The reader parses the value only when it reads the
+`Stored Samples` sheet. `configuration_workbook` writes a one-row cell, such as `{'mass','cost'}`, or `{}`.
+
+`optimization_options` is a name-value cell: one row of alternating names and values, such as
+`{'trimming_slack',0.25,'maximum_trimming_passes',Inf}`, or rows of two entries, such as
+`{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`. A later repeated name replaces the earlier one. `{}` gives no keys.
+The names are the box batch-table columns of `designopt_sso::batch` (see `crates/designopt-sso/batch.md`), compared exactly,
+and the values follow the batch-table cell rules. For example, `number_samples` takes a scalar or a schedule vector,
+`Inf` means no limit on the caps, and `[]` sets an optional field to `None`.
+The reader applies the cell with `designopt_sso::batch::prepare_box_options`, the function that box tables use.
+`requirement_space` fails in this cell, because the configuration requirement space also labels the plotted samples.
+A key that is not a box column fails, as do the DesignOptPy-only box options. A JSON object fails.
+Unset keys keep the defaults of the source: `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap
+for stored observations, as fixed values that the cell can replace, for example with `[]` or `Inf` for no pass cap.
+`configuration_workbook` writes the cell with rows of two entries, one per portable column, in name order.
+
+The first eight names are shared with the DesignOptPy workbook reader, with the same value rules.
 Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.
 The plot, patch, sampling, and physical-limit options of DesignOptPy are such names.
-A row whose name cell is empty or only white space is ignored. A blank value or `[]` keeps the default or the native configuration value.
+A row whose name cell is empty or only white space is ignored. A blank value, `[]`, or `[ ]` keeps the default.
+For `batch_size` and `retain_raw_measures`, the default is the value of the `Native Configuration` sheet when it exists.
 `read_xray_workbook` reads a blank `Color of points where violated` cell from its fill, including `rgb`, `indexed`, and tinted `theme` colors. A cell without a fill gives red, as in DesignOptPy.
 The value-tree route `configuration_from_workbook` has no fills, so a blank color is red. The reader does not import Python literals or arbitrary plotting dictionaries.
 It reads cached formula results and never calculates workbook formulas.
