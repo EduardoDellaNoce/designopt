@@ -1676,9 +1676,9 @@ impl XRayApp {
     /// An edit found while the plots draw applies only after they drew, so the frame shows the bound
     /// one pointer move behind. This method uses the plot area that the last frame drew, so it can
     /// convert the pointer position before the plots draw again. A layout change can move that area,
-    /// for example when the first edit after an update shows the notice that the samples are
-    /// historical. The plot loop then asks for one more frame, which converts the same pointer
-    /// position with the new area, so the line returns under the pointer and the drag goes on.
+    /// for example when `I` hides the inputs or the window size changes. The plot loop then asks for
+    /// one more frame, which converts the same pointer position with the new area, so the line
+    /// returns under the pointer and the drag goes on.
     /// The axes keep the design space of the shown samples, as in the drawn plot.
     fn follow_dragged_bound(&mut self, ctx: &egui::Context) {
         let Some(mut face) = self.active_face else {
@@ -5195,10 +5195,11 @@ impl XRayApp {
     /// samples, the display controls, and one notice line.
     ///
     /// The notice line holds a banner while a job runs or while the samples are historical, and
-    /// otherwise a hint for the plot gestures of the current tab. The historical banner holds an
-    /// Update Plot button. The line also names the hidden sample classes. It keeps its height in all
-    /// states, so the plots do not move when a banner appears. An enlarged projection names itself in
-    /// place of the source summary and shows its navigation.
+    /// otherwise a hint for the plot gestures of the current tab. The line also names the hidden
+    /// sample classes. It keeps its height in all states, and its buttons do not move the layout
+    /// cursor, so the plots do not move when a banner or a button appears. The command row below
+    /// holds Update Plot, so the historical banner holds no button. An enlarged projection names
+    /// itself in place of the source summary and shows its navigation.
     fn projection_header(&mut self, ui: &mut egui::Ui, edits: &mut Vec<Edit>) {
         let busy = self.worker.is_busy();
         let live = self.session.domain.config();
@@ -5577,20 +5578,24 @@ impl XRayApp {
             left += 20.0;
         }
         let mut right = banner.right() - 4.0;
-        let mut update = false;
         let mut show_legend = false;
         // The buttons of the line take their places from the right edge one after the other,
-        // so two buttons never cover each other.
+        // so two buttons never cover each other. They stand inside the reserved line and do not
+        // move the layout cursor, so a button that appears never moves the plots.
         let mut clear_emphasis = false;
         if self.legend_collapsed && self.session.projection_result().is_some() {
             let button = Rect::from_min_max(
                 Pos2::new(right - 117.0, banner.top() + 2.0),
                 Pos2::new(right, banner.bottom() - 2.0),
             );
-            show_legend = ui
-                .put(button, egui::Button::new("Show legend"))
-                .on_hover_text("Show the legend again. It explains the markers and the box lines.")
-                .clicked();
+            show_legend = put_in_place(
+                ui,
+                button,
+                "xray-show-legend",
+                egui::Button::new("Show legend"),
+            )
+            .on_hover_text("Show the legend again. It explains the markers and the box lines.")
+            .clicked();
             right = button.left() - 8.0;
         }
         if self.kept_emphasis.is_some() {
@@ -5598,23 +5603,16 @@ impl XRayApp {
                 Pos2::new(right - 128.0, banner.top() + 2.0),
                 Pos2::new(right, banner.bottom() - 2.0),
             );
-            clear_emphasis = ui
-                .put(button, egui::Button::new("Clear emphasis"))
-                .on_hover_text(
-                    "Stop the kept emphasis, so the plots draw every class at full strength.",
-                )
-                .clicked();
-            right = button.left() - 8.0;
-        }
-        if historical {
-            let button = Rect::from_min_max(
-                Pos2::new(right - 147.0, banner.top() + 2.0),
-                Pos2::new(right + 1.0, banner.bottom() - 2.0),
-            );
-            update = ui
-                .put(button, command_button("Update Plot", "U", false))
-                .on_hover_text("Evaluate the current inputs. Shortcut: U.")
-                .clicked();
+            clear_emphasis = put_in_place(
+                ui,
+                button,
+                "xray-clear-emphasis",
+                egui::Button::new("Clear emphasis"),
+            )
+            .on_hover_text(
+                "Stop the kept emphasis, so the plots draw every class at full strength.",
+            )
+            .clicked();
             right = button.left() - 8.0;
         }
         if free_width {
@@ -5644,10 +5642,6 @@ impl XRayApp {
             galley,
             color,
         );
-        if update {
-            let answer = self.refresh();
-            self.handle(answer);
-        }
         if show_legend {
             self.legend_collapsed = false;
         }
@@ -6888,6 +6882,30 @@ fn window_visuals() -> egui::Visuals {
 }
 
 /// Return one large command button. A primary button has the accent fill and white text.
+/// Place `widget` in `rect` without moving the layout cursor of `ui`, and return its response.
+/// `id_salt` gives the widget a stable identity, which must be unique among the children of `ui`.
+///
+/// `Ui::put` moves the cursor of a top-down layout to the bottom edge of the placed widget. A
+/// button that `put` places inside an area that `ui` already allocated therefore moves every later
+/// widget, by the distance between the two bottom edges. This helper draws the widget in a child
+/// `Ui` that `ui` does not allocate, so the area below stays where it is.
+fn put_in_place(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id_salt: &str,
+    widget: impl egui::Widget,
+) -> egui::Response {
+    ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id_salt)
+            .max_rect(rect)
+            .layout(egui::Layout::centered_and_justified(
+                egui::Direction::TopDown,
+            )),
+    )
+    .add(widget)
+}
+
 /// The shortcut key appears inside the button, so the keyboard command stays discoverable.
 fn command_button(text: &str, shortcut: &str, primary: bool) -> egui::Button<'static> {
     let mut label = RichText::new(text.to_owned()).size(15.0);

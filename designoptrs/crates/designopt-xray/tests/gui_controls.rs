@@ -33,8 +33,13 @@ fn app_with_current_samples() -> XRayApp {
 
 /// Run one frame with the given input events in a context that keeps its state between frames.
 fn frame(app: &mut XRayApp, context: &egui::Context, events: Vec<Event>) {
+    sized_frame(app, context, Vec2::new(1400.0, 1000.0), events);
+}
+
+/// Run one frame of a window with the given size, in GUI points, and the given input events.
+fn sized_frame(app: &mut XRayApp, context: &egui::Context, size: Vec2, events: Vec<Event>) {
     let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1000.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         events,
         ..Default::default()
     };
@@ -485,13 +490,12 @@ fn a_box_line_follows_a_small_move_in_the_same_frame() {
     assert!(app.slider_handles(variable).unwrap()[0] > handle);
 }
 
-/// The first edit after an update shows the notice that the samples are historical, and the plots
-/// move. A dragged line keeps following the pointer after this layout change: after the next move,
-/// the frame draws the line under the pointer, within half a point.
-/// This protects against a drag that ends, or that loses its grab, when its first edit moves the
-/// plots.
+/// A narrower window moves and resizes the plots during a line drag. The line keeps following the
+/// pointer: one frame after the layout change, without a further move, the frame draws the line
+/// under the pointer, within half a point.
+/// This protects against a drag that ends, or that loses its grab, when the plots move under it.
 #[test]
-fn a_box_line_keeps_following_the_pointer_when_the_first_edit_moves_the_plots() {
+fn a_box_line_keeps_following_the_pointer_when_the_plots_move() {
     let mut app = app_with_current_samples();
     let context = egui::Context::default();
     frame(&mut app, &context, vec![]);
@@ -503,13 +507,45 @@ fn a_box_line_keeps_following_the_pointer_when_the_first_edit_moves_the_plots() 
         &context,
         vec![Event::PointerMoved(line + Vec2::new(3.0, 0.0))],
     );
+    let narrower = Vec2::new(1300.0, 1000.0);
     let pointer = line + Vec2::new(20.0, 0.0);
-    frame(&mut app, &context, vec![Event::PointerMoved(pointer)]);
+    sized_frame(
+        &mut app,
+        &context,
+        narrower,
+        vec![Event::PointerMoved(pointer)],
+    );
+    sized_frame(&mut app, &context, narrower, vec![]);
     let (drawn, _) = lower_line_of_first_plot(&app);
     assert!(
         (drawn.x - pointer.x).abs() < 0.5,
         "line at {drawn:?}, pointer at {pointer:?}"
     );
+}
+
+/// The first edit after an update shows the notice that the samples are historical. Every plot
+/// keeps its area in that frame and later.
+/// This protects against a notice line that changes the height left for the plot grid, which makes
+/// every plot jump at the first edit after an update.
+#[test]
+fn the_first_edit_after_an_update_keeps_every_plot_area() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    frame(&mut app, &context, vec![]);
+    let count = app.session.projection_result().unwrap().projections.len();
+    let before: Vec<Option<Rect>> = (0..count).map(|i| app.plot_rect(i)).collect();
+    let v = app.session.domain.config().variables[0].clone();
+    app.apply_edit(Edit::BoxInterval {
+        variable: 0,
+        lower: v.box_lower + 0.1 * (v.box_upper - v.box_lower),
+        upper: v.box_upper,
+    });
+    assert!(!app.session.projections_current());
+    frame(&mut app, &context, vec![]);
+    frame(&mut app, &context, vec![]);
+    let after: Vec<Option<Rect>> = (0..count).map(|i| app.plot_rect(i)).collect();
+    assert_eq!(after, before);
 }
 
 /// A press and release near a box line, without a move, leaves the bound and the samples current.

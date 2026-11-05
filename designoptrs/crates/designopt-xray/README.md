@@ -407,7 +407,8 @@ They change only the display, so they also apply while a job runs, and every sam
 Below the header, one line shows a hint for the plot gestures of the current tab.
 It names the sample classes that the plots hide, and the class that the legend emphasizes.
 When the height limits the plots and a wide margin stays free, the line names **Auto columns** and **Larger plots**, and a gray dashed line marks those two buttons. Solid blue stays the mark of a selection or the keyboard focus. The suggestion ends for the session once you use either control.
-While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of a plot update names its requested samples per projection. The banner of historical samples holds an **Update Plot** button.
+While a job runs, or while the samples describe earlier inputs, that line holds a banner instead. The banner of a plot update names its requested samples per projection. **Update Plot** stays in the command row below the plots.
+The line keeps its height in every state, so the plots do not move when a banner or a button in the line appears.
 
 The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
 When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
@@ -472,8 +473,8 @@ Editing rules:
 - A press on a box line or a slider handle grabs it. The line or handle follows the pointer from the first move, also a
   move of one point. Every plot, slider, and field shows the new bound in the frame of the move.
   A box line keeps its distance to the pointer from the press, so a press without a move does not change the bound.
-  A release ends the drag. When the plots move during a drag, for example when the first edit after an update shows the
-  notice that the samples are historical, the line returns under the pointer in the next frame and the drag goes on.
+  A release ends the drag. When the plots move during a drag, for example when `I` hides the inputs or the window size
+  changes, the line returns under the pointer in the next frame and the drag goes on.
 - Field edits, moved sliders, dragged lines, and requirement toggles do not evaluate the model. They leave the retained samples historical until **Update Plot**.
 - A violation color, the display controls, and the plots per row change the display only, so current samples stay current.
 - **Undo** (`Ctrl+Z`) restores the bounds before the last bound edit or optimization. One slider or line drag is one step. **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`) applies the step again. Undo evaluates no model, so the samples become historical until **Update Plot**.

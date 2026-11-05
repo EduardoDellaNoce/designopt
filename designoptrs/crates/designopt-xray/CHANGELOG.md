@@ -14,10 +14,18 @@
   waiting for the next input.
 - A box line keeps its distance to the pointer from the press, so the grab does not move it. A press and release without a
   move changes no bound and keeps the samples current. The release ends the drag, so the next press cannot continue it.
-  When the plots move during a drag, for example when the first edit after an update shows the notice that the samples
-  are historical, the window draws one more frame with the new plot area. The line returns under the pointer, and the drag
-  goes on.
+  When the plots move during a drag, for example when `I` hides the inputs or the window size changes, the window draws
+  one more frame with the new plot area. The line returns under the pointer, and the drag goes on.
 - A last move that arrives with the release stays in the Undo step of its drag.
+
+### The notice line above the plots never moves them
+
+- The first edit after an update showed the historical-samples banner, and every plot moved by one point. The banner held
+  an Update Plot button, and `Ui::put` moved the layout cursor to the bottom edge of that button. The Show legend and
+  Clear emphasis buttons of the line moved the plots in the same way. The buttons of the line now stand in a child `Ui`
+  that does not move the cursor, so the line keeps its height and the plots keep their places.
+- The historical banner no longer holds an Update Plot button. The command row below the plots and the `U` key update the
+  plots.
 
 ### Bound edits with stored observations
 
