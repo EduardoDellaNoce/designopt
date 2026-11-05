@@ -69,6 +69,31 @@ def test_special_numeric_literals_preserve_unavailable_and_infinite_values() -> 
     assert_allclose(parsed, [[np.inf, -np.inf, np.nan], [1, 2, 3]], rtol=1e-12)
 
 
+def test_number_tokens_use_ascii_digits_only() -> None:
+    """Check that number and keyword tokens use only ASCII digits and ASCII letter case.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The Arabic-Indic digits one, zero, zero (U+0661, U+0660, U+0660) are Unicode digits but not
+    ASCII digits. The dotless i (U+0131) and the long s (U+017F) match "inf" and "false" only
+    under Unicode case folding. Each text is therefore ordinary text, as in DesignOptRs.
+
+    Regression: The two readers parsed the same cell as a number and as text, and a dotless-i
+    "inf" raised ``ValueError`` in DesignOptPy only.
+    """
+    for text in ("\u0661\u0660\u0660", "\u0131nf", "fal\u017fe"):
+        assert parse_spreadsheet_value(text) == text
+    assert parse_spreadsheet_value("INF") == np.inf
+    assert parse_spreadsheet_value("FALSE") is False
+
+
 @pytest.mark.parametrize(
     ("literal", "token"),
     [

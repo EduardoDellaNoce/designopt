@@ -860,6 +860,8 @@ Default volume policy:
 - The policy interpolates a growth exponent using that fraction, then converts accepted-to-rejected volume ratios into a rate factor.
 - The public growth-policy functions explain the formula and the linear and conservative alternatives. Their fraction input lies in [0, 1].
   All three have the `GrowthAdaptationStrategy` call, so each can serve as `growth_adaptation`. The linear policy ignores the dimension and the added-volume fraction.
+- Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell select the three policies with the exact text `linear`, `volume`, or `volume-conservative`, the DesignOptRs names.
+  `CommonSsoOptions` itself holds the function, and a `growth_adaptation` that is neither callable nor `None` raises `TypeError`.
 - A custom `growth_adaptation` receives clipped purity, target purity, dimension, and the estimated acceptable fraction of added volume.
 - Finite samples and this model do not guarantee search quality or unsampled feasibility.
 
@@ -1080,7 +1082,9 @@ A reduced study is cheaper and can give lower-quality regions than the declared 
 `read_batch_cases` reads cases from comma-separated values (CSV), `XLSX`, or macro-enabled `XLSM` tables. Reading `XLSM` runs no macros.
 Workbook formats require the `io` extra.
 The table needs the exact headers `id` and `reference_id`; other columns name options.
-Headers must be unique and nonblank. The `id` and `reference_id` cells are trimmed.
+Headers must be unique and nonblank, and a workbook header must be a text cell. The `id` and `reference_id` cells are trimmed.
+A numeric identifier cell of a workbook gives the shortest decimal text that reads back to the same number, without an exponent: 12 gives `12` and 1e-7 gives `0.0000001`.
+A Boolean identifier cell fails. A workbook cell that holds an Excel error value, such as `#N/A`, or a date fails in every column. DesignOptRs applies the same rules.
 A blank or repeated `id` fails when the batch starts. A nonblank `reference_id` must name an `id` of the same table.
 A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
 
@@ -1100,16 +1104,21 @@ The batch runner then applies these cell rules:
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is the flat list `[2, 4]`.
 - `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
-- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`.
-- A Boolean is `true` or `false` in any letter case. A number is not a Boolean.
+- Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
+- A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.
 
 A `<field>_options` cell is a name-value cell in one of two forms: one row of alternating names and values, `{'mode','score-ascending'}`, or rows of one name and one value, `{'passes','full';'slack',0.1}`.
 A later repeated name replaces the earlier one.
 The names are the exact keywords of the configured function, such as `slack` and `passes` for `trim_box`, or `maximum_batches` for `sample_individual_feasible`.
+Inside `candidate_sampler_options`, two keys have the same rules as in DesignOptRs, checked when the options are built, before the first case runs.
+`maximum_batches` (proposal batches per component, default 1000) must be a finite positive integer; `Inf`, `[]`, `0`, and fractions fail, because a rejection sampler without a batch cap need not end on an empty region. `maximum_sampler_evaluations` caps the total proposals instead.
+`maximum_refill_batch_size` is a positive integer, or `Inf` or `[]` for no cap, so one batch holds the requested row count.
+The configured candidate sampler checks its other keys at its first call.
 A nested configured function takes its keywords from `<keyword>_options` inside the cell, such as `cut_cost_options` inside `trimmer_options`. The sampler options are named `sampling_method_options`, the native keyword of the samplers.
 `geometry_change_options` needs a configured `geometry_change`, because the built-in comparison takes its limits from `geometry_work`.
 A text cell cannot name a function, so a configured-function column, such as `trimmer`, works only through the Python API.
+The exception is `growth_adaptation`, whose three policy names select the built-in functions.
 `read_batch_cases(..., limits=...)` and the study functions' `input_limits=` take a core `InputLimits` object.
 The [core README](../designoptpy-core/README.md) describes these untrusted-input limits.
 `sso_stochastic_options("box" | "component", options)`, exported from `designoptpy.sso`, accepts the same names and applies the same value rules.
@@ -1501,10 +1510,16 @@ It needs the `io` extra and no Excel installation. Put column headers in the fir
 
 Sheet names are exact. Column heading matching ignores capitalization, spaces, and punctuation, because headings are layout labels. Fully blank rows are skipped.
 At least one variable is required. The other sheets can contain only headers.
-Numbers can be literals or numeric text with comma decimal separators. Formula cells need cached results, so recalculate and save first.
+Numbers can be numeric cells or numeric text. Formula cells need cached results, so recalculate and save first.
+For text, the reader removes the surrounding white space, replaces every comma with a period (a decimal comma), and requires one number token of the spreadsheet literal grammar: an optional sign, ASCII digits with an optional decimal point, and an optional `e`, `E`, `d`, or `D` exponent, or `inf`, `infinity`, or `nan` in any ASCII letter case.
+The token `nan` means not given, as a blank cell does. Other text, such as `1_000` or `1.000,5`, fails. A decimal that overflows to infinity, such as `1e999`, fails; only `inf` or `infinity` gives infinity.
+A numeric cell that holds NaN fails, and so does a Boolean, error, or date cell. A comma is always a decimal separator, so thousands separators are not supported. DesignOptRs reads the same numbers.
+Text cells, such as names, units, plot axes, and the Stored Samples headers, give their text. A numeric text cell gives the shortest decimal text that reads back to the same number, without an exponent, and a Boolean cell gives `true` or `false`. An Excel error cell, such as `#N/A`, and a date cell fail.
 Design-space bounds must be finite and ordered.
 A blank solution lower or upper bound selects the one-quarter or three-quarter point of the design interval.
 A blank quantity limit removes that side of the inclusive requirement.
+The optional `Active` column of Quantities of Interest holds a Boolean. False makes the quantity inactive, so its requirement is not checked. A blank cell or an absent column keeps it active.
+DesignOptRs writes this column, so an inactive quantity of a DesignOptRs workbook stays inactive.
 Each desired plot row names the horizontal and then the vertical variable. Without rows, every pair is plotted.
 Each `Description` cell of Other Options holds the exact name of one option. The names are:
 
@@ -1517,17 +1532,23 @@ Names are exact, and no name has an alias. An unknown name raises `ValueError`, 
 A repeated name raises `ValueError`. A row whose name is empty or holds only white space is ignored.
 `evaluator`, `sample_data`, `sampling_method`, `performance_deficit_options`, and `physical_deficit_options` hold code objects, so the workbook cannot set them. Pass them to `parse_xray_workbook` or `configure` instead.
 Values use bounded literal parsing, which executes nothing. A blank value or `[]` sets nothing: the option keeps the value of the supplied `domain_configuration`, or the field default for a new domain.
-The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers.
+The quoted empty text `''` is text, not blank. Whole numbers inside `sampling_options` become integers. An Excel error cell in `Value` fails.
+The text of a real-scalar option (`number_samples_per_plot`, `monitor`, `maximum_number_of_plots_per_row`, `patch_relative_width`, `patch_alpha`, and a scalar `physical_lower` or `physical_upper`) reads a decimal comma, as the numeric sheets do: `monitor` `2,0` is 2, and `patch_alpha` `0,5` is 0.5.
+A comma is always a decimal separator, so `1,000` is 1. Text that starts with `[` stays a literal matrix, in which a comma separates entries.
 A name-value cell has one of two forms: one row of alternating names and values, such as `{'color','red','linewidth',2}`, or rows of one name and one value, such as `{'color','red';'linewidth',2}`.
-A Boolean value is a Boolean cell, `true` or `false` in any letter case, or the number 1 or 0.
-`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore letter case.
+`optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
+Unset names keep the source defaults: the `BoxSsoOptions` defaults for a model, and reduced trimming passes with a 200-pass cap for stored samples. A cell value replaces these defaults, for example `[]` or `Inf` for no pass cap.
+The reader builds these options once while it reads the workbook. An unknown name or an invalid value therefore raises `ValueError` before any projection or optimization, and the supplied domain stays unchanged.
+The name `requirement_space` raises `ValueError` in this cell, because a second requirement space would make the optimized box disagree with the plotted labels. Pass a typed `BoxSsoOptions` through the API for that case.
+A Boolean value is a Boolean cell, `true` or `false` in any ASCII letter case, also when quoted, or the number 1 or 0.
+`marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore surrounding white space and ASCII letter case.
 The optional Stored Samples sheet opens a stored-data session. A `physical_feasibility_columns` row in Other Options names its physical columns: one quoted name, such as `'mass'`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.
 A blank physical-column row means none; a malformed row raises a clear error.
 Passing `sample_data=` replaces the sheet and ignores the sheet's physical-column declaration. Supplying a model together with stored rows raises an error.
 
 Quantity colors use this precedence:
 
-1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple in `Color of points where violated`. RGB components lie in `[0, 1]`.
+1. An explicit color name, hexadecimal color, or red-green-blue (RGB) triple, such as `[1 0 0]`, in `Color of points where violated`. RGB components lie in `[0, 1]`. Surrounding white space is ignored.
 2. A packed Excel color in the optional `Color of points where violated background` column.
 3. The color cell's fill, including its theme and tint. Excel theme colors 0 to 3 are light 1, dark 1, light 2, and dark 2, in that order.
 4. Red when no usable color is available.

@@ -1313,7 +1313,12 @@ class CommonSsoOptions:
         Custom factor function called with clipped purity, target purity,
         design dimension, and estimated acceptable fraction of added volume.
         ``None`` selects volume-model adaptation. The function must return a finite nonnegative
-        factor.
+        factor. A value that is neither callable nor ``None`` raises ``TypeError``. The
+        built-in policies are :func:`~designoptpy.sso.growth_rate_adaptation_linear`,
+        :func:`~designoptpy.sso.growth_rate_adaptation_volume`, and
+        :func:`~designoptpy.sso.growth_rate_adaptation_volume_conservative`. Batch tables and
+        :func:`~designoptpy.sso.sso_stochastic_options` select them with the text ``linear``,
+        ``volume``, or ``volume-conservative``; this record holds the function itself.
     trimming_orderer : TrimmingOrderStrategy or None
         Custom removal-order function of the trimming search. ``None`` selects
         :func:`~designoptpy.sso.trimming_order`.
@@ -1547,6 +1552,10 @@ class CommonSsoOptions:
         for name in ("performance_scoring", "physical_scoring"):
             if not isinstance(getattr(self, name), DeficitScoringPolicy):
                 raise TypeError(f"{name} must be DeficitScoringPolicy")
+        # A text or other value would pass here and fail only at the first growth update, or
+        # be ignored without adaptive growth. Batch tables map the policy names to functions.
+        if self.growth_adaptation is not None and not callable(self.growth_adaptation):
+            raise TypeError("growth_adaptation must be callable or None")
         object.__setattr__(
             self,
             "requirement_space",

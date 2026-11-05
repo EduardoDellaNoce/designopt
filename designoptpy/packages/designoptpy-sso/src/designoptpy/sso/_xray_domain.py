@@ -1132,9 +1132,11 @@ class XRayDomain:
         if name == "marker_colors_criterion":
             if value is None:
                 return None
-            if not isinstance(value, str) or value.casefold() not in {"random", "worst"}:
+            # Surrounding white space and ASCII letter case do not count, as in DesignOptRs.
+            criterion = _ascii_lower(value)
+            if criterion not in {"random", "worst"}:
                 raise ValueError("marker_colors_criterion must be 'random', 'worst', or None")
-            return value.casefold()
+            return criterion
         if name == "optimization_options":
             if value is None or isinstance(value, BoxSsoOptions):
                 return value
@@ -1154,9 +1156,10 @@ class XRayDomain:
         if name == "initial_view":
             if value is None or (isinstance(value, str) and not value.strip()):
                 return "normal"
-            if not isinstance(value, str) or value.strip().casefold() not in _INITIAL_VIEWS:
+            view = _ascii_lower(value)
+            if view not in _INITIAL_VIEWS:
                 raise ValueError("initial_view must be 'normal' or 'matrix'")
-            return value.strip().casefold()
+            return view
         if name == "reuse_transposed_pair_samples":
             return _boolean(value, name)
         return value
@@ -1550,7 +1553,9 @@ def _boolean(value: object, name: str) -> bool:
     ----------
     value : object
         Option value, for example from a workbook cell. Text is ``true`` or ``false`` in any
-        letter case, with optional surrounding white space.
+        ASCII letter case, with optional surrounding white space.
+    name : str
+        Option name used in the error message.
 
     Returns
     -------
@@ -1561,15 +1566,43 @@ def _boolean(value: object, name: str) -> bool:
     ------
     ValueError
         If the value is not a recognized Boolean. Other words, such as ``yes`` or ``on``, are
-        not Booleans.
+        not Booleans. Text that matches only under Unicode case folding is not a Boolean,
+        as in DesignOptRs.
     """
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, Real) and float(value) in (0.0, 1.0):
         return bool(float(value))
-    if isinstance(value, str) and value.strip().casefold() in {"true", "false"}:
-        return value.strip().casefold() == "true"
+    text = _ascii_lower(value)
+    if text in {"true", "false"}:
+        return text == "true"
     raise ValueError(f"{name} must be true or false")
+
+
+def _ascii_lower(value: object) -> str | None:
+    """Return trimmed ASCII text in lowercase for an exact keyword comparison.
+
+    Parameters
+    ----------
+    value : object
+        Candidate keyword, for example an option value from a workbook cell.
+
+    Returns
+    -------
+    str or None
+        The text without surrounding white space and with ASCII letters lowercased. None when
+        ``value`` is not text or the trimmed text holds a non-ASCII character.
+
+    Notes
+    -----
+    Unicode case folding maps some non-ASCII letters to ASCII letters, for example the long s
+    (U+017F) to ``s``. DesignOptRs compares ASCII letter case only. The ASCII test keeps one
+    text from naming a keyword in one reader and failing in the other.
+    """
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text.lower() if text.isascii() else None
 
 
 def _positive_integer(value: object, name: str) -> int:

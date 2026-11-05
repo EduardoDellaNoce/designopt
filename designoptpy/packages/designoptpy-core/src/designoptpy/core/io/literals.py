@@ -21,8 +21,12 @@ from designoptpy.core.input_limits import InputLimits
 type SpreadsheetScalar = float | bool | str
 type SpreadsheetValue = SpreadsheetScalar | NDArray[np.float64] | list[list[object]]
 
-_NUMBER_PATTERN = re.compile(r"^[+-]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))(?:[eEdD][+-]?\d+)?$")
-_SPECIAL_PATTERN = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)$", re.IGNORECASE)
+# Tokens use ASCII only, as in DesignOptRs. ``[0-9]`` excludes other Unicode digits, and
+# ``re.ASCII`` limits IGNORECASE to ASCII letters, so "inf" spelled with a dotless i stays text.
+_NUMBER_PATTERN = re.compile(
+    r"^[+-]?(?:(?:[0-9]+(?:\.[0-9]*)?)|(?:\.[0-9]+))(?:[eEdD][+-]?[0-9]+)?$"
+)
+_SPECIAL_PATTERN = re.compile(r"^[+-]?(?:inf(?:inity)?|nan)$", re.IGNORECASE | re.ASCII)
 
 
 def parse_spreadsheet_value(
@@ -68,15 +72,20 @@ def parse_spreadsheet_value(
     space is removed:
 
     - empty text gives ``""``;
-    - ``true`` and ``false``, in any letter case, give Booleans;
+    - ``true`` and ``false``, in any ASCII letter case, give Booleans;
     - an optionally signed decimal number with an optional ``e``, ``E``, ``d``, or ``D``
-      exponent, or an optionally signed ``inf``, ``infinity``, or ``nan`` in any letter case,
-      gives a ``float``;
+      exponent, or an optionally signed ``inf``, ``infinity``, or ``nan`` in any ASCII letter
+      case, gives a ``float``;
     - text enclosed in matching single or double quotes gives the text inside, with each
       doubled quote reduced to one quote;
     - ``[...]`` gives a ``float64`` matrix, and ``[]`` gives shape ``(0, 0)``;
     - ``{...}`` gives a list of row lists, and ``{}`` gives an empty list;
     - any other text is returned unchanged, without the white-space removal.
+
+    Tokens use only ASCII characters: the digits 0-9 and ASCII letter case. A token with other
+    Unicode digits, such as Arabic-Indic digits, or with a letter that matches only under Unicode
+    case folding, such as the dotless i, is ordinary text. DesignOptRs uses the same token rule,
+    so one cell gives the same value in both readers.
 
     Numeric matrices use whitespace or commas between columns and semicolons between rows.
     Cell arrays use commas and semicolons at top-level nesting depth. The element limit counts
@@ -162,10 +171,10 @@ def _parse_spreadsheet_value(
     if not text:
         _consume_elements(state, 1, maximum_elements)
         return ""
-    if text.casefold() == "true":
+    if _ascii_lower(text) == "true":
         _consume_elements(state, 1, maximum_elements)
         return True
-    if text.casefold() == "false":
+    if _ascii_lower(text) == "false":
         _consume_elements(state, 1, maximum_elements)
         return False
     number = _numeric_scalar(text)
@@ -221,6 +230,25 @@ def _consume_elements(state: list[int], count: int, maximum_elements: int) -> No
     state[0] += count
     if state[0] > maximum_elements:
         raise ValueError(f"spreadsheet literal contains more than {maximum_elements:,} elements")
+
+
+def _ascii_lower(text: str) -> str | None:
+    """Lowercase ASCII text for keyword comparison.
+
+    Parameters
+    ----------
+    text : str
+        Candidate keyword without surrounding white space.
+
+    Returns
+    -------
+    str or None
+        The text with ASCII letters lowercased, or None when the text holds a non-ASCII
+        character. Non-ASCII text can match a keyword only under Unicode case folding, as
+        "false" spelled with the long s (U+017F) folds to ``"false"``. The grammar rejects
+        that match.
+    """
+    return text.lower() if text.isascii() else None
 
 
 def _numeric_scalar(text: str) -> float | None:

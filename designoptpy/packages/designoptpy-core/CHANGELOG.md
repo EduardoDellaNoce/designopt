@@ -19,7 +19,13 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
 - **Breaking:** `save_gif_video_3d_azimuth_rotation` takes `gif_options` instead of its former GIF option argument. The names are the exact
   Pillow GIF keywords: `loop` (an integer; 0 loops forever) and `duration` (milliseconds). The aliases `LoopCount` and
   `DelayTime`, the letter-case folding, and the infinite loop count are removed.
-- The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar. Its behavior is unchanged.
+- **Breaking:** number tokens of the spreadsheet literal grammar use only ASCII digits and ASCII letter case, as in DesignOptRs.
+  A token with other Unicode digits, such as `١٠٠`, is now text. Before, it was the number 100.
+  The words `true`, `false`, `inf`, `infinity`, and `nan` also match in ASCII letter case only. Before, `inf` spelled with the
+  dotless i (U+0131) raised `ValueError`, and `false` spelled with the long s (U+017F) gave `False`. Both are now text.
+- **Breaking:** `color_palette_tum_lpl` and its institutional TUM/LPL color table are removed from `designoptpy.core.plotting`.
+  Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
+- The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar.
 - `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
 

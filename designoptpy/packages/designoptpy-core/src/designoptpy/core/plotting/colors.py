@@ -97,27 +97,6 @@ _OKABE_ITO = {
     "vermilion": (213, 94, 0),
     "reddish-purple": (204, 121, 167),
 }
-_TUM_LPL = {
-    "tum-blue": (0, 101, 189),
-    "black": (0, 0, 0),
-    "white": (255, 255, 255),
-    "tum-light-blue": (0, 82, 147),
-    "tum-dark-blue": (0, 51, 89),
-    "blue": (100, 160, 200),
-    "light-blue": (152, 198, 234),
-    "green": (162, 173, 0),
-    "vermilion": (227, 114, 34),
-    "grey": (218, 215, 203),
-    "tum-light-blue-80": (51, 117, 169),
-    "tum-light-blue-50": (127, 168, 201),
-    "tum-light-blue-20": (204, 220, 233),
-    "tum-dark-blue-80": (51, 92, 122),
-    "tum-dark-blue-50": (127, 153, 172),
-    "tum-dark-blue-20": (204, 214, 222),
-    "grey-80": (64, 64, 64),
-    "grey-50": (127, 127, 127),
-    "grey-20": (217, 217, 217),
-}
 _TOL_COLORS: Final[dict[str, tuple[tuple[str | None, str], ...]]] = {
     "bright": (
         ("blue", "4477AA"),
@@ -521,40 +500,6 @@ def color_palette_okabe_ito(
     """
 
     return _palette(_OKABE_ITO, index)
-
-
-def color_palette_tum_lpl(
-    index: int | str | Sequence[int | str] | None = None,
-) -> NDArray[np.float64]:
-    """Return institutional colors as normalized red, green, and blue (RGB) rows.
-
-    The palette belongs to the Technical University of Munich (TUM), Laboratory for
-    Product Development and Lightweight Design (LPL).
-
-    Parameters
-    ----------
-    index : int, str, sequence, or None
-        An index starting at zero for the first color, a case-insensitive color name, a
-        sequence mixing both, or ``None`` for the complete palette.
-
-    Returns
-    -------
-    numpy.ndarray
-        Selected normalized RGB rows with shape ``(n_colors, 3)`` and channels in ``[0, 1]``,
-        in request order.
-
-    Raises
-    ------
-    ValueError
-        If a requested index or color name is absent from the palette.
-
-    Notes
-    -----
-    The function divides the selected authored byte channels by 255 to produce normalized RGB
-    values.
-    """
-
-    return _palette(_TUM_LPL, index)
 
 
 def color_palette_tol(

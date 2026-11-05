@@ -735,6 +735,203 @@ def test_blank_optional_workbook_options_restore_defaults(
     assert np.isposinf(domain.quantities_of_interest[0].upper)
 
 
+def _append_option(path: Path, name: str, value: object) -> None:
+    """Append one ``Other Options`` row to an existing workbook fixture.
+
+    Parameters
+    ----------
+    path : Path
+        Workbook written by :func:`_write_xray_workbook`.
+    name : str
+        Exact option name for the ``Description`` cell.
+    value : object
+        Cell value for the ``Value`` cell.
+
+    Returns
+    -------
+    None
+        No return value. The workbook file changes in place.
+    """
+    workbook = load_workbook(path)
+    try:
+        workbook["Other Options"].append([name, value])
+        workbook.save(path)
+    finally:
+        workbook.close()
+
+
+@pytest.mark.parametrize(
+    ("cell", "message"),
+    [
+        ("{'unknown_option',1}", "unknown_option"),
+        ("{'requirement_space','Omega1'}", "requirement_space"),
+    ],
+)
+def test_workbook_optimization_options_fail_when_the_workbook_is_read(
+    tmp_path: Path, cell: str, message: str
+) -> None:
+    """An invalid ``optimization_options`` cell fails in the reader and changes no domain.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+    cell : str
+        Name-value cell with one invalid key.
+    message : str
+        Expected fragment of the error message.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The reader builds the box options of the cell once. A valid cell with the batch-table
+    names reads without error.
+
+    Regression: An unknown key or ``requirement_space`` passed the reader and failed only at
+    the first optimization, after the supplied domain had changed.
+    """
+    valid = tmp_path / "valid.xlsx"
+    _write_xray_workbook(valid)
+    _append_option(
+        valid, "optimization_options", "{'trimming_slack',0.25;'maximum_trimming_passes',Inf}"
+    )
+    domain, _ = parse_xray_workbook(valid)
+    domain.configure(optimization_options=None)
+    revision = domain.revision
+    invalid = tmp_path / "invalid.xlsx"
+    _write_xray_workbook(invalid, monitor="3")
+    _append_option(invalid, "optimization_options", cell)
+    with pytest.raises(ValueError, match=f"optimization_options.*{message}"):
+        parse_xray_workbook(invalid, domain_configuration=domain)
+    assert domain.monitor == 2
+    assert domain.optimization_options is None
+    assert domain.revision == revision
+
+
+def test_other_options_numbers_accept_a_decimal_comma(tmp_path: Path) -> None:
+    """A real-scalar option reads a decimal comma, as the numeric sheets do.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A comma is always a decimal separator here, so ``1,5`` is the fractional count 1.5, which
+    ``monitor`` rejects.
+
+    Regression: The same ``Other Options`` cell read as 2 in DesignOptRs and failed in
+    DesignOptPy.
+    """
+    path = tmp_path / "comma.xlsx"
+    _write_xray_workbook(path, monitor="2,0")
+    _append_option(path, "patch_alpha", "0,5")
+    domain, _ = parse_xray_workbook(path)
+    assert domain.monitor == 2
+    assert domain.patch_alpha == 0.5
+    fractional = tmp_path / "fractional.xlsx"
+    _write_xray_workbook(fractional, monitor="1,5")
+    with pytest.raises(ValueError, match="monitor"):
+        parse_xray_workbook(fractional)
+
+
+@pytest.mark.parametrize(
+    ("parameter", "upper", "expected"),
+    [
+        ("1d0", "1", 1.0),
+        ("1_000", "1", None),
+        ("1", "1e999", None),
+    ],
+)
+def test_numeric_sheet_text_uses_the_shared_number_token(
+    tmp_path: Path, parameter: str, upper: str, expected: float | None
+) -> None:
+    """Numeric sheet text is one number token of the shared grammar.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+    parameter : str
+        Text of the ``Constant Parameters`` value cell.
+    upper : str
+        Text of the ``Critical Upper Value`` cell.
+    expected : float | None
+        Expected parameter value, or None when the workbook must fail.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    ``1d0`` uses the Fortran-style exponent of the grammar. ``1_000`` is a Python-only number
+    form. ``1e999`` overflows to infinity; only ``inf`` or ``infinity`` text gives infinity.
+
+    Regression: The same text read as a number in one reader and failed in the other.
+    """
+    path = tmp_path / "numbers.xlsx"
+    _write_xray_workbook(path, qoi_upper=upper)
+    workbook = load_workbook(path)
+    try:
+        workbook["Constant Parameters"]["E2"] = parameter
+        workbook.save(path)
+    finally:
+        workbook.close()
+    if expected is None:
+        with pytest.raises(ValueError, match="numeric workbook entry"):
+            parse_xray_workbook(path)
+    else:
+        domain, _ = parse_xray_workbook(path)
+        assert domain.parameters[0].value == expected
+
+
+def test_quantity_active_column_deactivates_a_requirement(tmp_path: Path) -> None:
+    """The optional ``Active`` column decides whether a quantity is active.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    False makes the quantity inactive. A blank cell keeps the quantity active.
+
+    Regression: An inactive quantity of a DesignOptRs workbook became active in DesignOptPy,
+    because the reader ignored the column.
+    """
+    path = tmp_path / "active.xlsx"
+    _write_xray_workbook(path)
+    workbook = load_workbook(path)
+    try:
+        sheet = workbook["Quantities of Interest"]
+        sheet["I1"] = "Active"
+        sheet["I2"] = False
+        sheet.append(["r", "", "", "", "", "2", "", "red", None])
+        workbook.save(path)
+    finally:
+        workbook.close()
+    domain, _ = parse_xray_workbook(path)
+    assert [quantity.active for quantity in domain.quantities_of_interest] == [False, True]
+
+
 def test_workbook_validates_the_final_small_workload_once(tmp_path: Path) -> None:
     """Explicit pairs and sample count override expensive intermediate defaults.
 

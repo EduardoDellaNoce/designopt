@@ -24,6 +24,7 @@ import pytest
 from designoptpy.core import DesignEvaluation, DesignEvaluator, InputLimits
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
+from designoptpy.core.io import parse_spreadsheet_value
 from designoptpy.sso import (
     BatchCase,
     BatchCaseLimits,
@@ -40,6 +41,7 @@ from designoptpy.sso import (
     PlanarRegion,
     TrimmingOrderMode,
     TrimmingPasses,
+    growth_rate_adaptation_volume_conservative,
     optimize_box,
     optimize_components,
     read_batch_cases,
@@ -1003,6 +1005,42 @@ def test_numeric_ids_and_text_ids_normalize_predictably(tmp_path: Path, suffix: 
     path = _table(tmp_path, suffix, [["id", "reference_id"], [12, ""], [" case ", " 12 "]])
     cases = read_batch_cases(path)
     assert cases[0].id == "12" and cases[1].id == "case" and cases[1].reference_id == "12"
+
+
+def test_identifier_and_header_cells_follow_the_shared_text_rule(tmp_path: Path) -> None:
+    """Workbook identifiers use the shortest decimal text, and other cell types fail.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbooks.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The rule is the cell-text rule of DesignOptRs: a number gives its shortest decimal text
+    without an exponent, a Boolean identifier fails, and a batch header must be text.
+
+    Regression: The same workbook cell gave the identifier ``"1e-07"`` in DesignOptPy and
+    ``"0.0000001"`` in DesignOptRs, and a Boolean or numeric cell that DesignOptRs rejects
+    became the text ``"True"`` or a column name.
+    """
+    (case,) = read_batch_cases(_table(tmp_path, ".xlsx", [["id", "reference_id"], [1e-7, None]]))
+    assert case.id == "0.0000001"
+    boolean = tmp_path / "boolean"
+    boolean.mkdir()
+    with pytest.raises(ValueError, match="invalid id"):
+        read_batch_cases(_table(boolean, ".xlsx", [["id", "reference_id"], [True, None]]))
+    numeric_header = tmp_path / "header"
+    numeric_header.mkdir()
+    with pytest.raises(ValueError, match="headers must be text"):
+        read_batch_cases(
+            _table(numeric_header, ".xlsx", [["id", "reference_id", 5], ["a", None, 1]])
+        )
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
@@ -2577,6 +2615,84 @@ def test_batch_option_values_must_name_an_exact_setting(name: str, value: object
     """
     with pytest.raises(ValueError, match=name if name == "growth_rate" else "not a valid"):
         sso_stochastic_options("box", {name: value})
+
+
+def test_growth_adaptation_text_selects_the_built_in_policy() -> None:
+    """The exact text of a growth policy selects the built-in function; other values fail.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The texts ``linear``, ``volume``, and ``volume-conservative`` are the DesignOptRs names of
+    the three policies. ``[]`` selects the default volume policy, which is ``None``.
+
+    Regression: A text policy name passed validation and failed only at the first growth
+    update, so the same table cell selected a policy in DesignOptRs and failed mid-run in
+    DesignOptPy.
+    """
+    options = sso_stochastic_options("box", growth_adaptation="volume-conservative")
+    assert options.growth_adaptation is growth_rate_adaptation_volume_conservative
+    with pytest.raises(ValueError, match="volume-conservative"):
+        sso_stochastic_options("box", growth_adaptation="Volume")
+    assert (
+        sso_stochastic_options("box", growth_adaptation=np.empty((0, 0))).growth_adaptation is None
+    )
+    with pytest.raises(TypeError, match="growth_adaptation must be callable or None"):
+        BoxSsoOptions(growth_adaptation=5)  # type: ignore[arg-type]
+
+
+def test_candidate_sampler_infinite_refill_size_means_no_cap() -> None:
+    """``Inf`` for the refill size means no cap, and ``Inf`` for the batch count fails early.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The table cells pass through the spreadsheet literal grammar, as in a batch table. A
+    one-iteration component run then uses the configured candidate sampler.
+
+    Regression: ``Inf`` for ``maximum_refill_batch_size`` failed at the first sampler call,
+    although DesignOptRs reads it as no cap; and ``Inf`` for ``maximum_batches`` failed only at
+    run time instead of when the options were built.
+    """
+    options = sso_stochastic_options(
+        "component",
+        {
+            "number_samples": 8,
+            "maximum_exploration_iterations": 1,
+            "maximum_consolidation_iterations": 0,
+            "adaptive_growth": False,
+            "candidate_sampler_options": parse_spreadsheet_value(
+                "{'maximum_batches',5,'maximum_refill_batch_size',Inf}"
+            ),
+        },
+    )
+    assert isinstance(options, ComponentSsoOptions)
+    result = optimize_components(
+        BatchEvaluator(),
+        np.zeros(2),
+        Box(-np.ones(2), np.ones(2)),
+        ComponentLayout((np.array([0]), np.array([1])), 2),
+        options=options,
+        rng=np.random.default_rng(3),
+    )
+    assert len(result.iterations) == 1
+    with pytest.raises(ValueError, match="maximum_batches"):
+        sso_stochastic_options(
+            "component",
+            candidate_sampler_options=parse_spreadsheet_value("{'maximum_batches',Inf}"),
+        )
 
 
 def test_workbook_table_reads_its_first_sheet_not_the_saved_active_sheet(tmp_path: Path) -> None:

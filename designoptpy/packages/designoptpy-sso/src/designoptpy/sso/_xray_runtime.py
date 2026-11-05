@@ -62,6 +62,56 @@ from .models import (
 )
 
 
+def _box_options_from_mapping(configured: Mapping[str, object], *, stored: bool) -> BoxSsoOptions:
+    """Build box optimization options from a name-value mapping with box batch-table names.
+
+    The X-Ray workbook reader and :meth:`XRaySession._selected_optimization_options` both call
+    this function, so a workbook cell is checked with the same rule that later builds the
+    options of the optimization.
+
+    Parameters
+    ----------
+    configured : Mapping[str, object]
+        Option names and values, for example from the ``optimization_options`` workbook cell.
+        The names are box batch-table columns: the init fields of :class:`BoxSsoOptions` and
+        ``<field>_options``. The values follow the batch-table cell rules of
+        :func:`designoptpy.sso.batch._options_from_table`: whole numbers become integers,
+        one-row or one-column matrices become vectors, ``[]`` sets ``None``, and ``Inf`` on a
+        work cap means no limit.
+    stored : bool
+        True for a stored-data source. The options then start from reduced trimming passes and
+        a 200-pass cap, which a mapping value can replace, for example with ``[]`` or ``Inf``
+        for no pass cap. False starts from the ``BoxSsoOptions`` defaults.
+
+    Returns
+    -------
+    BoxSsoOptions
+        Validated options.
+
+    Raises
+    ------
+    ValueError
+        If a name is not a box batch-table column, or a value is invalid.
+    TypeError
+        If a value has the wrong type for its option.
+
+    Notes
+    -----
+    The stored-source defaults keep a stored search short: each trimming pass evaluates only
+    the stored rows again, and the cap bounds the passes of one trimming call.
+    """
+    from .batch import _build_options, _options_from_table
+
+    defaults: Mapping[str, object] = (
+        {"trimming_passes": TrimmingPasses.REDUCED, "maximum_trimming_passes": 200}
+        if stored
+        else {}
+    )
+    # The mapping uses the batch-table names and the batch-table cell rules.
+    translated = _options_from_table(configured, BoxSsoOptions)
+    return _build_options(BoxSsoOptions, defaults, translated)
+
+
 def transposed_projection(projection: ProjectionEvaluation) -> ProjectionEvaluation:
     """Return a projection with its two axes swapped and the same samples.
 
@@ -1186,9 +1236,9 @@ class XRaySession:
         BoxSsoOptions
             ``options`` when given. Otherwise the domain ``BoxSsoOptions``, the domain
             mapping with batch-table names (the ``BoxSsoOptions`` field names and
-            ``<field>_options``), or the defaults. Stored searches use reduced passes and a
-            200-pass cap when no explicit typed options set another policy. Mapping values
-            replace these stored defaults.
+            ``<field>_options``) built by :func:`_box_options_from_mapping`, or the defaults.
+            Stored searches use reduced passes and a 200-pass cap when no explicit typed
+            options set another policy. Mapping values replace these stored defaults.
 
         Raises
         ------
@@ -1203,16 +1253,7 @@ class XRaySession:
         if isinstance(configured, BoxSsoOptions):
             return configured
         if isinstance(configured, Mapping):
-            from .batch import _build_options, _options_from_table
-
-            defaults: Mapping[str, object] = (
-                {"trimming_passes": TrimmingPasses.REDUCED, "maximum_trimming_passes": 200}
-                if self.domain.sample_data is not None
-                else {}
-            )
-            # The mapping uses the batch-table names and the batch-table cell rules.
-            translated = _options_from_table(configured, BoxSsoOptions)
-            return _build_options(BoxSsoOptions, defaults, translated)
+            return _box_options_from_mapping(configured, stored=self.domain.sample_data is not None)
         if self.domain.sample_data is not None:
             return BoxSsoOptions(
                 trimming_passes=TrimmingPasses.REDUCED, maximum_trimming_passes=200
