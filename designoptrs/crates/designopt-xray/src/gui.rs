@@ -5317,10 +5317,13 @@ impl XRayApp {
                         ui.add_space(8.0);
                         self.layout_choice(ui);
                     }
-                    if matrix.is_none() && self.larger_plots {
+                    // A click on the plot-size choice changes `larger_plots` while it draws, so
+                    // the frame keeps the controls of the size that it started with.
+                    let larger = self.larger_plots;
+                    if matrix.is_none() && larger {
                         self.larger_columns_control(ui);
                     }
-                    if matrix.is_none() && !self.larger_plots {
+                    if matrix.is_none() && !larger {
                     let mut label = RichText::new("Auto columns");
                     if self.auto_columns {
                         label = label.strong().color(BOX_COLOR);
@@ -5991,21 +5994,30 @@ impl XRayApp {
                 // grid scrolls by whole rows. The maximum per row of Fit all does not apply.
                 let rows_in_view = if available.y / 2.0 >= 360.0 { 2.0 } else { 1.0 };
                 let target = (available.y / rows_in_view).max(MINIMUM_TILE_WIDTH);
-                let fit = ((available.x / MINIMUM_TILE_WIDTH).floor() as usize).max(1);
                 match (matrix, self.larger_columns) {
                     (Some(columns), _) => GridLayout {
                         columns,
                         tile: target.min(available.x / columns as f32).floor(),
                     },
                     (None, Some(chosen)) => {
-                        let columns = chosen.min(fit).min(tiles).max(1);
+                        // Return the plots per row that fit `width` at the minimum plot width,
+                        // the column count, and the tile that fills `width`.
+                        let plan = |width: f32| {
+                            let fit = ((width / MINIMUM_TILE_WIDTH).floor() as usize).max(1);
+                            let columns = chosen.min(fit).min(tiles).max(1);
+                            (fit, columns, (width / columns as f32).floor())
+                        };
+                        // A grid taller than the panel scrolls, and its scroll bar takes width,
+                        // so the plots then share the width beside the bar.
+                        let (mut fit, mut columns, mut tile) = plan(available.x);
+                        if tiles.div_ceil(columns) as f32 * tile > available.y + 0.5 {
+                            (fit, columns, tile) =
+                                plan(available.x - ui.spacing().scroll.allocated_width());
+                        }
                         if chosen.min(tiles) > fit {
                             self.larger_width_limit = Some(fit);
                         }
-                        GridLayout {
-                            columns,
-                            tile: (available.x / columns as f32).floor(),
-                        }
+                        GridLayout { columns, tile }
                     }
                     (None, None) => {
                         let columns = ((available.x / target).floor() as usize).clamp(1, tiles);

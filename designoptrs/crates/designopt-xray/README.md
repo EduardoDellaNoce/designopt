@@ -404,7 +404,7 @@ They change only the display, so they also apply while a job runs, and every sam
 - With Fit all, **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. Its hover text states the arrangement that it gives in the current panel. The header then shows the chosen count in place of the field. A second click restores the maximum.
 - With Larger plots, **Plots per row** sets the exact column count, so fewer plots per row give larger plots. Its
   **Auto columns** chooses the count at which two whole rows fill the visible height, and the field shows that count.
-  A plot keeps at least 220 points of width, so a narrow panel holds fewer plots per row; `(N fit)` then follows the
+  A plot keeps at least 220 points of width while the panel is that wide, so a narrow panel holds fewer plots per row; `(N fit)` then follows the
   field. This count belongs to the window session and does not change Max per row.
 - **Dense markers** draws smaller and lighter markers, so dense regions show their mixture.
 - **Display** sets the plot text size, the marker size and opacity, and the white outline of good dots.
@@ -417,9 +417,12 @@ While a job runs, or while the samples describe earlier inputs, that line holds 
 The line keeps its height in every state, so the plots do not move when a banner or a button in the line appears.
 
 The projections use a grid of square tiles with a separate legend, so the legend covers no sample.
-When all tiles fit the panel, the grid uses the column count that gives the largest tiles.
-Otherwise the grid scrolls, and it draws every sample without subsampling.
-`maximum_number_of_plots_per_row` sets the maximum column count. Narrow windows reduce the column count.
+With Fit all, the grid uses the column count that gives the largest tiles, up to `maximum_number_of_plots_per_row`.
+Auto columns lifts that maximum.
+With Larger plots, the grid uses the chosen plots per row, or the automatic count, and ignores that maximum.
+A grid that does not fit the panel scrolls, and it draws every sample without subsampling.
+In the normal view, a tile keeps at least 220 points of width while the panel is that wide, so narrow windows reduce
+the column count. The matrix view keeps its fixed column count, so its tiles can be narrower.
 
 Settings, **Projection pairs**, chooses the view:
 
