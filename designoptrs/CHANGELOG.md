@@ -31,6 +31,18 @@
 - X-Ray `Other Options` names are exact snake_case names, checked before the value. The writer no longer writes `batch_size`
   there. See the `designopt-xray` changelog.
 
+### Batch-table and X-Ray workbook cells mean the same as in DesignOptPy (breaking)
+
+- Batch tables: `number_samples` accepts a schedule vector, `growth_adaptation` `[]` selects `volume`, `maximum_batches`
+  inside `candidate_sampler_options` must be a finite positive integer, `maximum_sampler_evaluations` `0` fails before model
+  work, padding `[]` means no limit, and a shape type column no longer turns removed shape rows back on. See the
+  `designopt-sso` changelog.
+- X-Ray workbooks: `physical_feasibility_columns` and `optimization_options` use the shared spreadsheet literal grammar
+  instead of JSON, the shared Other Options come only from the `Other Options` sheet, number text uses the shared number
+  token, blank solution bounds use `DesignBox::interpolate`, and color letters use the Matplotlib values. See the
+  `designopt-xray` changelog.
+- Runtime messages of the C++ header, the C++ tests, `designopt-io`, and the Julia wrapper name DesignOptRs instead of DesignOpt.
+
 ### Rank-deficient hull trials are rejected, not unavailable
 
 - Component trimming and leanness reject a hull proposal trial whose inside rows cannot span a full-dimensional hull.
