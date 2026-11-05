@@ -1124,6 +1124,55 @@ class XRaySession:
             raise ValueError("kind must be projection or optimization")
         return configuration_status(capture_configuration(self.domain), producing)
 
+    def projection_rows_current(self) -> bool:
+        """Return whether each retained projection row still holds its current values.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            True when a projection result is retained and every declared input except the
+            design-space and solution-box bounds matches its producing input. False without a
+            retained projection, after any other input edit, and after a variable is renamed,
+            added, removed, or reordered.
+
+        Notes
+        -----
+        A bound decides where a projection draws its samples, or which stored rows a panel
+        shows. A bound does not enter the model response, the deficits, or the class of a row.
+        After a bound edit, each retained row therefore still holds the values that the current
+        inputs give for its design. The projections as a whole are historical, because the new
+        bounds draw other samples; :meth:`result_configuration_status` reports this. Inspection
+        of one row needs only this weaker condition.
+
+        The check installs the bounds of the retained rows on a copy of the current domain and
+        compares the copy with the producing inputs. Like :meth:`is_current`, it compares
+        declared input values, so hidden model state remains unverifiable.
+        """
+        result = self.projection_result
+        if result is None or not result.projections:
+            return False
+        space, box = result.projections[0].design_space, result.projections[0].solution_box
+        variables = self.domain.variables
+        if len(variables) != space.dimension:
+            return False
+        shown = self.domain.snapshot()
+        shown.set_design_variables(
+            [
+                replace(
+                    variable,
+                    lower=float(space.lower[index]),
+                    upper=float(space.upper[index]),
+                    box_lower=float(box.lower[index]),
+                    box_upper=float(box.upper[index]),
+                )
+                for index, variable in enumerate(variables)
+            ]
+        )
+        status = configuration_status(capture_configuration(shown), result.producing_configuration)
+        return bool(status["inputs_match"])
+
     def plan_optimization(
         self,
         options: BoxSsoOptions | None = None,

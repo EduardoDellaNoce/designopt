@@ -45,6 +45,8 @@ The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations
   A model optimization that stops without convergence, for example at the iteration limit, is now a warning. Before, its status was neutral.
 - Inspect: the selected sample is circled in every projection. The tab shows its class, whether each quantity meets its limits,
   and decimal-aligned values. Clear Selection and Ctrl+arrow keys select without a mouse.
+  A moved bound keeps selection available until **Update Plot**, because a bound decides only where samples are drawn.
+  Before, any input edit blocked selection. An edit of a parameter, a limit, or a requirement still blocks it.
 - Keyboard: the range sliders accept Tab, the arrow keys, Page Up, Page Down, Home, and End. T hides or shows the tabs, and I opens Inspect.
   After keyboard use, the focused control has a 2-pixel blue ring. The focus waits on Cancel during a job.
   A bound field's context menu reverts that bound to its value at the last plot update.

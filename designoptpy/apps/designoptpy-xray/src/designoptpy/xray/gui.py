@@ -558,7 +558,8 @@ class XRayController:
         Returns
         -------
         bool
-            Whether retained samples can support current selection and projection exports.
+            Whether retained samples are current for projection exports. Selection needs a
+            weaker condition, which a bound edit keeps; see :meth:`select_nearest`.
 
         Notes
         -----
@@ -597,6 +598,34 @@ class XRayController:
         """
         stamp = self._render_stamp
         return stamp is not None and stamp.projection_result is self.runtime.projection_result
+
+    def _selection_available(self) -> bool:
+        """Return whether a shown sample can be selected and its values reported.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True when the controller is open, no job runs, the figure shows the retained
+            projections, and no input other than a bound changed since they were computed.
+
+        Notes
+        -----
+        A bound decides only where samples are drawn, so after a bound edit each shown sample
+        still holds the model values of its design; see
+        :meth:`designoptpy.sso.xray.XRaySession.projection_rows_current`. An edit of a parameter, a
+        limit, or a requirement can change those values, so it blocks selection until Update
+        Plot. :attr:`ready` keeps the stronger condition, because an export describes the
+        projections as a whole.
+        """
+        return (
+            not self._closed
+            and self.active_job is None
+            and bool(self.runtime.projections)
+            and self._figure_shows_retained_projections()
+            and self.runtime.projection_rows_current()
+        )
 
     def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
@@ -1222,19 +1251,23 @@ class XRayController:
         Returns
         -------
         ndarray of shape (n_variables,) or None
-            Defensive copy of the selected full design, or ``None`` when the
-            projection is unavailable, stale, or contains no samples. An active job also
-            prevents selection.
+            Defensive copy of the selected full design, or ``None`` when the projection is
+            unavailable or contains no samples. An active job also prevents selection, and so
+            does an edit of an input other than a bound until the next plot update.
 
         Notes
         -----
-        Distance is normalized by each plotted design-space length, preventing a large-unit
-        variable from dominating selection. Each callback receives its own copy of the
-        selected row. Replacing projection evidence clears the retained selection and its
-        quantities.
+        A bound edit keeps selection available. The bounds decide only where samples are
+        drawn, so each shown sample still holds the model values of its design.
+
+        Distance is normalized by each axis span of the shown projection, preventing a
+        large-unit variable from dominating selection. The axes keep the design space of their
+        last draw, so a design-space edit changes this measure only after the next draw. Each
+        callback receives its own copy of the selected row. Replacing projection
+        evidence clears the retained selection and its quantities.
         """
 
-        if not self.ready:
+        if not self._selection_available():
             return None
         projection = next(
             (item for item in self.runtime.projections if item.dimensions == pair),
@@ -1243,7 +1276,7 @@ class XRayController:
         if projection is None or projection.samples.shape[0] == 0:
             return None
         dimensions = np.asarray(pair)
-        scale = self.domain.design_space.lengths[dimensions]
+        scale = np.ptp([self.axes[pair].get_xlim(), self.axes[pair].get_ylim()], axis=1)
         target = np.asarray([x, y])
         distance = np.linalg.norm((projection.samples[:, dimensions] - target) / scale, axis=1)
         row = int(np.argmin(distance))
@@ -1341,11 +1374,11 @@ class XRayController:
         Notes
         -----
         The step gives a keyboard path to every sample. It measures distances in fractions of
-        the design-space lengths, as a click does. It first looks inside a 90-degree cone around
+        the shown axis spans, as a click does. It first looks inside a 90-degree cone around
         the direction, so the step follows the arrow, and then anywhere ahead of the selection.
         """
         pair, selected = self._selected_pair, self.runtime.selected_values
-        if self._closed or not self.ready:
+        if not self._selection_available():
             return
         if pair is None or selected is None:
             self._select_first_sample()
@@ -1356,7 +1389,7 @@ class XRayController:
         if projection is None:
             return
         dimensions = np.asarray(pair)
-        scale = self.domain.design_space.lengths[dimensions]
+        scale = np.ptp([self.axes[pair].get_xlim(), self.axes[pair].get_ylim()], axis=1)
         offsets = (projection.samples[:, dimensions] - selected[dimensions]) / scale
         along = offsets @ np.asarray([horizontal, vertical], dtype=float)
         across = np.abs(offsets @ np.asarray([-vertical, horizontal], dtype=float))
@@ -4279,10 +4312,13 @@ class XRayController:
         ):
             return
         if self.window.values_tab_active():
-            if self.select_nearest(pair, event.xdata, event.ydata) is None and not self.ready:
+            if (
+                self.select_nearest(pair, event.xdata, event.ydata) is None
+                and not self._selection_available()
+            ):
                 self._set_status(
-                    "Selection unavailable: the shown samples do not describe the current "
-                    "inputs. Press Update Plot first.",
+                    "Selection unavailable: an input other than a bound changed since the "
+                    "shown samples were computed. Press Update Plot first.",
                     warning=True,
                 )
             return

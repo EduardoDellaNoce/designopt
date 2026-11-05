@@ -80,7 +80,7 @@ def test_sliders_show_the_current_solution_box(tmp_path: Path) -> None:
         controller.close()
 
 
-def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) -> None:
+def test_slider_edit_marks_samples_historical_until_refresh(tmp_path: Path) -> None:
     """Changing bounds makes old samples historical until refresh evaluates the edited domain.
 
     Parameters
@@ -95,10 +95,11 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
 
     Notes
     -----
-    A bound edit changes the model-input configuration. Earlier samples remain historical
-    until projection evaluation accepts the new configuration.
+    A bound edit changes the inputs of the projections, because new bounds draw other
+    samples. The notice asks for Update Plot until projection evaluation accepts the new
+    inputs. Selection after a bound edit is checked in ``test_xray_selection.py``.
 
-    Regression: slider edits allowing selection from historical projection samples.
+    Regression: a slider edit that leaves the notice reporting current samples.
     """
     controller = editing_controller(tmp_path)
     try:
@@ -107,14 +108,11 @@ def test_slider_edit_requires_refresh_before_sample_selection(tmp_path: Path) ->
         displayed = displayed_text(controller)
         assert "Inputs changed since the last plot update" in displayed
         assert "Press Update Plot to evaluate the new inputs" in displayed
-        assert controller.select_nearest((0, 1), 0, 0) is None
+        assert not controller.ready
         controller.refresh()
         displayed = displayed_text(controller)
         assert "Inputs unchanged since the last plot update" in displayed
-        selected = controller.select_nearest((0, 1), 0, 0)
-        assert selected is not None
-        assert controller.runtime.selected_values is not None
-        assert_allclose(selected, controller.runtime.selected_values, atol=1e-12)
+        assert controller.ready
     finally:
         controller.close()
 

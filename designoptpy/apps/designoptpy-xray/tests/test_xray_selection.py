@@ -5,8 +5,8 @@
 
 A click selects the nearest current sample in normalized coordinates. The status text shows
 the clicked projection coordinates and their quantities with physical units, or dimensionless
-deficits for normalized evaluators. Selection never evaluates the model again, and it is
-suppressed while the displayed samples are stale or being replaced.
+deficits for normalized evaluators. Selection never evaluates the model again. It is
+suppressed while the displayed samples are being replaced, or after an edit other than a bound.
 """
 
 from __future__ import annotations
@@ -449,6 +449,52 @@ def test_canvas_selection_rejects_stale_samples_and_refresh_clears_previous_quan
         assert controller.select_nearest((0, 1), 0.25, 0.25) is not None
         np.testing.assert_allclose(
             controller.runtime.selected_quantities["performance_measure"], [0.75], atol=1e-12
+        )
+    finally:
+        controller.close()
+
+
+def test_canvas_selection_stays_available_after_bound_edits() -> None:
+    """A moved solution-box or design-space bound keeps the shown samples selectable.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A bound decides only where samples are drawn, so each shown sample keeps the model values
+    of its design. The projections become historical, but one sample stays exact. The axes keep
+    their unit design space until the next draw. In units of the shown axis spans, the click at
+    (0.3, 0.55) is nearer the sample at (0.25, 0.25). With the edited x length of 100, the y
+    offset alone would decide, and the sample at (0.75, 0.75) would be nearer.
+
+    Regression: a bound edit blocking selection until Update Plot, or selection measuring
+    distance with the edited design space instead of the shown axes.
+    """
+    controller = create_xray_gui(
+        parameter_domain(), show=False, render_policy=XRayRenderPolicy(render_dpi=40)
+    )
+    observed: list[np.ndarray] = []
+    controller.selection_callbacks.append(observed.append)
+    try:
+        controller.window.tabs.setCurrentWidget(controller.window.values_page)
+        controller.figure.canvas.draw()
+        controller.domain.set_solution_box([[0.0, 0.0], [1.0, 0.5]])
+        variables = list(controller.domain.variables)
+        variables[0] = replace(variables[0], upper=100.0)
+        controller.domain.set_design_variables(variables)
+        assert not controller.ready
+        x, y = controller.axes[(0, 1)].transData.transform((0.3, 0.55))
+        event = MouseEvent("button_press_event", controller.figure.canvas, x, y, button=1)
+        controller.figure.canvas.callbacks.process("button_press_event", event)
+        assert observed
+        np.testing.assert_allclose(observed[-1], [0.25, 0.25], atol=1e-12)
+        np.testing.assert_allclose(
+            controller.runtime.selected_quantities["performance_measure"], [0.25], atol=1e-12
         )
     finally:
         controller.close()

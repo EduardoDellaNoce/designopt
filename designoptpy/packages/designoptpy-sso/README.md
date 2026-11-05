@@ -1573,6 +1573,8 @@ Results also keep their declared producing inputs.
 `is_current(kind)` is true while a retained result belongs to the current identity, revision, and declared inputs.
 `result_configuration_status(kind)` separates known input changes, verified matches, unverifiable matches, and unavailable records.
 A changed model coefficient makes a result stale even if the revision did not change. Counter updates alone do not.
+`projection_rows_current()` is the weaker check for one retained row: it ignores the design-space and solution-box bounds.
+A bound decides only where samples are drawn, so after a bound edit each retained row still holds the model values of its design.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 

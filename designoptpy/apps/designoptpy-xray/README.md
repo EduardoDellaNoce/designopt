@@ -355,9 +355,12 @@ Rules for the displayed values:
 Nearest-sample selection:
 
 - It uses cached quantities and does not evaluate the model again.
-- It divides coordinate differences by the design-space length of each variable before it measures distance.
+- It divides coordinate differences by the shown axis span of each variable before it measures distance.
   A variable with larger units therefore cannot dominate the choice.
-- It requires current projection evidence and no active model job.
+  The axes keep the design space of their last draw, so a design-space edit changes this measure only after the next draw.
+- It requires no active model job, and no input edit other than a bound since the last plot update.
+  A moved bound keeps selection available: the bounds decide only where samples are drawn, so each shown sample still holds the model values of its design.
+  An edit of a parameter, a limit, or a requirement can change those values, so selection waits for **Update Plot**.
 - Replacing projections clears the previous selected design and its quantities.
 - `runtime.selected_values` exposes complete selected designs.
   `runtime.selected_quantities` exposes their raw and effective quantity arrays.
@@ -365,7 +368,8 @@ Nearest-sample selection:
 
 ### Freshness of results
 
-- Before a replacement, an input edit makes both the retained projections and the selection historical.
+- Before a replacement, an input edit makes the retained projections historical.
+  An edit other than a bound also makes the selection historical, because it can change the values of the selected design.
 - `runtime.result_configuration_status("projection")` reports the input freshness of the projections.
 - A persistent notice above the projections states whether inputs changed since the last plot update.
   After a change, it directs the user to **Update Plot**. The check compares input values,
