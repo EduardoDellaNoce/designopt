@@ -11,6 +11,10 @@ designoptrs/.cargo-home/
 .cargo-home/
 designoptrs/.venv/
 designoptrs/dist/
+# Local native builds of the DesignOptRs Python binding and Windows debug symbols
+designoptrs/python/designoptrs/_native*.pyd
+designoptrs/python/designoptrs/_native*.so
+*.pdb
 
 # Python caches (stored temporary data), isolated package environments, builds, and generated reports
 __pycache__/
