@@ -358,15 +358,21 @@ def test_invalid_schedules_and_ranges_are_rejected() -> None:
 
     Notes
     -----
-    Boolean values are not count settings; lower adaptation bounds cannot exceed upper bounds.
+    Boolean values are not count settings or real settings; lower adaptation bounds cannot
+    exceed upper bounds.
 
-    Regression: Reject boolean counts, empty sample work, and reversed growth-factor bounds.
+    Regression: Reject boolean counts, boolean rates (Python reads ``True`` as 1), empty sample
+    work, and reversed growth-factor bounds.
     """
 
     with pytest.raises(ValueError, match="number_samples"):
         BoxSsoOptions(number_samples=0)
     with pytest.raises(ValueError, match="number_samples"):
         BoxSsoOptions(number_samples=True)
+    with pytest.raises(TypeError, match="growth_rate"):
+        BoxSsoOptions(growth_rate=True)
+    with pytest.raises(TypeError, match="trimming_slack"):
+        BoxSsoOptions(trimming_slack=False)
     with pytest.raises(ValueError, match="growth_factor"):
         BoxSsoOptions(minimum_growth_factor=2.0, maximum_growth_factor=1.0)
     with pytest.raises(ValueError, match="minimum_padding"):

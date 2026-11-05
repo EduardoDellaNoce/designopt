@@ -196,3 +196,10 @@ The [README](README.md) states the method, the options, the result signals, and 
 - Add `geometry-incomplete` when an attempted final convergence comparison is unavailable.
   Stronger termination reasons retain priority, and `termination_reason` remains the first recorded reason.
 - Remove the constant compensation base-record `status` field. Retained records already describe checked evaluations.
+- The real-valued shared options, such as `growth_rate`, `exploration_purity`, and `trimming_slack`, raise `TypeError` for a Boolean.
+  Before, Python read `True` as 1, while DesignOptRs rejects a Boolean there.
+- An enumerated option text that names no setting raises a `ValueError` that names the option and lists its settings,
+  for example `apply_leanness must be the exact text 'always', 'end-only', 'never'; got 'unknown'`.
+- `parse_xray_workbook` raises `ValueError` for a workbook value of the wrong type for its option, such as the number `1` for
+  `optimization_options`. Before, some of these raised `TypeError`. The reader now checks the types of `evaluator` and
+  `sample_data` before it reads the workbook.

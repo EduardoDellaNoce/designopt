@@ -2615,9 +2615,9 @@ def test_batch_option_values_must_name_an_exact_setting(name: str, value: object
     Notes
     -----
     Regression: Prevents a case-folded or empty cell from selecting a setting that the table
-    does not state.
+    does not state, and an error that does not name the option.
     """
-    with pytest.raises(ValueError, match=name if name == "growth_rate" else "not a valid"):
+    with pytest.raises(ValueError, match=name):
         sso_stochastic_options("box", {name: value})
 
 
@@ -2651,7 +2651,7 @@ def test_growth_adaptation_text_selects_the_built_in_policy() -> None:
         BoxSsoOptions(growth_adaptation=5)  # type: ignore[arg-type]
 
 
-def test_candidate_sampler_infinite_refill_size_means_no_cap() -> None:
+def test_candidate_sampler_caps_follow_the_shared_rules() -> None:
     """``Inf`` for the refill size means no cap, and ``Inf`` for the batch count fails early.
 
     No call-time inputs.
@@ -2668,7 +2668,8 @@ def test_candidate_sampler_infinite_refill_size_means_no_cap() -> None:
 
     Regression: ``Inf`` for ``maximum_refill_batch_size`` failed at the first sampler call,
     although DesignOptRs reads it as no cap; and ``Inf`` for ``maximum_batches`` failed only at
-    run time instead of when the options were built.
+    run time instead of when the options were built; and a repeated name was checked before
+    the later value replaced it, so ``{'maximum_batches',Inf,'maximum_batches',5}`` failed.
     """
     options = sso_stochastic_options(
         "component",
@@ -2696,6 +2697,19 @@ def test_candidate_sampler_infinite_refill_size_means_no_cap() -> None:
         sso_stochastic_options(
             "component",
             candidate_sampler_options=parse_spreadsheet_value("{'maximum_batches',Inf}"),
+        )
+    sso_stochastic_options(
+        "component",
+        candidate_sampler_options=parse_spreadsheet_value(
+            "{'maximum_batches',Inf,'maximum_batches',5}"
+        ),
+    )
+    with pytest.raises(ValueError, match="maximum_batches"):
+        sso_stochastic_options(
+            "component",
+            candidate_sampler_options=parse_spreadsheet_value(
+                "{'maximum_batches',5,'maximum_batches',Inf}"
+            ),
         )
 
 

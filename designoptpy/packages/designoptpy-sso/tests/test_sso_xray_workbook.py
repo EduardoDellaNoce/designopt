@@ -765,10 +765,11 @@ def _append_option(path: Path, name: str, value: object) -> None:
     [
         ("{'unknown_option',1}", "unknown_option"),
         ("{'requirement_space','Omega1'}", "requirement_space"),
+        (1, "name/value pairs"),
     ],
 )
 def test_workbook_optimization_options_fail_when_the_workbook_is_read(
-    tmp_path: Path, cell: str, message: str
+    tmp_path: Path, cell: str | int, message: str
 ) -> None:
     """An invalid ``optimization_options`` cell fails in the reader and changes no domain.
 
@@ -776,8 +777,8 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     ----------
     tmp_path : Path
         Pytest temporary directory that owns the workbooks.
-    cell : str
-        Name-value cell with one invalid key.
+    cell : str | int
+        Name-value cell with one invalid key, or a number, which is not a name-value cell.
     message : str
         Expected fragment of the error message.
 
@@ -792,7 +793,8 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     names reads without error.
 
     Regression: An unknown key or ``requirement_space`` passed the reader and failed only at
-    the first optimization, after the supplied domain had changed.
+    the first optimization, after the supplied domain had changed. A number raised
+    ``TypeError`` instead of the documented ``ValueError``.
     """
     valid = tmp_path / "valid.xlsx"
     _write_xray_workbook(valid)

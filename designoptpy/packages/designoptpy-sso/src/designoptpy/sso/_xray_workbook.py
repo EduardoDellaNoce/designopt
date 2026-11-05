@@ -59,6 +59,7 @@ from ._xray_types import (
     Evaluator,
     QuantityOfInterest,
     XRayResourceLimits,
+    _validated_evaluator,
 )
 from .batch import _number_text, _table_value
 
@@ -188,10 +189,12 @@ def parse_xray_workbook(
     Raises
     ------
     TypeError
-        If ``domain_configuration``, ``gui_runtime_state``, or ``input_limits`` has the
-        wrong type.
+        If ``domain_configuration``, ``gui_runtime_state``, ``input_limits``, ``evaluator``,
+        or ``sample_data`` has the wrong type.
     ValueError
-        If the workbook is above a limit or does not follow the schema in Notes.
+        If the workbook is above a limit or does not follow the schema in Notes. A workbook
+        value of the wrong type for its option, such as the number ``1`` for
+        ``optimization_options``, also raises ``ValueError``.
     FileNotFoundError
         If the workbook does not exist.
     ImportError
@@ -341,6 +344,11 @@ def parse_xray_workbook(
     limits = InputLimits() if input_limits is None else input_limits
     if not isinstance(limits, InputLimits):
         raise TypeError("input_limits must be InputLimits or None")
+    # The supplied objects are checked first. Every later TypeError then comes from a workbook
+    # value, and the domain check below reports it as ValueError.
+    _validated_evaluator(evaluator)
+    if sample_data is not None and not isinstance(sample_data, XRaySampleData):
+        raise TypeError("sample_data must be XRaySampleData or None")
     resource_limits = (
         XRayResourceLimits()
         if domain_configuration is None
@@ -385,7 +393,10 @@ def parse_xray_workbook(
         values["sample_data"] = _samples_from_rows(
             sheets["Stored Samples"], variables, quantities, physical_columns
         )
-    parsed = XRayDomain(**values)
+    try:
+        parsed = XRayDomain(**values)
+    except TypeError as error:
+        raise ValueError(f"invalid workbook value: {error}") from error
     if "optimization_options" in options:
         _check_workbook_optimization_options(
             parsed.optimization_options, stored=parsed.sample_data is not None

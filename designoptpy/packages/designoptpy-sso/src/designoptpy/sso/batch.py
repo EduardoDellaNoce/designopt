@@ -1322,7 +1322,11 @@ def _enum_value(name: str, value: object) -> object:
         return None
     enumeration = _ENUMERATED_OPTIONS.get(name)
     if enumeration is not None and isinstance(value, str):
-        return enumeration(value)
+        try:
+            return enumeration(value)
+        except ValueError as error:
+            choices = ", ".join(repr(member.value) for member in enumeration)
+            raise ValueError(f"{name} must be the exact text {choices}; got {value!r}") from error
     if name == "growth_adaptation" and not (value is None or callable(value)):
         names = "'linear', 'volume', or 'volume-conservative'"
         if not isinstance(value, str):
@@ -1656,7 +1660,10 @@ def _callback_keywords(
             pairs = list(zip(options[::2], options[1::2], strict=True))
     if pairs is None:
         return None
-    return dict(item(str(name), value) for name, value in pairs)
+    # A later repeated name replaces the earlier one before the checks, so only the kept value
+    # must be valid.
+    kept = {str(name): value for name, value in pairs}
+    return dict(item(name, value) for name, value in kept.items())
 
 
 def _configure_callback(

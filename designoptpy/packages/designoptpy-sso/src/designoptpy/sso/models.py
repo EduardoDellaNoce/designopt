@@ -1536,7 +1536,8 @@ class CommonSsoOptions:
         No call-time inputs.
 
         The method reads the shared solution space optimization controls from this record.
-        Scoring settings have their policy types. Growth rates and factors are
+        Scoring settings have their policy types. The real-valued settings reject Booleans,
+        although Python treats ``True`` as the integer 1. Growth rates and factors are
         finite and nonnegative; ordered minima cannot exceed maxima. Purity and
         accepted-fraction thresholds lie in [0, 1], with stricter adaptive-growth
         endpoints. Optional work caps are nonnegative integers; trimming caps are
@@ -1571,6 +1572,23 @@ class CommonSsoOptions:
             "trimming_order",
             _coerce_enum(self.trimming_order, TrimmingOrderMode),
         )
+        # A Boolean is an int in Python, so True would pass the range checks as 1.
+        for name in (
+            "growth_rate",
+            "minimum_growth_rate",
+            "maximum_growth_rate",
+            "minimum_purity_for_adaptation",
+            "maximum_purity_for_adaptation",
+            "minimum_growth_factor",
+            "maximum_growth_factor",
+            "target_accepted_fraction",
+            "minimum_purity_reset",
+            "exploration_geometry_tolerance",
+            "exploration_purity",
+            "consolidation_purity",
+        ):
+            if isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a real number, not a Boolean")
         for name in ("growth_rate", "minimum_growth_rate", "maximum_growth_rate"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0:
                 raise ValueError(f"{name} must be finite and nonnegative")
@@ -1833,6 +1851,8 @@ class BoxSsoOptions(CommonSsoOptions):
             "trimming_passes",
             _coerce_enum(self.trimming_passes, TrimmingPasses),
         )
+        if isinstance(self.trimming_slack, bool):
+            raise TypeError("trimming_slack must be a real number, not a Boolean")
         if not 0 <= self.trimming_slack <= 1:
             raise ValueError("trimming_slack must lie in [0, 1]")
         if self.geometry_change is not None and not callable(self.geometry_change):
