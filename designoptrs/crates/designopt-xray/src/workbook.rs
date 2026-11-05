@@ -664,7 +664,8 @@ fn core_input(error: designopt_core::DesignOptError) -> XRayError {
 /// A count above 2^53 has no exact spreadsheet number, so it fails instead of changing.
 fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
     let exact = |value: usize| -> Result<f64> {
-        if value as f64 > 9_007_199_254_740_992.0 {
+        // Compare the integers: the conversion to f64 rounds 2^53 + 1 down to 2^53.
+        if value as u128 > 1_u128 << 53 {
             return Err(invalid(format!(
                 "optimization count {value} has no exact spreadsheet number"
             )));

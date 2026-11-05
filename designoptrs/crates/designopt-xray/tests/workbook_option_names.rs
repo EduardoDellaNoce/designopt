@@ -115,6 +115,7 @@ fn other_options_names_are_exact_and_checked_before_values() {
 /// The regression is a writer row that its own reader rejects, or a lost value.
 /// Regression: the reader accepted only JSON optimization options, and the writer lost them for DesignOptPy.
 /// Regression: the native sheet silently supplied a shared option value that DesignOptPy cannot see.
+/// Regression: the writer rounded a count above 2^53 to the nearest double instead of failing.
 #[test]
 fn written_other_options_use_the_reader_names() {
     let mut config = read(&crash_workbook()).unwrap();
@@ -184,4 +185,15 @@ fn written_other_options_use_the_reader_names() {
         .unwrap();
     row[1] = CellValue::Empty;
     assert_eq!(read(&blank_monitor).unwrap().monitor, 1);
+    // 2^53 + 1 has no exact double, so the writer fails instead of writing 2^53.
+    let mut huge = config.clone();
+    if let Some(options) = huge.optimization_options.as_mut() {
+        options.maximum_function_evaluations = Some((1 << 53) + 1);
+    }
+    let error =
+        configuration_workbook(&huge).expect_err("2^53 + 1 has no exact spreadsheet number");
+    assert!(
+        error.to_string().contains("exact spreadsheet number"),
+        "{error}"
+    );
 }

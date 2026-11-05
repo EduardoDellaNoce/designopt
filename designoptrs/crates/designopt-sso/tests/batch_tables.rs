@@ -262,7 +262,7 @@ fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> 
 }
 
 /// Protects the `number_samples` schedule meaning of DesignOptPy in both workflows.
-/// Regression: a vector failed, or a fixed component `sample_schedule` hid a case scalar.
+/// Regression: a vector failed, a fixed component `sample_schedule` hid a case scalar, or `{}` cleared a box schedule.
 #[test]
 fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result<()> {
     use designopt_sso::components::ComponentCountSchedule;
@@ -333,6 +333,13 @@ fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result
         assert!(error.to_string().contains("number_samples"), "{error}");
         assert!(prepare_component_batch_cases(&cases, &ComponentSsoOptions::default()).is_err());
     }
+    // `[]` is the only empty schedule. An empty cell `{}` is no vector in either workflow.
+    let cases = [case(&[(
+        "exploration_samples",
+        BatchOptionValue::Cells(Vec::new()),
+    )])?];
+    assert!(prepare_box_batch_cases(&cases, &BoxSsoOptions::default()).is_err());
+    assert!(prepare_component_batch_cases(&cases, &ComponentSsoOptions::default()).is_err());
     Ok(())
 }
 

@@ -983,6 +983,12 @@ fn apply_box_batch_option(
                 DesignOptError::InvalidInput(format!("box options have no field '{name}'"))
             })?;
     }
+    // `[]` is the only empty schedule, as in DesignOptPy. An empty cell `{}` is no vector.
+    if field.is_array() && matches!(value, BatchOptionValue::Cells(rows) if rows.is_empty()) {
+        return Err(DesignOptError::InvalidInput(format!(
+            "box batch option '{name}': {{}} is not a schedule; use [] for no schedule"
+        )));
+    }
     let supplied = batch_json_value(value)?;
     // A sample schedule is a vector. One number is its one entry, and `[]` is the empty schedule.
     *field = match (field.is_array(), supplied) {

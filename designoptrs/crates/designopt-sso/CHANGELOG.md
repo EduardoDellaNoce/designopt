@@ -22,6 +22,8 @@
 - Component `minimum_padding` and `maximum_padding` `[]` mean no padding limit, as in DesignOptPy. They now also set the
   scalar `minimum_padding` field to 0 and `maximum_padding` to `None`. Before, `[]` fell back to a scalar limit of the fixed
   options. Tables read with default fixed options do not change.
+- A box phase schedule, such as `exploration_samples`, rejects the empty cell `{}`, as DesignOptPy does. `[]` stays the
+  form for no schedule. Before, `{}` silently cleared the schedule.
 - Add `batch::prepare_box_options`, which applies one configuration over fixed box options, and
   `batch::name_value_configuration`, which turns a name-value cell into a configuration. `prepare_box_batch_cases` and the
   X-Ray `optimization_options` cell use them, so a box column means the same in both.
