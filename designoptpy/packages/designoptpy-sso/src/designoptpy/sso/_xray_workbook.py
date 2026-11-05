@@ -390,10 +390,13 @@ def parse_xray_workbook(
         values["sample_data"] = _samples_from_rows(
             sheets["Stored Samples"], variables, quantities, physical_columns
         )
-    # The supplied objects are checked first: the sample data above, and here the evaluator
-    # that the domain receives, from the argument or from domain_configuration. Every later
+    # The supplied objects are checked first: the sample data above, and here the two callables
+    # that no workbook cell sets. The evaluator comes from the argument or from
+    # domain_configuration, and sampling_method from domain_configuration. Every later
     # TypeError then comes from a workbook value, and it is reported as ValueError.
     _validated_evaluator(values.get("evaluator"))
+    if domain_configuration is not None:
+        domain_configuration._validated_option("sampling_method", values["sampling_method"])
     try:
         parsed = XRayDomain(**values)
     except TypeError as error:

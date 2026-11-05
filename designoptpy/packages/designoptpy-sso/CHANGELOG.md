@@ -201,5 +201,6 @@ The [README](README.md) states the method, the options, the result signals, and 
 - An enumerated option text that names no setting raises a `ValueError` that names the option and lists its settings,
   for example `apply_leanness must be the exact text 'always', 'end-only', 'never'; got 'unknown'`.
 - `parse_xray_workbook` raises `ValueError` for a workbook value of the wrong type for its option, such as the number `1` for
-  `optimization_options`. Before, some of these raised `TypeError`. The supplied `sample_data` and the evaluator of the
-  domain, from `evaluator` or from `domain_configuration`, keep `TypeError`: the reader checks them first.
+  `optimization_options`. Before, some of these raised `TypeError`. The supplied `sample_data`, the evaluator of the
+  domain (from `evaluator` or from `domain_configuration`), and an inherited `sampling_method` keep `TypeError`: the
+  reader checks them first.
