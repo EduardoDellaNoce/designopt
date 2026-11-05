@@ -1539,7 +1539,8 @@ A name-value cell has one of two forms: one row of alternating names and values,
 `optimization_options` uses the box batch-table names and the batch-table cell rules, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
 Unset names keep the source defaults: the `BoxSsoOptions` defaults for a model, and reduced trimming passes with a 200-pass cap for stored samples. A cell value replaces these defaults, for example `[]` or `Inf` for no pass cap.
 The reader builds these options once while it reads the workbook. An unknown name or an invalid value therefore raises `ValueError` before any projection or optimization, and the supplied domain stays unchanged.
-The name `requirement_space` raises `ValueError` in this cell, because a second requirement space would make the optimized box disagree with the plotted labels. Pass a typed `BoxSsoOptions` through the API for that case.
+The name `requirement_space` (`Omega0` to `Omega3`) selects the rule that labels samples acceptable and useful during the box optimization. It matters only with physical feasibility requirements: without them, the four rules give the same labels.
+The plots do not use the requirement space. Their categories come from the performance and physical feasibility labels alone.
 A Boolean value is a Boolean cell, `true` or `false` in any ASCII letter case, also when quoted, or the number 1 or 0.
 `marker_colors_criterion` (`worst` or `random`) and `initial_view` (`normal` or `matrix`) ignore surrounding white space and ASCII letter case.
 The optional Stored Samples sheet opens a stored-data session. A `physical_feasibility_columns` row in Other Options names its physical columns: one quoted name, such as `'mass'`, or a one-row or one-column cell of names, such as `{'mass','cost'}`.

@@ -764,7 +764,7 @@ def _append_option(path: Path, name: str, value: object) -> None:
     ("cell", "message"),
     [
         ("{'unknown_option',1}", "unknown_option"),
-        ("{'requirement_space','Omega1'}", "requirement_space"),
+        ("{'requirement_space','omega1'}", "requirement_space"),
         (1, "name/value pairs"),
     ],
 )
@@ -778,7 +778,8 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     tmp_path : Path
         Pytest temporary directory that owns the workbooks.
     cell : str | int
-        Name-value cell with one invalid key, or a number, which is not a name-value cell.
+        Name-value cell with one unknown key or one invalid value, or a number, which is not
+        a name-value cell.
     message : str
         Expected fragment of the error message.
 
@@ -790,10 +791,10 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     Notes
     -----
     The reader builds the box options of the cell once. A valid cell with the batch-table
-    names reads without error.
+    names reads without error. Enumerated values are exact, so ``omega1`` fails.
 
-    Regression: An unknown key or ``requirement_space`` passed the reader and failed only at
-    the first optimization, after the supplied domain had changed. A number raised
+    Regression: An unknown key or an invalid value passed the reader and failed only at the
+    first optimization, after the supplied domain had changed. A number raised
     ``TypeError`` instead of the documented ``ValueError``.
     """
     valid = tmp_path / "valid.xlsx"
@@ -812,6 +813,34 @@ def test_workbook_optimization_options_fail_when_the_workbook_is_read(
     assert domain.monitor == 2
     assert domain.optimization_options is None
     assert domain.revision == revision
+
+
+def test_workbook_optimization_options_select_the_requirement_space(tmp_path: Path) -> None:
+    """The ``optimization_options`` cell sets the requirement space of the box optimization.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory that owns the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: the reader rejected ``requirement_space`` in this cell, so a workbook could not
+    choose the rule that labels samples acceptable and useful during the optimization.
+    DesignOptRs reads the same cell to the same requirement space.
+    """
+    path = tmp_path / "requirement_space.xlsx"
+    _write_xray_workbook(path)
+    _append_option(path, "optimization_options", "{'requirement_space','Omega1'}")
+    domain, _ = parse_xray_workbook(path)
+    assert dict(cast(Mapping[str, object], domain.optimization_options)) == {
+        "requirement_space": "Omega1"
+    }
 
 
 def test_other_options_numbers_accept_a_decimal_comma(tmp_path: Path) -> None:

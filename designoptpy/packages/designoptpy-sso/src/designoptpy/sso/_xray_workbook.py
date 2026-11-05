@@ -322,9 +322,10 @@ def parse_xray_workbook(
         ``BoxSsoOptions`` defaults for a model, and reduced trimming passes with a 200-pass
         cap for stored samples. The reader builds these options once while it reads the
         workbook, so an unknown name or an invalid value raises ``ValueError`` before any
-        projection or optimization. The name ``requirement_space`` raises ``ValueError``,
-        because a second requirement space would make the optimized box disagree with the
-        plotted labels. Use a typed ``BoxSsoOptions`` through the API for that case.
+        projection or optimization. The name ``requirement_space`` selects the rule that
+        labels samples acceptable and useful during the box optimization, ``Omega0`` to
+        ``Omega3``. The plots do not use it: their categories come from the performance and
+        physical feasibility labels alone.
         ``Color of points where violated background`` packed Excel color column.
         Otherwise, it resolves the color cell's fill, including its theme and tint. The color
         is red when none is available. RGB components must lie in [0, 1].
@@ -439,25 +440,16 @@ def _check_workbook_optimization_options(configured: object, *, stored: bool) ->
     Raises
     ------
     ValueError
-        If the mapping holds ``requirement_space``, a name that is not a box batch-table
-        column, or an invalid value. The message names ``optimization_options``.
+        If the mapping holds a name that is not a box batch-table column, or an invalid
+        value. The message names ``optimization_options``.
 
     Notes
     -----
     The check moves the errors of the cell to read time, before any projection or
-    optimization, and before the supplied domain changes. The projections and the plotted
-    labels use the requirement space of the projection call. A second requirement space in
-    this cell would optimize the box for other labels, so the cell cannot set it. DesignOptRs
-    applies the same rule.
+    optimization, and before the supplied domain changes. DesignOptRs applies the same rule.
     """
     if not isinstance(configured, Mapping):
         return
-    if "requirement_space" in configured:
-        raise ValueError(
-            "Other Options optimization_options cannot set 'requirement_space': the optimized "
-            "box must use the requirement space of the plotted labels; pass typed "
-            "BoxSsoOptions through the API instead"
-        )
     try:
         _box_options_from_mapping(cast(Mapping[str, object], configured), stored=stored)
     except (TypeError, ValueError) as error:

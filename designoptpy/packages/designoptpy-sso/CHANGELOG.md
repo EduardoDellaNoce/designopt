@@ -50,8 +50,7 @@
   `{'color','red','linewidth',2}` is accepted; before, it raised `TypeError`.
 - **Breaking:** `parse_xray_workbook` builds the `optimization_options` cell while it reads the workbook. An unknown key or an invalid
   value now raises `ValueError` before any projection or optimization, and the supplied domain stays unchanged. Before, the error
-  came from the first optimization. The key `requirement_space` in this cell now raises `ValueError`, because a second requirement
-  space would make the optimized box disagree with the plotted labels. Use a typed `BoxSsoOptions` through the API instead.
+  came from the first optimization.
 - Batch tables, `sso_stochastic_options`, and the X-Ray `optimization_options` cell accept `growth_adaptation` as the exact text
   `linear`, `volume`, or `volume-conservative`. The text selects `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, or
   `growth_rate_adaptation_volume_conservative`, the same policies as in DesignOptRs. `[]` selects the default volume policy (`None`).
