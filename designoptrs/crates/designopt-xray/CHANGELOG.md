@@ -11,11 +11,14 @@
 - `optimization_options` is a name-value cell with the box batch-table column names, as in DesignOptPy: one row of
   alternating names and values, or rows of two entries, such as `{'trimming_slack',0.25;'maximum_trimming_passes',Inf}`.
   Its values follow the batch-table cell rules of `designopt_sso::batch`. The JSON object of Rust field paths, such as
-  `{"trimming": {"slack": 0.25}}`, now fails. A key that is not a box column also fails, and so does `requirement_space`.
+  `{"trimming": {"slack": 0.25}}`, now fails. A key that is not a box column also fails.
   Unset keys keep the source defaults: `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap for
   stored observations. `configuration_workbook` writes an `optimization_options` row in this form when the configuration
-  holds optimization options. For these options, the `Native Configuration` sheet keeps only the scoring policies, the
-  weights, and `retain_history`.
+  holds optimization options or a requirement space other than `Omega2`. For these options, the `Native Configuration`
+  sheet keeps only the scoring policies, the weights, and `retain_history`.
+- The key `requirement_space` of `optimization_options` sets `XRayConfig::requirement_space`, as the same key sets the
+  requirement space of the optimization in DesignOptPy. Without the key, the requirement space is `Omega2`. The
+  `Native Configuration` sheet no longer supplies it, and `configuration_workbook` writes it in the `optimization_options` cell.
 - The shared Other Options take their values only from the `Other Options` sheet. A blank or absent row gives the default,
   as in DesignOptPy, also when the `Native Configuration` sheet holds another value. That sheet keeps only the native settings.
 - Other Options values are read with the shared spreadsheet literal grammar first, and then checked with the DesignOptPy

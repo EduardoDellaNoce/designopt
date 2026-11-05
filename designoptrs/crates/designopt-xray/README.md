@@ -565,13 +565,15 @@ The optional `Active` column of `Quantities of Interest` uses the Boolean rule o
 A blank cell keeps the quantity active.
 
 Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
-That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `requirement_space`, `projection_sampling`,
+That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `projection_sampling`,
 the physical quantity limits, the optimization fields without a workbook key (the scoring policies, the weights, and
 `retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
 A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
+The same rule applies to `requirement_space`, which only the `optimization_options` cell sets.
 `configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,
 `marker_colors_criterion`, `initial_view`, and `reuse_transposed_pair_samples`. It then writes `optimization_options` when
-the configuration holds optimization options, and `physical_feasibility_columns` last for stored data.
+the configuration holds optimization options or a requirement space other than `Omega2`, and `physical_feasibility_columns`
+last for stored data.
 It writes `batch_size` only in the `Native Configuration` sheet, so a written workbook has no Other Options name that DesignOptPy rejects.
 The caller always supplies the compiled evaluator ID and version explicitly.
 
@@ -612,11 +614,16 @@ The names are the box batch-table columns of `designopt_sso::batch` (see `crates
 and the values follow the batch-table cell rules. For example, `number_samples` takes a scalar or a schedule vector,
 `Inf` means no limit on the caps, and `[]` sets an optional field to `None`.
 The reader applies the cell with `designopt_sso::batch::prepare_box_options`, the function that box tables use.
-`requirement_space` fails in this cell, because the configuration requirement space also labels the plotted samples.
+`requirement_space` (`Omega0` to `Omega3`) sets `XRayConfig::requirement_space`, the rule that labels samples acceptable
+and useful. The box optimization uses these labels, and the projection CSV export writes them as two columns.
+The plot categories do not use them. Without the key, the requirement space is `Omega2`.
+The choice matters only with physical feasibility requirements: without them, the four rules give the same labels.
 A key that is not a box column fails, as do the DesignOptPy-only box options. A JSON object fails.
 Unset keys keep the defaults of the source: `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap
 for stored observations, as fixed values that the cell can replace, for example with `[]` or `Inf` for no pass cap.
 `configuration_workbook` writes the cell with rows of two entries, one per portable column, in name order.
+A configuration without optimization options but with another requirement space gets a cell with its effective options,
+so the options read back as `Some` with the same values.
 
 The first eight names are shared with the DesignOptPy workbook reader, with the same value rules.
 Any other name fails, even with a blank value, because the reader cannot honor it. A repeated name fails too.

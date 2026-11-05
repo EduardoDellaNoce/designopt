@@ -4,6 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_io::workbook::{CellValue, WorkbookData, WorkbookLimits, read_xlsx};
+use designopt_sso::RequirementSpace;
 use designopt_xray::workbook::{configuration_from_workbook, configuration_workbook};
 use designopt_xray::{ProjectionView, XRayConfig, XRayResourceLimits};
 
@@ -116,12 +117,15 @@ fn other_options_names_are_exact_and_checked_before_values() {
 /// Regression: the reader accepted only JSON optimization options, and the writer lost them for DesignOptPy.
 /// Regression: the native sheet silently supplied a shared option value that DesignOptPy cannot see.
 /// Regression: the writer rounded a count above 2^53 to the nearest double instead of failing.
+/// Regression: the `optimization_options` cell could not hold `requirement_space`, so a workbook lost
+/// the requirement space of the optimization, and DesignOptPy read another one than this reader.
 #[test]
 fn written_other_options_use_the_reader_names() {
     let mut config = read(&crash_workbook()).unwrap();
     config.monitor = 3;
     config.maximum_number_of_plots_per_row = 5;
     config.projection_view = ProjectionView::Matrix;
+    config.requirement_space = RequirementSpace::Omega1;
     let mut optimization = config.effective_optimization_options();
     optimization.trimming.slack = 0.3;
     optimization.exploration_samples = vec![10, 20];
@@ -162,6 +166,7 @@ fn written_other_options_use_the_reader_names() {
     assert_eq!(reread.maximum_number_of_plots_per_row, 5);
     assert_eq!(reread.samples_per_pair, config.samples_per_pair);
     assert_eq!(reread.projection_view, ProjectionView::Matrix);
+    assert_eq!(reread.requirement_space, RequirementSpace::Omega1);
     let restored = reread.optimization_options.as_ref().unwrap();
     assert_eq!(restored.trimming.slack, 0.3);
     assert_eq!(restored.exploration_samples, [10, 20]);
@@ -185,6 +190,29 @@ fn written_other_options_use_the_reader_names() {
         .unwrap();
     row[1] = CellValue::Empty;
     assert_eq!(read(&blank_monitor).unwrap().monitor, 1);
+    // Without the cell, the requirement space is the default, also when the native sheet holds another one.
+    let mut no_cell = workbook.clone();
+    no_cell
+        .sheets
+        .iter_mut()
+        .find(|sheet| sheet.name == "Other Options")
+        .unwrap()
+        .rows
+        .retain(|row| row[0] != CellValue::Text("optimization_options".into()));
+    assert_eq!(
+        read(&no_cell).unwrap().requirement_space,
+        RequirementSpace::Omega2
+    );
+    // A configuration without options but with another requirement space still writes the cell.
+    let mut space_only = config.clone();
+    space_only.optimization_options = None;
+    space_only.requirement_space = RequirementSpace::Omega3;
+    let reread = read(&configuration_workbook(&space_only).unwrap()).unwrap();
+    assert_eq!(reread.requirement_space, RequirementSpace::Omega3);
+    assert_eq!(
+        serde_json::to_value(reread.effective_optimization_options()).unwrap(),
+        serde_json::to_value(space_only.effective_optimization_options()).unwrap()
+    );
     // 2^53 + 1 has no exact double, so the writer fails instead of writing 2^53.
     let mut huge = config.clone();
     if let Some(options) = huge.optimization_options.as_mut() {

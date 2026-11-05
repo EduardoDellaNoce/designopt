@@ -17,11 +17,11 @@ use designopt_io::workbook::{
     CellValue, Sheet, WorkbookData, WorkbookLimits, read_cell_fills, read_xlsx,
     read_xlsx_without_sheets, write_xlsx,
 };
-use designopt_sso::BoxSsoOptions;
 use designopt_sso::batch::{
     BatchOptionValue, BatchTableOptions, name_value_configuration, parse_batch_option,
     prepare_box_options,
 };
+use designopt_sso::{BoxSsoOptions, RequirementSpace};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -398,10 +398,13 @@ fn configuration_with_fills(
         base.retain_history = native.retain_history;
     }
     config.optimization_options = match optimization_cell {
-        Some(cell) => Some(
-            optimization_options(&cell, &base)
-                .map_err(|error| with_context("workbook option 'optimization_options'", error))?,
-        ),
+        Some(cell) => {
+            let options = optimization_options(&cell, &base)
+                .map_err(|error| with_context("workbook option 'optimization_options'", error))?;
+            // The configuration stays the only source of the requirement space, so the cell value moves there.
+            config.requirement_space = options.requirement_space;
+            Some(options)
+        }
         None => native_optimization.map(|_| base),
     };
     config.validate()?;
@@ -613,15 +616,9 @@ fn batch_literal(cell: &CellValue) -> Result<BatchOptionValue> {
 ///
 /// The names are box batch-table columns, compared exactly, and the values follow the batch-table cell rules of
 /// `designopt_sso::batch`, through `prepare_box_options`. A name that is not a box column fails.
-/// `requirement_space` fails too: the configuration requirement space labels the plotted samples,
-/// and a second requirement space would make the optimized box disagree with those labels.
+/// `requirement_space` is one of these columns. The caller copies its value to `XRayConfig::requirement_space`.
 fn optimization_options(cell: &BatchOptionValue, base: &BoxSsoOptions) -> Result<BoxSsoOptions> {
     let configuration = name_value_configuration(cell).map_err(core_input)?;
-    if configuration.contains_key("requirement_space") {
-        return Err(invalid(
-            "requirement_space is not an optimization option here, because the configuration requirement space also labels the plotted samples",
-        ));
-    }
     prepare_box_options(&configuration, base).map_err(core_input)
 }
 
@@ -657,8 +654,8 @@ fn core_input(error: designopt_core::DesignOptError) -> XRayError {
 /// Write the portable fields of box options as the text of an `optimization_options` name-value cell.
 ///
 /// The cell has rows of two entries, one per box batch-table column, in name order, such as
-/// `{'adaptive_growth',true;...;'trimming_slack',0.5}`. `requirement_space` has no entry, because the configuration
-/// owns it, and `save_evaluation_metadata` has none, because Rust results do not hold that array.
+/// `{'adaptive_growth',true;...;'trimming_slack',0.5}`. `save_evaluation_metadata` has no entry, because Rust results
+/// do not hold that array. `requirement_space` equals `XRayConfig::requirement_space` for valid options.
 /// `save_labels` gives the five label columns. `None` caps and empty schedules are `[]`. Enumerated values and
 /// `growth_adaptation` are quoted text. DesignOptPy and this reader read the cell back to the same fields.
 /// A count above 2^53 has no exact spreadsheet number, so it fails instead of changing.
@@ -773,6 +770,10 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
         ("minimum_purity_reset", number(options.minimum_purity_reset)),
         ("number_samples", count(options.number_samples)?),
         (
+            "requirement_space",
+            word(options.requirement_space.as_str()),
+        ),
+        (
             "save_candidate_box_after_trim",
             flag(options.save_candidate_box_after_trim),
         ),
@@ -812,7 +813,8 @@ fn optimization_options_text(options: &BoxSsoOptions) -> Result<String> {
 /// Convert a valid configuration to shared five-sheet values plus a native configuration extension.
 /// Explicit hex colors avoid dependence on spreadsheet formatting. Native settings retain their full JSON representation.
 /// The `Other Options` sheet holds the six shared display and sampling rows, then `optimization_options` when the
-/// configuration holds optimization options, then `physical_feasibility_columns` for stored data. These rows use the
+/// configuration holds optimization options or a requirement space other than `Omega2`, then
+/// `physical_feasibility_columns` for stored data. These rows use the
 /// shared spreadsheet literal grammar, so DesignOptPy reads the same values.
 pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
     config.validate()?;
@@ -945,10 +947,16 @@ pub fn configuration_workbook(config: &XRayConfig) -> Result<WorkbookData> {
         ],
     };
     // The row gives the portable optimization fields. The native sheet keeps the others.
-    if let Some(optimization) = &config.optimization_options {
+    // The row is the only workbook source of the requirement space, so a configuration without options but with
+    // another requirement space writes its effective options. They read back with the same effect.
+    if config.optimization_options.is_some()
+        || config.requirement_space != RequirementSpace::default()
+    {
         options.rows.push(vec![
             text("optimization_options"),
-            text(&optimization_options_text(optimization)?),
+            text(&optimization_options_text(
+                &config.effective_optimization_options(),
+            )?),
         ]);
     }
     // Stored rows live in their named worksheet, rather than a duplicate giant JSON cell.

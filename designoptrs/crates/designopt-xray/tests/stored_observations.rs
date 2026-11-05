@@ -426,11 +426,11 @@ fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaul
     assert_eq!(trimming.passes, TrimmingPasses::Reduced);
     assert_eq!(trimming.maximum_passes, Some(200));
     // The keys are box batch-table columns. A JSON object of Rust fields, a Rust field name, and
-    // a second requirement space fail. This protects against a JSON-only reader that DesignOptPy files fail in.
+    // an inexact enumerated value fail. This protects against a JSON-only reader that DesignOptPy files fail in.
     for rejected in [
         r#"{"trimming": {"slack": 0.25}}"#,
         "{'trimming',1}",
-        "{'requirement_space','Omega2'}",
+        "{'requirement_space','omega1'}",
     ] {
         let mut changed = workbook.clone();
         let options = changed

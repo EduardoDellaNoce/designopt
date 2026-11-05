@@ -297,8 +297,10 @@ pub struct XRayConfig {
     pub reuse_samples_of_equivalent_pairs: bool,
     pub samples_per_pair: usize,
     pub batch_size: usize,
-    /// Boolean combination of performance and physical feasibility that labels samples.
+    /// Boolean combination of performance and physical feasibility that labels samples acceptable and useful.
     /// This field is the only source of the requirement space, also for optimization.
+    /// The box optimization uses these labels. The projections keep them as data, but the plot categories do not use them.
+    /// A workbook sets this field with the `requirement_space` key of its `optimization_options` cell.
     pub requirement_space: RequirementSpace,
     pub marker_criterion: MarkerCriterion,
     pub retain_raw_measures: bool,
@@ -316,10 +318,11 @@ impl XRayConfig {
     /// Default number of samples per projection pair. A quoted empty `number_samples_per_plot` workbook value selects it.
     pub const DEFAULT_SAMPLES_PER_PAIR: usize = 3000;
 
-    /// Reset the six fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
+    /// Reset the fields that the shared `Other Options` workbook rows set to the defaults of `XRayConfig::new`:
     /// `monitor`, `maximum_number_of_plots_per_row`, `samples_per_pair`, `marker_criterion`, `projection_view`,
-    /// and `reuse_samples_of_equivalent_pairs`. The workbook reader calls it after it reads the native sheet,
-    /// so a blank or absent shared row gives the default, as in DesignOptPy, and the native sheet supplies no hidden value.
+    /// `reuse_samples_of_equivalent_pairs`, and `requirement_space`, which the `optimization_options` cell sets.
+    /// The workbook reader calls it after it reads the native sheet, so a blank or absent shared value gives the
+    /// default, as in DesignOptPy, and the native sheet supplies no hidden value.
     pub(crate) fn reset_shared_workbook_options(&mut self) {
         self.monitor = default_monitor();
         self.maximum_number_of_plots_per_row = default_plot_columns();
@@ -327,6 +330,7 @@ impl XRayConfig {
         self.marker_criterion = MarkerCriterion::default();
         self.projection_view = ProjectionView::default();
         self.reuse_samples_of_equivalent_pairs = default_true();
+        self.requirement_space = RequirementSpace::default();
     }
 
     /// Construct defaults from named variables, performance quantities, and compiled evaluator identity.
