@@ -29,10 +29,11 @@ LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
   over native kernels.
 
 The two implementations use the same option names and status names where both support a
-feature. SSO batch tables and Box X-Ray workbooks use the same column and option names.
-A few cell value formats still differ; the batch documentation of each implementation
-states them. The random number generators differ, so seeded stochastic runs give
-different samples.
+feature. SSO batch tables and Box X-Ray workbooks use the same column names, option
+names, and cell value rules, so both implementations read one file with the same meaning.
+A column or option that only one implementation supports fails as an unknown name in the
+other. The random number generators differ, so seeded stochastic runs give different
+samples.
 
 ## Repository layout
 
