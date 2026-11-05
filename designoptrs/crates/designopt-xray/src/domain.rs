@@ -13,7 +13,10 @@ use ndarray::Array1;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 static NEXT_DOMAIN: AtomicU64 = AtomicU64::new(1);
@@ -644,6 +647,12 @@ impl XRayConfig {
     /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
     /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
     pub fn numerical_configuration(&self) -> Result<String> {
+        serialized_text(&self.numerical_record())
+    }
+
+    /// Return the copy of this configuration that `numerical_configuration` serializes: the
+    /// result-affecting fields keep their values, and every other field takes a fixed value.
+    fn numerical_record(&self) -> XRayConfig {
         let mut numerical = self.clone();
         numerical.desired_pairs = self.projection_pairs();
         numerical.projection_view = ProjectionView::Normal;
@@ -674,8 +683,7 @@ impl XRayConfig {
             parameter.description.clear();
             parameter.unit.clear();
         }
-        serde_json::to_string(&numerical)
-            .map_err(|error| XRayError::InvalidInput(error.to_string()))
+        numerical
     }
 
     /// Apply current display fields by stable record name while preserving all producing numerical inputs.
@@ -747,8 +755,9 @@ pub struct XRayWorkPlan {
 #[derive(Debug, Clone)]
 pub struct XRayDomain {
     config: XRayConfig,
-    /// The serialized text of `config` that each configuration stamp copies.
-    serialized: SerializedConfiguration,
+    /// The serialized texts of `config` that each configuration stamp copies. The first stamp of
+    /// an installed configuration builds them, and `replace_config` discards them.
+    serialized: OnceLock<SerializedConfiguration>,
     identity: u64,
     revision: u64,
     evaluator_inputs: InputSource,
@@ -760,10 +769,9 @@ impl XRayDomain {
     pub fn new(mut config: XRayConfig) -> Result<Self> {
         config.align_stored_columns()?;
         config.validate()?;
-        let serialized = SerializedConfiguration::new(&config, config.numerical_configuration()?)?;
         Ok(Self {
             config,
-            serialized,
+            serialized: OnceLock::new(),
             identity: NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed),
             revision: 0,
             evaluator_inputs: InputSource::Undeclared,
@@ -816,13 +824,12 @@ impl XRayDomain {
         }
         config.align_stored_columns()?;
         config.validate()?;
-        let numerical = config.numerical_configuration()?;
-        let revision = if numerical == self.serialized.numerical {
+        let revision = if same_numerical_text(&self.config, &config)? {
             self.revision
         } else {
             self.revision.checked_add(1).ok_or_else(overflow)?
         };
-        self.serialized = SerializedConfiguration::new(&config, numerical)?;
+        self.serialized = OnceLock::new();
         self.config = config;
         self.revision = revision;
         Ok(())
@@ -919,8 +926,12 @@ impl XRayDomain {
         &self,
         producing: Option<&ConfigurationStamp>,
     ) -> Result<ConfigurationStatus> {
-        let current = self.stamp()?;
-        let inputs_match = producing.is_some_and(|producing| producing == &current);
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        let inputs_match = match producing {
+            Some(stamp) => self.matches_with_inputs(stamp, &evaluator_inputs, &sampler_inputs)?,
+            None => false,
+        };
         if self.config.sample_data.is_some() {
             return Ok(ConfigurationStatus {
                 producing_inputs_available: producing.is_some(),
@@ -933,8 +944,7 @@ impl XRayDomain {
             });
         }
         let evaluator_inputs_verifiable = self.evaluator_inputs.is_live()
-            && current
-                .evaluator_inputs
+            && evaluator_inputs
                 .as_ref()
                 .is_some_and(|inputs| inputs.complete)
             && producing
@@ -955,8 +965,7 @@ impl XRayDomain {
         let sampler_inputs_verifiable = (self.config.projection_sampling.is_builtin()
             && producing_builtin_sampler)
             || (self.sampler_inputs.is_live()
-                && current
-                    .sampler_inputs
+                && sampler_inputs
                     .as_ref()
                     .is_some_and(|inputs| inputs.complete)
                 && producing
@@ -976,17 +985,62 @@ impl XRayDomain {
     }
     /// Capture full producing metadata separately from numerical inputs used for freshness.
     /// Only declared collaborator values can be compared. Captures do not include runtime counters or caches unless misdeclared.
-    /// The configuration texts are copies of the serialization made when the configuration was installed.
-    /// They equal a new serialization, because the configuration changes only through `new` and `replace_config`.
+    /// The configuration texts are copies of the serialization that the first stamp of the installed
+    /// configuration made. They equal a new serialization, because the configuration changes only
+    /// through `new` and `replace_config`.
     pub fn stamp(&self) -> Result<ConfigurationStamp> {
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        let texts = self.texts()?;
         Ok(ConfigurationStamp {
             domain_identity: self.identity,
             domain_revision: self.revision,
-            configuration: self.serialized.full.clone(),
-            numerical_configuration: self.serialized.numerical.clone(),
-            evaluator_inputs: self.evaluator_input_snapshot()?,
-            sampler_inputs: self.sampler_input_snapshot()?,
+            configuration: texts.full.clone(),
+            numerical_configuration: texts.numerical.clone(),
+            evaluator_inputs,
+            sampler_inputs,
         })
+    }
+
+    /// Return whether `stamp` equals a new stamp of this domain. The result and the capture errors
+    /// are those of `self.stamp()? == *stamp`.
+    ///
+    /// A stamp of another domain or of another revision differs in a compared field, so this check
+    /// returns false without the configuration texts. A bound edit therefore never serializes the
+    /// configuration for this check. A stamp of the current revision is compared with the kept
+    /// texts, without a copy of them.
+    pub fn stamp_matches(&self, stamp: &ConfigurationStamp) -> Result<bool> {
+        let evaluator_inputs = self.evaluator_input_snapshot()?;
+        let sampler_inputs = self.sampler_input_snapshot()?;
+        self.matches_with_inputs(stamp, &evaluator_inputs, &sampler_inputs)
+    }
+
+    /// Return whether `stamp` equals a stamp of this domain with the given captured inputs.
+    fn matches_with_inputs(
+        &self,
+        stamp: &ConfigurationStamp,
+        evaluator_inputs: &Option<InputSnapshot>,
+        sampler_inputs: &Option<InputSnapshot>,
+    ) -> Result<bool> {
+        if stamp.domain_identity != self.identity || stamp.domain_revision != self.revision {
+            return Ok(false);
+        }
+        Ok(stamp.matches(
+            self.identity,
+            self.revision,
+            &self.texts()?.numerical,
+            evaluator_inputs,
+            sampler_inputs,
+        ))
+    }
+
+    /// Return the serialized texts of the installed configuration. The first call builds them.
+    fn texts(&self) -> Result<&SerializedConfiguration> {
+        if let Some(texts) = self.serialized.get() {
+            return Ok(texts);
+        }
+        let texts = SerializedConfiguration::new(&self.config)?;
+        Ok(self.serialized.get_or_init(|| texts))
     }
 }
 
@@ -999,13 +1053,14 @@ impl XRayDomain {
         Ok(stamp)
     }
 }
-/// The serialized text of one installed configuration, kept with the domain.
+/// The serialized texts of one installed configuration, kept with the domain.
 ///
 /// A stored-data configuration holds every observation. Its serialization costs time in proportion to the data,
-/// and each projection request takes two stamps. The domain therefore serializes a configuration once, when it is
-/// installed, and each stamp copies the text. The configuration field of `XRayDomain` is private and changes only
-/// through `new` and `replace_config`, which both rebuild this record. So the text always equals a new serialization.
-/// The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
+/// and each projection request takes two stamps. The domain therefore serializes an installed configuration at most
+/// once: its first stamp builds this record, and later stamps copy the texts. A bound edit installs a configuration
+/// without this record, so a drag of a bound serializes no stored observation. The configuration field of `XRayDomain` is private and
+/// changes only through `new` and `replace_config`, which both discard this record. So the texts always equal a new
+/// serialization. The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
 #[derive(Debug, Clone)]
 struct SerializedConfiguration {
     /// The complete configuration, as `serde_json::to_string`.
@@ -1015,15 +1070,45 @@ struct SerializedConfiguration {
 }
 
 impl SerializedConfiguration {
-    /// Serialize the complete configuration, and keep the numerical text that the caller made from the same value.
-    /// Input: the installed configuration and its `numerical_configuration` text. Output: both texts.
-    fn new(config: &XRayConfig, numerical: String) -> Result<Self> {
+    /// Serialize the complete configuration and its result-affecting part.
+    /// Input: the installed configuration. Output: both texts.
+    fn new(config: &XRayConfig) -> Result<Self> {
         Ok(Self {
-            full: serde_json::to_string(config)
-                .map_err(|error| XRayError::InvalidInput(error.to_string()))?,
-            numerical,
+            full: serialized_text(config)?,
+            numerical: config.numerical_configuration()?,
         })
     }
+}
+
+/// Serialize a configuration record to compact JSON text.
+fn serialized_text(config: &XRayConfig) -> Result<String> {
+    serde_json::to_string(config).map_err(|error| XRayError::InvalidInput(error.to_string()))
+}
+
+/// Return whether two configurations have the same `numerical_configuration` text.
+///
+/// Behavior: when both configurations hold clones of one stored-data value, the comparison
+/// serializes their result-affecting fields without the stored observations. Otherwise it compares
+/// the two complete numerical texts. A bound edit of a stored-data configuration therefore
+/// serializes no stored observation.
+///
+/// Theory: the numerical text is one JSON object with the same fields in the same order for every
+/// configuration. Two such texts are equal exactly when the text of each field is equal. Clones of
+/// one stored-data value give the same text for that field, so only the other fields can differ.
+fn same_numerical_text(old: &XRayConfig, new: &XRayConfig) -> Result<bool> {
+    let shared = matches!(
+        (&old.sample_data, &new.sample_data),
+        (Some(old), Some(new)) if old.shares_observations_with(new)
+    );
+    if !shared {
+        return Ok(old.numerical_configuration()? == new.numerical_configuration()?);
+    }
+    let without_observations = |config: &XRayConfig| {
+        let mut numerical = config.numerical_record();
+        numerical.sample_data = None;
+        serialized_text(&numerical)
+    };
+    Ok(without_observations(old)? == without_observations(new)?)
 }
 
 /// Declared producing inputs for freshness checks. Model-internal hidden state is outside this contract.
@@ -1037,14 +1122,35 @@ pub struct ConfigurationStamp {
     pub sampler_inputs: Option<InputSnapshot>,
 }
 
+impl ConfigurationStamp {
+    /// Return whether this stamp equals a stamp with the given compared fields, as `==` decides.
+    /// `XRayDomain::stamp_matches` uses it to compare without a copy of the configuration texts.
+    fn matches(
+        &self,
+        domain_identity: u64,
+        domain_revision: u64,
+        numerical_configuration: &str,
+        evaluator_inputs: &Option<InputSnapshot>,
+        sampler_inputs: &Option<InputSnapshot>,
+    ) -> bool {
+        self.domain_identity == domain_identity
+            && self.domain_revision == domain_revision
+            && self.numerical_configuration == numerical_configuration
+            && self.evaluator_inputs == *evaluator_inputs
+            && self.sampler_inputs == *sampler_inputs
+    }
+}
+
 impl PartialEq for ConfigurationStamp {
     /// Compare identity, numerical revision, numerical inputs, and collaborator declarations; ignore display-only differences.
     fn eq(&self, other: &Self) -> bool {
-        self.domain_identity == other.domain_identity
-            && self.domain_revision == other.domain_revision
-            && self.numerical_configuration == other.numerical_configuration
-            && self.evaluator_inputs == other.evaluator_inputs
-            && self.sampler_inputs == other.sampler_inputs
+        self.matches(
+            other.domain_identity,
+            other.domain_revision,
+            &other.numerical_configuration,
+            &other.evaluator_inputs,
+            &other.sampler_inputs,
+        )
     }
 }
 impl Eq for ConfigurationStamp {}

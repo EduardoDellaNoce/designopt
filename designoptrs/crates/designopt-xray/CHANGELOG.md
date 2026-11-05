@@ -19,6 +19,20 @@
   goes on.
 - A last move that arrives with the release stays in the Undo step of its drag.
 
+### Bound edits with stored observations
+
+- Clones of `XRaySampleData` share their observations, so a copy of a stored configuration copies no row.
+- `XRayDomain::replace_config` no longer builds the configuration texts. The first stamp of an installed configuration
+  builds them. When both configurations share their observations, the revision check serializes the numerical fields
+  without the observations. The result is the same as a comparison of the complete numerical texts. Other configurations
+  compare the complete numerical texts, as before. Each edit still validates every stored row.
+- Add `XRayDomain::stamp_matches`. It gives the result of `stamp()? == *stamp` and copies no text. A stamp of another
+  revision cannot match, so the check then builds no text. `XRaySession::projections_current`,
+  `XRaySession::optimization_current`, and `XRayDomain::configuration_status` use this check.
+- A bound edit with 50,000 stored rows took about 29 ms, and one with 200,000 rows about 114 ms, because each edit
+  serialized every row twice. A drag of a box line therefore ran at about 25 and 6 frames per second.
+  The current, historical, and stale results are the same.
+
 ### Workbook cell values mean the same in DesignOptPy and DesignOptRs (breaking)
 
 - `physical_feasibility_columns` uses the shared spreadsheet literal grammar, as in DesignOptPy: one name, such as `'mass'`,
@@ -73,7 +87,7 @@
 ### Stored projection performance
 
 - A stored projection request validates the stored arrays once and selects the rows of each pair once. Before, it validated the arrays and selected the rows twice per pair: once for the work plan and once for the panel.
-- `XRayDomain` serializes its configuration once, when it installs it, and `stamp` copies the text. Before, each stamp serialized the complete configuration twice, with every stored observation, and a request takes two stamps. The domain now keeps both texts in memory.
+- `XRayDomain` serializes an installed configuration at most once, at its first stamp, and later stamps copy the text. Before, each stamp serialized the complete configuration twice, with every stored observation, and a request takes two stamps. The domain now keeps both texts in memory.
 - Panel matrices copy their rows directly instead of through `ndarray::select`, which builds one view per row.
 - The results are the same. On the 50,000-row, 28-pair benchmark, the median of one recomputation went from 432 ms to 112 ms.
 

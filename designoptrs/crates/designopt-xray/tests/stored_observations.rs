@@ -115,6 +115,42 @@ fn names_keep_stored_columns_aligned_after_record_reordering() {
     );
 }
 
+/// With stored observations, a display edit keeps the projections current, a bound edit makes them
+/// historical, and each stamp holds the texts of the installed configuration.
+/// This protects the comparison that skips shared stored observations: a wrong comparison would make
+/// samples historical after a display edit, keep them current after a bound edit, or stamp the texts
+/// of an earlier configuration.
+#[test]
+fn stored_edits_keep_freshness_and_stamp_texts_exact() {
+    let points = array![[0.5, 0.0, 0.0], [0.1, 0.1, 0.1]];
+    let performance = array![[0.1], [2.0]];
+    let physical = array![[-1.0], [-1.0]];
+    let domain = stored_domain(&points, &performance, &physical);
+    let control = JobControl::new(30.0).unwrap();
+    let result = compute_stored_projections(&domain, 1, &control).unwrap();
+    let mut session = XRaySession::new(domain);
+    session.commit_projections(result).unwrap();
+
+    let mut display = session.domain.config().clone();
+    display.quantities[0].violation_color = [0, 0, 255];
+    session.domain.replace_config(display).unwrap();
+    assert!(session.projections_current());
+
+    let mut bound = session.domain.config().clone();
+    bound.variables[0].box_lower = -0.1;
+    session.domain.replace_config(bound).unwrap();
+    assert!(!session.projections_current());
+    let stamp = session.domain.stamp().unwrap();
+    assert_eq!(
+        stamp.configuration,
+        serde_json::to_string(session.domain.config()).unwrap()
+    );
+    assert_eq!(
+        stamp.numerical_configuration,
+        session.domain.config().numerical_configuration().unwrap()
+    );
+}
+
 /// Each panel retains only eligible source rows, including duplicates, without sampler or evaluator work.
 /// Empty panels remain valid, and portable sessions preserve exact row provenance and raw measure rejection.
 #[test]

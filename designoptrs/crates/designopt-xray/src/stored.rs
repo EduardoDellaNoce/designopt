@@ -18,7 +18,7 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, time::Instant};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 
 /// The source of an X-Ray projection. Stored observations require no sampler or model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,8 +32,19 @@ pub enum XRaySourceMode {
 
 /// Owned design rows and direct measures. Names preserve column meaning after record reordering.
 /// Coordinates are finite. Measures may be infinite, but never NaN. Unsampled designs remain untested.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+///
+/// The observations never change after construction, so the clones of one value share them.
+/// A clone of a configuration with many stored rows therefore copies no observation, and
+/// `XRayDomain` recognizes shared observations without a comparison of rows.
+#[derive(Debug, Clone)]
 pub struct XRaySampleData {
+    columns: Arc<StoredColumns>,
+}
+
+/// The shared observations and names of one `XRaySampleData`. The serialized form of
+/// `XRaySampleData` is the serialized form of this record.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+struct StoredColumns {
     #[serde(with = "crate::wire::matrix")]
     design_samples: Array2<f64>,
     #[serde(with = "crate::wire::matrix")]
@@ -42,6 +53,35 @@ pub struct XRaySampleData {
     physical_measures: Array2<f64>,
     variable_names: Vec<String>,
     quantity_names: Vec<String>,
+}
+
+impl PartialEq for XRaySampleData {
+    /// Compare observations and names value by value. Shared observations are equal without a
+    /// comparison of rows, because no observation changes after construction.
+    fn eq(&self, other: &Self) -> bool {
+        self.shares_observations_with(other) || self.columns == other.columns
+    }
+}
+
+impl Serialize for XRaySampleData {
+    /// Serialize the observations and names. Sharing does not change the serialized form.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        self.columns.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for XRaySampleData {
+    /// Read the observations and names into a new value that no other value shares.
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        StoredColumns::deserialize(deserializer).map(|columns| Self {
+            columns: Arc::new(columns),
+        })
+    }
 }
 
 impl XRaySampleData {
@@ -56,14 +96,16 @@ impl XRaySampleData {
         quantity_names: Vec<String>,
     ) -> Result<Self> {
         let result = Self {
-            design_samples: design_samples.to_owned(),
-            performance_measures: performance_measures.to_owned(),
-            physical_measures: physical_measures.map_or_else(
-                || Array2::zeros((design_samples.nrows(), 0)),
-                |values| values.to_owned(),
-            ),
-            variable_names,
-            quantity_names,
+            columns: Arc::new(StoredColumns {
+                design_samples: design_samples.to_owned(),
+                performance_measures: performance_measures.to_owned(),
+                physical_measures: physical_measures.map_or_else(
+                    || Array2::zeros((design_samples.nrows(), 0)),
+                    |values| values.to_owned(),
+                ),
+                variable_names,
+                quantity_names,
+            }),
         };
         result.validate()?;
         Ok(result)
@@ -71,68 +113,83 @@ impl XRaySampleData {
 
     /// Check matrix domains, row alignment, and optional unique names without changing any observation.
     pub fn validate(&self) -> Result<()> {
-        let rows = self.design_samples.nrows();
+        let rows = self.columns.design_samples.nrows();
         if rows == 0
-            || self.design_samples.ncols() == 0
-            || self.design_samples.iter().any(|value| !value.is_finite())
-            || self.performance_measures.nrows() != rows
-            || self.performance_measures.ncols() == 0
-            || self.physical_measures.nrows() != rows
+            || self.columns.design_samples.ncols() == 0
             || self
+                .columns
+                .design_samples
+                .iter()
+                .any(|value| !value.is_finite())
+            || self.columns.performance_measures.nrows() != rows
+            || self.columns.performance_measures.ncols() == 0
+            || self.columns.physical_measures.nrows() != rows
+            || self
+                .columns
                 .performance_measures
                 .iter()
-                .chain(&self.physical_measures)
+                .chain(&self.columns.physical_measures)
                 .any(|value| value.is_nan())
         {
             return Err(invalid(
                 "stored designs must be nonempty finite rows; direct measures must align and exclude NaN",
             ));
         }
-        column_names(&self.variable_names, self.design_samples.ncols(), false)?;
         column_names(
-            &self.quantity_names,
-            self.performance_measures.ncols(),
+            &self.columns.variable_names,
+            self.columns.design_samples.ncols(),
+            false,
+        )?;
+        column_names(
+            &self.columns.quantity_names,
+            self.columns.performance_measures.ncols(),
             false,
         )?;
         Ok(())
     }
 
+    /// Return whether `other` is a clone of this value, so both hold the same observations and names.
+    /// The check compares no row. False does not mean that the observations differ.
+    pub(crate) fn shares_observations_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.columns, &other.columns)
+    }
+
     /// Return the positive number of observations. No response is inferred between these rows.
     pub fn number_rows(&self) -> usize {
-        self.design_samples.nrows()
+        self.columns.design_samples.nrows()
     }
 
     /// Borrow immutable design coordinates in stored column order.
     pub fn design_samples(&self) -> ArrayView2<'_, f64> {
-        self.design_samples.view()
+        self.columns.design_samples.view()
     }
 
     /// Borrow immutable direct performance measures in stored column order.
     pub fn performance_measures(&self) -> ArrayView2<'_, f64> {
-        self.performance_measures.view()
+        self.columns.performance_measures.view()
     }
 
     /// Borrow immutable physical measures. A zero-column matrix means no physical requirements.
     pub fn physical_measures(&self) -> ArrayView2<'_, f64> {
-        self.physical_measures.view()
+        self.columns.physical_measures.view()
     }
 
     /// Borrow the names bound to design columns, or an empty slice before first domain use.
     pub fn variable_names(&self) -> &[String] {
-        &self.variable_names
+        &self.columns.variable_names
     }
 
     /// Borrow the names bound to performance columns, or an empty slice before first domain use.
     pub fn quantity_names(&self) -> &[String] {
-        &self.quantity_names
+        &self.columns.quantity_names
     }
 
     /// Copy the same observations into an exact named variable and performance order.
     /// Initially unnamed columns bind in their existing order. Missing, repeated, or unknown names fail.
     pub fn aligned(&self, variables: &[String], quantities: &[String]) -> Result<Self> {
         self.validate()?;
-        column_names(variables, self.design_samples.ncols(), true)?;
-        column_names(quantities, self.performance_measures.ncols(), true)?;
+        column_names(variables, self.columns.design_samples.ncols(), true)?;
+        column_names(quantities, self.columns.performance_measures.ncols(), true)?;
         let order = |source: &[String], requested: &[String]| -> Result<Vec<usize>> {
             if source.is_empty() {
                 return Ok((0..requested.len()).collect());
@@ -146,16 +203,19 @@ impl XRaySampleData {
                 })
                 .collect()
         };
+        let c = &self.columns;
         Ok(Self {
-            design_samples: self
-                .design_samples
-                .select(Axis(1), &order(&self.variable_names, variables)?),
-            performance_measures: self
-                .performance_measures
-                .select(Axis(1), &order(&self.quantity_names, quantities)?),
-            physical_measures: self.physical_measures.clone(),
-            variable_names: variables.to_vec(),
-            quantity_names: quantities.to_vec(),
+            columns: Arc::new(StoredColumns {
+                design_samples: c
+                    .design_samples
+                    .select(Axis(1), &order(&c.variable_names, variables)?),
+                performance_measures: c
+                    .performance_measures
+                    .select(Axis(1), &order(&c.quantity_names, quantities)?),
+                physical_measures: c.physical_measures.clone(),
+                variable_names: variables.to_vec(),
+                quantity_names: quantities.to_vec(),
+            }),
         })
     }
 
@@ -172,9 +232,9 @@ impl XRaySampleData {
             .iter()
             .map(|item| item.name.clone())
             .collect();
-        if self.variable_names != variables
-            || self.quantity_names != quantities
-            || self.physical_measures.ncols() != config.physical_quantities.len()
+        if self.columns.variable_names != variables
+            || self.columns.quantity_names != quantities
+            || self.columns.physical_measures.ncols() != config.physical_quantities.len()
         {
             return Err(invalid(
                 "stored columns must align with all declared variables and quantities",
@@ -385,7 +445,7 @@ fn eligible_rows(
                 .iter()
                 .enumerate()
                 .all(|(column, variable)| {
-                    let value = data.design_samples[(row, column)];
+                    let value = data.columns.design_samples[(row, column)];
                     value >= variable.lower
                         && value <= variable.upper
                         && (pair.contains(&column)
@@ -419,11 +479,14 @@ pub(crate) fn stored_evaluation_for_config(config: &XRayConfig) -> Result<XRayEv
     data.validate_for_config(config)?;
     Ok(XRayEvaluation {
         evaluation: DesignEvaluation::new(
-            convert(data.performance_measures.view(), &config.quantities)?,
-            convert(data.physical_measures.view(), &config.physical_quantities)?,
+            convert(data.columns.performance_measures.view(), &config.quantities)?,
+            convert(
+                data.columns.physical_measures.view(),
+                &config.physical_quantities,
+            )?,
         )?,
-        performance_measure: Some(data.performance_measures.clone()),
-        physical_measure: Some(data.physical_measures.clone()),
+        performance_measure: Some(data.columns.performance_measures.clone()),
+        physical_measure: Some(data.columns.physical_measures.clone()),
         numeric_channels: Default::default(),
         metadata: EvaluatorMetadata::default(),
     })
@@ -503,7 +566,7 @@ pub fn compute_stored_projections(
         let select_flags = |flags: &[bool]| rows.iter().map(|index| flags[*index]).collect();
         projections.push(Projection {
             pair,
-            samples: select_rows(data.design_samples.view(), &rows),
+            samples: select_rows(data.columns.design_samples.view(), &rows),
             performance_deficit: select_rows(output.evaluation.performance_deficit().view(), &rows),
             physical_deficit: select_rows(
                 output.evaluation.physical_feasibility_deficit().view(),
@@ -519,10 +582,10 @@ pub fn compute_stored_projections(
             batch_metadata: vec![],
             performance_measure: config
                 .retain_raw_measures
-                .then(|| select_rows(data.performance_measures.view(), &rows)),
+                .then(|| select_rows(data.columns.performance_measures.view(), &rows)),
             physical_measure: config
                 .retain_raw_measures
-                .then(|| select_rows(data.physical_measures.view(), &rows)),
+                .then(|| select_rows(data.columns.physical_measures.view(), &rows)),
             score: rows.iter().map(|index| labels.score[*index]).collect(),
             is_good_performance: rows
                 .iter()
@@ -647,7 +710,7 @@ pub fn trim_stored_box(
     )?;
     let inside_domain = config
         .design_space()?
-        .contains(data.design_samples.view())?;
+        .contains(data.columns.design_samples.view())?;
     // A rejected row has a deficit of positive infinity, so it is never good or physically feasible.
     let valid: Array1<bool> = Array1::from_iter(
         (0..data.number_rows())
@@ -661,22 +724,22 @@ pub fn trim_stored_box(
             "no stored row in the design space is valid under the current limits",
         ));
     }
-    let lower = Array1::from_iter((0..data.design_samples.ncols()).map(|column| {
+    let lower = Array1::from_iter((0..data.columns.design_samples.ncols()).map(|column| {
         admitted
             .iter()
-            .map(|row| data.design_samples[(*row, column)])
+            .map(|row| data.columns.design_samples[(*row, column)])
             .fold(f64::INFINITY, f64::min)
     }));
-    let upper = Array1::from_iter((0..data.design_samples.ncols()).map(|column| {
+    let upper = Array1::from_iter((0..data.columns.design_samples.ncols()).map(|column| {
         admitted
             .iter()
-            .map(|row| data.design_samples[(*row, column)])
+            .map(|row| data.columns.design_samples[(*row, column)])
             .fold(f64::NEG_INFINITY, f64::max)
     }));
     let initial_box = DesignBox::new(lower, upper)?;
-    let inside = initial_box.contains(data.design_samples.view())?;
+    let inside = initial_box.contains(data.columns.design_samples.view())?;
     let rows: Vec<usize> = (0..data.number_rows()).filter(|row| inside[*row]).collect();
-    let samples = data.design_samples.select(Axis(0), &rows);
+    let samples = data.columns.design_samples.select(Axis(0), &rows);
     let viable = valid.select(Axis(0), &rows);
     let scores = labels.score.select(Axis(0), &rows);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -694,7 +757,9 @@ pub fn trim_stored_box(
         &initial_box,
         &options.trimming,
     )?;
-    let final_inside = result.candidate_box.contains(data.design_samples.view())?;
+    let final_inside = result
+        .candidate_box
+        .contains(data.columns.design_samples.view())?;
     Ok(XRayStoredBoxResult {
         final_measure: box_measure_volume(&result.candidate_box, 1.0)?,
         selected_measure: result.measure,

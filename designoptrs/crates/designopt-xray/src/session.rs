@@ -326,8 +326,8 @@ impl XRaySession {
     pub fn projections_current(&self) -> bool {
         self.projection_result.as_ref().is_some_and(|x| {
             self.domain
-                .stamp()
-                .is_ok_and(|stamp| stamp == x.producing_configuration)
+                .stamp_matches(&x.producing_configuration)
+                .unwrap_or(false)
         })
     }
     /// Report whether optimization evidence matches the configuration after its candidate box was installed.
@@ -336,7 +336,7 @@ impl XRaySession {
             && self
                 .optimization_configuration
                 .as_ref()
-                .is_some_and(|x| self.domain.stamp().is_ok_and(|stamp| stamp == *x))
+                .is_some_and(|x| self.domain.stamp_matches(x).unwrap_or(false))
     }
     /// Commit complete current projection evidence atomically. A rejected result leaves all retained evidence unchanged.
     pub fn commit_projections(&mut self, result: ProjectionResult) -> Result<()> {
