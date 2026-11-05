@@ -1126,11 +1126,19 @@ fn apply_component_batch_option(
     match name {
         "exploration_samples" => options.exploration_samples = batch_count_schedule(value)?,
         "consolidation_samples" => options.consolidation_samples = batch_count_schedule(value)?,
+        // `[]` means no padding limit, as `None` does in DesignOptPy. It also clears the scalar field
+        // that a schedule of `None` falls back to, so a fixed scalar limit does not return.
         "minimum_padding_schedule" => {
-            options.minimum_padding_schedule = batch_count_schedule(value)?
+            options.minimum_padding_schedule = batch_count_schedule(value)?;
+            if options.minimum_padding_schedule.is_none() {
+                options.minimum_padding = 0;
+            }
         }
         "maximum_padding_schedule" => {
-            options.maximum_padding_schedule = batch_count_schedule(value)?
+            options.maximum_padding_schedule = batch_count_schedule(value)?;
+            if options.maximum_padding_schedule.is_none() {
+                options.maximum_padding = None;
+            }
         }
         _ => {
             return Err(DesignOptError::InvalidInput(format!(

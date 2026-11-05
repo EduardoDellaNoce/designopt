@@ -256,7 +256,7 @@ Component tables also accept these columns:
 
 | Column | Rust field | Meaning |
 | --- | --- | --- |
-| `minimum_padding`, `maximum_padding` | `minimum_padding_schedule`, `maximum_padding_schedule` | Padding schedule: scalar or vector. The scalar `maximum_padding` field has no column. |
+| `minimum_padding`, `maximum_padding` | `minimum_padding_schedule`, `maximum_padding_schedule` | Padding schedule: scalar or vector. The scalar `minimum_padding` and `maximum_padding` fields have no column. `[]` means no limit, as `None` does in DesignOptPy: it also sets the scalar field to 0 (minimum) or `None` (maximum). |
 | `use_padding` | `use_padding` | Use padding rows in trimming. |
 | `use_shape_samples_exploration`, `use_shape_samples_consolidation` | `shape_exploration`, `shape_consolidation` | True turns the shape rows of the phase on, and false turns them off. |
 | `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. Applies only while the rows are on. |

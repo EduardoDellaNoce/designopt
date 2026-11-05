@@ -160,7 +160,8 @@ fn component_table_configuration_preserves_phase_options_and_rejects_invalid_inp
 
 /// Translate one table of option names into both Rust option records, with exact values.
 /// Regression: a column name or an enumerated value matched in another letter case, or a cap ignored `Inf`,
-/// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers.
+/// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers,
+/// or padding `[]` fell back to a fixed scalar padding limit instead of meaning no limit.
 #[test]
 fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> {
     let table = |column: &str, value: BatchOptionValue| {
@@ -238,6 +239,25 @@ fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> 
     let error = prepare_box_batch_cases(&[table("growth_adaptation", text("Volume"))?], &fixed)
         .expect_err("growth_adaptation compares exactly");
     assert!(error.to_string().contains("volume-conservative"), "{error}");
+    // Padding `[]` means no limit, also when the fixed options hold scalar padding limits.
+    let padded = ComponentSsoOptions {
+        minimum_padding: 2,
+        maximum_padding: Some(5),
+        ..ComponentSsoOptions::default()
+    };
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let cleared = BatchCase::new(
+        "case",
+        None,
+        [
+            ("minimum_padding".to_owned(), empty.clone()),
+            ("maximum_padding".to_owned(), empty),
+        ]
+        .into_iter()
+        .collect(),
+    )?;
+    let options = &prepare_component_batch_cases(&[cleared], &padded)?[0].options;
+    assert_eq!(options.padding_limits(0)?, (0, None));
     Ok(())
 }
 
