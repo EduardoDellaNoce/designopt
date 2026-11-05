@@ -18,6 +18,17 @@
   one more frame with the new plot area. The line returns under the pointer, and the drag goes on.
 - A last move that arrives with the release stays in the Undo step of its drag.
 
+### Larger plots take an exact number of plots per row
+
+- With Larger plots, the toolbar shows **Plots per row**, which sets the exact column count. The plots fill the panel
+  width, so fewer plots per row give larger plots. Before, Larger plots sized the plots so that two rows filled the
+  visible height, and Max per row could only lower the resulting count, which showed as `Max per row 4 (2 shown)`.
+- **Auto columns** of Larger plots keeps that earlier rule: two whole rows fill the visible height. It is the start
+  state. A plot keeps at least 220 points of width, so a narrow panel holds fewer plots per row, and `(N fit)` then
+  follows the field.
+- Max per row, the workbook option `maximum_number_of_plots_per_row`, now applies only to Fit all. Add
+  `XRayApp::set_larger_plots_per_row`.
+
 ### The notice line above the plots never moves them
 
 - The first edit after an update showed the historical-samples banner, and every plot moved by one point. The banner held

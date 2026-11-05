@@ -1188,6 +1188,12 @@ pub struct XRayApp {
     inputs_hidden: bool,
     /// The plots fill the width and the grid scrolls, instead of fitting all plots in the panel.
     larger_plots: bool,
+    /// The exact plots per row of Larger plots, or `None` for the automatic count, at which two
+    /// whole rows fill the visible height. Fit all uses the maximum per row of the configuration.
+    larger_columns: Option<usize>,
+    /// The plots per row that fit the panel at the minimum plot width, when that limit lowered the
+    /// chosen count of Larger plots in the last frame. `None` when the chosen count fits.
+    larger_width_limit: Option<usize>,
     /// Factor on the size of the plot text: titles, tick labels, and axis labels.
     text_scale: f32,
     /// Good or valid dots carry a thin white outline: `None` chooses it from the sample count.
@@ -1273,6 +1279,8 @@ impl XRayApp {
             status_row_rects: Vec::new(),
             inputs_hidden: false,
             larger_plots: false,
+            larger_columns: None,
+            larger_width_limit: None,
             text_scale: 1.0,
             dot_outline: None,
             legend_collapsed: false,
@@ -1322,6 +1330,13 @@ impl XRayApp {
     /// This changes only the display.
     pub fn set_larger_plots(&mut self, larger: bool) {
         self.larger_plots = larger;
+    }
+    /// Choose the exact plots per row of Larger plots, from 1 to 16, or `None` for the automatic
+    /// count, at which two whole rows fill the visible height. A count outside 1 to 16 moves to the
+    /// nearest end. Fit all keeps the maximum per row of the configuration. This changes only the
+    /// display.
+    pub fn set_larger_plots_per_row(&mut self, columns: Option<usize>) {
+        self.larger_columns = columns.map(|columns| columns.clamp(1, 16));
     }
     /// Hide or show the input tabs. Hidden tabs give the plots the whole window width.
     ///
@@ -5302,7 +5317,10 @@ impl XRayApp {
                         ui.add_space(8.0);
                         self.layout_choice(ui);
                     }
-                    if matrix.is_none() {
+                    if matrix.is_none() && self.larger_plots {
+                        self.larger_columns_control(ui);
+                    }
+                    if matrix.is_none() && !self.larger_plots {
                     let mut label = RichText::new("Auto columns");
                     if self.auto_columns {
                         label = label.strong().color(BOX_COLOR);
@@ -5759,6 +5777,50 @@ impl XRayApp {
             };
         }
     }
+    /// Draw the column controls of Larger plots in a right-to-left toolbar row: Auto columns, the
+    /// exact plots per row, and the plot-size choice.
+    ///
+    /// Behavior: the field sets the exact number of plots per row. The plots fill the panel width,
+    /// so fewer plots per row give larger plots, and the grid scrolls. Auto columns chooses the
+    /// count at which two whole rows fill the visible height; the field then shows that count. A
+    /// plot keeps the minimum readable width, so a narrow panel holds fewer plots per row. A note
+    /// after the field then names the count that fits. The maximum per row of Fit all, which is
+    /// the workbook option, does not apply here.
+    fn larger_columns_control(&mut self, ui: &mut egui::Ui) {
+        let automatic = self.larger_columns.is_none();
+        let mut label = RichText::new("Auto columns");
+        if automatic {
+            label = label.strong().color(BOX_COLOR);
+        }
+        let auto = ui
+            .add(egui::Button::new(label).selected(automatic))
+            .on_hover_text("Choose the plots per row so two whole rows fill the visible height. A second click keeps the current count. This changes only the display.");
+        if auto.clicked() {
+            self.larger_columns = if automatic {
+                Some(self.shown_columns.clamp(1, 16))
+            } else {
+                None
+            };
+        }
+        if let Some(fit) = self.larger_width_limit {
+            ui.label(RichText::new(format!("({fit} fit)")).color(WEAK_TEXT_COLOR))
+                .on_hover_text(format!(
+                    "A plot needs at least {MINIMUM_TILE_WIDTH:.0} points of width, so this panel holds {fit} plots per row."
+                ));
+        }
+        let mut per_row = self
+            .larger_columns
+            .unwrap_or(self.shown_columns)
+            .clamp(1, 16);
+        let response = drag_value(ui, egui::DragValue::new(&mut per_row).range(1..=16));
+        if response.changed() {
+            self.larger_columns = Some(per_row);
+        }
+        response.on_hover_text("Plots per row. The plots fill the panel width, so fewer plots per row give larger plots. This changes only the display.");
+        ui.label("Plots per row");
+        ui.add_space(8.0);
+        self.layout_choice(ui);
+    }
     /// Draw the plot-size choice: all plots fit the panel, or larger plots fill the width and scroll.
     fn layout_choice(&mut self, ui: &mut egui::Ui) {
         let options = [
@@ -5915,24 +5977,43 @@ impl XRayApp {
             )
         } else {
             let requested = requested_columns;
+            self.larger_width_limit = None;
             let tiles = if side_legend || band || !legend_shown {
                 count
             } else {
                 count + 1
             };
             let layout = if self.larger_plots {
-                // Larger plots show two whole rows in the visible height, or one row in a low
-                // panel, with as many columns as fit. The grid scrolls by whole rows.
+                // Automatic Larger plots show two whole rows in the visible height, or one row in
+                // a low panel, with as many columns as fit. A chosen count of plots per row fills
+                // the panel width instead, so fewer plots per row give larger plots. A plot keeps
+                // the minimum readable width, so a narrow panel holds fewer plots per row. The
+                // grid scrolls by whole rows. The maximum per row of Fit all does not apply.
                 let rows_in_view = if available.y / 2.0 >= 360.0 { 2.0 } else { 1.0 };
                 let target = (available.y / rows_in_view).max(MINIMUM_TILE_WIDTH);
-                let columns = match matrix {
-                    Some(columns) => columns,
-                    None => ((available.x / target).floor() as usize)
-                        .clamp(1, requested.min(tiles).max(1)),
-                };
-                GridLayout {
-                    columns,
-                    tile: target.min(available.x / columns as f32).floor(),
+                let fit = ((available.x / MINIMUM_TILE_WIDTH).floor() as usize).max(1);
+                match (matrix, self.larger_columns) {
+                    (Some(columns), _) => GridLayout {
+                        columns,
+                        tile: target.min(available.x / columns as f32).floor(),
+                    },
+                    (None, Some(chosen)) => {
+                        let columns = chosen.min(fit).min(tiles).max(1);
+                        if chosen.min(tiles) > fit {
+                            self.larger_width_limit = Some(fit);
+                        }
+                        GridLayout {
+                            columns,
+                            tile: (available.x / columns as f32).floor(),
+                        }
+                    }
+                    (None, None) => {
+                        let columns = ((available.x / target).floor() as usize).clamp(1, tiles);
+                        GridLayout {
+                            columns,
+                            tile: target.min(available.x / columns as f32).floor(),
+                        }
+                    }
                 }
             } else if let Some(columns) = matrix {
                 exact_grid(available, columns, tiles)

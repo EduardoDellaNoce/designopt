@@ -523,6 +523,26 @@ fn a_box_line_keeps_following_the_pointer_when_the_plots_move() {
     );
 }
 
+/// Larger plots show the chosen number of plots per row, also more than the automatic count, at
+/// which two whole rows fill the visible height.
+/// This protects against a per-row control that can only lower the automatic count of Larger plots.
+#[test]
+fn larger_plots_show_the_chosen_plots_per_row() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    app.set_larger_plots(true);
+    frame(&mut app, &context, vec![]);
+    let top = |app: &XRayApp, index: usize| app.plot_rect(index).unwrap().top();
+    assert!(
+        top(&app, 1) > top(&app, 0),
+        "this window holds one automatic plot per row"
+    );
+    app.set_larger_plots_per_row(Some(2));
+    frame(&mut app, &context, vec![]);
+    assert_eq!(top(&app, 1), top(&app, 0));
+    assert!(top(&app, 2) > top(&app, 0));
+}
+
 /// The first edit after an update shows the notice that the samples are historical. Every plot
 /// keeps its area in that frame and later.
 /// This protects against a notice line that changes the height left for the plot grid, which makes

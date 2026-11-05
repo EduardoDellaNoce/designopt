@@ -397,9 +397,15 @@ Above the projections, a header names the source of the shown samples. It holds 
 They change only the display, so they also apply while a job runs, and every sample stays drawn and counted:
 
 - **Fit all** and **Larger plots** (`L`) choose the plot size. Fit all fits every plot in the panel.
-  Larger plots shows two whole rows in the visible height, with as many columns as fit, and the grid scrolls by rows.
-- **Max per row** sets the maximum column count. When a narrow panel shows fewer columns, `(N shown)` follows the field.
-- **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. Its hover text states the arrangement that it gives in the current panel. The header then shows the chosen count in place of the field. A second click restores the maximum.
+  Larger plots fill the panel width and the grid scrolls by rows. The column controls differ between the two:
+- With Fit all, **Max per row** sets the maximum column count, and the window chooses the count up to it that gives the
+  largest plots. When it shows fewer columns, `(N shown)` follows the field. Max per row is the workbook option
+  `maximum_number_of_plots_per_row`.
+- With Fit all, **Auto columns** chooses the column count that gives the largest plots and ignores the maximum. Its hover text states the arrangement that it gives in the current panel. The header then shows the chosen count in place of the field. A second click restores the maximum.
+- With Larger plots, **Plots per row** sets the exact column count, so fewer plots per row give larger plots. Its
+  **Auto columns** chooses the count at which two whole rows fill the visible height, and the field shows that count.
+  A plot keeps at least 220 points of width, so a narrow panel holds fewer plots per row; `(N fit)` then follows the
+  field. This count belongs to the window session and does not change Max per row.
 - **Dense markers** draws smaller and lighter markers, so dense regions show their mixture.
 - **Display** sets the plot text size, the marker size and opacity, and the white outline of good dots.
   The outline is automatic by default: it is on for at most 5000 samples per projection, because it adds drawing work for every dot.
