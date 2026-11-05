@@ -202,11 +202,18 @@ Start from `BoxSsoOptions::default()` or `ComponentSsoOptions::default()`, then 
 Blank cells preserve these fixed values; numeric zero remains an explicit value.
 `[]` sets an optional field to `None` and replaces a fixed value. It fails for a field that does not admit `None`.
 For example, `maximum_iterations` `[]` selects the automatic allocation, and box `exploration_samples` `[]` means no phase schedule.
+`growth_adaptation` `[]` is the one exception: it selects the default `volume` policy, as `None` does in DesignOptPy.
 `Inf` means no limit only on `maximum_function_evaluations`, `maximum_exploration_evaluations`,
-`maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`.
+`maximum_consolidation_evaluations`, `maximum_trimming_passes`, `maximum_sampler_evaluations`,
+and the key `maximum_refill_batch_size` of `candidate_sampler_options`.
 DesignOptPy reads these caps the same way. `Inf` on any other option, `-Inf`, and `NaN` are errors.
 All completed option records are checked before the functions return run-ready cases.
 Configuration errors identify the source case and the column.
+
+`prepare_box_options` applies one configuration over fixed box options and validates the result.
+`prepare_box_batch_cases` calls it for each case.
+The X-Ray `optimization_options` cell also calls it, through `name_value_configuration`, which turns a name-value cell
+into a configuration. So a box column name and its value mean the same in a box table and in that cell.
 
 ### Column names
 
@@ -226,8 +233,22 @@ Both workflows accept the growth, purity, iteration, and evaluation columns:
 `fixed_exploration_iterations`, `fixed_consolidation_iterations`, `trimming_passes`, `maximum_trimming_passes`,
 `trimming_order`, `save_geometry_change`, `save_evaluated_samples`, `save_evaluation`, `save_design_score`,
 `save_is_good_performance`, `save_is_physically_feasible`, `save_is_acceptable`, `save_is_useful`, and `save_evaluation_metadata`.
-`growth_adaptation` takes the Rust names `linear`, `volume`, or `volume-conservative`. DesignOptPy holds a function there, so this column is not portable.
-`number_samples` takes one positive integer. A vector is an error, because the Rust field is a scalar.
+`growth_adaptation` takes the exact, case-sensitive text `linear`, `volume`, or `volume-conservative`.
+DesignOptPy maps these names to `growth_rate_adaptation_linear`, `growth_rate_adaptation_volume`, and
+`growth_rate_adaptation_volume_conservative`, the same three policies. Other text, such as `Volume`, fails.
+`growth_adaptation_options` is a DesignOptPy-only column, so it is an unknown column here.
+
+`number_samples` is a scalar or a schedule vector, with the meaning of DesignOptPy `CommonSsoOptions.number_samples`.
+A scalar is a finite whole number of at least 1. A vector is a numeric matrix with one row or one column,
+such as `[2 4]`, `[2;4]`, or `[5]`, or a one-row cell of numbers, such as `{2,4}`, with entries of the same kind.
+The zero-based iteration of a phase indexes the vector, and the last entry repeats.
+The value applies to each phase whose own schedule (`exploration_samples` or `consolidation_samples`) is absent
+after the case is merged over the fixed options.
+Box cases copy the vector into each empty phase schedule and set `number_samples` to its first entry.
+Component cases store the vector in `sample_schedule` and set `number_samples` to its first entry.
+A component scalar also clears a fixed `sample_schedule`, so the scalar applies as in DesignOptPy.
+`[]` fails, because `number_samples` has no unset value. So do a matrix with several rows and columns, a cell with several rows,
+text, a Boolean, and any entry that is 0, negative, fractional, `Inf`, or `NaN`.
 
 Box tables also accept `trimming_slack` (a real number in `[0, 1]`), `save_candidate_box_before_trim`, and `save_candidate_box_after_trim`.
 
@@ -237,11 +258,11 @@ Component tables also accept these columns:
 | --- | --- | --- |
 | `minimum_padding`, `maximum_padding` | `minimum_padding_schedule`, `maximum_padding_schedule` | Padding schedule: scalar or vector. The scalar `maximum_padding` field has no column. |
 | `use_padding` | `use_padding` | Use padding rows in trimming. |
-| `use_shape_samples_exploration`, `use_shape_samples_consolidation` | `shape_exploration`, `shape_consolidation` | False removes the shape rows of the phase. |
-| `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. |
+| `use_shape_samples_exploration`, `use_shape_samples_consolidation` | `shape_exploration`, `shape_consolidation` | True turns the shape rows of the phase on, and false turns them off. |
+| `shape_type`, `shape_type_exploration`, `shape_type_consolidation` | `shape_exploration`, `shape_consolidation` | `advanced` or `simple`. Applies only while the rows are on. |
 | `shape_samples_useful_exploration`, `shape_samples_useful_consolidation`, `reuse_previous_samples` | same names | Booleans. |
-| `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler. `Inf` means no limit. |
-| `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. |
+| `maximum_sampler_evaluations` | `sampling.maximum_proposals` | Proposal cap of the component sampler: a positive integer, or `Inf` or `[]` for no limit. `0` fails. |
+| `candidate_sampler_options` | `sampling.maximum_batches`, `sampling.batch_size` | Name-value cell with only the keys `maximum_batches` and `maximum_refill_batch_size`. See [Values](#values). |
 | `save_trimming_diagnostics` | `trimming.retain_diagnostics` | Keep trimming diagnostics. |
 | `save_padding_samples` | `retain_padding_samples` | Keep padding rows. |
 | `save_candidate_regions_before_trim`, `save_candidate_regions_after_trim` | `retain_regions` | Keep candidate regions. |
@@ -249,16 +270,18 @@ Component tables also accept these columns:
 
 ### Shape columns
 
-A nonblank `shape_type` sets the shape type of both phases. It overrides `shape_type_exploration` and `shape_type_consolidation`.
-`[]` in `shape_type` means no override.
-A false `use_shape_samples_<phase>` removes the shape rows of that phase.
-A true one keeps the type of the phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
-else the default of the phase (`advanced` in exploration and `simple` in consolidation).
-Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type.
-DesignOptPy applies the same rule when the fixed options keep the shape rows of the phase, as the defaults do.
-The two readers differ when the fixed options remove those rows. A Rust record holds the type and the on or off choice
-in one field, so a given type turns the shape rows on here. DesignOptPy keeps the separate fixed choice and leaves them off.
-Write `use_shape_samples_<phase>` together with a type when the fixed options remove shape rows.
+For each phase, the case is merged over the fixed options first.
+A true `use_shape_samples_<phase>` turns the shape rows of that phase on, and a false one turns them off.
+If that column is blank, the rows keep the on or off state of the fixed options. A type column never turns rows on or off.
+While the rows are on, the type of the phase is `shape_type` when it is given (nonblank and not `[]`),
+else `shape_type_<phase>` when it is given, else the fixed type, else the default of the phase
+(`advanced` in exploration and `simple` in consolidation). Column order has no effect.
+This is the DesignOptPy rule.
+In a Rust record, `shape_<phase>` is `None` when the rows are off, and `Some(type)` otherwise.
+This gives one representation limit. When the fixed options remove the rows and the case sets
+`use_shape_samples_<phase>` true without a type, DesignOptRs uses the phase default, because the record holds no type
+for a removed phase. DesignOptPy uses its fixed type, which is the same default unless an API caller set another type.
+Files read with default fixed options give the same result in both readers.
 
 ### Save columns
 
@@ -282,7 +305,14 @@ Component sample and padding schedules accept scalar counts or row/column count 
 Their last entry repeats under the component workflow's normal schedule rules.
 A name-value cell accepts one row of alternating names and values, `{'maximum_batches',5,'maximum_refill_batch_size',100}`,
 or rows of two entries, `{'maximum_batches',5;'maximum_refill_batch_size',100}`. A later repeated name replaces the earlier one.
-Write finite positive integers inside `candidate_sampler_options`. Rust reads `Inf` there as no limit, but DesignOptPy rejects it.
+Inside `candidate_sampler_options`, both readers check the two keys when they prepare the options, before the first case runs:
+
+- `maximum_batches` is the proposal batch count per component (default 1000). It must be a finite whole number of at least 1.
+  `Inf`, `[]`, 0, a negative or fractional value, and `NaN` fail. DesignOptPy has no unlimited batch count,
+  and a rejection sampler without a batch cap need not end when the region is empty.
+- `maximum_refill_batch_size` is a finite whole number of at least 1, or `Inf` or `[]` for no cap.
+  No cap is `sampling.batch_size` `None`: one batch holds the requested row count.
+  0, a negative or fractional value, `-Inf`, and `NaN` fail.
 
 DesignOptPy also accepts columns that hold functions, their `<function>_options` cells, and `logging_level`.
 Text cannot name a function, and this crate has no logger, so these columns are errors here.

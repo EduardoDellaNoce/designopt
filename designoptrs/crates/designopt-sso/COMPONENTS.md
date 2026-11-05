@@ -267,6 +267,7 @@ This volume response is a sampled heuristic, not a continuous-feasibility guaran
 
 Exploration and consolidation default to 20 iterations each.
 `number_samples` defaults to 100. Optional `sample_schedule` overrides that count.
+In a batch table, a `number_samples` vector such as `[2 4]` sets `sample_schedule`, and a scalar clears it (see `batch.md`).
 `exploration_samples` and `consolidation_samples` override the common schedule within their phases.
 All sample schedules are nonempty and positive. They repeat their final entry.
 Phase iteration limits are optional. `phase_iterations()` resolves them before the run.

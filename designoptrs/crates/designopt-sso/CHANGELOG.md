@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+### Batch-table cells mean the same in DesignOptPy and DesignOptRs
+
+- `number_samples` accepts a schedule vector, such as `[2 4]` or `{2,4}`, with the DesignOptPy meaning. A phase without its
+  own `exploration_samples` or `consolidation_samples` uses the vector, indexed by the phase iteration, and repeats its last
+  entry. Box cases copy the vector into each empty phase schedule and set `number_samples` to its first entry. Component cases
+  store it in `sample_schedule`. Before, a vector was an error. A scalar `number_samples` now also clears a `sample_schedule`
+  of the fixed component options, so the scalar applies as in DesignOptPy. Before, the fixed schedule silently kept precedence.
+- `growth_adaptation` `[]` selects the default `volume` policy, as `None` does in DesignOptPy. Before, `[]` was an error.
+  The column now has the same meaning in both readers.
+- **Breaking:** Inside `candidate_sampler_options`, `maximum_batches` must be a finite positive integer, as in DesignOptPy.
+  `Inf` and `[]` now fail; before, they removed the batch cap. `0` now fails before model work; before, the run stopped with
+  `work-limit` at the first sampler call. `maximum_refill_batch_size` keeps `Inf` and `[]` as no cap.
+- `maximum_sampler_evaluations` `0` in a table now fails before model work, as in DesignOptPy. Before, the run stopped with
+  `work-limit` at the first sampler call.
+- **Breaking:** When the fixed options remove the shape rows of a phase, a shape type column without
+  `use_shape_samples_<phase>` no longer turns the rows back on. A type applies only while the rows are on, as in DesignOptPy.
+  Before, a type column alone turned removed shape rows on.
+- Add `batch::prepare_box_options`, which applies one configuration over fixed box options, and
+  `batch::name_value_configuration`, which turns a name-value cell into a configuration. `prepare_box_batch_cases` and the
+  X-Ray `optimization_options` cell use them, so a box column means the same in both.
+
 ### Batch tables use the option names (breaking)
 
 - Batch-table columns are the option names of DesignOptPy, such as `number_samples`, `maximum_function_evaluations`, and

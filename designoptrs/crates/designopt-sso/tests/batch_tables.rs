@@ -7,8 +7,8 @@ use designopt_core::Result;
 use designopt_sso::batch::*;
 use designopt_sso::components::{ComponentShapeType, ComponentSsoOptions};
 use designopt_sso::{
-    BoxSsoOptions, LeannessPolicy, OptimizationPhase, RequirementSpace, TrimmingOrderMode,
-    TrimmingPasses,
+    BoxSsoOptions, GrowthAdaptation, LeannessPolicy, OptimizationPhase, RequirementSpace,
+    TrimmingOrderMode, TrimmingPasses,
 };
 use ndarray::array;
 use std::path::PathBuf;
@@ -159,7 +159,8 @@ fn component_table_configuration_preserves_phase_options_and_rejects_invalid_inp
 }
 
 /// Translate one table of option names into both Rust option records, with exact values.
-/// Regression: a column name or an enumerated value matched in another letter case, or a cap ignored `Inf`.
+/// Regression: a column name or an enumerated value matched in another letter case, or a cap ignored `Inf`,
+/// or `growth_adaptation` `[]` failed instead of selecting the default policy of both readers.
 #[test]
 fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> {
     let table = |column: &str, value: BatchOptionValue| {
@@ -214,12 +215,169 @@ fn option_name_columns_prepare_both_workflows_with_exact_values() -> Result<()> 
     let prepared = prepare_box_batch_cases(&saved, &fixed)?;
     assert!(prepared[0].options.save_labels);
     assert!(!prepared[0].options.save_geometry_change);
+    // `growth_adaptation` takes the exact policy text. `[]` selects the default `volume`, as `None` does in DesignOptPy.
+    let fixed_linear = BoxSsoOptions {
+        growth_adaptation: GrowthAdaptation::Linear,
+        ..BoxSsoOptions::default()
+    };
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    let reset = [table("growth_adaptation", empty)?];
+    assert_eq!(
+        prepare_box_batch_cases(&reset, &fixed_linear)?[0]
+            .options
+            .growth_adaptation,
+        GrowthAdaptation::Volume
+    );
+    let conservative = [table("growth_adaptation", text("volume-conservative"))?];
+    assert_eq!(
+        prepare_component_batch_cases(&conservative, &ComponentSsoOptions::default())?[0]
+            .options
+            .growth_adaptation,
+        GrowthAdaptation::VolumeConservative
+    );
+    let error = prepare_box_batch_cases(&[table("growth_adaptation", text("Volume"))?], &fixed)
+        .expect_err("growth_adaptation compares exactly");
+    assert!(error.to_string().contains("volume-conservative"), "{error}");
+    Ok(())
+}
+
+/// Protects the `number_samples` schedule meaning of DesignOptPy in both workflows.
+/// Regression: a vector failed, or a fixed component `sample_schedule` hid a case scalar.
+#[test]
+fn number_samples_vector_is_the_schedule_of_phases_without_their_own() -> Result<()> {
+    use designopt_sso::components::ComponentCountSchedule;
+    let case = |columns: &[(&str, BatchOptionValue)]| {
+        BatchCase::new(
+            "case",
+            None,
+            columns
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), value.clone()))
+                .collect(),
+        )
+    };
+    let row = BatchOptionValue::Matrix(array![[2.0, 4.0]]);
+    let column = BatchOptionValue::Matrix(array![[2.0], [4.0]]);
+    let exploration = OptimizationPhase::Exploration;
+    let consolidation = OptimizationPhase::Consolidation;
+    let boxes = prepare_box_batch_cases(
+        &[case(&[
+            ("number_samples", row.clone()),
+            ("exploration_samples", BatchOptionValue::Blank),
+        ])?],
+        &BoxSsoOptions::default(),
+    )?;
+    let options = &boxes[0].options;
+    assert_eq!(options.sample_count(exploration, 0), 2);
+    assert_eq!(options.sample_count(exploration, 3), 4);
+    assert_eq!(options.sample_count(consolidation, 0), 2);
+    // A phase with its own schedule keeps it. Column order has no effect.
+    let boxes = prepare_box_batch_cases(
+        &[case(&[
+            ("number_samples", row.clone()),
+            (
+                "exploration_samples",
+                BatchOptionValue::Matrix(array![[5.0]]),
+            ),
+        ])?],
+        &BoxSsoOptions::default(),
+    )?;
+    assert_eq!(boxes[0].options.sample_count(exploration, 0), 5);
+    assert_eq!(boxes[0].options.sample_count(consolidation, 0), 2);
+    assert_eq!(boxes[0].options.sample_count(consolidation, 3), 4);
+    let components = prepare_component_batch_cases(
+        &[case(&[("number_samples", column)])?],
+        &ComponentSsoOptions::default(),
+    )?;
+    let options = &components[0].options;
+    assert_eq!(options.sample_count(exploration, 0)?, 2);
+    assert_eq!(options.sample_count(exploration, 3)?, 4);
+    assert_eq!(options.sample_count(consolidation, 0)?, 2);
+    // A case scalar replaces a fixed schedule.
+    let fixed = ComponentSsoOptions {
+        sample_schedule: Some(ComponentCountSchedule::Values(vec![9])),
+        ..ComponentSsoOptions::default()
+    };
+    let components = prepare_component_batch_cases(
+        &[case(&[("number_samples", BatchOptionValue::Number(3.0))])?],
+        &fixed,
+    )?;
+    assert_eq!(components[0].options.sample_count(exploration, 0)?, 3);
+    for value in [
+        BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0))),
+        BatchOptionValue::Matrix(array![[2.0, 0.0]]),
+    ] {
+        let cases = [case(&[("number_samples", value)])?];
+        let error = prepare_box_batch_cases(&cases, &BoxSsoOptions::default())
+            .expect_err("an empty or zero count fails");
+        assert!(error.to_string().contains("number_samples"), "{error}");
+        assert!(prepare_component_batch_cases(&cases, &ComponentSsoOptions::default()).is_err());
+    }
+    Ok(())
+}
+
+/// Protects the shared cap rules of `candidate_sampler_options` and `maximum_sampler_evaluations`.
+/// Regression: `Inf` silently removed the batch cap in DesignOptRs only, and a zero cap ran until the first sampler call.
+#[test]
+fn candidate_sampler_caps_follow_the_shared_rules() -> Result<()> {
+    let text = |value: &str| BatchOptionValue::Text(value.to_owned());
+    let sampler = |key: &str, value: BatchOptionValue| {
+        BatchCase::new(
+            "case",
+            None,
+            [(
+                "candidate_sampler_options".to_owned(),
+                BatchOptionValue::Cells(vec![vec![text(key), value]]),
+            )]
+            .into_iter()
+            .collect(),
+        )
+    };
+    let fixed = ComponentSsoOptions::default();
+    let refill = prepare_component_batch_cases(
+        &[sampler(
+            "maximum_refill_batch_size",
+            BatchOptionValue::Number(f64::INFINITY),
+        )?],
+        &fixed,
+    )?;
+    assert_eq!(refill[0].options.sampling.batch_size, None);
+    let empty = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
+    for value in [
+        BatchOptionValue::Number(f64::INFINITY),
+        empty,
+        BatchOptionValue::Number(0.0),
+    ] {
+        let error = prepare_component_batch_cases(&[sampler("maximum_batches", value)?], &fixed)
+            .expect_err("maximum_batches must be a finite positive integer");
+        assert!(
+            error.to_string().contains("candidate_sampler_options"),
+            "{error}"
+        );
+    }
+    let zero = BatchCase::new(
+        "case",
+        None,
+        [(
+            "maximum_sampler_evaluations".to_owned(),
+            BatchOptionValue::Number(0.0),
+        )]
+        .into_iter()
+        .collect(),
+    )?;
+    let error = prepare_component_batch_cases(&[zero], &fixed)
+        .expect_err("a zero proposal cap fails before model work");
+    assert!(
+        error.to_string().contains("maximum_sampler_evaluations"),
+        "{error}"
+    );
     Ok(())
 }
 
 /// Protects the order-independent table rules: save groups, the `shape_type` override, and name checks on blank cells.
 /// Regression: a Rust field shared by several save columns took the value of the last sorted column,
 /// a phase shape column overrode `shape_type`, and a misspelled column with only blank cells passed silently.
+/// Regression: a type column turned shape rows back on that the fixed options removed.
 #[test]
 fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -348,6 +506,15 @@ fn save_groups_shape_override_and_blank_columns_follow_the_table_rules()
     assert_eq!(
         options.shape_consolidation,
         Some(ComponentShapeType::Advanced)
+    );
+    // The fixed options remove the exploration shape rows. A type column alone does not turn them back on.
+    let options = component(&[("shape_type_exploration", text("simple"))])?;
+    assert_eq!(options.shape_exploration, None);
+    let options = component(&[("shape_type", text("simple"))])?;
+    assert_eq!(options.shape_exploration, None);
+    assert_eq!(
+        options.shape_consolidation,
+        Some(ComponentShapeType::Simple)
     );
     for (column, value) in [
         ("save_sampling_box_after_trim", flag(true)),

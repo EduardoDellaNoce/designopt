@@ -8,11 +8,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::components::{
-    ComponentLayout, ComponentOptimizationResult, ComponentSsoOptions, ComponentTerminationReason,
-    optimize_components,
+    ComponentCountSchedule, ComponentLayout, ComponentOptimizationResult, ComponentSsoOptions,
+    ComponentTerminationReason, optimize_components,
 };
 use crate::{
-    BoxOptimizationResult, BoxSsoOptions, OptimizationPhase, SsoTerminationReason, optimize_box,
+    BoxOptimizationResult, BoxSsoOptions, GrowthAdaptation, OptimizationPhase,
+    SsoTerminationReason, optimize_box,
 };
 use designopt_core::{DesignBox, DesignEvaluator, DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv, write_csv};
@@ -416,18 +417,23 @@ enum TableColumn {
     CandidateSamplerOptions,
     /// A component shape column. `apply_component_shape_columns` decides all of them together.
     Shape,
+    /// The `number_samples` column: one count, or a schedule vector. The workflow applies it after
+    /// every other column, because a vector fills only the phase schedules that are still absent.
+    NumberSamples,
+    /// The `growth_adaptation` column: the exact policy text `linear`, `volume`, or `volume-conservative`.
+    GrowthAdaptation,
 }
 
 /// Columns that box and component tables share, with the option field that each one sets.
 /// Column names are the option names of DesignOptPy, compared exactly (case-sensitive, no trimming).
-/// The portable columns run with the same meaning in DesignOptPy. `growth_adaptation` takes the
-/// Rust text names `linear`, `volume`, and `volume-conservative`, so it is not portable.
+/// These columns have the same meaning in DesignOptPy. `growth_adaptation` takes the policy names
+/// `linear`, `volume`, and `volume-conservative`, which DesignOptPy maps to its three built-in policies.
 /// A column that holds a function has no text form. Input text never resolves executable functions.
 /// Use `prepare_batch_cases` with a caller-owned registry for those.
 const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
     ("requirement_space", TableColumn::Field("requirement_space")),
     ("apply_leanness", TableColumn::Field("apply_leanness")),
-    ("number_samples", TableColumn::Field("number_samples")),
+    ("number_samples", TableColumn::NumberSamples),
     (
         "exploration_samples",
         TableColumn::Field("exploration_samples"),
@@ -466,7 +472,7 @@ const SHARED_COLUMNS: &[(&str, TableColumn)] = &[
         "maximum_growth_factor",
         TableColumn::Field("maximum_growth_factor"),
     ),
-    ("growth_adaptation", TableColumn::Field("growth_adaptation")),
+    ("growth_adaptation", TableColumn::GrowthAdaptation),
     (
         "target_accepted_fraction",
         TableColumn::Field("target_accepted_fraction"),
@@ -650,14 +656,15 @@ const COMPONENT_COLUMNS: &[(&str, TableColumn)] = &[
 
 /// Option fields of a cap. `Inf` in the table means no limit, so the field becomes `None`.
 /// DesignOptPy reads `Inf` the same way for the three evaluation caps, `maximum_trimming_passes`,
-/// and `maximum_sampler_evaluations`. Inside `candidate_sampler_options`, `Inf` is not portable.
+/// `maximum_sampler_evaluations`, and `maximum_refill_batch_size` inside `candidate_sampler_options`
+/// (the field `sampling.batch_size`). `maximum_batches` is not a cap of this kind: DesignOptPy has no
+/// unlimited batch count, so both readers require a finite positive integer there.
 const CAP_FIELDS: &[&str] = &[
     "maximum_function_evaluations",
     "maximum_exploration_evaluations",
     "maximum_consolidation_evaluations",
     "trimming.maximum_passes",
     "sampling.maximum_proposals",
-    "sampling.maximum_batches",
     "sampling.batch_size",
 ];
 
@@ -723,6 +730,18 @@ fn batch_name_value_pairs(value: &BatchOptionValue) -> Result<Vec<(String, &Batc
     Ok(pairs)
 }
 
+/// Convert a name-value cell into a configuration keyed by its names, as one table row holds it.
+/// The cell is one row of alternating names and values, `{'a',1,'b',2}`, or rows of exactly two entries,
+/// `{'a',1;'b',2}`. Names are text and compare exactly. A later repeated name replaces the earlier one.
+/// `{}` gives an empty configuration. Any other value, such as text or a matrix, is an input error.
+/// The X-Ray `optimization_options` cell uses this form with box batch-table column names.
+pub fn name_value_configuration(value: &BatchOptionValue) -> Result<BatchConfiguration> {
+    Ok(batch_name_value_pairs(value)?
+        .into_iter()
+        .map(|(name, value)| (name, value.clone()))
+        .collect())
+}
+
 /// Read one Boolean save column. Numbers and text other than the literals `true` and `false` are errors.
 fn batch_flag(value: &BatchOptionValue) -> Result<bool> {
     match value {
@@ -733,26 +752,116 @@ fn batch_flag(value: &BatchOptionValue) -> Result<bool> {
     }
 }
 
+/// Return the count of a number that is a finite whole number of at least 1, or `None` for any other value.
+/// Input domain: any literal value. Output domain: `1..usize::MAX`. `Inf`, NaN, 0, fractions, and text give `None`.
+fn positive_count(value: &BatchOptionValue) -> Option<usize> {
+    match value {
+        BatchOptionValue::Number(number)
+            if number.is_finite()
+                && *number >= 1.0
+                && number.fract() == 0.0
+                && *number < usize::MAX as f64 =>
+        {
+            Some(*number as usize)
+        }
+        _ => None,
+    }
+}
+
+/// The value of a `number_samples` cell, with the meaning of DesignOptPy `CommonSsoOptions.number_samples`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SampleCount {
+    /// One sample count for every iteration of both phases.
+    Scalar(usize),
+    /// A nonempty schedule. The zero-based iteration of a phase indexes it, and the last entry repeats.
+    Schedule(Vec<usize>),
+}
+
+/// Read a `number_samples` cell as one count or a schedule vector.
+///
+/// A scalar is a finite whole number of at least 1. A vector is a numeric matrix with one row or one column,
+/// such as `[2 4]`, `[2;4]`, or `[5]`, or a one-row cell of numbers, such as `{2,4}`. Each entry is a finite
+/// whole number of at least 1. `[]` fails, because `number_samples` has no unset value. A matrix with several
+/// rows and columns, a cell with several rows, text, a Boolean, 0, a negative or fractional entry, `Inf`, and NaN fail.
+fn batch_sample_count(value: &BatchOptionValue) -> Result<SampleCount> {
+    let invalid = || {
+        DesignOptError::InvalidInput(
+            "number_samples must be a positive integer or a one-row or one-column vector of positive integers, such as [2 4]".into(),
+        )
+    };
+    match value {
+        BatchOptionValue::Number(_) => positive_count(value)
+            .map(SampleCount::Scalar)
+            .ok_or_else(invalid),
+        BatchOptionValue::Matrix(values)
+            if !values.is_empty() && (values.nrows() == 1 || values.ncols() == 1) =>
+        {
+            values
+                .iter()
+                .map(|entry| positive_count(&BatchOptionValue::Number(*entry)).ok_or_else(invalid))
+                .collect::<Result<Vec<_>>>()
+                .map(SampleCount::Schedule)
+        }
+        BatchOptionValue::Cells(rows) if rows.len() == 1 && !rows[0].is_empty() => rows[0]
+            .iter()
+            .map(|entry| positive_count(entry).ok_or_else(invalid))
+            .collect::<Result<Vec<_>>>()
+            .map(SampleCount::Schedule),
+        _ => Err(invalid()),
+    }
+}
+
+/// Read a `growth_adaptation` cell. The value is the exact, case-sensitive text `linear`, `volume`, or
+/// `volume-conservative`. `[]` selects the default `volume` policy, as `None` does in DesignOptPy.
+/// Any other text, a number, a Boolean, or a cell fails with an error that lists the three names.
+fn batch_growth_adaptation(value: &BatchOptionValue) -> Result<GrowthAdaptation> {
+    let policy = match value {
+        BatchOptionValue::Matrix(values) if values.is_empty() => Some(GrowthAdaptation::Volume),
+        BatchOptionValue::Text(name) => GrowthAdaptation::from_name(name),
+        _ => None,
+    };
+    policy.ok_or_else(|| {
+        DesignOptError::InvalidInput(
+            "growth_adaptation must be the exact text linear, volume, or volume-conservative, or [] for volume".into(),
+        )
+    })
+}
+
+/// Column values that a workflow decides after every column of a case is applied.
+/// Returning them keeps the result independent of the sorted column order.
+struct CaseColumns<'a> {
+    /// The nonblank component shape columns. `apply_component_shape_columns` decides them together.
+    shapes: BTreeMap<&'a str, &'a BatchOptionValue>,
+    /// The nonblank `number_samples` value.
+    number_samples: Option<SampleCount>,
+}
+
 /// Apply every column of one case through the column table of `workflow`.
 ///
 /// The name check comes first and covers blank cells too, so a misspelled column always fails.
 /// Blank cells then inherit the fixed options. A nonblank `[]` clears an optional field.
 /// Save groups follow the order-independent rule of `TableColumn::SaveGroup`.
-/// `apply_field` sets one Rust field. The returned map holds the nonblank shape columns, which
-/// the component workflow decides together. Errors name the column.
+/// `apply_field` sets one Rust field. The returned columns hold the nonblank shape columns and the
+/// `number_samples` value, which the workflow decides after all other columns. Errors name the column.
 fn apply_table_case<'a, O>(
     options: &mut O,
     configuration: &'a BatchConfiguration,
     workflow: &TableWorkflow,
     apply_field: fn(&mut O, &str, &BatchOptionValue) -> Result<()>,
-) -> Result<BTreeMap<&'a str, &'a BatchOptionValue>> {
+) -> Result<CaseColumns<'a>> {
     let set = |options: &mut O, field: &str, value: &BatchOptionValue| {
-        if CAP_FIELDS.contains(&field)
-            && matches!(value, BatchOptionValue::Number(number) if *number == f64::INFINITY)
-        {
+        let number =
+            |target: f64| matches!(value, BatchOptionValue::Number(number) if *number == target);
+        if CAP_FIELDS.contains(&field) && number(f64::INFINITY) {
             // An empty value clears the optional cap, so `Inf` removes the limit.
             let unavailable = BatchOptionValue::Matrix(ndarray::Array2::zeros((0, 0)));
             apply_field(options, field, &unavailable)
+        } else if field == "sampling.maximum_proposals" && number(0.0) {
+            // A zero proposal cap can only stop the run at the first sampler call.
+            // DesignOptPy rejects it before model work, so the table reader rejects it too.
+            Err(DesignOptError::InvalidInput(
+                "maximum_sampler_evaluations must be a positive integer, Inf, or []".into(),
+            ))
         } else {
             apply_field(options, field, value)
         }
@@ -775,6 +884,7 @@ fn apply_table_case<'a, O>(
     }
     let mut groups: BTreeMap<&str, Option<bool>> = BTreeMap::new();
     let mut shapes = BTreeMap::new();
+    let mut number_samples = None;
     for (column, kind, value) in columns {
         if matches!(value, BatchOptionValue::Blank) {
             continue;
@@ -796,17 +906,33 @@ fn apply_table_case<'a, O>(
             }),
             TableColumn::CandidateSamplerOptions => {
                 batch_name_value_pairs(value).and_then(|pairs| {
-                    pairs.into_iter().try_for_each(|(name, item)| {
-                        let field = match name.as_str() {
-                            "maximum_batches" => "sampling.maximum_batches",
-                            "maximum_refill_batch_size" => "sampling.batch_size",
-                            _ => {
-                                return Err(DesignOptError::InvalidInput(format!(
-                                    "unknown option '{name}'; the keys are maximum_batches and maximum_refill_batch_size"
-                                )));
+                    pairs.into_iter().try_for_each(|(name, item)| match name.as_str() {
+                        // DesignOptPy has no unlimited batch count, and a rejection sampler without a
+                        // batch cap need not end on an empty region. So the cap is a finite positive integer.
+                        "maximum_batches" => {
+                            let count = positive_count(item).ok_or_else(|| {
+                                DesignOptError::InvalidInput(
+                                    "maximum_batches must be a finite positive integer; Inf and [] are not valid, because the batch count needs a cap".into(),
+                                )
+                            })?;
+                            apply_field(
+                                options,
+                                "sampling.maximum_batches",
+                                &BatchOptionValue::Number(count as f64),
+                            )
+                        }
+                        // `Inf` and `[]` mean no cap: one batch holds the requested row count.
+                        "maximum_refill_batch_size" => {
+                            if matches!(item, BatchOptionValue::Number(number) if *number == 0.0) {
+                                return Err(DesignOptError::InvalidInput(
+                                    "maximum_refill_batch_size must be a positive integer, Inf, or []".into(),
+                                ));
                             }
-                        };
-                        set(options, field, item)
+                            set(options, "sampling.batch_size", item)
+                        }
+                        _ => Err(DesignOptError::InvalidInput(format!(
+                            "unknown option '{name}'; the keys are maximum_batches and maximum_refill_batch_size"
+                        ))),
                     })
                 })
             }
@@ -814,6 +940,16 @@ fn apply_table_case<'a, O>(
                 shapes.insert(column, value);
                 Ok(())
             }
+            TableColumn::NumberSamples => batch_sample_count(value).map(|count| {
+                number_samples = Some(count);
+            }),
+            TableColumn::GrowthAdaptation => batch_growth_adaptation(value).and_then(|policy| {
+                apply_field(
+                    options,
+                    "growth_adaptation",
+                    &BatchOptionValue::Text(policy.as_str().into()),
+                )
+            }),
         };
         result.map_err(|error| annotate(column, error))?;
     }
@@ -822,7 +958,10 @@ fn apply_table_case<'a, O>(
             apply_field(options, field, &BatchOptionValue::Boolean(flag))?;
         }
     }
-    Ok(shapes)
+    Ok(CaseColumns {
+        shapes,
+        number_samples,
+    })
 }
 
 /// Set one box option field or dotted nested field through the Serde names of the option record.
@@ -861,21 +1000,60 @@ fn apply_box_batch_option(
 /// Nonblank case values override `fixed`; blank cells inherit it. Validate every case before returning any run-ready records.
 /// Columns are the box option names of DesignOptPy, compared exactly.
 /// An unknown column is an error, even when all its cells are blank, and so is a component-only column.
+/// Each case goes through `prepare_box_options`.
 pub fn prepare_box_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &BoxSsoOptions,
 ) -> Result<Vec<BatchCase<BoxSsoOptions>>> {
     prepare_table_cases(cases, fixed, |options, configuration| {
-        apply_table_case(options, configuration, &BOX_TABLE, apply_box_batch_option)?;
-        options.validate()
+        *options = prepare_box_options(configuration, fixed)?;
+        Ok(())
     })
 }
 
+/// Apply one box configuration over `fixed` and return validated options.
+///
+/// Input: a configuration keyed by box batch-table column names, as one row of a box table or the X-Ray
+/// `optimization_options` cell holds it. Output: a copy of `fixed` with each nonblank value applied, or an
+/// input error that names the column. A box table and the X-Ray cell use this one code path, so a name and a
+/// value mean the same in both.
+///
+/// A scalar `number_samples` sets `number_samples`. A `number_samples` vector is a schedule with the meaning
+/// of DesignOptPy: after every column is applied, it fills `exploration_samples` and `consolidation_samples`
+/// where each is still empty, and `number_samples` becomes its first entry. A phase with its own schedule keeps it.
+/// `BoxSsoOptions` needs no extra field, because its phase schedules already hold the plan.
+pub fn prepare_box_options(
+    configuration: &BatchConfiguration,
+    fixed: &BoxSsoOptions,
+) -> Result<BoxSsoOptions> {
+    let mut options = fixed.clone();
+    let columns = apply_table_case(
+        &mut options,
+        configuration,
+        &BOX_TABLE,
+        apply_box_batch_option,
+    )?;
+    match columns.number_samples {
+        Some(SampleCount::Scalar(count)) => options.number_samples = count,
+        Some(SampleCount::Schedule(counts)) => {
+            for phase in [
+                &mut options.exploration_samples,
+                &mut options.consolidation_samples,
+            ] {
+                if phase.is_empty() {
+                    phase.clone_from(&counts);
+                }
+            }
+            options.number_samples = counts[0];
+        }
+        None => {}
+    }
+    options.validate()?;
+    Ok(options)
+}
+
 /// Read a component count schedule from a finite nonnegative scalar or nonempty integer vector. `[]` clears it.
-fn batch_count_schedule(
-    value: &BatchOptionValue,
-) -> Result<Option<crate::components::ComponentCountSchedule>> {
-    use crate::components::ComponentCountSchedule;
+fn batch_count_schedule(value: &BatchOptionValue) -> Result<Option<ComponentCountSchedule>> {
     Ok(match value {
         BatchOptionValue::Matrix(values) if values.is_empty() => None,
         BatchOptionValue::Number(_) => {
@@ -903,7 +1081,6 @@ fn apply_component_batch_option(
         options,
         name,
         value,
-        number_samples,
         maximum_iterations,
         maximum_exploration_iterations,
         maximum_consolidation_iterations,
@@ -968,13 +1145,14 @@ fn apply_component_batch_option(
 ///
 /// A nonblank `shape_type` sets both phase types. It overrides `shape_type_exploration` and
 /// `shape_type_consolidation`, whatever the column order. `[]` in `shape_type` means no override.
-/// A false `use_shape_samples_<phase>` removes the shape rows of that phase.
-/// A true one keeps the type of that phase: `shape_type`, else `shape_type_<phase>`, else the fixed type,
+/// For each phase, a true `use_shape_samples_<phase>` turns the shape rows on, and a false one turns them off.
+/// Without that column, the rows keep the on or off state of the fixed options. A type column never turns rows on or off.
+/// While the rows are on, the type of the phase is `shape_type`, else `shape_type_<phase>`, else the fixed type,
 /// else the `ComponentSsoOptions` default of the phase (`advanced` in exploration, `simple` in consolidation).
-/// Without a `use_shape_samples_<phase>` value, a given type replaces the fixed type, and otherwise the fixed choice stays.
-/// Type values are exactly `advanced` or `simple`. DesignOptPy applies the same rule when the fixed options keep the
-/// shape rows of the phase. One Rust field holds the type and the on or off choice, so a given type also turns
-/// removed shape rows back on. DesignOptPy keeps its separate fixed choice there.
+/// Type values are exactly `advanced` or `simple`. This is the DesignOptPy rule.
+/// One Rust field holds the type and the on or off state, so a field that is `None` holds no fixed type.
+/// When the fixed options remove the rows and the case turns them on without a type, the phase default applies.
+/// DesignOptPy uses its separate fixed type there, which is the same default unless an API caller set another type.
 fn apply_component_shape_columns(
     options: &mut ComponentSsoOptions,
     shapes: &BTreeMap<&str, &BatchOptionValue>,
@@ -1025,7 +1203,8 @@ fn apply_component_shape_columns(
         *field = match use_shapes {
             Some(false) => None,
             Some(true) => Some(given.or(*field).unwrap_or(default)),
-            None => given.or(*field),
+            // A type applies only while the fixed rows are on. It does not turn removed rows back on.
+            None => field.map(|fixed| given.unwrap_or(fixed)),
         };
     }
     Ok(())
@@ -1035,18 +1214,32 @@ fn apply_component_shape_columns(
 /// Blank cells inherit `fixed`. Columns are the component option names of DesignOptPy, compared exactly.
 /// An unknown column is an error, even when all its cells are blank, and so is a box-only column.
 /// Scalar or vector schedules retain their fixed or repeat-last behavior. Every completed options record is validated.
+/// A scalar `number_samples` sets `number_samples` and clears a fixed `sample_schedule`, so the scalar applies as in
+/// DesignOptPy. A `number_samples` vector becomes `sample_schedule`, and `number_samples` becomes its first entry.
+/// Phase schedules (`exploration_samples`, `consolidation_samples`) keep precedence over both.
 pub fn prepare_component_batch_cases(
     cases: &[BatchCase<BatchConfiguration>],
     fixed: &ComponentSsoOptions,
 ) -> Result<Vec<BatchCase<ComponentSsoOptions>>> {
     prepare_table_cases(cases, fixed, |options, configuration| {
-        let shapes = apply_table_case(
+        let columns = apply_table_case(
             options,
             configuration,
             &COMPONENT_TABLE,
             apply_component_batch_option,
         )?;
-        apply_component_shape_columns(options, &shapes)?;
+        apply_component_shape_columns(options, &columns.shapes)?;
+        match columns.number_samples {
+            Some(SampleCount::Scalar(count)) => {
+                options.number_samples = count;
+                options.sample_schedule = None;
+            }
+            Some(SampleCount::Schedule(counts)) => {
+                options.number_samples = counts[0];
+                options.sample_schedule = Some(ComponentCountSchedule::Values(counts));
+            }
+            None => {}
+        }
         options.validate()
     })
 }
@@ -1312,7 +1505,7 @@ impl fmt::Display for BatchFailure {
 }
 
 impl std::error::Error for BatchFailure {
-    /// Expose the underlying DesignOpt error for typed downstream diagnostics.
+    /// Expose the underlying `DesignOptError` for typed downstream diagnostics.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(&self.source)
     }
