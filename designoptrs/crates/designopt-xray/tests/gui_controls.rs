@@ -439,6 +439,144 @@ fn a_press_on_a_projection_drags_a_bound_or_selects_a_sample_by_tab() {
     assert_eq!(moved.box_upper, before[pair[0]].box_upper);
 }
 
+/// Return the press or release event of the primary pointer button at `pos`.
+fn primary_button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+/// Return the screen position of the box lower line on the horizontal axis of projection 0, at
+/// the plot middle, with the variable of that axis.
+fn lower_line_of_first_plot(app: &XRayApp) -> (Pos2, usize) {
+    let plot = app.plot_rect(0).unwrap();
+    let variable = app.session.projection_result().unwrap().projections[0].pair[0];
+    let v = &app.session.domain.config().variables[variable];
+    let fraction = ((v.box_lower - v.lower) / (v.upper - v.lower)) as f32;
+    (
+        Pos2::new(plot.left() + fraction * plot.width(), plot.center().y),
+        variable,
+    )
+}
+
+/// A press on a box line grabs it. The line follows a move of 3 points, which is less than the
+/// 6-point click distance of egui, and the range slider of that frame already shows the new bound.
+/// This protects against a line that waits for 6 points and then jumps, and against controls that
+/// show the bound one pointer move behind the plot drag.
+#[test]
+fn a_box_line_follows_a_small_move_in_the_same_frame() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let (line, variable) = lower_line_of_first_plot(&app);
+    let before = app.session.domain.config().variables[variable].box_lower;
+    let handle = app.slider_handles(variable).unwrap()[0];
+    frame(&mut app, &context, vec![Event::PointerMoved(line)]);
+    frame(&mut app, &context, vec![primary_button(line, true)]);
+    frame(
+        &mut app,
+        &context,
+        vec![Event::PointerMoved(line + Vec2::new(3.0, 0.0))],
+    );
+    assert!(app.session.domain.config().variables[variable].box_lower > before);
+    assert!(app.slider_handles(variable).unwrap()[0] > handle);
+}
+
+/// The first edit after an update shows the notice that the samples are historical, and the plots
+/// move. A dragged line keeps following the pointer after this layout change: after the next move,
+/// the frame draws the line under the pointer, within half a point.
+/// This protects against a drag that ends, or that loses its grab, when its first edit moves the
+/// plots.
+#[test]
+fn a_box_line_keeps_following_the_pointer_when_the_first_edit_moves_the_plots() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let (line, _) = lower_line_of_first_plot(&app);
+    frame(&mut app, &context, vec![Event::PointerMoved(line)]);
+    frame(&mut app, &context, vec![primary_button(line, true)]);
+    frame(
+        &mut app,
+        &context,
+        vec![Event::PointerMoved(line + Vec2::new(3.0, 0.0))],
+    );
+    let pointer = line + Vec2::new(20.0, 0.0);
+    frame(&mut app, &context, vec![Event::PointerMoved(pointer)]);
+    let (drawn, _) = lower_line_of_first_plot(&app);
+    assert!(
+        (drawn.x - pointer.x).abs() < 0.5,
+        "line at {drawn:?}, pointer at {pointer:?}"
+    );
+}
+
+/// A press and release near a box line, without a move, leaves the bound and the samples current.
+/// This protects against a grab that moves the line to the pointer, which would change the bound by
+/// up to the grab distance and make the samples historical.
+#[test]
+fn a_press_on_a_box_line_without_a_move_changes_nothing() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let (line, variable) = lower_line_of_first_plot(&app);
+    let before = app.session.domain.config().variables[variable].clone();
+    let near = line + Vec2::new(4.0, 0.0);
+    drag(&mut app, &context, near, near);
+    assert_eq!(app.session.domain.config().variables[variable], before);
+    assert!(app.session.projections_current());
+}
+
+/// A click on a box line, followed at once by a press and a move away from that line, leaves the
+/// bound of that line unchanged.
+/// This protects against a released grab that the next press continues: the old line would then
+/// follow a pointer that never pressed it.
+#[test]
+fn a_new_press_does_not_continue_a_released_line_grab() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let (line, variable) = lower_line_of_first_plot(&app);
+    let before = app.session.domain.config().variables[variable].box_lower;
+    let away = line + Vec2::new(40.0, 0.0);
+    frame(&mut app, &context, vec![Event::PointerMoved(line)]);
+    frame(&mut app, &context, vec![primary_button(line, true)]);
+    frame(&mut app, &context, vec![primary_button(line, false)]);
+    frame(&mut app, &context, vec![primary_button(away, true)]);
+    frame(
+        &mut app,
+        &context,
+        vec![Event::PointerMoved(away + Vec2::new(5.0, 0.0))],
+    );
+    frame(&mut app, &context, vec![primary_button(away, false)]);
+    assert_eq!(
+        app.session.domain.config().variables[variable].box_lower,
+        before
+    );
+}
+
+/// A press on a range-slider handle grabs it, so the handle follows a move of 3 points, which is
+/// less than the 6-point click distance of egui.
+/// This protects against a slider handle that waits for 6 points and then jumps.
+#[test]
+fn a_slider_handle_follows_a_small_move() {
+    let mut app = app_with_current_samples();
+    let context = egui::Context::default();
+    frame(&mut app, &context, vec![]);
+    let before = app.session.domain.config().variables[0].box_lower;
+    let handles = app.slider_handles(0).unwrap();
+    let start = Pos2::new(handles[0], app.slider_rect(0).unwrap().top() + 10.0);
+    frame(&mut app, &context, vec![Event::PointerMoved(start)]);
+    frame(&mut app, &context, vec![primary_button(start, true)]);
+    frame(
+        &mut app,
+        &context,
+        vec![Event::PointerMoved(start - Vec2::new(3.0, 0.0))],
+    );
+    assert!(app.session.domain.config().variables[0].box_lower < before);
+}
+
 /// A box bound outside its interval moves to the nearest end and reports a warning.
 /// This protects against a typed value that the box silently ignores or stores unclipped.
 #[test]

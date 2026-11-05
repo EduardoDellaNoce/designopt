@@ -464,6 +464,11 @@ Editing rules:
   The mark stays until the field takes the focus or another status replaces the error.
 - Each slider track spans the design space of its variable, so moving one handle does not move the other handle.
   The slider ticks are those of the plot axes.
+- A press on a box line or a slider handle grabs it. The line or handle follows the pointer from the first move, also a
+  move of one point. Every plot, slider, and field shows the new bound in the frame of the move.
+  A box line keeps its distance to the pointer from the press, so a press without a move does not change the bound.
+  A release ends the drag. When the plots move during a drag, for example when the first edit after an update shows the
+  notice that the samples are historical, the line returns under the pointer in the next frame and the drag goes on.
 - Field edits, moved sliders, dragged lines, and requirement toggles do not evaluate the model. They leave the retained samples historical until **Update Plot**.
 - A violation color, the display controls, and the plots per row change the display only, so current samples stay current.
 - **Undo** (`Ctrl+Z`) restores the bounds before the last bound edit or optimization. One slider or line drag is one step. **Redo** (`Ctrl+Y` or `Ctrl+Shift+Z`) applies the step again. Undo evaluates no model, so the samples become historical until **Update Plot**.

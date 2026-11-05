@@ -644,12 +644,26 @@ struct StatusEntry {
     time: f64,
 }
 
-/// One solution bound that the pointer is moving.
+/// One solution bound that the pointer is moving, or would move if pressed.
+/// The line keeps its distance to the pointer from the press, so a grab never makes the line jump.
 #[derive(Clone, Copy, PartialEq)]
 struct DragFace {
+    /// Index of the projection whose line the press grabbed.
     projection: usize,
+    /// Design variable of the bound.
     coordinate: usize,
+    /// True for the upper bound, false for the lower bound.
     upper: bool,
+    /// Line position minus pointer position at the press, in GUI points along the dragged axis.
+    offset: f32,
+    /// Pointer position at the press, in GUI points.
+    origin: Pos2,
+    /// Plot area that the last conversion of the pointer used, in GUI points. A frame that draws
+    /// the plot in another area asks for one more frame, so the line returns under the pointer.
+    plot: Rect,
+    /// True after the pointer first leaves `origin`. Until then, the bound keeps its value, so a
+    /// press and release without a move changes nothing.
+    moved: bool,
 }
 
 /// Marker shape of a sample class.
@@ -1111,7 +1125,8 @@ pub struct XRayApp {
     /// Variable and frame of the last slider or line move. Moves of one gesture share one undo step.
     undo_gesture: Option<(usize, u64)>,
     frame: u64,
-    /// The primary pointer button is down in this frame, so a slider or line drag goes on.
+    /// The primary pointer button is down in this frame, or its release arrives in this frame, so a
+    /// slider or line drag goes on. A last move that arrives with the release stays in the gesture.
     pointer_down: bool,
     time: f64,
     /// Sample classes that the plots do not draw. Counts and labels stay unchanged.
@@ -1519,7 +1534,7 @@ impl XRayApp {
         self.frame = self.frame.wrapping_add(1);
         // A released pointer ends the drag gesture one frame after its last move, so the next
         // drag of the same variable starts a new Undo step.
-        self.pointer_down = ctx.input(|i| i.pointer.primary_down());
+        self.pointer_down = ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released());
         // A new press starts a new gesture, also right after the release of the last one.
         if ctx.input(|i| i.pointer.primary_pressed()) {
             self.undo_gesture = None;
@@ -1612,6 +1627,7 @@ impl XRayApp {
                 }
             }
         }
+        self.follow_dragged_bound(ctx);
         self.update_freshness(ctx);
         egui::TopBottomPanel::bottom("xray-status-row")
             .frame(
@@ -1639,8 +1655,93 @@ impl XRayApp {
         self.file_browser(ctx);
         self.finish_field_edit(ctx);
         let finished = std::mem::take(&mut self.fields.finished);
+        // The panels drew the earlier values, so a frame that applies an edit asks for one more
+        // frame at once. Otherwise the plots would show the edit only after the next input.
+        if !finished.is_empty() || !edits.is_empty() {
+            ctx.request_repaint();
+        }
         for edit in finished.into_iter().chain(edits) {
             self.apply_edit(edit);
+        }
+    }
+    /// Move the dragged box bound to the pointer, at the start of a frame, before any panel draws.
+    ///
+    /// Behavior: while a line drag is active, the bound takes the axis value under the pointer plus
+    /// the grab offset, limited to the design space and the other bound of the variable. The plots,
+    /// the range slider, and the box fields of this frame then all show the new bound. A press and
+    /// release without a move changes nothing. The release applies its last move and ends the drag.
+    /// A new press, a running job, or the Values tab also ends it. An unchanged bound gives no edit.
+    ///
+    /// Theory: an immediate-mode window draws every control from the current values in each frame.
+    /// An edit found while the plots draw applies only after they drew, so the frame shows the bound
+    /// one pointer move behind. This method uses the plot area that the last frame drew, so it can
+    /// convert the pointer position before the plots draw again. A layout change can move that area,
+    /// for example when the first edit after an update shows the notice that the samples are
+    /// historical. The plot loop then asks for one more frame, which converts the same pointer
+    /// position with the new area, so the line returns under the pointer and the drag goes on.
+    /// The axes keep the design space of the shown samples, as in the drawn plot.
+    fn follow_dragged_bound(&mut self, ctx: &egui::Context) {
+        let Some(mut face) = self.active_face else {
+            return;
+        };
+        let (pressed, down, released, pointer) = ctx.input(|input| {
+            (
+                input.pointer.primary_pressed(),
+                input.pointer.primary_down(),
+                input.pointer.primary_released(),
+                input.pointer.interact_pos(),
+            )
+        });
+        // A new press starts a new gesture, which the plot may grab again.
+        if pressed
+            || !(down || released)
+            || self.worker.is_busy()
+            || self.tab == Tab::ValuesFromPlot
+        {
+            self.active_face = None;
+            return;
+        }
+        let (Some(pointer), Some(plot), Some(result)) = (
+            pointer,
+            self.plot_rect(face.projection),
+            self.session.projection_result(),
+        ) else {
+            return;
+        };
+        face.plot = plot;
+        face.moved |= pointer != face.origin;
+        // The release ends the drag after its last move applies, so the next press cannot
+        // continue it.
+        self.active_face = (!released).then_some(face);
+        let live = &self.session.domain.config().variables;
+        let (Some(projection), Some(axis), Some(v)) = (
+            result.projections.get(face.projection),
+            result.configuration.variables.get(face.coordinate),
+            live.get(face.coordinate),
+        ) else {
+            return;
+        };
+        if !face.moved {
+            return;
+        }
+        let (screen, low, high) = if face.coordinate == projection.pair[0] {
+            (pointer.x + face.offset, plot.left(), plot.right())
+        } else {
+            (pointer.y + face.offset, plot.bottom(), plot.top())
+        };
+        let value = screen_to_data(screen, axis, low, high);
+        let [lower, upper] = move_range_handle(
+            [v.lower, v.upper],
+            [v.box_lower, v.box_upper],
+            face.upper,
+            value,
+        );
+        if [lower, upper] != [v.box_lower, v.box_upper] {
+            self.apply_edit(Edit::BoxInterval {
+                variable: face.coordinate,
+                lower,
+                upper,
+            });
         }
     }
     /// Open the file browser for one path field. The browser starts in the folder of the field's path.
@@ -6081,6 +6182,14 @@ impl XRayApp {
                     self.displayed_samples += p.samples.nrows();
                     let plot = plot_rect(tile, text);
                     self.plot_rects[i] = Some(plot);
+                    // The dragged bound of this frame came from the earlier area of this plot.
+                    // One more frame converts the pointer with the new area.
+                    if self
+                        .active_face
+                        .is_some_and(|face| face.projection == i && face.plot != plot)
+                    {
+                        ui.ctx().request_repaint();
+                    }
                     let [a, b] = p.pair;
                     let producing = &result.configuration.variables;
                     let map_x = |value: f64| {
@@ -6296,20 +6405,25 @@ impl XRayApp {
                     if icon_response.clicked() {
                         toggle_focus = Some(i);
                     }
+                    // The offset is the signed distance from the position to the line.
                     let near_bound = |position: Pos2| {
                         [
-                            (a, false, (position.x - lines[0]).abs()),
-                            (a, true, (position.x - lines[1]).abs()),
-                            (b, false, (position.y - lines[2]).abs()),
-                            (b, true, (position.y - lines[3]).abs()),
+                            (a, false, lines[0] - position.x),
+                            (a, true, lines[1] - position.x),
+                            (b, false, lines[2] - position.y),
+                            (b, true, lines[3] - position.y),
                         ]
                         .into_iter()
-                        .filter(|item| item.2 <= GRAB_DISTANCE)
-                        .min_by(|left, right| left.2.total_cmp(&right.2))
-                        .map(|(coordinate, upper, _)| DragFace {
+                        .filter(|item| item.2.abs() <= GRAB_DISTANCE)
+                        .min_by(|left, right| left.2.abs().total_cmp(&right.2.abs()))
+                        .map(|(coordinate, upper, offset)| DragFace {
                             projection: i,
                             coordinate,
                             upper,
+                            offset,
+                            origin: position,
+                            plot,
+                            moved: false,
                         })
                     };
                     let mut highlighted = self.active_face.filter(|f| f.projection == i);
@@ -6367,33 +6481,18 @@ impl XRayApp {
                                     },
                                 );
                             }
-                            if response.drag_started() {
+                            // egui starts the drag of an area that also senses clicks only after
+                            // the pointer moves 6 points, because until then the press can still
+                            // be a click. The press itself grabs the line instead, so the line
+                            // follows the pointer from the first move. `follow_dragged_bound`
+                            // moves the bound at the start of each later frame, before anything
+                            // draws.
+                            if !command
+                                && response.is_pointer_button_down_on()
+                                && ui.input(|input| input.pointer.primary_pressed())
+                            {
                                 let origin = ui.input(|input| input.pointer.press_origin());
                                 self.active_face = origin.and_then(near_bound);
-                            }
-                            if response.dragged()
-                                && let Some(face) = self.active_face.filter(|f| f.projection == i)
-                                && let Some(position) = response.interact_pointer_pos()
-                            {
-                                let (screen, low, high) = if face.coordinate == a {
-                                    (position.x, plot.left(), plot.right())
-                                } else {
-                                    (position.y, plot.bottom(), plot.top())
-                                };
-                                let value =
-                                    screen_to_data(screen, &producing[face.coordinate], low, high);
-                                let v = &overlay[face.coordinate];
-                                let [lower, upper] = move_range_handle(
-                                    [v.lower, v.upper],
-                                    [v.box_lower, v.box_upper],
-                                    face.upper,
-                                    value,
-                                );
-                                edits.push(Edit::BoxInterval {
-                                    variable: face.coordinate,
-                                    lower,
-                                    upper,
-                                });
                             }
                             if response.drag_stopped() {
                                 self.active_face = None;
@@ -7667,7 +7766,12 @@ fn range_slider(
         track_position(values[1], limits, left, right),
     ];
     let mut moved = None;
-    if response.drag_started() || response.clicked() {
+    // egui starts the drag of an area that also senses clicks only after the pointer moves
+    // 6 points. The press selects and moves the handle instead, so the handle follows the pointer
+    // from the press. A click whose press and release arrive in one frame still moves the handle.
+    let held = response.is_pointer_button_down_on();
+    let pressed = held && ui.input(|i| i.pointer.primary_pressed());
+    if pressed || response.clicked() {
         let origin = ui.input(|i| i.pointer.press_origin());
         if let Some(origin) = origin {
             let lower_distance = (origin.x - positions[0]).abs();
@@ -7680,7 +7784,7 @@ fn range_slider(
             *active = Some((variable, upper));
         }
     }
-    if (response.dragged() || response.clicked())
+    if (held || response.clicked())
         && let Some((_, upper)) = active.filter(|(owner, _)| *owner == variable)
         && let Some(position) = response.interact_pointer_pos()
     {

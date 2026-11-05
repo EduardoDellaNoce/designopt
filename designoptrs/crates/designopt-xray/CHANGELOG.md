@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+### Box lines and slider handles follow the pointer at once
+
+- A press on a box line or a slider handle grabs it, so it follows the first move. Before, egui started the drag only
+  after the pointer moved 6 points, because a press on an area that also senses clicks could still be a click.
+  The line then stood still and jumped.
+- A line drag moves the bound at the start of a frame, before any panel draws, so every plot, slider, and field shows the
+  new bound in the frame of the move. Before, the edit applied after the plots drew, so they showed the bound one pointer
+  move behind, and a pause of the pointer kept that lag until the next input.
+- A frame that applies an edit from a slider or a field asks for one more frame at once, so the plots show it without
+  waiting for the next input.
+- A box line keeps its distance to the pointer from the press, so the grab does not move it. A press and release without a
+  move changes no bound and keeps the samples current. The release ends the drag, so the next press cannot continue it.
+  When the plots move during a drag, for example when the first edit after an update shows the notice that the samples
+  are historical, the window draws one more frame with the new plot area. The line returns under the pointer, and the drag
+  goes on.
+- A last move that arrives with the release stays in the Undo step of its drag.
+
 ### Workbook cell values mean the same in DesignOptPy and DesignOptRs (breaking)
 
 - `physical_feasibility_columns` uses the shared spreadsheet literal grammar, as in DesignOptPy: one name, such as `'mass'`,
