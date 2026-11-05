@@ -26,7 +26,7 @@
 - Batch cells follow new value rules. `[]` sets an optional field to `None` and replaces the fixed value, while a blank cell still
   inherits it; `[]` for a field without a `None` setting raises `ValueError`. Before, `[]` raised for every field.
   A one-row or one-column matrix is a vector, so `[2 4]` is a valid schedule; before, it failed validation.
-  A one-row cell is a flat list. Whole numbers inside name-value cells become integers, so `{'maximum_batches',50}` reaches an integer keyword.
+  A one-row cell, such as `{2,4}`, is a flat vector too. Whole numbers inside name-value cells become integers, so `{'maximum_batches',50}` reaches an integer keyword.
 - Name-value cells accept one row of alternating names and values, `{'mode','score-ascending'}`, and rows of one name and one value.
   Before, a one-row cell reached the configured function as one positional argument and failed at the first call.
 - **Breaking:** Box X-Ray workbooks name each Other Options row with the exact `XRayDomain` field name, such as

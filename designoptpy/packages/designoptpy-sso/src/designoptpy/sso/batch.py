@@ -1217,6 +1217,9 @@ def _table_value(value: object) -> object:
     - A list of rows with one row, the parsed form of ``{a,b}``, becomes the flat list
       ``[a, b]``. A list of several rows keeps its rows, so ``{'a',1;'b',2}`` gives
       ``[['a', 1], ['b', 2]]``.
+    - A tuple that holds one tuple becomes the flat tuple of its converted entries. This is
+      the same rule for the read-only copy of a cell: a ``BatchCase`` stores ``{2,4}`` as
+      ``((2.0, 4.0),)``, which gives the schedule ``(2, 4)``.
     - Other lists and tuples keep their type; a mapping keeps its keys. Their items convert.
     - Text, Booleans, integers, callables, and other objects stay unchanged.
 
@@ -1254,6 +1257,8 @@ def _table_value(value: object) -> object:
             return [[_table_value(item) for item in row] for row in rows]
         return [_table_value(item) for item in value]
     if isinstance(value, tuple):
+        if len(value) == 1 and isinstance(value[0], tuple):
+            return tuple(_table_value(item) for item in value[0])
         return tuple(_table_value(item) for item in value)
     return value
 

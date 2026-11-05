@@ -1102,7 +1102,7 @@ The batch runner then applies these cell rules:
 - A blank cell inherits the fixed run option.
 - `[]` sets an optional field to `None` and replaces the fixed value. `maximum_iterations` `[]` selects the automatic allocation, and `exploration_samples` `[]` removes the phase schedule. `[]` fails for a field that has no `None` setting.
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
-- A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is the flat list `[2, 4]`.
+- A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is a flat vector too, so it sets the schedule `(2, 4)`.
 - `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
 - Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
 - A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.

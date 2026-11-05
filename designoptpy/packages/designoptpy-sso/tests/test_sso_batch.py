@@ -2518,7 +2518,8 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
     Regression: Prevents a table cell from losing its meaning between the file and the run.
 
     The cells cover each cell rule. ``4`` is a whole number, so it becomes the integer count.
-    ``[4 6]`` is a one-row matrix, so it becomes the schedule ``(4, 6)``. ``[]`` replaces the
+    ``[4 6]`` is a one-row matrix, so it becomes the schedule ``(4, 6)``. The one-row cell ``{3,5}``
+    is a vector too, also after the case stores it as a read-only tuple. ``[]`` replaces the
     fixed evaluation cap 7 with ``None`` ("no limit"), unlike a blank cell, which inherits 7.
     ``true`` sets one save flag. ``{'mode','score-ascending'}`` is a one-row name-value cell
     that binds the keyword ``mode`` of the trimming orderer. With scores 1 and 2, the ascending
@@ -2533,6 +2534,7 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
                 "reference_id",
                 "number_samples",
                 "exploration_samples",
+                "consolidation_samples",
                 "maximum_exploration_iterations",
                 "maximum_consolidation_iterations",
                 "maximum_function_evaluations",
@@ -2548,6 +2550,7 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
                 "",
                 "4",
                 "[4 6]",
+                "{3,5}",
                 "1",
                 "0",
                 "[]",
@@ -2557,7 +2560,7 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
                 "{'mode','score-ascending'}",
             ]
         )
-        writer.writerow(["inherits", "case", "4", "", "1", "0", "", "", "", "", ""])
+        writer.writerow(["inherits", "case", "4", "", "", "1", "0", "", "", "", "", ""])
     runs = list(
         iter_batch_sso_stochastic_analysis(
             path,
@@ -2573,6 +2576,7 @@ def test_batch_table_cells_reach_the_option_fields_of_the_executed_run(tmp_path:
     assert isinstance(options, BoxSsoOptions)
     assert options.number_samples == 4
     assert options.exploration_samples == (4, 6)
+    assert options.consolidation_samples == (3, 5)
     assert options.maximum_function_evaluations is None
     assert runs[1].executed_options.maximum_function_evaluations == 7
     assert options.apply_leanness is LeannessPolicy.END_ONLY
