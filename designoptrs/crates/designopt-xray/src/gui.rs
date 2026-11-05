@@ -2836,19 +2836,24 @@ impl XRayApp {
     }
     /// Return the column count of the matrix view, `n - 1` for `n` variables, when the shown
     /// projections form that view, or `None` for a normal grid. The shown projections form it
-    /// when their pairs are the matrix pairs of their variables, in matrix order, and the shown
-    /// or the current configuration selects the matrix view. A matrix view whose new samples are
-    /// not yet computed therefore keeps the normal grid of the shown samples.
+    /// when their pairs are the matrix pairs of their variables, in matrix order, and their view
+    /// is the matrix view. Their view is the current view when the current pairs are the shown
+    /// pairs, and otherwise the view that produced them. So a matrix view whose new samples are
+    /// not yet computed keeps the normal grid of the shown samples, and a return to an equal
+    /// normal pair list shows the normal grid at once. The check copies no configuration, so it
+    /// stays cheap for large stored observations.
     fn matrix_columns(&self) -> Option<usize> {
         let result = self.session.projection_result()?;
-        let producing = &result.configuration;
-        let matrix_view = producing.projection_view == crate::ProjectionView::Matrix
-            || self.session.domain.config().projection_view == crate::ProjectionView::Matrix;
-        let mut matrix = producing.clone();
-        matrix.projection_view = crate::ProjectionView::Matrix;
-        let pairs: Vec<[usize; 2]> = result.projections.iter().map(|p| p.pair).collect();
-        (matrix_view && pairs == matrix.projection_pairs())
-            .then(|| producing.variables.len().saturating_sub(1))
+        let current = self.session.domain.config();
+        let shown: Vec<[usize; 2]> = result.projections.iter().map(|p| p.pair).collect();
+        let view = if current.projection_pairs() == shown {
+            current.projection_view
+        } else {
+            result.configuration.projection_view
+        };
+        let n = result.configuration.variables.len();
+        (view == crate::ProjectionView::Matrix && shown == crate::domain::matrix_pairs(n))
+            .then(|| n.saturating_sub(1))
     }
     /// Return the Fit all grid layout for a panel of `size` with at most `requested` columns, as
     /// the drawn grid chooses it: with the three legend places while the legend shows, and with
@@ -4347,7 +4352,7 @@ impl XRayApp {
                         &mut self.draft.reuse_samples_of_equivalent_pairs,
                         "Reuse samples of equivalent pairs",
                     )
-                    .on_hover_text("Two pairs of the same two variables, in the same or the swapped axis order, share one set of samples, so the second pair costs no model evaluation. The draws of the later pairs then differ from a run without reuse.");
+                    .on_hover_text("Two pairs of the same two variables in the swapped axis order share one set of samples, so the second pair costs no model evaluation. The draws of the later pairs then differ from a run without reuse.");
             }
             if self.draft.projection_view == crate::ProjectionView::Matrix {
                 hint(

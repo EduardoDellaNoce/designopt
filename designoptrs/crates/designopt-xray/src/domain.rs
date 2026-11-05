@@ -287,7 +287,8 @@ pub struct XRayConfig {
     #[serde(default)]
     pub projection_view: ProjectionView,
     /// Equivalent pairs share one set of samples. Two pairs are equivalent when they hold the same
-    /// two variables, in the same or the swapped axis order. Both draw their hidden coordinates
+    /// two variables in the swapped axis order, so one pair is the transpose of the other. The pair
+    /// validation rejects exact duplicates, so no two pairs share the same order. Both draw their hidden coordinates
     /// from the same box and both displayed coordinates from the design space, so one sample set
     /// is a valid draw for both; the later pair copies the samples and evaluations of the first.
     /// This saves model evaluations, but it changes the random draws of the later pairs, so the
@@ -460,12 +461,7 @@ impl XRayConfig {
     pub fn projection_pairs(&self) -> Vec<[usize; 2]> {
         match self.projection_view {
             ProjectionView::Normal => self.desired_pairs.clone(),
-            ProjectionView::Matrix => {
-                let n = self.variables.len();
-                (0..n)
-                    .flat_map(|y| (0..n).filter(move |&x| x != y).map(move |x| [x, y]))
-                    .collect()
-            }
+            ProjectionView::Matrix => matrix_pairs(self.variables.len()),
         }
     }
 
@@ -495,8 +491,8 @@ impl XRayConfig {
             .collect()
     }
 
-    /// Return whether two pairs of `projection_pairs` hold the same two variables, in the same or
-    /// the swapped axis order. Only then can `reuse_samples_of_equivalent_pairs` change a draw.
+    /// Return whether two pairs of `projection_pairs` hold the same two variables in the swapped
+    /// axis order. Only then can `reuse_samples_of_equivalent_pairs` change a draw.
     pub fn has_equivalent_pairs(&self) -> bool {
         let mut seen = BTreeSet::new();
         !self
@@ -1108,6 +1104,15 @@ pub(crate) fn checked_mul(a: usize, b: usize) -> Result<usize> {
 /// Describe count arithmetic overflow without allocating an array.
 fn overflow() -> XRayError {
     XRayError::InvalidInput("requested work exceeds addressable size".into())
+}
+
+/// Return the pairs of the matrix view of `n` variables, in plot order. Row `y` holds variable
+/// `y` on the vertical axis against every other variable `x`, in variable order, so the view has
+/// `n` rows of `n - 1` pairs `[x, y]`. One or zero variables give no pair.
+pub(crate) fn matrix_pairs(n: usize) -> Vec<[usize; 2]> {
+    (0..n)
+        .flat_map(|y| (0..n).filter(move |&x| x != y).map(move |x| [x, y]))
+        .collect()
 }
 
 /// Reuse the samples of equivalent pairs when serialized inputs omit this preference.

@@ -521,13 +521,17 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         ));
     }
     for (panel, (p, &pair)) in result.projections.iter().zip(&pairs).enumerate() {
-        // A reused projection holds the rows of its source, with its own axis order.
+        // A reused projection holds the rows of its source, with its own axis order: the same
+        // samples, deficits, raw measures, and retained numeric channels.
         if let Some(source) = sources[panel] {
             let original = &result.projections[source];
             if p.pair != pair
                 || p.samples != original.samples
                 || p.performance_deficit != original.performance_deficit
                 || p.physical_deficit != original.physical_deficit
+                || p.performance_measure != original.performance_measure
+                || p.physical_measure != original.physical_measure
+                || p.numeric_channels != original.numeric_channels
                 || p.violated_requirement != original.violated_requirement
             {
                 return Err(XRayError::InvalidInput(
