@@ -101,6 +101,8 @@ Edge cases of the built-in scorers:
   Numerical prediction failures cannot become structural rejection signals.
 - `finite_solver_residuals` supplies a finite solver view while raw evaluations retain the original signals.
   Adapters must also keep an unweighted rejection inequality and independently qualify the returned raw model result.
+  An adapter may omit the inequality only where it is the only constraint and constant near an accepted interior start,
+  as the default-solver performance-score workflow of `designoptpy.point` does. The independent final qualification still applies.
 
 ### Normalization and reusable policies
 
@@ -323,7 +325,8 @@ Classification with `ConvexPolytope.classify`:
 - It measures projections from a facet vertex, so a common translation of all coordinates does not change the rounding.
 - Each facet deficit is the projection minus the plane position minus the facet tolerance.
 - The score is the largest deficit, so a nonpositive score means inside for an inferred and an explicit tolerance alike.
-- The inferred tolerance of a facet is `10 * spacing(max(|q - p| @ |n|, |n| @ ptp(points)))`, the rounding bound of its dot product.
+- The inferred tolerance of a facet is `max(10, d + 2) * spacing(max(|q - p| @ |n|, |n| @ ptp(points)))` for `d` dimensions, the rounding bound `gamma_(d+1)` of its dot product.
+  A fixed factor of ten covers only `d <= 8`; the floor 10 keeps the earlier labels there.
   Each facet uses its own projected scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
 - `is_in_convex_hull_with_facet_normal` uses the same tolerance.
 - Each projection adds its coordinate products in a fixed order, so a point gets the same rounded projection in every batch.

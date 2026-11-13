@@ -133,8 +133,8 @@ def _local_facet_projections(
         Signed projections of shape ``(n_queries, n_facets)``.
     tolerances : numpy.ndarray or None
         Local rounding allowances of shape ``(n_queries, n_facets)``, or ``None`` when
-        ``hull_extent`` is ``None``. Allowances use ten floating-point spacings at the larger
-        local projected magnitude.
+        ``hull_extent`` is ``None``. Allowances use ``max(10, d + 2)`` floating-point spacings at
+        the larger local projected magnitude, for ``d`` dimensions.
 
     Raises
     ------
@@ -151,8 +151,13 @@ def _local_facet_projections(
     independent of a common coordinate translation.
 
     The allowance is the forward error bound of a dot product: the rounding error of
-    ``sum(d_i * n_i)`` is a small multiple of ``eps * sum(|d_i| * |n_i|)``. Each facet uses its
-    own scale, so a long facet of an anisotropic hull does not relax the test of a short facet.
+    ``sum(d_i * n_i)``, with rounded differences ``d_i``, is at most ``gamma_(d+1)`` times
+    ``L = sum(|d_i| * |n_i|)``, with ``gamma_n = n * u / (1 - n * u)`` and the unit roundoff
+    ``u = eps / 2``. The spacing of ``L`` exceeds ``u * L``, so ``max(10, d + 2)`` spacings
+    exceed ``gamma_(d+1) * L`` for every practical dimension: a point exactly on a facet plane
+    stays inside. A fixed factor of ten covers only ``d <= 8``; the floor 10 keeps the earlier
+    labels there. Each facet uses its own scale, so a long facet of an anisotropic hull does not
+    relax the test of a short facet.
     The facet term ``|n| @ ptp(points)`` keeps a positive scale for a query on the facet
     reference, where the difference is zero.
 
@@ -197,6 +202,8 @@ def _local_facet_projections(
     # A block of query rows holds one difference per row, facet, and coordinate. The block
     # size bounds this temporary memory; it does not change any computed value.
     block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
+    # max(10, d + 2) spacings bound the rounding error gamma_(d+1) of each projection.
+    rounding_factor = float(max(10, n_dimensions + 2))
     for start in range(0, n_queries, block_rows):
         rows = slice(start, start + block_rows)
         # An overflowing difference gives inf or NaN; the checks below report it.
@@ -218,7 +225,7 @@ def _local_facet_projections(
                 local_scale = np.maximum(projected_magnitudes, facet_magnitudes)
                 # Scale-aware tolerance protects boundary membership; tiny keeps a zero scale
                 # positive.
-                tolerances[rows] = 10.0 * np.abs(
+                tolerances[rows] = rounding_factor * np.abs(
                     np.spacing(np.maximum(local_scale, np.finfo(np.float64).tiny))
                 )
     _require_finite_projections(projections, tolerances)
@@ -330,7 +337,10 @@ class ConvexPolytope(ImmutableArrayRecord):
     ``64 * eps`` times the largest of ``|x| @ |normal|``, ``|offset|``, and
     ``|normal| @ ptp(points)``. Qhull computes each facet from coordinate differences across
     the hull, so its rounding error grows with the hull extent ``ptp(points)``. Without the
-    extent term, a point at the coordinate origin would get a zero allowance.
+    extent term, a point at the coordinate origin would get a zero allowance. The residual
+    arithmetic alone rounds by at most about ``2 * (d + 1) * u`` times this largest magnitude,
+    with ``u = eps / 2``, so the allowance leaves room for the facet error of Qhull up to about
+    60 dimensions. This check validates the facets; it does not decide membership.
 
     Classification measures each facet projection from the facet's first vertex. These local
     differences keep the rounding independent of a common translation of all coordinates. The
@@ -953,10 +963,11 @@ def is_in_convex_hull_with_facet_normal(
     Notes
     -----
     The inferred tolerance of facet ``f`` and query ``q`` is
-    ``10 * spacing(max(|q - p_f| @ |n_f|, |n_f| @ ptp(facet_points)))``. It bounds the
-    rounding error of the dot product ``(q - p_f) @ n_f``, the forward error bound of a dot
-    product. Each facet uses its own projected scale. A point beyond the rounding error of a
-    short facet is therefore outside, also when another hull coordinate is much wider. The
+    ``max(10, d + 2) * spacing(max(|q - p_f| @ |n_f|, |n_f| @ ptp(facet_points)))`` for ``d``
+    dimensions. It bounds the rounding error of the dot product ``(q - p_f) @ n_f``, the
+    forward error bound ``gamma_(d+1)`` of a dot product with rounded differences. Each facet
+    uses its own projected scale. A point beyond the rounding error of a short facet is
+    therefore outside, also when another hull coordinate is much wider. The
     local difference ``q - p_f`` keeps the tolerance independent of a common translation.
     An explicit ``tolerance`` is absolute and has the units of the projection. It replaces the
     inferred tolerance, so the function does not form the inferred tolerance and does not

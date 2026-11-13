@@ -1123,3 +1123,66 @@ def test_quadratic_form_outside_float64_range_raises_value_error() -> None:
     """
     with pytest.raises(ValueError, match="quadratic_form"):
         _ = Ellipsoid(np.zeros(2), np.full(2, 1e200), np.eye(2)).quadratic_form
+
+
+@pytest.mark.parametrize("dimension", [3, 40])
+def test_hull_labels_follow_the_exact_facet_side(dimension: int) -> None:
+    """Queries on the inward side of a facet in exact arithmetic are inside, in every batch.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of coordinates: 3, or 40 for a projection with many roundings.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Each query is moved onto the plane of the first facet by solving for its coordinate with
+    the largest normal entry. Exact rational arithmetic gives the true projection
+    ``(q - p) @ n``. A query whose true projection is at least zero lies on the inward side of
+    that facet, so the automatic tolerance of ``max(10, d + 2)`` spacings must keep it inside.
+    The scores of three facets must also be equal for a query alone, in a strided subset, and in
+    the full batch.
+
+    Regression: Prevent a facet tolerance that is too small for many coordinates, and a
+    summation order that depends on the other queries of a call.
+    """
+    from fractions import Fraction
+
+    rng = np.random.default_rng(100 + dimension)
+    references = rng.uniform(-0.5, 0.5, (3, dimension))
+    normals = rng.normal(size=(3, dimension))
+    queries = rng.uniform(-1.0, 1.0, (300, dimension))
+    pivot = int(np.argmax(np.abs(normals[0])))
+    others = np.arange(dimension) != pivot
+    queries[:, pivot] = (
+        references[0, pivot]
+        - ((queries[:, others] - references[0, others]) @ normals[0, others]) / normals[0, pivot]
+    )
+    exact = np.array(
+        [
+            float(
+                sum(
+                    (Fraction(float(q)) - Fraction(float(p))) * Fraction(float(n))
+                    for q, p, n in zip(query, references[0], normals[0], strict=True)
+                )
+            )
+            for query in queries
+        ]
+    )
+    inward = exact >= 0.0
+    assert 0 < np.count_nonzero(inward) < queries.shape[0]
+    inside, _ = is_in_convex_hull_with_facet_normal(references[:1], normals[:1], queries)
+    assert np.all(inside[inward])
+    _, full = is_in_convex_hull_with_facet_normal(references, normals, queries)
+    _, subset = is_in_convex_hull_with_facet_normal(references, normals, queries[1::3])
+    assert_array_equal(subset, full[1::3])
+    for index in (0, 7, 151, 299):
+        _, alone = is_in_convex_hull_with_facet_normal(
+            references, normals, queries[index : index + 1]
+        )
+        assert alone[0] == full[index]

@@ -558,8 +558,9 @@ def _best_latin_hypercube(
     that measure at the cost of more generation work; they do not guarantee a global optimum.
     """
     # Import SciPy's quasi-Monte Carlo (QMC) module here, at first use, not at module level.
-    # Importing it loads all of scipy.stats (about 0.5 s). Only this sampler needs it, and every
-    # import of designoptpy.sso reaches this module through copy_generator.
+    # Importing it loads all of scipy.stats, which costs much more than this module itself.
+    # Only this sampler needs it, and every import of designoptpy.sso reaches this module
+    # through copy_generator.
     from scipy.stats import qmc
 
     best: FloatArray | None = None

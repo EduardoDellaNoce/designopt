@@ -27,6 +27,9 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   Use `color_palette_ibm`, `color_palette_okabe_ito`, `color_palette_tol`, or explicit colors. No alias keeps the old name.
 - The spreadsheet literal grammar is now described on its own terms as the DesignOptPy spreadsheet literal grammar.
 - `ConvexPolytope`, `convex_hull`, `compute_convex_hull`, and `find_convex_hull_facet_normal_inside` report a hull measure above the float64 range as `+inf`, as `box_measure` does. Before, the polytope raised `ValueError` although its facets were valid; for example, the six-dimensional simplex with edges `1e60` has representable facets and the volume `1e360 / 720`. A negative or NaN measure still raises.
+- Result-signal change: the inferred hull facet tolerance is `max(10, d + 2)` spacings of the local magnitude instead of 10, for `d`
+  dimensions. It bounds the rounding error `gamma_(d+1)` of the facet projection, so a query exactly on a facet plane stays inside
+  in every dimension. Labels with `d <= 8` do not change; for `d >= 9`, a query within the wider tolerance of a facet is now inside.
 - `box_volumes` returns the plain sequential products when every partial product of every nonzero row is a finite normal number. These equal the binary split results bit for bit; other batches keep the binary split path. No value changes.
 
 - Requirements and deficits: `measure_to_deficit` converts raw measures into normalized, weighted deficits.
