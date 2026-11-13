@@ -24,11 +24,12 @@ from __future__ import annotations
 import csv
 import math
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 
 import numpy as np
@@ -297,13 +298,25 @@ def propeller_cost(designs: ArrayLike) -> FloatArray:
 
 
 @dataclass(frozen=True, slots=True)
-class _ComponentDefinition:
+class QuadrotorComponent:
     """Keep one component's model columns, catalogue input, fleet demand, and cost together.
 
-    Attributes hold the design-column slice, the catalogue file name, the component
-    property names in column order, the component count per aircraft, and the cost callback
-    for positive finite component rows. The property names give the catalogue headers
-    ``point_<property>`` and ``normal_<property>``.
+    Attributes
+    ----------
+    columns : slice
+        Zero-based design columns of the component in the 13-column design of
+        :func:`quadrotor_uav_model`.
+    filename : str
+        Name of the catalogue file of the component.
+    properties : tuple of str
+        Component property names in column order. They give the catalogue headers
+        ``point_<property>`` and ``normal_<property>``.
+    demand : int
+        Number of these components in one aircraft: four motors and four propellers, one of
+        each other component.
+    cost : callable
+        Unit cost of one component, in the source catalogue's monetary units, for positive
+        finite component rows of shape ``(n_samples, width)``.
     """
 
     columns: slice
@@ -312,32 +325,87 @@ class _ComponentDefinition:
     demand: int
     cost: Callable[[ArrayLike], FloatArray]
 
+    @property
+    def indices(self) -> tuple[int, ...]:
+        """Return the zero-based design columns of the component as a tuple.
 
-_COMPONENTS: dict[ComponentName, _ComponentDefinition] = {
-    "motor": _ComponentDefinition(
-        slice(0, 3), "motor_facets.csv", ("kv", "peak_current_a", "mass_g"), 4, motor_cost
-    ),
-    "frame": _ComponentDefinition(
-        slice(3, 5), "frame_facets.csv", ("size_in", "mass_g"), 1, frame_cost
-    ),
-    "esc": _ComponentDefinition(
-        slice(5, 7), "esc_facets.csv", ("current_rating_a", "mass_g"), 1, esc_cost
-    ),
-    "battery": _ComponentDefinition(
-        slice(7, 10),
-        "battery_facets.csv",
-        ("capacity_mah", "maximum_discharge_current_a", "mass_g"),
-        1,
-        battery_cost,
-    ),
-    "propeller": _ComponentDefinition(
-        slice(10, 13),
-        "propeller_facets.csv",
-        ("diameter_in", "pitch_in", "mass_g"),
-        4,
-        propeller_cost,
-    ),
-}
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple of int
+            ``tuple(range(columns.start, columns.stop))``.
+        """
+        return tuple(range(self.columns.start, self.columns.stop))
+
+
+#: Component table of the model, in design-column order: motor, frame, electronic speed
+#: controller (ESC), battery, and propeller. The mapping is read-only.
+QUADROTOR_COMPONENTS: Mapping[ComponentName, QuadrotorComponent] = MappingProxyType(
+    {
+        "motor": QuadrotorComponent(
+            slice(0, 3), "motor_facets.csv", ("kv", "peak_current_a", "mass_g"), 4, motor_cost
+        ),
+        "frame": QuadrotorComponent(
+            slice(3, 5), "frame_facets.csv", ("size_in", "mass_g"), 1, frame_cost
+        ),
+        "esc": QuadrotorComponent(
+            slice(5, 7), "esc_facets.csv", ("current_rating_a", "mass_g"), 1, esc_cost
+        ),
+        "battery": QuadrotorComponent(
+            slice(7, 10),
+            "battery_facets.csv",
+            ("capacity_mah", "maximum_discharge_current_a", "mass_g"),
+            1,
+            battery_cost,
+        ),
+        "propeller": QuadrotorComponent(
+            slice(10, 13),
+            "propeller_facets.csv",
+            ("diameter_in", "pitch_in", "mass_g"),
+            4,
+            propeller_cost,
+        ),
+    }
+)
+
+
+def component_hull_facets(
+    component: ComponentName, *, data_folder: Path | None = None
+) -> tuple[FloatArray, FloatArray]:
+    """Return the facet points and inward unit normals of one component catalogue hull.
+
+    The physical feasibility score of :func:`component_physical_feasibility` uses these
+    facets. Callers can build linear inequality rows or draw the hull from them.
+
+    Parameters
+    ----------
+    component : {"motor", "frame", "esc", "battery", "propeller"}
+        Component catalogue to read.
+    data_folder : pathlib.Path, optional
+        Directory that contains compatible ``<component>_facets.csv`` files. By default the
+        adjacent catalogue snapshots are used.
+
+    Returns
+    -------
+    points, normals : tuple of ndarray
+        Read-only matrices of shape ``(n_facets, width)``: one point on each facet and the
+        inward unit normal of that facet, in the component column order.
+
+    Raises
+    ------
+    KeyError
+        If ``component`` is not a supported component name.
+    FileNotFoundError
+        If the catalogue file is absent.
+    ValueError
+        If the catalogue file does not follow the catalogue format.
+    """
+
+    if component not in QUADROTOR_COMPONENTS:
+        raise KeyError(component)
+    folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
+    return _load_hull(component, folder)
 
 
 def component_physical_feasibility(
@@ -390,7 +458,7 @@ def component_physical_feasibility(
     A facet is a flat boundary face, and its normal is a vector perpendicular to that face.
     """
 
-    definition = _COMPONENTS[component]
+    definition = QUADROTOR_COMPONENTS[component]
     width = definition.columns.stop - definition.columns.start
     samples = _component_samples(designs, width, f"{component} designs")
     folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
@@ -517,7 +585,7 @@ def quadrotor_uav_model(
             component_physical_feasibility(
                 name, samples[:, definition.columns], data_folder=feasibility_data_folder
             )
-            for name, definition in _COMPONENTS.items()
+            for name, definition in QUADROTOR_COMPONENTS.items()
         ]
     )
 
@@ -660,7 +728,7 @@ def drone_individual_design_model(
             * units
             * definition.cost(samples[:, definition.columns])
             * (definition.demand * units) ** exponent
-            for definition in _COMPONENTS.values()
+            for definition in QUADROTOR_COMPONENTS.values()
         ]
     )
     return IndividualDesignResult(
@@ -768,7 +836,7 @@ def _load_hull(component: ComponentName, folder: Path) -> tuple[FloatArray, Floa
     the modification time is not detected; ordinary editors and copies change at least one.
     """
 
-    definition = _COMPONENTS[component]
+    definition = QUADROTOR_COMPONENTS[component]
     path = (folder / definition.filename).absolute()
     try:
         status = path.stat()

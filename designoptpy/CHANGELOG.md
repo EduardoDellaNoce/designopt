@@ -81,6 +81,17 @@ Each component distribution and the X-Ray application has its own changelog:
   and routes exports into the run folder unless an explicit export directory is given.
 - Add `application_examples.xray_stored_data.run`: evaluate a seeded car-crash campaign once, then explore the stored responses.
   The example supports headless use, the interactive window, exports, and a full-observation run archive.
+- Add `application_examples.uav_product_family.run`: the quadrotor product-family study in seven steps.
+  It qualifies the seeds, grows box and component solution spaces, searches the box and component families with a
+  linear-program commonality test that includes the catalogue hull facets, optionally develops solution-compensation spaces,
+  estimates the fewest designs with cliques, repeats a genetic algorithm study, and optimizes multi-start independent designs.
+  Then it compares the family cost with the independent designs and draws the figures (`uav_product_family_figures.py`).
+  The default call runs the full study, which is very long; `FAST_FIRST_RUN` and `--fast-first-run` run every step with small budgets.
+- **Result-signal change:** `uav_seed_search.uav_problem` requires a racer speed of at least 60 m/s (formerly 75 m/s)
+  and a surveyor hover time of at least 50 min (formerly 90 min). The former values suited a model without the rotor-speed cap;
+  with the cap, the racer and surveyor frame regions could not overlap those of the other products.
+  The repaired seeds of these products change. `uav_problem` also holds the production volumes and the cost parameters of the family,
+  and `quadrotor_uav` exposes its component table as `QUADROTOR_COMPONENTS` and the hull facets through `component_hull_facets`.
 - Result-signal changes that the examples inherit from their components (see the component changelogs):
   the continuous-area study validates each component region with draws inside the region, so its component validation counts and purities change;
   `point_optimization.run_constrained_workflows` can report a SciPy stall as `STALLED` and can return the search phase of its refinement workflow;

@@ -6,16 +6,17 @@
 A seed is a starting design that meets every requirement of one product. Solution-space and
 product-family searches start from such a design. :func:`uav_seed_search` checks each start
 first, repairs only a start that fails, and then checks the repaired design again.
-:func:`uav_problem` holds the product definitions that the requirement deficits need: the
-design bounds, the payload and the requirement limits of five products, and their stored
-starting designs. :func:`uav_variant_evaluator` builds the deficit evaluator of one product
+:func:`uav_problem` holds the product definitions: the design bounds, the payload and the
+requirement limits of five products, their stored starting designs, and their production and
+cost parameters. :func:`uav_variant_evaluator` builds the deficit evaluator of one product
 from :func:`quadrotor_uav_model`.
 
 Running the module checks the stored starting design of each product, repairs the designs that
 fail, and prints the outcome. Importing the module reads no catalogue files and runs no search.
 
-This module contains the seed search and the product definitions that it needs. It does not
-contain a product-family workflow; the seeds are its starting designs.
+This module contains the seed search and the product definitions, including the cost parameters
+of the product family. ``uav_product_family.py`` runs the product-family study; the seeds of
+this module are its starting designs.
 
 Direct execution records its console output in a new ``RESULTS/uav_seed_search/<timestamp>``
 folder below the current folder. To write no file, import :func:`run` and call it without
@@ -63,14 +64,17 @@ _LOGGER = logging.getLogger(__name__)
 #: Default solver controls of :func:`repair_seed`: SciPy Sequential Least Squares Programming
 #: (SLSQP) with at most 60 iterations. SLSQP has no evaluation limit, so the iteration limit
 #: sets the work. On the five stored starts of :func:`uav_problem`, 60 SLSQP iterations used
-#: 786 to 1079 model evaluations; Racer and Spot-sprayer reached the iteration limit with
-#: qualified designs.
+#: 815 to 1094 model evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit
+#: with qualified designs.
 DEFAULT_REPAIR_OPTIONS = ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 60})
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class UavProblem(ImmutableArrayRecord):
-    """Store the quadrotor product definitions that the seed search needs.
+    """Store the quadrotor product definitions: bounds, requirements, starts, and costs.
+
+    The seed search reads the bounds, the requirements, the payloads, and the stored starts. The
+    product-family study of ``uav_product_family.py`` also reads the cost parameters.
 
     Attributes
     ----------
@@ -89,6 +93,15 @@ class UavProblem(ImmutableArrayRecord):
         search checks it.
     battery_voltage : float
         Supply voltage in volts that the evaluators pass to :func:`quadrotor_uav_model`.
+    number_units : ndarray of shape (5,)
+        Production volume of each product: the number of aircraft built.
+    economies_of_scale_factor : float
+        Exponent ``e`` of the demand scaling of the production cost ``n * c(x) * n**e`` of a
+        component design with demand ``n`` and unit cost ``c(x)``. A negative value lowers the
+        unit cost as the demand grows.
+    complexity_cost : ndarray of shape (5,)
+        Cost of each distinct component design, one value per component type in the order
+        motor, frame, electronic speed controller (ESC), battery, propeller.
     """
 
     design_lower: FloatArray
@@ -99,6 +112,9 @@ class UavProblem(ImmutableArrayRecord):
     variant_names: tuple[str, ...]
     initial_designs: FloatArray
     battery_voltage: float
+    number_units: FloatArray
+    economies_of_scale_factor: float
+    complexity_cost: FloatArray
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -173,10 +189,22 @@ type StartSampler = Callable[[FloatArray, FloatArray, int], ArrayLike]
 
 
 def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
-    """Return the bounds, requirements, payloads, and stored starts of five quadrotor products.
+    """Return the bounds, requirements, payloads, stored starts, and costs of five quadrotors.
 
     The products are an indoor, a cinematic, a racer, a surveyor, and a spot-sprayer
     quadrotor. A quadrotor is an aircraft with four rotors; the payload is its carried mass.
+
+    ============  ===========  ================  ================  ===========  ============
+    Product       Payload [g]  Thrust-to-weight  Hover time [min]  Speed [m/s]  Package size
+    ============  ===========  ================  ================  ===========  ============
+    Indoor        100          >= 1.5            >= 30             >= 10        <= 10 inch
+    Cinematic     500          >= 3              >= 45             >= 20
+    Racer         100          >= 5              >= 15             >= 60
+    Surveyor      300          >= 2              >= 50             >= 25
+    Spot-sprayer  3000         >= 1.5            >= 15             >= 10
+    ============  ===========  ================  ================  ===========  ============
+
+    Every product also needs a nonnegative propeller clearance.
 
     Parameters
     ----------
@@ -203,8 +231,18 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
     ``[A]``, and mass ``[g]``; propeller diameter ``[inch]``, pitch ``[inch]``, and mass of
     four propellers ``[g]``.
 
-    The record holds no cost parameters or component configuration, because the seed search
-    does not use them.
+    The racer speed and the surveyor hover time suit the model with the no-load rotor-speed cap
+    of :func:`quadrotor_uav_model`. The cap lowers the thrust of a motor with a low speed
+    constant. With a faster racer (75 m/s) and a longer surveyor hover time (90 min), the
+    solution spaces of these products were too small to share a frame with the other
+    products. The racer still is the fastest product and the surveyor the longest-flying
+    product: the cinematic product needs 45 min.
+
+    Production and cost parameters: the products are built in the volumes 60,000, 90,000,
+    30,000, 20,000, and 15,000. The economies-of-scale exponent is ``-0.01``, and each distinct
+    component design adds the complexity cost 3,500,000. A product has four motors and four
+    propellers (see :data:`~quadrotor_uav.QUADROTOR_COMPONENTS`), so these components have four
+    times the product demand.
     """
 
     voltage = as_float_array(battery_voltage, name="battery_voltage")
@@ -223,8 +261,8 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
             [
                 [1.5, 30.0, 10.0, 0.0, 0.0],  # indoor
                 [3.0, 45.0, 20.0, 0.0, 0.0],  # cinematic
-                [5.0, 15.0, 75.0, 0.0, 0.0],  # racer
-                [2.0, 90.0, 25.0, 0.0, 0.0],  # surveyor
+                [5.0, 15.0, 60.0, 0.0, 0.0],  # racer
+                [2.0, 50.0, 25.0, 0.0, 0.0],  # surveyor
                 [1.5, 15.0, 10.0, 0.0, 0.0],  # spot-sprayer
             ]
         ),
@@ -250,6 +288,9 @@ def uav_problem(*, battery_voltage: float = 24.0) -> UavProblem:
             dtype=np.float64,
         ),
         battery_voltage=float(voltage),
+        number_units=np.array([60000.0, 90000.0, 30000.0, 20000.0, 15000.0]),
+        economies_of_scale_factor=-0.01,
+        complexity_cost=np.full(5, 3_500_000.0),
     )
 
 
@@ -448,9 +489,9 @@ def repair_seed(
     costs about ``d + 2`` model evaluations. It has no evaluation limit, so its iteration
     limit ``maxiter`` sets the work. The constraint callback reuses the last evaluation for
     an identical row. On the five stored starts of :func:`uav_problem`, the default 60
-    iterations used 786 to 1079 model evaluations. The Racer and Spot-sprayer repairs reached
-    the iteration limit with qualified designs. The independent check, not the solver status
-    or the work limit, decides whether a repaired design qualifies.
+    iterations used 815 to 1094 model evaluations. The Racer, Surveyor, and Spot-sprayer repairs
+    reached the iteration limit with qualified designs. The independent check, not the solver
+    status or the work limit, decides whether a repaired design qualifies.
 
     The repair is local. Its result can be unqualified, and the solver status never qualifies
     a design. The repaired design moves away from the start while its margin grows.

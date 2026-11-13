@@ -1,0 +1,3481 @@
+# Copyright 2026 Eduardo Rodrigues Della Noce
+# SPDX-License-Identifier: MIT OR Apache-2.0
+
+"""Design a quadrotor product family with box and component solution spaces.
+
+A product family is a set of products that can share component designs. Five quadrotor products
+(indoor, cinematic, racer, surveyor, and spot-sprayer) use five component types: motor, frame,
+electronic speed controller (ESC), battery, and propeller. :func:`run` runs the study in seven
+steps:
+
+1. Seeds. It checks the stored starting design of each product and repairs a design that fails
+   (:func:`~uav_seed_search.uav_seed_search`). A seed is a valid design inside the bounds.
+2. Solution spaces. It grows a box solution space and a component solution space around each
+   seed with stochastic solution space optimization (SSO).
+3. Family design. It searches which products share each component design, inside the box
+   spaces and inside the component spaces, and minimizes the family cost of each assignment.
+4. Compensation (optional, off by default). It develops solution-compensation spaces: the
+   motor, frame, ESC, and battery form the A-space; the propeller forms the B-space.
+5. Commonality heuristic. It estimates the fewest designs of each component with cliques.
+6. Metaheuristic. It repeats a genetic algorithm family search and summarizes the runs.
+7. Independent designs. It optimizes one design per product that shares no component, from
+   several valid starts. These designs are the cost reference of the family.
+
+Then it compares the family cost with the independent designs (:func:`cost_summary`), prints
+the reports, and draws the figures (``uav_product_family_figures.py``).
+
+A good design meets all performance requirements of its product. A physically feasible design
+lies inside the catalogue hull of each component. A valid design is good and physically
+feasible. In the family search, a shared component design is feasible when it lies inside the
+solution space of every product that shares it and inside the component hull.
+
+:func:`run` runs the full study by default: 300 exploration and 300 consolidation iterations
+with 300 samples each, and the other defaults of :class:`UavFamilyOptions`. The component
+searches of step 2 take most of the time, and a default run is very long. A fast first run with
+the small settings of :data:`FAST_FIRST_RUN` runs every step and writes no file::
+
+    from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
+
+    result = run(FAST_FIRST_RUN)
+    print(result.cost_summary)
+
+The regions of this short run are small, so few products can share a design. To preview the
+stored designs without any search, call ``run(UavFamilyOptions(run_optimization=False))``.
+
+Direct execution runs the full study and records it in a new
+``RESULTS/uav_product_family/<timestamp>`` folder below the current folder: the console log and
+all figures. ``python uav_product_family.py --fast-first-run`` records the small study.
+Importing the module runs no search.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import functools
+import logging
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Final, Literal
+
+import numpy as np
+from numpy.typing import NDArray
+
+from designoptpy.core import coerce_evaluation
+from designoptpy.core.arrays import ImmutableArrayRecord
+from designoptpy.core.geometry import Box
+from designoptpy.core.io import RunArchive
+from designoptpy.core.sampling import latin_hypercube_sample
+from designoptpy.point import (
+    Bounds,
+    NonlinearConstraints,
+    OptimizationProblem,
+    OptimizationResult,
+    PatternSearchOptions,
+    PatternSearchResult,
+    pattern_search,
+    solve,
+)
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.sso import (
+    BoxOptimizationResult,
+    BoxSsoOptions,
+    CompensationEvaluationMetadata,
+    CompensationEvaluator,
+    ComponentLayout,
+    ComponentOptimizationResult,
+    ComponentSsoOptions,
+    MappingEvaluator,
+    PlanarRegion,
+    TrimmingPasses,
+    optimize_box,
+    optimize_components,
+    scipy_compensation_optimizer,
+)
+from designoptpy.sso.family import (
+    AssignmentGeneticOptions,
+    AssignmentScheme,
+    AssignmentVectorization,
+    CliqueGroupingResult,
+    CommonalityValidationResult,
+    CommonDesignOptions,
+    ExhaustiveFamilyResult,
+    FamilyOptimizationCandidate,
+    MetaheuristicFamilyResult,
+    SubproblemResult,
+    clique_compatible_groups,
+    optimize_box_product_family_exhaustive,
+    optimize_component_product_family_exhaustive,
+    optimize_component_product_family_metaheuristic,
+    validate_component_commonality,
+    vectors_for_assignment_schemes,
+)
+from designoptpy.sso.regions import RegionQuery
+
+if TYPE_CHECKING or __package__:
+    from .quadrotor_uav import (
+        QUADROTOR_COMPONENTS,
+        ComponentName,
+        QuadrotorComponent,
+        component_hull_facets,
+        component_physical_feasibility,
+        drone_individual_design_model,
+        quadrotor_uav_model,
+    )
+    from .uav_seed_search import (
+        UavProblem,
+        UavSeedSearchResult,
+        repair_seed,
+        uav_problem,
+        uav_seed_search,
+        uav_variant_evaluator,
+    )
+else:
+    from quadrotor_uav import (
+        QUADROTOR_COMPONENTS,
+        ComponentName,
+        QuadrotorComponent,
+        component_hull_facets,
+        component_physical_feasibility,
+        drone_individual_design_model,
+        quadrotor_uav_model,
+    )
+    from uav_seed_search import (
+        UavProblem,
+        UavSeedSearchResult,
+        repair_seed,
+        uav_problem,
+        uav_seed_search,
+        uav_variant_evaluator,
+    )
+
+type FloatArray = NDArray[np.float64]
+type ShapeDefinition = Literal["none", "extremes", "extremes-and-anchors"]
+type FamilyKind = Literal["box", "component", "compensation"]
+type StartStatus = Literal["searched", "invalid", "duplicate", "unavailable"]
+type ReturnedPhase = Literal["search", "refinement", "none"]
+
+#: Component names in design-column order: motor, frame, ESC, battery, propeller.
+COMPONENT_NAMES: Final[tuple[ComponentName, ...]] = tuple(QUADROTOR_COMPONENTS)
+#: Product-family A-space mask of step 4: the motor, frame, ESC, and battery coordinates (the
+#: early-decision variables). The propeller coordinates form the B-space (the late-decision,
+#: compensation variables).
+A_SPACE_MASK: Final[NDArray[np.bool_]] = np.array([True] * 10 + [False] * 3)
+#: Largest number usable as an unlimited pattern-search evaluation allowance.
+_UNLIMITED_EVALUATIONS: Final[int] = 2**62
+
+
+def _is_integer(value: object, minimum: int) -> bool:
+    """Return True for an integer (not a Boolean) of at least ``minimum``.
+
+    Parameters
+    ----------
+    value : object
+        Candidate value. Python and NumPy integers count; Booleans do not.
+    minimum : int
+        Inclusive lower bound.
+
+    Returns
+    -------
+    bool
+        True only for a non-Boolean integer at least ``minimum``.
+    """
+    return (
+        not isinstance(value, (bool, np.bool_))
+        and isinstance(value, (int, np.integer))
+        and int(value) >= minimum
+    )
+
+
+class UavFamilyError(RuntimeError):
+    """Signal that the study cannot continue with truthful results.
+
+    The study raises it when a seed does not qualify, or when the compensation study finds no
+    qualified propeller start that works with the selected shared components.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class UavFamilyOptions:
+    """Store the settings of the product-family study.
+
+    The defaults are the full study. :data:`FAST_FIRST_RUN` holds small budgets.
+
+    Attributes
+    ----------
+    random_seed : int or None, default=4
+        Seed of the one random generator of the run. ``None`` draws fresh operating-system
+        entropy. Every randomized step draws from this generator in step order.
+    create_figures : bool, default=True
+        Draw the summary figures after the run: for each component, the solution spaces and
+        the family cost against the number of component designs, and with step 6 a
+        run-distribution figure.
+    case_figures : bool or None, default=None
+        Also draw one figure per assignment and the convergence figures of every search.
+        ``None`` draws them only when the run has a run folder. With a run folder, every
+        figure is saved there and closed.
+    keep_figures : bool, default=True
+        Without a run folder, keep the figures open and return them in
+        :attr:`UavFamilyResult.figures`; the caller shows them with ``plt.show()``. ``False``
+        closes them.
+    logging_level : str or None, default="info"
+        Severity threshold of the SSO progress records (``"debug"``, ``"info"``, ``"warning"``,
+        ``"error"``, or ``None``/``"off"``). Configure a log handler to display them.
+    run_optimization : bool, default=True
+        Run steps 1 to 7. ``False`` only evaluates the stored designs (preview).
+    use_compensation : bool, default=False
+        Run the solution-compensation study (step 4). It is long: each A-space sample of its
+        component searches runs a B-space search.
+    run_commonality_heuristic : bool, default=True
+        Run the clique heuristic (step 5).
+    run_metaheuristic : bool, default=True
+        Run the genetic algorithm study (step 6).
+    feasibility_data_folder : pathlib.Path or None, default=None
+        Alternate catalogue folder of the model; ``None`` uses the adjacent snapshots.
+    battery_voltage : float, default=24.0
+        Supply voltage of the model, in volts.
+    maximum_iterations : int, default=300
+        Iterations of each SSO phase, exploration and consolidation (step 2).
+    number_samples : int, default=300
+        Designs sampled in each SSO iteration.
+    growth_rate : float, default=0.01
+        Initial growth rate of the candidate spaces; adaptive growth then changes it.
+    target_accepted_fraction : float, default=0.8
+        Accepted fraction that adaptive growth aims at.
+    minimum_padding, maximum_padding : int, default=1000, 10000
+        Fewest and most padding rows of each component iteration. Padding rows are acceptable,
+        not useful rows that help trimming, without model evaluations.
+    check_redundancy_cadence : int, default=5
+        Planar-trimming updates between redundancy checks of the cuts (the
+        :class:`~designoptpy.sso.PlanarRegion` default). A smaller value checks more often and
+        costs more; a larger value keeps redundant planes longer.
+    shape_definition : {"none", "extremes", "extremes-and-anchors"}, default="none"
+        Rows of each planar region that trimming keeps as shape rows (the planar default).
+    seed_repair_iterations : int, default=60
+        Iteration limit of each phase I seed repair (SciPy SLSQP), steps 1 and 4.
+    compensation_seed_attempts : int or None, default=None
+        Sampled starts of each seed search of step 4. ``None`` gives ten per searched
+        coordinate: 130 full-design starts and 30 propeller starts per product.
+    recovery_max_evaluations : int, default=1000
+        Pattern-search allowance of each full-design recovery of step 4.
+    family_max_evaluations : int or None, default=None
+        Pattern-search allowance of each assignment cost search (steps 3, 4, and 6). ``None``
+        leaves the stopping rules of pattern search as the only bound.
+    commonality_max_iterations : int, default=100
+        Iteration limit of the SciPy SLSQP score search of each commonality check (steps 3 to
+        6). SLSQP has no evaluation limit; 100 is its own default.
+    refinement_iterations : int, default=100
+        Iteration limit of the SLSQP refinement of each cost search.
+    constraint_backoff : float, default=1e-4
+        Inward back-off ``d`` of the refinement of the component cost searches (Notes of
+        :func:`hybrid_family_optimizer`).
+    individual_max_evaluations : int or None, default=100000
+        Pattern-search allowance of each independent-design search of step 7. ``None`` leaves
+        the stopping rules as the only bound.
+    compensation_max_iterations : int, default=100
+        SLSQP iteration limit of each B-space search of step 4.
+    constraint_tolerance : float, default=0.0
+        Constraint tolerance of the pattern searches and of the genetic algorithm family runs.
+        With 0, a design is feasible only when every constraint value is nonpositive.
+    number_metaheuristic_runs : int, default=5
+        Independent genetic algorithm runs per component (step 6).
+    metaheuristic_population_size : int, default=5
+        Genetic algorithm population size.
+    metaheuristic_generations : int, default=20
+        Largest number of genetic algorithm generations.
+
+    Raises
+    ------
+    ValueError
+        If a count is not a positive integer, a rate or tolerance is outside its range, or the
+        shape definition is unknown.
+    """
+
+    random_seed: int | None = 4
+    create_figures: bool = True
+    case_figures: bool | None = None
+    keep_figures: bool = True
+    logging_level: str | None = "info"
+    run_optimization: bool = True
+    use_compensation: bool = False
+    run_commonality_heuristic: bool = True
+    run_metaheuristic: bool = True
+    feasibility_data_folder: Path | None = None
+    battery_voltage: float = 24.0
+    maximum_iterations: int = 300
+    number_samples: int = 300
+    growth_rate: float = 0.01
+    target_accepted_fraction: float = 0.8
+    minimum_padding: int = 1000
+    maximum_padding: int = 10000
+    check_redundancy_cadence: int = 5
+    shape_definition: ShapeDefinition = "none"
+    seed_repair_iterations: int = 60
+    compensation_seed_attempts: int | None = None
+    recovery_max_evaluations: int = 1000
+    family_max_evaluations: int | None = None
+    commonality_max_iterations: int = 100
+    refinement_iterations: int = 100
+    constraint_backoff: float = 1e-4
+    individual_max_evaluations: int | None = 100_000
+    compensation_max_iterations: int = 100
+    constraint_tolerance: float = 0.0
+    number_metaheuristic_runs: int = 5
+    metaheuristic_population_size: int = 5
+    metaheuristic_generations: int = 20
+
+    def __post_init__(self) -> None:
+        """Validate the counts, rates, and tolerances.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If a setting is outside its documented range.
+        """
+        positive = (
+            "maximum_iterations",
+            "number_samples",
+            "check_redundancy_cadence",
+            "seed_repair_iterations",
+            "recovery_max_evaluations",
+            "commonality_max_iterations",
+            "refinement_iterations",
+            "compensation_max_iterations",
+            "number_metaheuristic_runs",
+            "metaheuristic_generations",
+        )
+        for name in positive:
+            if not _is_integer(getattr(self, name), 1):
+                raise ValueError(f"{name} must be a positive integer")
+        for name in ("compensation_seed_attempts", "family_max_evaluations"):
+            value = getattr(self, name)
+            if value is not None and not _is_integer(value, 1):
+                raise ValueError(f"{name} must be a positive integer or None")
+        if self.individual_max_evaluations is not None and not _is_integer(
+            self.individual_max_evaluations, 1
+        ):
+            raise ValueError("individual_max_evaluations must be a positive integer or None")
+        if not _is_integer(self.metaheuristic_population_size, 2):
+            raise ValueError("metaheuristic_population_size must be an integer of at least 2")
+        if not (_is_integer(self.minimum_padding, 0) and _is_integer(self.maximum_padding, 0)):
+            raise ValueError("padding counts must be nonnegative integers")
+        if self.minimum_padding > self.maximum_padding:
+            raise ValueError("minimum_padding must not exceed maximum_padding")
+        if self.random_seed is not None and not _is_integer(self.random_seed, 0):
+            raise ValueError("random_seed must be a nonnegative integer or None")
+        if not np.isfinite(self.growth_rate) or self.growth_rate < 0.0:
+            raise ValueError("growth_rate must be finite and nonnegative")
+        if not 0.0 < self.target_accepted_fraction <= 1.0:
+            raise ValueError("target_accepted_fraction must lie in (0, 1]")
+        if not np.isfinite(self.battery_voltage) or self.battery_voltage <= 0.0:
+            raise ValueError("battery_voltage must be positive and finite")
+        for name in ("constraint_tolerance", "constraint_backoff"):
+            value = getattr(self, name)
+            if not np.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and nonnegative")
+        if self.shape_definition not in ("none", "extremes", "extremes-and-anchors"):
+            raise ValueError("shape_definition must be none, extremes, or extremes-and-anchors")
+
+
+#: Small settings of a fast first run: one iteration per SSO phase with ten samples, two
+#: metaheuristic runs, an allowance of 50 evaluations for each cost search and each
+#: independent-design search, and ten SLSQP iterations per commonality check and refinement.
+#: The run shows every step, but its regions are small, so few products can share a design.
+FAST_FIRST_RUN: Final[UavFamilyOptions] = UavFamilyOptions(
+    maximum_iterations=1,
+    number_samples=10,
+    number_metaheuristic_runs=2,
+    family_max_evaluations=50,
+    commonality_max_iterations=10,
+    refinement_iterations=10,
+    individual_max_evaluations=50,
+)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class HybridSearchOutput(ImmutableArrayRecord):
+    """Store both phases of one hybrid cost search and the check of their designs.
+
+    Attributes
+    ----------
+    search : PatternSearchResult
+        Pattern-search phase on the original constraints.
+    refinement : OptimizationResult or None
+        SLSQP refinement on the tightened problem; ``None`` when no refinement ran.
+    search_passed, refinement_passed : bool
+        Whether the design of each phase passed the exact check: inside the bounds, every
+        inequality at most ``constraint_tolerance``, and a finite cost.
+    returned_phase : {"search", "refinement", "none"}
+        Phase whose design the search returned; ``"none"`` when neither design passed. The
+        search then returns the pattern-search design, which the family check rejects.
+    """
+
+    search: PatternSearchResult = field(metadata={"immutable": "opaque"})
+    refinement: OptimizationResult | None = field(metadata={"immutable": "opaque"})
+    search_passed: bool
+    refinement_passed: bool
+    returned_phase: ReturnedPhase
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ComponentFamily(ImmutableArrayRecord):
+    """Store the family search of one component type.
+
+    Attributes
+    ----------
+    name : str
+        Component name.
+    regions : tuple or ndarray
+        Solution spaces of the products: candidate regions (component and compensation
+        searches) or the box array of shape ``(2, width, n_products)`` (box search).
+    validation : CommonalityValidationResult or None
+        Feasible (witnessed), failed (certified infeasible), and unresolved commonality
+        patterns; ``None`` for the box search, which intersects intervals exactly.
+    result : ExhaustiveFamilyResult
+        Cost search of every assignment, with verification evidence.
+    elapsed_seconds : float
+        Run time of the family search of this component.
+    """
+
+    name: ComponentName
+    regions: tuple[RegionQuery, ...] | FloatArray = field(metadata={"immutable": "opaque"})
+    validation: CommonalityValidationResult | None
+    result: ExhaustiveFamilyResult = field(metadata={"immutable": "opaque"})
+    elapsed_seconds: float
+
+    @property
+    def finite_candidates(self) -> tuple[FamilyOptimizationCandidate, ...]:
+        """Return the assignments with a verified design and a finite cost, in search order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple of FamilyOptimizationCandidate
+            Candidates whose optimization holds a design and a finite cost.
+        """
+        return tuple(
+            candidate
+            for candidate in self.result.candidates
+            if candidate.optimization.design is not None
+            and np.isfinite(candidate.optimization.cost)
+        )
+
+    def cheapest(self, *, unshared: bool = False) -> FamilyOptimizationCandidate | None:
+        """Return the cheapest finite assignment, or ``None`` when none exists.
+
+        Parameters
+        ----------
+        unshared : bool, default=False
+            Consider only the assignment in which every product has its own design.
+
+        Returns
+        -------
+        FamilyOptimizationCandidate or None
+            Lowest-cost finite candidate; equal costs keep the earlier one.
+        """
+        candidates = [
+            candidate
+            for candidate in self.finite_candidates
+            if not unshared
+            or candidate.assignment.number_of_groups == len(candidate.assignment.groups)
+        ]
+        if not candidates:
+            return None
+        return min(candidates, key=lambda candidate: candidate.optimization.cost)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class FamilySearch(ImmutableArrayRecord):
+    """Store the family search of every component type of one kind of solution space.
+
+    Attributes
+    ----------
+    kind : {"box", "component", "compensation"}
+        Kind of the solution spaces.
+    components : tuple of ComponentFamily
+        One family search per component, in design-column order.
+    """
+
+    kind: FamilyKind
+    components: tuple[ComponentFamily, ...]
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ProductSolutionSpaces(ImmutableArrayRecord):
+    """Store the box and the component solution space of one product (step 2).
+
+    Attributes
+    ----------
+    box : BoxOptimizationResult
+        Box search with its iteration records.
+    component : ComponentOptimizationResult
+        Component search with planar trimming, one region per component.
+    box_seconds, component_seconds : float
+        Run time of each search.
+    """
+
+    box: BoxOptimizationResult = field(metadata={"immutable": "opaque"})
+    component: ComponentOptimizationResult = field(metadata={"immutable": "opaque"})
+    box_seconds: float
+    component_seconds: float
+
+
+def component_hull_rows(
+    component: ComponentName,
+    lower: FloatArray,
+    upper: FloatArray,
+    *,
+    data_folder: Path | None = None,
+    feasibility_tolerance: float = 1e-6,
+) -> tuple[FloatArray, FloatArray]:
+    """Return facet rows ``A @ x <= b`` that every design accepted by a component hull meets.
+
+    Each facet with point ``p`` and inward unit normal ``n`` gives the row
+    ``-n @ x <= -n @ p + m + feasibility_tolerance``. The family searches pass these rows to the
+    linear-program test of :func:`~designoptpy.sso.family.find_common_design`
+    (``physical_linear_inequalities``), so that test includes the hull.
+
+    Parameters
+    ----------
+    component : {"motor", "frame", "esc", "battery", "propeller"}
+        Component type.
+    lower, upper : ndarray of shape (width,)
+        Finite design bounds of the component coordinates.
+    data_folder : pathlib.Path, optional
+        Catalogue folder; ``None`` uses the adjacent snapshots.
+    feasibility_tolerance : float, default=1e-6
+        Nonnegative allowance of the hull residual in the family check.
+
+    Returns
+    -------
+    matrix : ndarray of shape (n_facets, width)
+        Row coefficients ``-n``.
+    right_hand_side : ndarray of shape (n_facets,)
+        Right-hand sides ``-n @ p + m + feasibility_tolerance``.
+
+    Notes
+    -----
+    The hull check accepts a design ``x`` when ``-(x - p) @ n - t <= feasibility_tolerance``
+    for every facet. Its automatic tolerance ``t`` bounds the rounding of the projection; it is
+    at most about ``10 * eps * |n| @ (xmax + |p| + w)`` for these widths. Here ``xmax`` is the
+    largest coordinate magnitude of the bounds and ``w`` the coordinate range of the facet
+    points. The outward move ``m = 1e-12 * (|n| @ (xmax + w) + |n| @ |p|)`` is more than 100
+    times that bound. Every accepted design therefore meets the rows, and the rows are an outer
+    description of the hull. This keeps the emptiness certificate of the linear program valid.
+    The hull check stays the check of every witness.
+    """
+    points, normals = component_hull_facets(component, data_folder=data_folder)
+    hull_width = np.ptp(points, axis=0)
+    magnitude = np.maximum(np.abs(lower), np.abs(upper))
+    outward_move = 1e-12 * (
+        np.abs(normals) @ (magnitude + hull_width) + np.sum(np.abs(normals) * np.abs(points), 1)
+    )
+    allowance = feasibility_tolerance * np.linalg.norm(normals, axis=1)
+    right_hand_side = -np.sum(points * normals, axis=1) + outward_move + allowance
+    return np.array(-normals, dtype=np.float64), right_hand_side
+
+
+def hull_constraint(
+    component: ComponentName, *, data_folder: Path | None = None
+) -> Callable[[FloatArray], FloatArray]:
+    """Return the hull residual of one component design as a family constraint function.
+
+    Parameters
+    ----------
+    component : {"motor", "frame", "esc", "battery", "propeller"}
+        Component type.
+    data_folder : pathlib.Path, optional
+        Catalogue folder; ``None`` uses the adjacent snapshots.
+
+    Returns
+    -------
+    callable
+        ``constraint(block)`` maps one component design of shape ``(width,)`` with positive
+        finite values to a residual array of shape ``(1,)``: the largest hull facet deficit.
+        A nonpositive value lies inside the hull.
+    """
+
+    def constraint(block: FloatArray) -> FloatArray:
+        """Return the hull deficit of one component design.
+
+        Parameters
+        ----------
+        block : FloatArray
+            Positive finite component design, shape ``(width,)``.
+
+        Returns
+        -------
+        FloatArray
+            Largest facet deficit, shape ``(1,)``; nonpositive inside the hull.
+        """
+        return component_physical_feasibility(
+            component, np.asarray(block, dtype=np.float64)[None, :], data_folder=data_folder
+        )
+
+    return constraint
+
+
+def assignment_cost(
+    design: FloatArray,
+    assignment: AssignmentScheme,
+    *,
+    component: QuadrotorComponent,
+    units: FloatArray,
+    exponent: float,
+    complexity_cost: float,
+) -> float:
+    """Return the production and complexity cost of one component assignment.
+
+    Parameters
+    ----------
+    design : ndarray of shape (n_groups * width,)
+        Group designs side by side, in group-label order; positive finite values.
+    assignment : AssignmentScheme
+        Group label of each product; equal labels share one design.
+    component : QuadrotorComponent
+        Component type: its unit cost and its demand per aircraft.
+    units : ndarray of shape (n_products,)
+        Production volume of each product.
+    exponent : float
+        Economies-of-scale exponent ``e``.
+    complexity_cost : float
+        Cost of each distinct design.
+
+    Returns
+    -------
+    float
+        ``sum over groups of n * c(x) * n**e`` plus ``complexity_cost`` times the number of
+        groups.
+
+    Notes
+    -----
+    The demand ``n`` of a group is the component demand per aircraft times the summed volume of
+    its products. Sharing raises the demand of a design and lowers its unit cost
+    (economies of scale); each distinct design adds the complexity cost.
+    """
+    groups = np.asarray(assignment.groups)
+    width = len(component.indices)
+    blocks = np.asarray(design, dtype=np.float64).reshape(assignment.number_of_groups, width)
+    total = complexity_cost * assignment.number_of_groups
+    for group in range(assignment.number_of_groups):
+        demand = component.demand * float(np.sum(units[groups == group]))
+        if demand > 0.0:
+            unit_cost = float(component.cost(blocks[group : group + 1])[0])
+            total += demand * unit_cost * demand**exponent
+    return float(total)
+
+
+def _batch(
+    function: Callable[[FloatArray], FloatArray] | None,
+) -> Callable[[FloatArray], FloatArray] | None:
+    """Return a row-batch version of a one-design residual function.
+
+    Parameters
+    ----------
+    function : callable or None
+        Residual function of one design vector; ``None`` passes through.
+
+    Returns
+    -------
+    callable or None
+        Function of a design matrix ``(n, d)`` that stacks the residual rows, or ``None``.
+    """
+    if function is None:
+        return None
+
+    def batched(points: FloatArray) -> FloatArray:
+        """Stack the residuals of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n_samples, d)``.
+
+        Returns
+        -------
+        FloatArray
+            Residual matrix of shape ``(n_samples, n_residuals)``.
+        """
+        return np.vstack([np.atleast_1d(function(point)) for point in points])
+
+    return batched
+
+
+def hybrid_family_optimizer(
+    objective: Callable[[FloatArray], float],
+    initial_design: FloatArray,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+    equality_constraint: Callable[[FloatArray], FloatArray] | None = None,
+    *,
+    max_evaluations: int | None = None,
+    constraint_tolerance: float = 0.0,
+    refine: bool = True,
+    constraint_backoff: float = 0.0,
+    refinement_iterations: int = 100,
+) -> SubproblemResult:
+    """Minimize a cost by pattern search, refine it with SLSQP, and return the better design.
+
+    The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`, so the
+    family searches can call it. It runs three steps:
+
+    1. Pattern search minimizes the cost from ``initial_design`` on the original bounds and
+       constraints, with the constraint tolerance ``constraint_tolerance``.
+    2. SLSQP (sequential least squares programming) refines the pattern-search design on a
+       tightened problem: every inequality ``c(x)`` must meet ``c(x) + d <= 0`` and every
+       coordinate ``lb + s <= x <= ub - s``, with the back-off ``d = constraint_backoff`` and
+       ``s = min(d, 1/2) * (ub - lb)``. A back-off of 1/2 or more collapses each bound pair to
+       its midpoint instead of inverting it. The SLSQP tolerance is ``d / 10`` (``1e-6`` for
+       ``d = 0``). The
+       refinement returns its best feasible iterate (``return_best_feasible``).
+    3. It checks both designs exactly against the original problem: inside the bounds, every
+       inequality at most ``constraint_tolerance``, every equality within it, and a finite
+       cost. It returns the cheaper design that passes; equal costs return the refinement.
+
+    Parameters
+    ----------
+    objective : callable
+        Cost of one design vector.
+    initial_design : ndarray of shape (d,)
+        Start inside the bounds.
+    lower_bounds, upper_bounds : ndarray of shape (d,)
+        Finite bounds with ``lower <= upper``.
+    constraint : callable or None
+        Inequality residuals of one design; nonpositive values are feasible.
+    equality_constraint : callable or None, default=None
+        Equality residuals of one design; zero is feasible.
+    max_evaluations : int or None, default=None
+        Objective-evaluation allowance of the pattern search. ``None`` leaves its stopping
+        rules (mesh tolerance ``1e-6`` and ``100 * d`` iterations) as the only bound.
+    constraint_tolerance : float, default=0.0
+        Constraint tolerance of the pattern search and of the exact check.
+    refine : bool, default=True
+        Run the SLSQP refinement.
+    constraint_backoff : float, default=0.0
+        Inward back-off ``d`` of the refinement; finite and nonnegative. The bound pairs move
+        inward by at most half their width (step 2).
+    refinement_iterations : int, default=100
+        SLSQP iteration limit.
+
+    Returns
+    -------
+    SubproblemResult
+        Returned design, its cost, and a :class:`HybridSearchOutput` as ``output``. The family
+        workflow checks the design again and keeps its start unless the design passes and costs
+        strictly less.
+
+    Raises
+    ------
+    ValueError
+        ``constraint_backoff`` is negative or not finite.
+
+    Notes
+    -----
+    The cheapest design of an assignment often lies on a region boundary, where a region score
+    is zero. SLSQP accepts a violation up to its tolerance, so on the original problem it can
+    stop slightly outside the region, and the exact check rejects that design. On the tightened
+    problem, a design that SLSQP accepts meets each original inequality with a margin of at
+    least ``0.9 * d``, and it keeps the bound back-off ``s``. It therefore passes the exact
+    check. The bound back-off follows the width of each coordinate, because the coordinates
+    span four orders of magnitude. Tradeoff: the refined design lies inside the boundary by
+    about its back-offs, so it can cost slightly more than a design on the boundary; to first
+    order, the extra cost is each back-off times its Lagrange multiplier. The box searches use
+    ``d = 0``.
+
+    Pattern search is local and derivative-free. It polls the coordinate directions on an
+    adaptive mesh relative to the bounds, and it prefers feasible improvements. A start that
+    passes the check is a feasible start.
+    """
+    if not np.isfinite(constraint_backoff) or constraint_backoff < 0.0:
+        raise ValueError("constraint_backoff must be finite and nonnegative")
+    start = np.asarray(initial_design, dtype=np.float64)
+    lower = np.asarray(lower_bounds, dtype=np.float64)
+    upper = np.asarray(upper_bounds, dtype=np.float64)
+    dimension = start.size
+
+    def batch_objective(points: FloatArray) -> FloatArray:
+        """Return the cost of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n_samples, d)``.
+
+        Returns
+        -------
+        FloatArray
+            Cost of each row, shape ``(n_samples,)``.
+        """
+        return np.array([objective(point) for point in points], dtype=np.float64)
+
+    def passes(design: FloatArray) -> tuple[bool, float]:
+        """Check one design exactly against the original problem.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Candidate design of shape ``(d,)``.
+
+        Returns
+        -------
+        tuple of (bool, float)
+            Whether the design passes, and its cost (``inf`` when it does not).
+        """
+        if not np.all(np.isfinite(design)) or np.any(design < lower) or np.any(design > upper):
+            return False, np.inf
+        if constraint is not None and np.any(constraint(design) > constraint_tolerance):
+            return False, np.inf
+        if equality_constraint is not None and np.any(
+            np.abs(equality_constraint(design)) > constraint_tolerance
+        ):
+            return False, np.inf
+        cost = float(objective(design))
+        return bool(np.isfinite(cost)), cost
+
+    # Step 1: pattern search on the original problem.
+    search_problem = OptimizationProblem(
+        objective=batch_objective,
+        initial_design=start,
+        bounds=Bounds(lower, upper),
+        constraints=None
+        if constraint is None and equality_constraint is None
+        else NonlinearConstraints(
+            inequality=_batch(constraint),
+            equality=_batch(equality_constraint),
+            tolerance=constraint_tolerance,
+        ),
+        name="assignment cost search",
+    )
+    search = pattern_search(
+        search_problem,
+        options=PatternSearchOptions(
+            max_iterations=100 * dimension,
+            max_evaluations=_UNLIMITED_EVALUATIONS if max_evaluations is None else max_evaluations,
+        ),
+    )
+    search_design = np.asarray(search.point, dtype=np.float64).reshape(-1)
+    search_passed, search_cost = passes(search_design)
+
+    # Step 2: SLSQP refinement on the tightened problem.
+    refinement: OptimizationResult | None = None
+    refinement_passed, refinement_cost = False, np.inf
+    refinement_design = search_design
+    if refine and dimension:
+        shift = min(constraint_backoff, 0.5) * (upper - lower)
+        tight_lower, tight_upper = lower + shift, upper - shift
+        # Near a back-off of 1/2, rounding can cross the two bounds; they then collapse to the
+        # midpoint, as the documented semantics state.
+        crossed = tight_lower > tight_upper
+        middle = (lower + upper) / 2.0
+        tight_lower = np.where(crossed, middle, tight_lower)
+        tight_upper = np.where(crossed, middle, tight_upper)
+        tightened = None if constraint is None else _shifted(constraint, constraint_backoff)
+        refinement_problem = OptimizationProblem(
+            objective=batch_objective,
+            initial_design=np.clip(search_design, tight_lower, tight_upper),
+            bounds=Bounds(tight_lower, tight_upper),
+            constraints=None
+            if tightened is None and equality_constraint is None
+            else NonlinearConstraints(
+                inequality=_batch(tightened),
+                equality=_batch(equality_constraint),
+                tolerance=constraint_backoff / 10.0 if constraint_backoff > 0.0 else 1e-6,
+            ),
+            name="assignment cost refinement",
+        )
+        solved = solve(
+            refinement_problem,
+            "scipy-minimize",
+            options=ScipyMinimizeOptions(
+                method="SLSQP", scipy_options={"maxiter": refinement_iterations}
+            ),
+            return_best_feasible=True,
+        )
+        if not isinstance(solved, OptimizationResult):
+            raise TypeError("the SLSQP refinement must return a scalar optimization result")
+        refinement = solved
+        refinement_design = np.asarray(refinement.point, dtype=np.float64).reshape(-1)
+        refinement_passed, refinement_cost = passes(refinement_design)
+
+    # Step 3: return the cheaper design that passes the exact check.
+    phase: ReturnedPhase = "none"
+    design, cost = search_design, float(search.objective_value)
+    if search_passed:
+        phase, cost = "search", search_cost
+    if refinement_passed and refinement_cost <= (search_cost if search_passed else np.inf):
+        phase, design, cost = "refinement", refinement_design, refinement_cost
+    output = HybridSearchOutput(search, refinement, search_passed, refinement_passed, phase)
+    return SubproblemResult(design, cost if np.isfinite(cost) else np.inf, output)
+
+
+def _shifted(
+    function: Callable[[FloatArray], FloatArray], backoff: float
+) -> Callable[[FloatArray], FloatArray]:
+    """Return ``function(x) + backoff``: the tightened inequalities of the refinement.
+
+    Parameters
+    ----------
+    function : callable
+        Inequality residuals of one design.
+    backoff : float
+        Nonnegative inward back-off.
+
+    Returns
+    -------
+    callable
+        Shifted residual function; nonpositive values keep the margin ``backoff``.
+    """
+
+    def shifted(design: FloatArray) -> FloatArray:
+        """Return the residuals of one design plus the back-off.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Design vector.
+
+        Returns
+        -------
+        FloatArray
+            Shifted residuals.
+        """
+        return np.asarray(function(design), dtype=np.float64) + backoff
+
+    return shifted
+
+
+def qualify_seeds(
+    problem: UavProblem,
+    evaluators: Sequence[MappingEvaluator],
+    settings: UavFamilyOptions,
+) -> tuple[UavSeedSearchResult, ...]:
+    """Check the stored design of each product and repair a design that fails (step 1).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the stored starting designs.
+    evaluators : sequence of MappingEvaluator
+        Deficit evaluator of each product (:func:`~uav_seed_search.uav_variant_evaluator`).
+    settings : UavFamilyOptions
+        Study settings; ``seed_repair_iterations`` limits each phase I repair.
+
+    Returns
+    -------
+    tuple of UavSeedSearchResult
+        One search per product with exactly one seed.
+
+    Raises
+    ------
+    UavFamilyError
+        If a stored design does not qualify after its repair. All seeds are checked before any
+        solution space search runs.
+
+    Notes
+    -----
+    The phase I repair minimizes the largest requirement deficit ``s`` subject to
+    ``g_i(x) <= s`` (:func:`~uav_seed_search.repair_seed`). A result with ``s < 0`` meets every
+    requirement with the margin ``-s``. Only the independent check qualifies a seed.
+    """
+    repair = functools.partial(
+        repair_seed,
+        options=ScipyMinimizeOptions(
+            method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
+        ),
+    )
+    searches: list[UavSeedSearchResult] = []
+    for variant, name in enumerate(problem.variant_names):
+        search = uav_seed_search(
+            evaluators[variant],
+            problem.design_lower,
+            problem.design_upper,
+            maximum_attempts=1,
+            number_seeds=1,
+            initial_samples=problem.initial_designs[variant : variant + 1],
+            repair=repair,
+        )
+        if not search.complete:
+            raise UavFamilyError(f"no qualified seed was found for product {name}")
+        searches.append(search)
+    return tuple(searches)
+
+
+def sso_options(
+    settings: UavFamilyOptions, *, save_evaluation_metadata: bool = False
+) -> tuple[BoxSsoOptions, ComponentSsoOptions]:
+    """Return the box and component SSO settings of the study (steps 2 and 4).
+
+    Parameters
+    ----------
+    settings : UavFamilyOptions
+        Study settings: iterations, samples, growth, padding, and planar trimming.
+    save_evaluation_metadata : bool, default=False
+        Keep the evaluation metadata of each iteration. The compensation study needs it for
+        its evaluation counts.
+
+    Returns
+    -------
+    box, component : tuple of (BoxSsoOptions, ComponentSsoOptions)
+        Settings of the box and the component searches.
+
+    Notes
+    -----
+    Both phases run a fixed number of iterations with an adaptive growth rate. The Omega2
+    requirement space (the library default) accepts good designs and counts physically
+    feasible designs as useful. Leanness after every iteration (the library default) removes
+    geometry without useful evaluated support. Trimming uses one pass
+    (``TrimmingPasses.SINGLE``) in the ascending and the descending order of the requirement
+    scores. The component searches trim with planes (:class:`~designoptpy.sso.PlanarRegion`),
+    use padding rows, and do not reuse the samples of earlier iterations. These are selected
+    policies of the study, not calibrated optima.
+    """
+    box = BoxSsoOptions(
+        number_samples=settings.number_samples,
+        maximum_exploration_iterations=settings.maximum_iterations,
+        maximum_consolidation_iterations=settings.maximum_iterations,
+        fixed_exploration_iterations=True,
+        fixed_consolidation_iterations=True,
+        adaptive_growth=True,
+        growth_rate=settings.growth_rate,
+        target_accepted_fraction=settings.target_accepted_fraction,
+        trimming_passes=TrimmingPasses.SINGLE,
+        logging_level=settings.logging_level,
+    )
+    component = ComponentSsoOptions(
+        number_samples=settings.number_samples,
+        maximum_exploration_iterations=settings.maximum_iterations,
+        maximum_consolidation_iterations=settings.maximum_iterations,
+        fixed_exploration_iterations=True,
+        fixed_consolidation_iterations=True,
+        adaptive_growth=True,
+        growth_rate=settings.growth_rate,
+        target_accepted_fraction=settings.target_accepted_fraction,
+        trimming_passes=TrimmingPasses.SINGLE,
+        logging_level=settings.logging_level,
+        candidate_factories=functools.partial(
+            PlanarRegion,
+            check_redundancy_cadence=settings.check_redundancy_cadence,
+            shape_definition=settings.shape_definition,
+        ),
+        use_padding=True,
+        minimum_padding=settings.minimum_padding,
+        maximum_padding=settings.maximum_padding,
+        shape_samples_useful_exploration=False,
+        shape_samples_useful_consolidation=False,
+        reuse_previous_samples=False,
+        save_evaluation_metadata=save_evaluation_metadata,
+    )
+    return box, component
+
+
+def component_layout(names: Sequence[ComponentName]) -> ComponentLayout:
+    """Return the component layout of consecutive component types.
+
+    Parameters
+    ----------
+    names : sequence of ComponentName
+        Consecutive component types, starting at the motor.
+
+    Returns
+    -------
+    ComponentLayout
+        One zero-based index array per component, over the coordinates of these components.
+    """
+    indices = tuple(np.array(QUADROTOR_COMPONENTS[name].indices) for name in names)
+    return ComponentLayout(indices, dimension=int(sum(index.size for index in indices)))
+
+
+def grow_solution_spaces(
+    problem: UavProblem,
+    evaluators: Sequence[MappingEvaluator],
+    seeds: FloatArray,
+    settings: UavFamilyOptions,
+    rng: np.random.Generator,
+) -> tuple[ProductSolutionSpaces, ...]:
+    """Grow a box and a component solution space around the seed of each product (step 2).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions and design bounds.
+    evaluators : sequence of MappingEvaluator
+        Deficit evaluator of each product.
+    seeds : ndarray of shape (n_products, 13)
+        Qualified seed of each product.
+    settings : UavFamilyOptions
+        Study settings (:func:`sso_options`).
+    rng : numpy.random.Generator
+        Generator of the run; each search draws from it in product order.
+
+    Returns
+    -------
+    tuple of ProductSolutionSpaces
+        Box and component search of each product, with run times.
+
+    Notes
+    -----
+    SSO grows a region of good designs around the seed. Exploration grows the region;
+    consolidation removes the bad designs that sampling finds in it. A box solution space is a
+    product of coordinate intervals. A component solution space bounds each component in its
+    own coordinates, so a product can accept more component designs. The component regions are
+    cut by planes (planar trimming). A plane is redundant when the other planes already exclude
+    everything it excludes; the regions check their planes for redundancy at every
+    ``check_redundancy_cadence``-th update that adds cuts.
+    """
+    box_options, component_options = sso_options(settings)
+    design_space = Box(problem.design_lower, problem.design_upper)
+    layout = component_layout(COMPONENT_NAMES)
+    spaces: list[ProductSolutionSpaces] = []
+    for variant, name in enumerate(problem.variant_names):
+        started = time.perf_counter()
+        print(f"Box solution space of {name}: started.", flush=True)
+        box = optimize_box(
+            evaluators[variant], seeds[variant], design_space, options=box_options, rng=rng
+        )
+        box_seconds = time.perf_counter() - started
+        print(f"Box solution space of {name}: {box_seconds:.1f} s.", flush=True)
+        started = time.perf_counter()
+        print(f"Component solution space of {name}: started.", flush=True)
+        component = optimize_components(
+            evaluators[variant],
+            seeds[variant],
+            design_space,
+            layout,
+            options=component_options,
+            rng=rng,
+        )
+        component_seconds = time.perf_counter() - started
+        print(f"Component solution space of {name}: {component_seconds:.1f} s.", flush=True)
+        spaces.append(ProductSolutionSpaces(box, component, box_seconds, component_seconds))
+    return tuple(spaces)
+
+
+def _cost_function(
+    problem: UavProblem, name: ComponentName
+) -> Callable[[FloatArray, AssignmentScheme], float]:
+    """Return the assignment cost function of one component type.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    name : ComponentName
+        Component type.
+
+    Returns
+    -------
+    callable
+        ``cost(design, assignment)``; see :func:`assignment_cost`.
+    """
+    index = COMPONENT_NAMES.index(name)
+    return functools.partial(
+        assignment_cost,
+        component=QUADROTOR_COMPONENTS[name],
+        units=problem.number_units,
+        exponent=problem.economies_of_scale_factor,
+        complexity_cost=float(problem.complexity_cost[index]),
+    )
+
+
+def box_family_search(
+    problem: UavProblem,
+    spaces: Sequence[ProductSolutionSpaces],
+    settings: UavFamilyOptions,
+) -> FamilySearch:
+    """Search the family assignments of each component inside the box spaces (step 3).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    spaces : sequence of ProductSolutionSpaces
+        Box solution space of each product.
+    settings : UavFamilyOptions
+        Study settings: cost-search allowance, iterations, and tolerance.
+
+    Returns
+    -------
+    FamilySearch
+        One :class:`ComponentFamily` per component, kind ``"box"``.
+
+    Notes
+    -----
+    Products can share a component design when their component intervals intersect; the
+    intersection is exact, so no commonality search runs. The function enumerates every
+    assignment of the products (52 for five products). An assignment with an empty group
+    intersection is unavailable without a cost search; the other assignments are minimized
+    inside their intersection boxes, subject to the hull, by :func:`hybrid_family_optimizer`
+    without back-off.
+    """
+    boxes = np.stack([space.box.candidate_box.as_array() for space in spaces], axis=2)
+    families: list[ComponentFamily] = []
+    for name in COMPONENT_NAMES:
+        started = time.perf_counter()
+        component = QUADROTOR_COMPONENTS[name]
+        component_boxes = np.array(boxes[:, list(component.indices), :])
+        result = optimize_box_product_family_exhaustive(
+            _cost_function(problem, name),
+            component_boxes,
+            optimizer=hybrid_family_optimizer,
+            optimizer_options={
+                "max_evaluations": settings.family_max_evaluations,
+                "constraint_tolerance": settings.constraint_tolerance,
+                "constraint_backoff": 0.0,
+                "refinement_iterations": settings.refinement_iterations,
+            },
+            component_indices=(tuple(range(len(component.indices))),),
+            constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
+        )
+        families.append(
+            ComponentFamily(
+                name, component_boxes, None, result.components[0], time.perf_counter() - started
+            )
+        )
+    return FamilySearch("box", tuple(families))
+
+
+def common_design_options(
+    problem: UavProblem,
+    name: ComponentName,
+    settings: UavFamilyOptions,
+    *,
+    with_constraint: bool,
+) -> CommonDesignOptions:
+    """Return the commonality-check settings of one component type.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the design bounds.
+    name : ComponentName
+        Component type.
+    settings : UavFamilyOptions
+        Study settings; ``commonality_max_iterations`` limits the SLSQP score search.
+    with_constraint : bool
+        Include the hull constraint. The cost workflows pass the constraint themselves and
+        reject it in these settings.
+
+    Returns
+    -------
+    CommonDesignOptions
+        Score-search limit, the hull constraint (when requested), and the hull facet rows of
+        :func:`component_hull_rows` for the linear-program test.
+    """
+    columns = list(QUADROTOR_COMPONENTS[name].indices)
+    rows = component_hull_rows(
+        name,
+        problem.design_lower[columns],
+        problem.design_upper[columns],
+        data_folder=settings.feasibility_data_folder,
+    )
+    return CommonDesignOptions(
+        score_optimizer_options={"options": {"maxiter": settings.commonality_max_iterations}},
+        constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder)
+        if with_constraint
+        else None,
+        physical_linear_inequalities=rows,
+    )
+
+
+def component_family_search(
+    problem: UavProblem,
+    regions_by_component: Sequence[tuple[RegionQuery, ...]],
+    names: Sequence[ComponentName],
+    settings: UavFamilyOptions,
+) -> tuple[ComponentFamily, ...]:
+    """Search the family assignments of component types inside component regions (step 3).
+
+    For each component type, the function runs three steps:
+
+    1. It tests the commonality patterns with
+       :func:`~designoptpy.sso.family.validate_component_commonality`. A pattern lists the
+       products that share one design. It is feasible when a verified design lies inside the
+       region of every product of the pattern and inside the hull.
+    2. It builds every assignment whose groups are feasible patterns, with the group bounds
+       and the witness of each group as the start
+       (:func:`~designoptpy.sso.family.vectors_for_assignment_schemes`).
+    3. It minimizes the cost of each assignment inside its regions, subject to the hull, with
+       :func:`hybrid_family_optimizer` and the back-off ``constraint_backoff``.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters and bounds.
+    regions_by_component : sequence of tuple of RegionQuery
+        Region of each product, one tuple per component type.
+    names : sequence of ComponentName
+        Component type of each tuple.
+    settings : UavFamilyOptions
+        Study settings.
+
+    Returns
+    -------
+    tuple of ComponentFamily
+        One family search per component type, in the order of ``names``.
+
+    Notes
+    -----
+    The commonality check first verifies the retained inside samples and runs a local score
+    search (SLSQP). The regions are planar, so two regions can share only a thin sliver far
+    from every retained sample, and the local search can miss it. A linear-program test of the
+    planes, the bounds, and the hull facet rows (:func:`component_hull_rows`) then finds a
+    witness or proves that the regions share no point. A pattern stays unresolved only when the
+    regions touch or are separated by less than the tolerances, or when the solver fails. An
+    unresolved pattern proves nothing and gives no assignment. The enumeration of the
+    assignments does not prove a global optimum: every cost search is local and bounded.
+    """
+    families: list[ComponentFamily] = []
+    for name, regions in zip(names, regions_by_component, strict=True):
+        started = time.perf_counter()
+        validation = validate_component_commonality(
+            regions,
+            common_design=common_design_options(problem, name, settings, with_constraint=True),
+        )
+        assignments: tuple[AssignmentScheme, ...] = ()
+        bounds: list[tuple[FloatArray, FloatArray]] = []
+        starts: list[FloatArray] = []
+        if validation.patterns.shape[0]:
+            vectorization = vectors_for_assignment_schemes(
+                validation.patterns,
+                validation.lower_bounds,
+                validation.upper_bounds,
+                validation.designs,
+            )
+            if not isinstance(vectorization, AssignmentVectorization):
+                raise TypeError("one pattern matrix must give one assignment vectorization")
+            assignments = tuple(vectorization.assignments)
+            for lower, upper, start in vectorization.values_by_assignment:
+                bounds.append((np.asarray(lower, dtype=np.float64), np.asarray(upper)))
+                starts.append(np.asarray(start, dtype=np.float64))
+        result = optimize_component_product_family_exhaustive(
+            _cost_function(problem, name),
+            regions,
+            optimizer=hybrid_family_optimizer,
+            optimizer_options={
+                "max_evaluations": settings.family_max_evaluations,
+                "constraint_tolerance": settings.constraint_tolerance,
+                "constraint_backoff": settings.constraint_backoff,
+                "refinement_iterations": settings.refinement_iterations,
+            },
+            assignment_schemes=assignments,
+            assignment_bounds=bounds,
+            initial_designs=starts,
+            constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
+        )
+        families.append(
+            ComponentFamily(name, regions, validation, result, time.perf_counter() - started)
+        )
+    return tuple(families)
+
+
+def candidate_regions(result: ComponentOptimizationResult) -> tuple[RegionQuery, ...]:
+    """Return the candidate regions of a component search as region queries.
+
+    Parameters
+    ----------
+    result : ComponentOptimizationResult
+        Component search.
+
+    Returns
+    -------
+    tuple of RegionQuery
+        One region per component, in layout order.
+
+    Raises
+    ------
+    TypeError
+        If a region lacks the region-query interface.
+    """
+    regions: list[RegionQuery] = []
+    for region in result.candidate_regions:
+        if not isinstance(region, PlanarRegion):
+            raise TypeError("the component searches of the study must return planar regions")
+        regions.append(region)
+    return tuple(regions)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class RecoveryEvidence(ImmutableArrayRecord):
+    """Store one full-design recovery of the compensation study.
+
+    Attributes
+    ----------
+    candidate : ndarray of shape (13,)
+        Raw recovery proposal; it can be unqualified.
+    valid : bool
+        Whether the proposal is a valid design inside the bounds.
+    shared_restored : ndarray of shape (13,) or None
+        Proposal with the selected shared coordinates restored; ``None`` when the proposal is
+        not a finite in-bound design.
+    shared_restored_valid : bool
+        Whether the restored design is valid. Only this check can accept a recovery.
+    shared_coordinates_changed : bool
+        Whether the proposal changed a shared coordinate.
+    search : SubproblemResult
+        Output of the recovery search (:func:`hybrid_family_optimizer`).
+    """
+
+    candidate: FloatArray
+    valid: bool
+    shared_restored: FloatArray | None
+    shared_restored_valid: bool
+    shared_coordinates_changed: bool
+    search: SubproblemResult = field(metadata={"immutable": "opaque"})
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class EvaluationSeries(ImmutableArrayRecord):
+    """Store the B-space evaluations of each A-space iteration of one product (step 4).
+
+    Attributes
+    ----------
+    iteration_evaluations : ndarray of shape (n_iterations,)
+        Base-model rows of the B-space searches of each iteration; NaN when a count is
+        missing.
+    observed_subtotal : int or None
+        Sum of the available counts; ``None`` without any count.
+    exploration_end : int or None
+        Zero-based index of the last exploration iteration; ``None`` without one.
+    """
+
+    iteration_evaluations: FloatArray
+    observed_subtotal: int | None
+    exploration_end: int | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CompensationStudy(ImmutableArrayRecord):
+    """Store the solution-compensation study (step 4).
+
+    Attributes
+    ----------
+    seed_searches : tuple of UavSeedSearchResult
+        Qualified full designs of each product; they start the B-space searches.
+    a_space : tuple of ComponentOptimizationResult
+        Solution-compensation spaces of the shared components (motor, frame, ESC, battery).
+    b_space_seeds : tuple of UavSeedSearchResult
+        Propeller seed search of each product with the shared family fixed.
+    recoveries : tuple of RecoveryEvidence or None
+        Full-design recovery of each product; ``None`` when a propeller seed qualified.
+    b_space : tuple of ComponentOptimizationResult
+        Propeller solution space of each product.
+    family : FamilySearch
+        Family search of all components, kind ``"compensation"``: the shared components on
+        the A-space regions, the propeller on the B-space regions.
+    evaluation_series : tuple of EvaluationSeries
+        B-space evaluations per A-space iteration of each product.
+    elapsed_seconds : float
+        Run time of the study.
+    """
+
+    seed_searches: tuple[UavSeedSearchResult, ...]
+    a_space: tuple[ComponentOptimizationResult, ...] = field(metadata={"immutable": "opaque"})
+    b_space_seeds: tuple[UavSeedSearchResult, ...]
+    recoveries: tuple[RecoveryEvidence | None, ...]
+    b_space: tuple[ComponentOptimizationResult, ...] = field(metadata={"immutable": "opaque"})
+    family: FamilySearch
+    evaluation_series: tuple[EvaluationSeries, ...]
+    elapsed_seconds: float
+
+
+def _latin_hypercube(
+    rng: np.random.Generator,
+) -> Callable[[FloatArray, FloatArray, int], FloatArray]:
+    """Return a seed-search start sampler that draws Latin-hypercube rows from ``rng``.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator
+        Generator of the run.
+
+    Returns
+    -------
+    callable
+        ``sampler(lower, upper, count)`` returns ``count`` rows inside the bounds.
+    """
+
+    def sampler(lower: FloatArray, upper: FloatArray, count: int) -> FloatArray:
+        """Return ``count`` Latin-hypercube rows inside the bounds.
+
+        Parameters
+        ----------
+        lower, upper : FloatArray
+            Finite bounds with ``lower < upper``.
+        count : int
+            Nonnegative number of rows.
+
+        Returns
+        -------
+        FloatArray
+            Rows of shape ``(count, d)``.
+        """
+        return latin_hypercube_sample(Box(lower, upper), count, rng=rng)
+
+    return sampler
+
+
+def _fixed_a_space_evaluator(
+    problem: UavProblem, variant: int, shared: FloatArray, data_folder: Path | None
+) -> MappingEvaluator:
+    """Return the deficit evaluator of the propeller coordinates with the A-space fixed.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions.
+    variant : int
+        Zero-based product row.
+    shared : ndarray of shape (10,)
+        Fixed A-space coordinates (motor, frame, ESC, battery).
+    data_folder : pathlib.Path or None
+        Catalogue folder of the model.
+
+    Returns
+    -------
+    MappingEvaluator
+        Evaluator of propeller rows of shape ``(n, 3)``.
+    """
+    payload = float(problem.payloads[variant])
+
+    def responses(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the model responses of full designs built from propeller rows.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Propeller rows of shape ``(n, 3)``.
+
+        Returns
+        -------
+        tuple of FloatArray
+            Performance measures ``(n, 5)`` and hull scores ``(n, 5)``.
+        """
+        full = np.empty((designs.shape[0], A_SPACE_MASK.size))
+        full[:, A_SPACE_MASK] = shared
+        full[:, ~A_SPACE_MASK] = designs
+        result = quadrotor_uav_model(
+            full,
+            payload,
+            feasibility_data_folder=data_folder,
+            battery_voltage=problem.battery_voltage,
+        )
+        return result.performance, result.physical_feasibility
+
+    return MappingEvaluator(
+        responses,
+        performance_lower=problem.performance_lower[variant],
+        performance_upper=problem.performance_upper[variant],
+    )
+
+
+def qualify_design(
+    evaluator: MappingEvaluator, design: FloatArray, lower: FloatArray, upper: FloatArray
+) -> tuple[bool, FloatArray | None]:
+    """Check the bounds and every deficit of one design.
+
+    Parameters
+    ----------
+    evaluator : MappingEvaluator
+        Deficit evaluator.
+    design : ndarray of shape (d,)
+        Candidate design.
+    lower, upper : ndarray of shape (d,)
+        Design bounds.
+
+    Returns
+    -------
+    valid : bool
+        True only for a finite in-bound design whose deficits are all nonpositive. ``-inf``
+        is a satisfied inactive limit; ``+inf`` and NaN never qualify.
+    residual : ndarray or None
+        Performance deficits, then physical deficits; ``None`` when the design is rejected
+        before any evaluation.
+    """
+    candidate = np.asarray(design, dtype=np.float64)
+    if (
+        candidate.shape != lower.shape
+        or not np.all(np.isfinite(candidate))
+        or np.any(candidate < lower)
+        or np.any(candidate > upper)
+    ):
+        return False, None
+    evaluation = coerce_evaluation(evaluator.evaluate(candidate[None, :]), 1)
+    residual = np.concatenate(
+        (evaluation.performance_deficit[0], evaluation.physical_feasibility_deficit[0])
+    )
+    return bool(np.all(residual <= 0.0)), residual
+
+
+def _evaluation_series(result: ComponentOptimizationResult) -> EvaluationSeries:
+    """Count the B-space evaluations of each A-space iteration.
+
+    Parameters
+    ----------
+    result : ComponentOptimizationResult
+        A-space component search with saved evaluation metadata.
+
+    Returns
+    -------
+    EvaluationSeries
+        Count per iteration (NaN when missing), observed subtotal, and the end of exploration.
+    """
+    counts = np.full(len(result.iterations), np.nan)
+    subtotal: int | None = None
+    exploration_end: int | None = None
+    for index, record in enumerate(result.iterations):
+        if record.phase == "exploration":
+            exploration_end = index
+        metadata = record.evaluation_metadata
+        if isinstance(metadata, CompensationEvaluationMetadata):
+            values = np.asarray(metadata.number_of_evaluations)
+            counts[index] = float(np.sum(values))
+            subtotal = int(np.sum(values)) + (0 if subtotal is None else subtotal)
+    return EvaluationSeries(counts, subtotal, exploration_end)
+
+
+def _cheapest_shared_designs(family: Sequence[ComponentFamily], variant: int) -> FloatArray:
+    """Return the A-space coordinates that one product receives in the cheapest family.
+
+    Parameters
+    ----------
+    family : sequence of ComponentFamily
+        Family searches of the shared components, in design-column order.
+    variant : int
+        Zero-based product row.
+
+    Returns
+    -------
+    ndarray of shape (10,)
+        Shared coordinates of the product.
+
+    Raises
+    ------
+    UavFamilyError
+        If a shared component has no finite family cost.
+    """
+    shared = np.empty(int(np.count_nonzero(A_SPACE_MASK)))
+    for component_family in family:
+        best = component_family.cheapest()
+        if best is None or best.optimization.design is None:
+            raise UavFamilyError(
+                f"the shared component {component_family.name} has no finite family cost"
+            )
+        columns = list(QUADROTOR_COMPONENTS[component_family.name].indices)
+        group = best.assignment.groups[variant]
+        width = len(columns)
+        shared[columns] = best.optimization.design[group * width : (group + 1) * width]
+    return shared
+
+
+def compensation_study(
+    problem: UavProblem,
+    evaluators: Sequence[MappingEvaluator],
+    seeds: FloatArray,
+    settings: UavFamilyOptions,
+    rng: np.random.Generator,
+    start_state: Mapping[str, object],
+) -> CompensationStudy:
+    """Develop solution-compensation spaces and search their family (step 4).
+
+    The A-space holds the early-decision variables: the coordinates of the motor, frame,
+    electronic speed controller (ESC), and battery, which the products can share. The B-space
+    holds the late-decision (compensation) variables: the propeller coordinates, which stay
+    free for each product. The study runs four steps:
+
+    1. For each product, it grows component solution spaces in the A-space. An A-space design
+       is accepted when a bounded B-space search finds a propeller that makes the full design
+       valid (:class:`~designoptpy.sso.CompensationEvaluator`). Such a design is compensable.
+    2. It searches the family assignments of the shared components.
+    3. It fixes the cheapest shared design of each product and searches a qualified propeller
+       start. If none qualifies, it proposes a full-design recovery and keeps it only when it
+       also qualifies with the shared coordinates restored. Then it grows the propeller
+       solution space of each product. Each propeller search restarts from ``start_state``.
+    4. It searches the family assignments of the propeller.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions.
+    evaluators : sequence of MappingEvaluator
+        Full-design deficit evaluator of each product.
+    seeds : ndarray of shape (n_products, 13)
+        Qualified seed of each product (step 1).
+    settings : UavFamilyOptions
+        Study settings.
+    rng : numpy.random.Generator
+        Generator of the run for the seed searches and the A-space searches.
+    start_state : mapping
+        Bit-generator state of the run start. Every propeller search uses a new generator in
+        this state, so every product sees the same random sequence.
+
+    Returns
+    -------
+    CompensationStudy
+        Spaces, seeds, recoveries, the family search, and evaluation counts.
+
+    Raises
+    ------
+    UavFamilyError
+        If a shared component has no finite family cost, if only a recovery that changes the
+        shared components qualifies, or if no propeller start and no recovery qualifies.
+
+    Notes
+    -----
+    A label of an A-space design comes from a bounded B-space search. An accepted label is
+    verified by a found propeller, but a rejected label can be a search miss. A recovery that
+    changes a shared component would invalidate the family costs and the designs of the other
+    products, so the study rejects it with an error instead of accepting an invalid family.
+    """
+    started = time.perf_counter()
+    _, component_options = sso_options(settings, save_evaluation_metadata=True)
+    _, b_options = sso_options(settings)
+    repair = functools.partial(
+        repair_seed,
+        options=ScipyMinimizeOptions(
+            method="SLSQP", scipy_options={"maxiter": settings.seed_repair_iterations}
+        ),
+    )
+    shared_names = COMPONENT_NAMES[:-1]
+    a_layout = component_layout(shared_names)
+    lower, upper = problem.design_lower, problem.design_upper
+    a_space_box = Box(lower[A_SPACE_MASK], upper[A_SPACE_MASK])
+    dimension = lower.size
+    # Step 1: solution-compensation spaces of the shared components.
+    seed_searches: list[UavSeedSearchResult] = []
+    a_spaces: list[ComponentOptimizationResult] = []
+    for variant, name in enumerate(problem.variant_names):
+        attempts = settings.compensation_seed_attempts or 10 * dimension
+        seed_search = uav_seed_search(
+            evaluators[variant],
+            lower,
+            upper,
+            maximum_attempts=attempts,
+            number_seeds=dimension,
+            sampler=_latin_hypercube(rng),
+            repair=repair,
+        )
+        seed_searches.append(seed_search)
+        evaluator = CompensationEvaluator(
+            base_evaluator=evaluators[variant],
+            a_space_mask=A_SPACE_MASK,
+            design_space_lower=lower,
+            design_space_upper=upper,
+            b_space_initial_design=seeds[variant],
+            optimizer=scipy_compensation_optimizer,
+            optimizer_options={
+                "minimize_options": {
+                    "maxiter": settings.compensation_max_iterations,
+                    "ftol": 1e-2,
+                }
+            },
+            maximum_closest_evaluated=1,
+            append_new_closest=True,
+            include_invalid_in_closest=False,
+            use_b_space_center=False,
+            a_space_distance_metric="chebyshev",
+            precomputed_optimal_sample=seed_search.seeds if seed_search.accepted else None,
+        )
+        print(f"Compensation solution space of {name}: started.", flush=True)
+        search_started = time.perf_counter()
+        a_spaces.append(
+            optimize_components(
+                evaluator,
+                seeds[variant][A_SPACE_MASK],
+                a_space_box,
+                a_layout,
+                options=component_options,
+                rng=rng,
+            )
+        )
+        print(
+            f"Compensation solution space of {name}: {time.perf_counter() - search_started:.1f} s.",
+            flush=True,
+        )
+    # Step 2: family of the shared components.
+    shared_family = component_family_search(
+        problem,
+        [
+            tuple(candidate_regions(space)[index] for space in a_spaces)
+            for index in range(len(shared_names))
+        ],
+        shared_names,
+        settings,
+    )
+    # Step 3: propeller starts with the shared family fixed, then propeller spaces.
+    b_lower, b_upper = lower[~A_SPACE_MASK], upper[~A_SPACE_MASK]
+    b_seeds: list[UavSeedSearchResult] = []
+    recoveries: list[RecoveryEvidence | None] = []
+    b_spaces: list[ComponentOptimizationResult] = []
+    for variant, name in enumerate(problem.variant_names):
+        shared = _cheapest_shared_designs(shared_family, variant)
+        b_evaluator = _fixed_a_space_evaluator(
+            problem, variant, shared, settings.feasibility_data_folder
+        )
+        b_seed = uav_seed_search(
+            b_evaluator,
+            b_lower,
+            b_upper,
+            maximum_attempts=settings.compensation_seed_attempts or 10 * b_lower.size,
+            number_seeds=1,
+            sampler=_latin_hypercube(rng),
+            repair=repair,
+        )
+        b_seeds.append(b_seed)
+        recovery: RecoveryEvidence | None = None
+        if b_seed.accepted:
+            b_start = b_seed.seeds[0]
+        else:
+            print(
+                f"No valid propeller seed for {name}; searching a full-design recovery near "
+                "the shared design.",
+                flush=True,
+            )
+            fallback = (
+                b_seed.best_candidate
+                if b_seed.best_candidate is not None
+                else (b_lower + b_upper) / 2.0
+            )
+            recovery = _propose_recovery(evaluators[variant], problem, shared, fallback, settings)
+            if recovery.shared_restored_valid and recovery.shared_restored is not None:
+                b_start = recovery.shared_restored[~A_SPACE_MASK]
+            elif recovery.valid and recovery.shared_coordinates_changed:
+                raise UavFamilyError(
+                    f"product {name} has only a recovery that changes shared components; "
+                    "the family must be searched again before it can be accepted"
+                )
+            else:
+                raise UavFamilyError(f"no qualified propeller start was found for {name}")
+        recoveries.append(recovery)
+        generator = np.random.Generator(np.random.PCG64())
+        generator.bit_generator.state = copy.deepcopy(dict(start_state))
+        print(f"Propeller solution space of {name}: started.", flush=True)
+        b_spaces.append(
+            optimize_components(
+                b_evaluator,
+                b_start,
+                Box(b_lower, b_upper),
+                ComponentLayout((np.arange(b_lower.size),), dimension=b_lower.size),
+                options=b_options,
+                rng=generator,
+            )
+        )
+    # Step 4: family of the propeller.
+    propeller_family = component_family_search(
+        problem,
+        [tuple(candidate_regions(space)[0] for space in b_spaces)],
+        COMPONENT_NAMES[-1:],
+        settings,
+    )
+    return CompensationStudy(
+        tuple(seed_searches),
+        tuple(a_spaces),
+        tuple(b_seeds),
+        tuple(recoveries),
+        tuple(b_spaces),
+        FamilySearch("compensation", (*shared_family, *propeller_family)),
+        tuple(_evaluation_series(space) for space in a_spaces),
+        time.perf_counter() - started,
+    )
+
+
+def _propose_recovery(
+    evaluator: MappingEvaluator,
+    problem: UavProblem,
+    shared: FloatArray,
+    b_start: FloatArray,
+    settings: UavFamilyOptions,
+) -> RecoveryEvidence:
+    """Search a valid full design near the shared design and check it with sharing restored.
+
+    Parameters
+    ----------
+    evaluator : MappingEvaluator
+        Full-design deficit evaluator of the product.
+    problem : UavProblem
+        Product definitions with the design bounds.
+    shared : ndarray of shape (10,)
+        Selected shared coordinates.
+    b_start : ndarray of shape (3,)
+        Propeller start.
+    settings : UavFamilyOptions
+        Study settings: ``recovery_max_evaluations``, ``constraint_tolerance``.
+
+    Returns
+    -------
+    RecoveryEvidence
+        Proposal, its check, and the check with the shared coordinates restored.
+
+    Notes
+    -----
+    The search minimizes the squared change of the shared coordinates, scaled by their bound
+    widths, subject to every deficit (pattern search, then SLSQP on the original problem; see
+    :func:`hybrid_family_optimizer`). Only the check with the shared coordinates restored can
+    accept the recovery into the existing family.
+    """
+    lower, upper = problem.design_lower, problem.design_upper
+    scale = upper[A_SPACE_MASK] - lower[A_SPACE_MASK]
+    start = np.empty(lower.size)
+    start[A_SPACE_MASK] = shared
+    start[~A_SPACE_MASK] = b_start
+
+    def change(design: FloatArray) -> float:
+        """Return the scaled squared change of the shared coordinates.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Full design of shape ``(13,)``.
+
+        Returns
+        -------
+        float
+            Sum of squared scaled changes.
+        """
+        return float(np.sum(((design[A_SPACE_MASK] - shared) / scale) ** 2))
+
+    def deficits(design: FloatArray) -> FloatArray:
+        """Return the finite performance and physical deficits of one full design.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Full design of shape ``(13,)``.
+
+        Returns
+        -------
+        FloatArray
+            Deficits; ``-inf`` (inactive) becomes ``-1`` and ``+inf`` (rejected) ``+1``.
+        """
+        evaluation = coerce_evaluation(evaluator.evaluate(design[None, :]), 1)
+        values = np.concatenate(
+            (evaluation.performance_deficit[0], evaluation.physical_feasibility_deficit[0])
+        )
+        return np.where(np.isinf(values), np.sign(values), values)
+
+    search = hybrid_family_optimizer(
+        change,
+        start,
+        lower,
+        upper,
+        deficits,
+        max_evaluations=settings.recovery_max_evaluations,
+        constraint_tolerance=settings.constraint_tolerance,
+        refinement_iterations=settings.refinement_iterations,
+    )
+    candidate = start if search.design is None else np.asarray(search.design)
+    valid, _ = qualify_design(evaluator, candidate, lower, upper)
+    restored: FloatArray | None = None
+    restored_valid = False
+    changed = False
+    if np.all(np.isfinite(candidate)) and np.all((candidate >= lower) & (candidate <= upper)):
+        changed = not np.array_equal(candidate[A_SPACE_MASK], shared)
+        restored = candidate.copy()
+        restored[A_SPACE_MASK] = shared
+        restored_valid, _ = qualify_design(evaluator, restored, lower, upper)
+    return RecoveryEvidence(candidate, valid, restored, restored_valid, changed, search)
+
+
+def commonality_heuristic(
+    problem: UavProblem,
+    regions_by_component: Sequence[tuple[RegionQuery, ...]],
+    settings: UavFamilyOptions,
+) -> tuple[CliqueGroupingResult, ...]:
+    """Estimate the fewest designs of each component with the clique heuristic (step 5).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the design bounds.
+    regions_by_component : sequence of tuple of RegionQuery
+        Component region of each product, one tuple per component type.
+    settings : UavFamilyOptions
+        Study settings of the commonality checks.
+
+    Returns
+    -------
+    tuple of CliqueGroupingResult
+        One verified group cover per component type.
+
+    Notes
+    -----
+    A clique is a group of products that are pairwise compatible. Each accepted group still
+    needs a verified common design, because pairwise compatibility does not imply a common
+    intersection. The commonality checks pass the hull facet rows of step 3 to the
+    linear-program test, so steps 3, 5, and 6 decide a group with the same regions and rows.
+    The heuristic does not prove that its number of designs is the smallest possible.
+    """
+    return tuple(
+        clique_compatible_groups(
+            regions,
+            common_design=common_design_options(problem, name, settings, with_constraint=True),
+        )
+        for name, regions in zip(COMPONENT_NAMES, regions_by_component, strict=True)
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class QuartileSummary(ImmutableArrayRecord):
+    """Store the minimum, quartiles, median, maximum, and interquartile range of observations.
+
+    Attributes
+    ----------
+    minimum, quartile1, median, quartile3, maximum : float
+        Order statistics; the quartiles use the midpoint (Hazen) percentile rule.
+    interquartile_range : float
+        ``quartile3 - quartile1``.
+    total : float
+        Sum of the observations.
+    """
+
+    minimum: float
+    quartile1: float
+    median: float
+    quartile3: float
+    maximum: float
+    interquartile_range: float
+    total: float
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class AssignmentDiversity(ImmutableArrayRecord):
+    """Store how many different assignments the finite runs found.
+
+    Attributes
+    ----------
+    number_distinct : int
+        Distinct assignments among the finite runs.
+    most_frequent : tuple of int
+        Most frequent assignment; ties keep the earliest finite run.
+    most_frequent_count : int
+        Runs with that assignment.
+    number_finite_runs : int
+        Runs with a finite cost.
+    most_frequent_percent : float
+        ``100 * most_frequent_count / number_finite_runs``.
+    """
+
+    number_distinct: int
+    most_frequent: tuple[int, ...]
+    most_frequent_count: int
+    number_finite_runs: int
+    most_frequent_percent: float
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ExhaustiveGap(ImmutableArrayRecord):
+    """Compare the metaheuristic runs with the cheapest exhaustive assignment.
+
+    Attributes
+    ----------
+    hit_count : int
+        Runs within ``cost_tolerance`` of the exhaustive cost.
+    hit_percent : float
+        ``100 * hit_count / number_runs``; failed runs count in the denominator.
+    cost_tolerance : float
+        ``1e-8 * max(1, |exhaustive cost|)``.
+    median_gap_percent, percentile95_gap_percent, worst_gap_percent : float
+        Relative cost gaps of the finite runs, in percent. A negative gap beats the bounded
+        exhaustive search.
+    """
+
+    hit_count: int
+    hit_percent: float
+    cost_tolerance: float
+    median_gap_percent: float
+    percentile95_gap_percent: float
+    worst_gap_percent: float
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class RunStatistics(ImmutableArrayRecord):
+    """Summarize the metaheuristic runs of one component type.
+
+    Attributes
+    ----------
+    ranked_runs : tuple of int
+        Zero-based run indices from best to worst (see :func:`rank_runs`).
+    median_run, worst_run : int
+        Median-ranked and worst run.
+    number_finite_runs : int
+        Runs with a finite cost.
+    finite_percent : float
+        ``100 * number_finite_runs / number_runs``.
+    best_cost : float
+        Smallest finite cost, NaN without one.
+    best_cost_tolerance : float
+        ``1e-8 * max(1, |best_cost|)``, NaN without a finite cost.
+    best_cost_hit_count : int
+        Runs within that tolerance of the best cost.
+    best_cost_hit_percent : float
+        ``100 * best_cost_hit_count / number_runs``.
+    cost_summary : QuartileSummary or None
+        Finite costs; ``None`` without one.
+    finite_cost_assignment_summary : QuartileSummary
+        Finite-cost assignments per run.
+    runtime_summary : QuartileSummary
+        Run times in seconds.
+    diversity : AssignmentDiversity or None
+        Assignments of the finite runs; ``None`` without one.
+    exhaustive_gap : ExhaustiveGap or None
+        Comparison with the exhaustive search; ``None`` without finite costs on both sides.
+    """
+
+    ranked_runs: tuple[int, ...]
+    median_run: int
+    worst_run: int
+    number_finite_runs: int
+    finite_percent: float
+    best_cost: float
+    best_cost_tolerance: float
+    best_cost_hit_count: int
+    best_cost_hit_percent: float
+    cost_summary: QuartileSummary | None
+    finite_cost_assignment_summary: QuartileSummary
+    runtime_summary: QuartileSummary
+    diversity: AssignmentDiversity | None
+    exhaustive_gap: ExhaustiveGap | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ComponentMetaheuristic(ImmutableArrayRecord):
+    """Store the repeated genetic algorithm runs of one component type (step 6).
+
+    Attributes
+    ----------
+    name : str
+        Component type.
+    runs : tuple of MetaheuristicFamilyResult
+        Every run in run order.
+    elapsed_seconds : ndarray of shape (n_runs,)
+        Run time of each run.
+    finite_cost_assignments : ndarray of shape (n_runs,)
+        Distinct assignments with a verified finite cost that each run solved.
+    statistics : RunStatistics
+        Summary of the runs.
+    """
+
+    name: ComponentName
+    runs: tuple[MetaheuristicFamilyResult, ...] = field(metadata={"immutable": "opaque"})
+    elapsed_seconds: FloatArray
+    finite_cost_assignments: NDArray[np.int64]
+    statistics: RunStatistics
+
+    @property
+    def best(self) -> FamilyOptimizationCandidate:
+        """Return the selected assignment of the best-ranked run.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FamilyOptimizationCandidate
+            Assignment and verified design of the first run of ``statistics.ranked_runs``;
+            its cost is infinite when every run failed.
+        """
+        return self.runs[self.statistics.ranked_runs[0]].candidate
+
+
+def run_cost(run: MetaheuristicFamilyResult) -> float:
+    """Return the verified cost of the selected assignment of one run, ``inf`` when none.
+
+    Parameters
+    ----------
+    run : MetaheuristicFamilyResult
+        One genetic algorithm run.
+
+    Returns
+    -------
+    float
+        Finite verified cost or positive infinity.
+    """
+    optimization = run.candidate.optimization
+    if optimization.design is None or not np.isfinite(optimization.cost):
+        return np.inf
+    return float(optimization.cost)
+
+
+def rank_runs(costs: FloatArray, counts: NDArray[np.int64]) -> tuple[int, ...]:
+    """Return run indices from best to worst.
+
+    Parameters
+    ----------
+    costs : ndarray of shape (n_runs,)
+        Run costs; nonfinite costs rank after all finite costs.
+    counts : ndarray of shape (n_runs,)
+        Finite-cost assignments of each run.
+
+    Returns
+    -------
+    tuple of int
+        Zero-based run indices.
+
+    Notes
+    -----
+    Costs within ``1e-8 * max(1, |best|)`` of the best cost count as equal. Equal costs prefer
+    fewer finite-cost assignments (less search work), then the earlier run.
+    """
+    ranked = np.where(np.isfinite(costs), costs, np.inf)
+    if np.any(np.isfinite(ranked)):
+        best = float(np.min(ranked))
+        ranked = np.where(np.abs(ranked - best) <= 1e-8 * max(1.0, abs(best)), best, ranked)
+    order = np.lexsort((np.arange(costs.size), counts, ranked))
+    return tuple(int(index) for index in order)
+
+
+def quartile_summary(values: FloatArray) -> QuartileSummary:
+    """Return the quartile summary of a nonempty finite sample.
+
+    Parameters
+    ----------
+    values : ndarray of shape (n,)
+        Finite observations, ``n >= 1``.
+
+    Returns
+    -------
+    QuartileSummary
+        Order statistics with midpoint (Hazen) percentiles.
+    """
+    quartiles = np.percentile(values, [25.0, 50.0, 75.0], method="hazen")
+    return QuartileSummary(
+        float(np.min(values)),
+        float(quartiles[0]),
+        float(quartiles[1]),
+        float(quartiles[2]),
+        float(np.max(values)),
+        float(quartiles[2] - quartiles[0]),
+        float(np.sum(values)),
+    )
+
+
+def run_statistics(
+    runs: Sequence[MetaheuristicFamilyResult],
+    elapsed: FloatArray,
+    counts: NDArray[np.int64],
+    exhaustive_cost: float | None,
+) -> RunStatistics:
+    """Summarize the runs of one component type against the exhaustive search.
+
+    Parameters
+    ----------
+    runs : sequence of MetaheuristicFamilyResult
+        Runs in run order.
+    elapsed : ndarray of shape (n_runs,)
+        Run times in seconds.
+    counts : ndarray of shape (n_runs,)
+        Finite-cost assignments per run.
+    exhaustive_cost : float or None
+        Cheapest finite exhaustive cost; ``None`` when unavailable.
+
+    Returns
+    -------
+    RunStatistics
+        Ranks, counts, quartiles, diversity, and the exhaustive gap.
+
+    Notes
+    -----
+    Failed runs (nonfinite cost) count in every percentage; cost summaries use finite runs
+    only.
+    """
+    costs = np.array([run_cost(run) for run in runs])
+    finite = np.isfinite(costs)
+    number_runs = costs.size
+    ranked = rank_runs(costs, counts)
+    best_cost = float(np.min(costs[finite])) if np.any(finite) else np.nan
+    tolerance = 1e-8 * max(1.0, abs(best_cost)) if np.any(finite) else np.nan
+    hits = finite & (np.abs(costs - best_cost) <= tolerance) if np.any(finite) else finite
+    diversity: AssignmentDiversity | None = None
+    if np.any(finite):
+        assignments = [
+            runs[int(index)].candidate.assignment.groups for index in np.flatnonzero(finite)
+        ]
+        distinct = list(dict.fromkeys(assignments))
+        frequencies = [assignments.count(item) for item in distinct]
+        most = int(np.argmax(frequencies))
+        diversity = AssignmentDiversity(
+            len(distinct),
+            distinct[most],
+            frequencies[most],
+            len(assignments),
+            100.0 * frequencies[most] / len(assignments),
+        )
+    gap: ExhaustiveGap | None = None
+    if exhaustive_cost is not None and np.isfinite(exhaustive_cost) and np.any(finite):
+        gap_tolerance = 1e-8 * max(1.0, abs(exhaustive_cost))
+        gaps = 100.0 * (costs[finite] - exhaustive_cost) / max(abs(exhaustive_cost), 1e-300)
+        percentiles = np.percentile(gaps, [50.0, 95.0], method="hazen")
+        gap_hits = int(np.sum(finite & (np.abs(costs - exhaustive_cost) <= gap_tolerance)))
+        gap = ExhaustiveGap(
+            gap_hits,
+            100.0 * gap_hits / number_runs,
+            gap_tolerance,
+            float(percentiles[0]),
+            float(percentiles[1]),
+            float(np.max(gaps)),
+        )
+    return RunStatistics(
+        ranked,
+        ranked[(len(ranked) + 1) // 2 - 1],
+        ranked[-1],
+        int(np.sum(finite)),
+        100.0 * float(np.sum(finite)) / number_runs,
+        best_cost,
+        tolerance,
+        int(np.sum(hits)),
+        100.0 * float(np.sum(hits)) / number_runs,
+        quartile_summary(costs[finite]) if np.any(finite) else None,
+        quartile_summary(counts.astype(np.float64)),
+        quartile_summary(elapsed),
+        diversity,
+        gap,
+    )
+
+
+def metaheuristic_study(
+    problem: UavProblem,
+    regions_by_component: Sequence[tuple[RegionQuery, ...]],
+    exhaustive: FamilySearch,
+    settings: UavFamilyOptions,
+    rng: np.random.Generator,
+) -> tuple[ComponentMetaheuristic, ...]:
+    """Repeat the genetic algorithm family search of each component type (step 6).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    regions_by_component : sequence of tuple of RegionQuery
+        Component region of each product, one tuple per component type.
+    exhaustive : FamilySearch
+        Exhaustive component family (step 3), the reference of the comparison.
+    settings : UavFamilyOptions
+        Study settings: runs, population, generations, allowances, and tolerance.
+    rng : numpy.random.Generator
+        Generator of the run; the runs draw from it in order.
+
+    Returns
+    -------
+    tuple of ComponentMetaheuristic
+        Runs and statistics of each component type.
+
+    Notes
+    -----
+    A genetic algorithm evolves a population of assignments over generations, so it searches
+    the assignments without enumerating them. Each proposed assignment gets a commonality
+    check and the cost search of step 3 (:func:`hybrid_family_optimizer`). Repeated runs show
+    how reproducible the random search is; they prove no global optimum. The family check of
+    these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
+    default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
+    hull rows to the linear-program test.
+    """
+    studies: list[ComponentMetaheuristic] = []
+    genetic = AssignmentGeneticOptions(
+        population_size=settings.metaheuristic_population_size,
+        generations=settings.metaheuristic_generations,
+    )
+    for name, regions, family in zip(
+        COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True
+    ):
+        runs: list[MetaheuristicFamilyResult] = []
+        elapsed = np.zeros(settings.number_metaheuristic_runs)
+        for index in range(settings.number_metaheuristic_runs):
+            print(
+                f"Metaheuristic: component {name}, run {index + 1} of "
+                f"{settings.number_metaheuristic_runs}.",
+                flush=True,
+            )
+            started = time.perf_counter()
+            runs.append(
+                optimize_component_product_family_metaheuristic(
+                    _cost_function(problem, name),
+                    regions,
+                    metaheuristic_options=genetic,
+                    optimizer=hybrid_family_optimizer,
+                    optimizer_options={
+                        "max_evaluations": settings.family_max_evaluations,
+                        "constraint_tolerance": settings.constraint_tolerance,
+                        "constraint_backoff": settings.constraint_backoff,
+                        "refinement_iterations": settings.refinement_iterations,
+                    },
+                    constraint_function=hull_constraint(
+                        name, data_folder=settings.feasibility_data_folder
+                    ),
+                    common_design=common_design_options(
+                        problem, name, settings, with_constraint=False
+                    ),
+                    rng=rng,
+                    feasibility_tolerance=settings.constraint_tolerance,
+                )
+            )
+            elapsed[index] = time.perf_counter() - started
+        counts = np.array(
+            [
+                sum(1 for answer in run.assignment_results if np.isfinite(answer.cost))
+                for run in runs
+            ],
+            dtype=np.int64,
+        )
+        best_exhaustive = family.cheapest()
+        statistics = run_statistics(
+            runs,
+            elapsed,
+            counts,
+            None if best_exhaustive is None else float(best_exhaustive.optimization.cost),
+        )
+        studies.append(ComponentMetaheuristic(name, tuple(runs), elapsed, counts, statistics))
+    return tuple(studies)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class StartRecord(ImmutableArrayRecord):
+    """Store one start of an independent-design search (step 7).
+
+    Attributes
+    ----------
+    name : str
+        Start name: ``"seed"``, ``"stored"``, ``"box"``, ``"box-unshared"``, ``"component"``,
+        ``"component-unshared"``, ``"metaheuristic"``, ``"compensation"``, or
+        ``"compensation-unshared"``.
+    design : ndarray of shape (13,) or None
+        Start design; ``None`` when unavailable.
+    status : {"searched", "invalid", "duplicate", "unavailable"}
+        Outcome of the start.
+    start_residual : ndarray or None
+        Deficits of the start; ``None`` when not checked.
+    start_cost : float or None
+        Total production cost of a valid start.
+    duplicate_of : int or None
+        Index of the equal earlier start.
+    result : ndarray of shape (13,) or None
+        Kept design of the search: the result when it is valid and costs no more, else the
+        start.
+    cost : float or None
+        Cost of the kept design.
+    candidate_valid, candidate_accepted : bool
+        Whether the search result is valid, and whether it replaced the start.
+    search : PatternSearchResult or None
+        Pattern-search result.
+    elapsed_seconds : float or None
+        Run time of the search.
+    """
+
+    name: str
+    design: FloatArray | None
+    status: StartStatus
+    start_residual: FloatArray | None = None
+    start_cost: float | None = None
+    duplicate_of: int | None = None
+    result: FloatArray | None = None
+    cost: float | None = None
+    candidate_valid: bool = False
+    candidate_accepted: bool = False
+    search: PatternSearchResult | None = field(default=None, metadata={"immutable": "opaque"})
+    elapsed_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class IndependentDesigns(ImmutableArrayRecord):
+    """Store the independent design of each product (step 7).
+
+    Attributes
+    ----------
+    designs : ndarray of shape (n_products, 13)
+        Kept design of each product.
+    total_costs : ndarray of shape (n_products,)
+        Total production cost of each kept design.
+    performance : ndarray of shape (n_products, 10)
+        Production cost of each component, then the five performance measures.
+    physical_feasibility : ndarray of shape (n_products, 5)
+        Hull deficits of each kept design.
+    start_names : tuple of str
+        Start of each kept design.
+    starts : tuple of tuple of StartRecord
+        Evidence of every start of every product.
+    component_total_costs : ndarray of shape (5,)
+        Cost of each component over all products plus one complexity cost per product.
+    """
+
+    designs: FloatArray
+    total_costs: FloatArray
+    performance: FloatArray
+    physical_feasibility: FloatArray
+    start_names: tuple[str, ...]
+    starts: tuple[tuple[StartRecord, ...], ...]
+    component_total_costs: FloatArray
+
+
+def member_designs(
+    problem: UavProblem, choices: Sequence[FamilyOptimizationCandidate | None]
+) -> FloatArray:
+    """Return the full design that each product receives in one family.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the design bounds.
+    choices : sequence of FamilyOptimizationCandidate or None
+        Selected assignment of each component, in design-column order.
+
+    Returns
+    -------
+    ndarray of shape (n_products, 13)
+        Member designs; all NaN when a component has no selected finite assignment, because
+        the family then gives no full design.
+    """
+    designs = np.full((len(problem.variant_names), problem.design_lower.size), np.nan)
+    for name, choice in zip(COMPONENT_NAMES, choices, strict=True):
+        if choice is None or choice.optimization.design is None:
+            return np.full_like(designs, np.nan)
+        columns = list(QUADROTOR_COMPONENTS[name].indices)
+        width = len(columns)
+        for variant, group in enumerate(choice.assignment.groups):
+            designs[variant, columns] = choice.optimization.design[
+                group * width : (group + 1) * width
+            ]
+    return designs
+
+
+def independent_starts(
+    problem: UavProblem,
+    seeds: FloatArray,
+    families: Sequence[FamilySearch],
+    metaheuristic: Sequence[ComponentMetaheuristic] | None,
+) -> tuple[tuple[str, FloatArray], ...]:
+    """Return the named starts of the independent-design searches.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the stored designs.
+    seeds : ndarray of shape (n_products, 13)
+        Qualified seeds.
+    families : sequence of FamilySearch
+        Box, component, and (when run) compensation family searches, in this order.
+    metaheuristic : sequence of ComponentMetaheuristic or None
+        Metaheuristic study, or ``None`` when it did not run.
+
+    Returns
+    -------
+    tuple of (str, ndarray)
+        Start name and the start of each product, ``(n_products, 13)``. A NaN row marks an
+        unavailable start. The order is the seed, the stored design, the cheapest and the
+        unshared family of each family search, and the best metaheuristic family after the
+        component search.
+    """
+    starts: list[tuple[str, FloatArray]] = [
+        ("seed", seeds),
+        ("stored", problem.initial_designs),
+    ]
+    for family in families:
+        starts.append(
+            (
+                family.kind,
+                member_designs(problem, [component.cheapest() for component in family.components]),
+            )
+        )
+        starts.append(
+            (
+                f"{family.kind}-unshared",
+                member_designs(
+                    problem,
+                    [component.cheapest(unshared=True) for component in family.components],
+                ),
+            )
+        )
+        if family.kind == "component" and metaheuristic is not None:
+            starts.append(
+                (
+                    "metaheuristic",
+                    member_designs(problem, [component.best for component in metaheuristic]),
+                )
+            )
+    return tuple(starts)
+
+
+class _ProductModel:
+    """Evaluate the cost and the constraints of one product with one model call per design.
+
+    Pattern search asks for the objective and the constraints of the same design in two
+    calls. The object keeps the responses of the last design, so the model runs once. This
+    reuse of a computed result is memoization.
+    """
+
+    def __init__(self, problem: UavProblem, variant: int, data_folder: Path | None) -> None:
+        """Store the product data of the model.
+
+        Parameters
+        ----------
+        problem : UavProblem
+            Product definitions.
+        variant : int
+            Zero-based product row.
+        data_folder : pathlib.Path or None
+            Catalogue folder of the model.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.problem = problem
+        self.variant = variant
+        self.data_folder = data_folder
+        self._key = b""
+        self._costs = np.zeros(len(COMPONENT_NAMES))
+        self._performance = np.zeros(5)
+        self._physical = np.zeros(len(COMPONENT_NAMES))
+
+    def responses(self, design: FloatArray) -> tuple[FloatArray, FloatArray, FloatArray]:
+        """Return the component production costs, performance, and hull deficits of a design.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Positive finite design of shape ``(13,)``.
+
+        Returns
+        -------
+        tuple of FloatArray
+            Production costs ``(5,)``, performance measures ``(5,)``, and hull deficits
+            ``(5,)``.
+        """
+        row = np.ascontiguousarray(design, dtype=np.float64)
+        key = row.tobytes()
+        if key != self._key:
+            result = drone_individual_design_model(
+                row[None, :],
+                payload_mass=float(self.problem.payloads[self.variant]),
+                number_units=int(self.problem.number_units[self.variant]),
+                economies_of_scale_factor=self.problem.economies_of_scale_factor,
+                feasibility_data_folder=self.data_folder,
+                battery_voltage=self.problem.battery_voltage,
+            )
+            self._key = key
+            self._costs = result.performance[0, : len(COMPONENT_NAMES)]
+            self._performance = result.performance[0, len(COMPONENT_NAMES) :]
+            self._physical = result.physical_feasibility[0]
+        return self._costs, self._performance, self._physical
+
+    def cost(self, points: FloatArray) -> FloatArray:
+        """Return the total production cost of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n, 13)``.
+
+        Returns
+        -------
+        FloatArray
+            Total cost of each row, shape ``(n,)``.
+        """
+        return np.array([float(np.sum(self.responses(point)[0])) for point in points])
+
+    def constraints(self, points: FloatArray) -> FloatArray:
+        """Return the active requirement deficits and the hull deficits of each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design matrix of shape ``(n, 13)``.
+
+        Returns
+        -------
+        FloatArray
+            Lower-limit deficits ``limit - measure`` of the finite lower limits, upper-limit
+            deficits ``measure - limit`` of the finite upper limits, then the hull deficits;
+            nonpositive values meet the requirements.
+        """
+        lower = self.problem.performance_lower[self.variant]
+        upper = self.problem.performance_upper[self.variant]
+        rows = []
+        for point in points:
+            _, performance, physical = self.responses(point)
+            rows.append(
+                np.concatenate(
+                    (
+                        (lower - performance)[np.isfinite(lower)],
+                        (performance - upper)[np.isfinite(upper)],
+                        physical,
+                    )
+                )
+            )
+        return np.vstack(rows)
+
+
+def independent_designs(
+    problem: UavProblem,
+    evaluators: Sequence[MappingEvaluator],
+    starts: Sequence[tuple[str, FloatArray]],
+    settings: UavFamilyOptions,
+) -> IndependentDesigns:
+    """Find the cheapest independent design of each product from several valid starts (step 7).
+
+    An independent design is the cheapest valid design of one product that shares no
+    component. For each product, the function runs four steps:
+
+    1. It takes the starts of :func:`independent_starts`.
+    2. It skips a start that is unavailable, not valid, or equal to an earlier start.
+    3. It minimizes the total production cost from each other start with pattern search,
+       subject to the requirements and the hulls. Each search keeps its start unless its
+       result is valid and costs the same or less.
+    4. It keeps the cheapest design of all searches; equal costs keep the earlier start.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    evaluators : sequence of MappingEvaluator
+        Deficit evaluator of each product; it qualifies every start and result.
+    starts : sequence of (str, ndarray)
+        Named starts; the first is the seed.
+    settings : UavFamilyOptions
+        Study settings: ``individual_max_evaluations`` and ``constraint_tolerance``.
+
+    Returns
+    -------
+    IndependentDesigns
+        Kept designs, costs, responses, start evidence, and the component cost totals.
+
+    Raises
+    ------
+    UavFamilyError
+        If the seed of a product is not a valid design with a finite cost.
+
+    Notes
+    -----
+    Pattern search is local: it ends at the minimum of the basin of attraction of its start,
+    the set of starts that lead to this minimum. The seed comes from a repair that depends on
+    the requirements, so a search from the seed alone can end more expensive than a valid
+    design that the run already holds. The cheapest result of several local searches from
+    different starts is a multi-start search. Every search returns a valid design that costs
+    no more than its start, so an independent design never costs more than any valid start.
+    A cheaper reference makes the family comparison less favorable, but truer. The search does
+    not prove a global minimum: every search is local and bounded.
+    """
+    lower = problem.design_lower
+    count = len(problem.variant_names)
+    designs = np.zeros((count, lower.size))
+    totals = np.zeros(count)
+    performance = np.zeros((count, 2 * len(COMPONENT_NAMES)))
+    physical = np.zeros((count, len(COMPONENT_NAMES)))
+    names: list[str] = []
+    evidence: list[tuple[StartRecord, ...]] = []
+    for variant, product in enumerate(problem.variant_names):
+        started = time.perf_counter()
+        model = _ProductModel(problem, variant, settings.feasibility_data_folder)
+        records: list[StartRecord] = []
+        for name, start_designs in starts:
+            design = np.array(start_designs[variant], dtype=np.float64)
+            if not np.all(np.isfinite(design)):
+                records.append(StartRecord(name, None, "unavailable"))
+                continue
+            earlier = next(
+                (
+                    index
+                    for index, record in enumerate(records)
+                    if record.design is not None and np.array_equal(record.design, design)
+                ),
+                None,
+            )
+            if earlier is not None:
+                records.append(StartRecord(name, design, "duplicate", duplicate_of=earlier))
+                continue
+            records.append(_search_from_start(name, design, evaluators[variant], model, settings))
+        if records[0].status != "searched":
+            raise UavFamilyError(f"the seed of {product} must be a valid design with a cost")
+        # A strict comparison keeps the earlier start of equal costs.
+        best, best_cost = 0, np.inf if records[0].cost is None else records[0].cost
+        for index, record in enumerate(records):
+            if record.status == "searched" and record.cost is not None and record.cost < best_cost:
+                best, best_cost = index, record.cost
+        kept = records[best]
+        if kept.result is None or kept.cost is None:
+            raise UavFamilyError(f"the kept design of {product} has no cost")
+        designs[variant] = kept.result
+        totals[variant] = kept.cost
+        costs, measures, deficits = model.responses(kept.result)
+        performance[variant] = np.concatenate((costs, measures))
+        physical[variant] = deficits
+        names.append(kept.name)
+        evidence.append(tuple(records))
+        searched = sum(1 for record in records if record.status == "searched")
+        print(
+            f"Independent design of {product}: {searched} of {len(records)} starts searched; "
+            f"kept the result from the {kept.name} start, cost {kept.cost:.10g} "
+            f"(from the seed alone: {records[0].cost:.10g}); "
+            f"{time.perf_counter() - started:.1f} s.",
+            flush=True,
+        )
+    component_totals = np.sum(performance[:, : len(COMPONENT_NAMES)], axis=0) + (
+        problem.complexity_cost * count
+    )
+    return IndependentDesigns(
+        designs, totals, performance, physical, tuple(names), tuple(evidence), component_totals
+    )
+
+
+def _search_from_start(
+    name: str,
+    design: FloatArray,
+    evaluator: MappingEvaluator,
+    model: _ProductModel,
+    settings: UavFamilyOptions,
+) -> StartRecord:
+    """Qualify one start and, when it is valid, minimize the cost from it.
+
+    Parameters
+    ----------
+    name : str
+        Start name.
+    design : ndarray of shape (13,)
+        Finite start design.
+    evaluator : MappingEvaluator
+        Deficit evaluator of the product.
+    model : _ProductModel
+        Cost and constraint model of the product.
+    settings : UavFamilyOptions
+        Study settings.
+
+    Returns
+    -------
+    StartRecord
+        ``"invalid"`` for a start that does not qualify; ``"searched"`` with the kept design
+        otherwise. The search result replaces the start only when it is valid and costs the
+        same or less.
+    """
+    lower, upper = model.problem.design_lower, model.problem.design_upper
+    valid, residual = qualify_design(evaluator, design, lower, upper)
+    if not valid:
+        return StartRecord(name, design, "invalid", start_residual=residual)
+    start_cost = float(model.cost(design[None, :])[0])
+    if not np.isfinite(start_cost):
+        return StartRecord(name, design, "invalid", start_residual=residual)
+    started = time.perf_counter()
+    search = pattern_search(
+        OptimizationProblem(
+            objective=model.cost,
+            initial_design=design,
+            bounds=Bounds(lower, upper),
+            constraints=NonlinearConstraints(
+                inequality=model.constraints, tolerance=settings.constraint_tolerance
+            ),
+            name="independent design",
+        ),
+        options=PatternSearchOptions(
+            max_iterations=100 * design.size,
+            max_evaluations=_UNLIMITED_EVALUATIONS
+            if settings.individual_max_evaluations is None
+            else settings.individual_max_evaluations,
+        ),
+    )
+    candidate = np.asarray(search.point, dtype=np.float64).reshape(-1)
+    candidate_valid, _ = qualify_design(evaluator, candidate, lower, upper)
+    candidate_cost = float(model.cost(candidate[None, :])[0]) if candidate_valid else np.inf
+    accepted = candidate_valid and np.isfinite(candidate_cost) and candidate_cost <= start_cost
+    return StartRecord(
+        name,
+        design,
+        "searched",
+        start_residual=residual,
+        start_cost=start_cost,
+        result=candidate if accepted else design,
+        cost=candidate_cost if accepted else start_cost,
+        candidate_valid=candidate_valid,
+        candidate_accepted=bool(accepted),
+        search=search,
+        elapsed_seconds=time.perf_counter() - started,
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class SearchCostSummary(ImmutableArrayRecord):
+    """Compare the cheapest family of one family search with the independent designs.
+
+    Attributes
+    ----------
+    kind : {"box", "component", "compensation"}
+        Family search.
+    total : float or None
+        Sum of the cheapest finite cost of each component; ``None`` when a component has none.
+    component_minimum : tuple of (float or None)
+        Cheapest finite cost of each component.
+    unavailable_components : tuple of str
+        Components without a finite cost.
+    relative_difference : float or None
+        ``(total - individual total) / individual total * 100``; negative values are savings.
+        ``None`` when a total is unavailable or the individual total is zero.
+    """
+
+    kind: FamilyKind
+    total: float | None
+    component_minimum: tuple[float | None, ...]
+    unavailable_components: tuple[str, ...]
+    relative_difference: float | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class CostSummary(ImmutableArrayRecord):
+    """Compare the family cost of each search with the independent designs.
+
+    Attributes
+    ----------
+    individual_total : float or None
+        Total cost of the independent designs, including one complexity cost per product and
+        component; ``None`` unless every component total is finite.
+    searches : tuple of SearchCostSummary
+        Box, component, and (when run) compensation summaries.
+    """
+
+    individual_total: float | None
+    searches: tuple[SearchCostSummary, ...]
+
+    def search(self, kind: FamilyKind) -> SearchCostSummary:
+        """Return the summary of one family search.
+
+        Parameters
+        ----------
+        kind : {"box", "component", "compensation"}
+            Family search.
+
+        Returns
+        -------
+        SearchCostSummary
+            Summary of that search.
+
+        Raises
+        ------
+        KeyError
+            If the search did not run.
+        """
+        for summary in self.searches:
+            if summary.kind == kind:
+                return summary
+        raise KeyError(kind)
+
+
+def cost_summary(families: Sequence[FamilySearch], independent: IndependentDesigns) -> CostSummary:
+    """Compare the cheapest family of each search with the independent designs and print it.
+
+    Parameters
+    ----------
+    families : sequence of FamilySearch
+        Family searches to compare.
+    independent : IndependentDesigns
+        Independent designs of step 7.
+
+    Returns
+    -------
+    CostSummary
+        Totals and relative differences.
+
+    Notes
+    -----
+    A missing component cost cannot be replaced by a number without claiming a cost that no
+    search found, so the total stays unavailable. A zero individual total also leaves the
+    difference unavailable.
+    """
+    totals = independent.component_total_costs
+    individual = float(np.sum(totals)) if np.all(np.isfinite(totals)) else None
+    summaries: list[SearchCostSummary] = []
+    for family in families:
+        minima = tuple(
+            None if (best := component.cheapest()) is None else float(best.optimization.cost)
+            for component in family.components
+        )
+        missing = tuple(
+            component.name
+            for component, value in zip(family.components, minima, strict=True)
+            if value is None
+        )
+        total = None if missing else float(sum(value for value in minima if value is not None))
+        difference = (
+            None
+            if total is None or individual is None or individual == 0.0
+            else (total - individual) / individual * 100.0
+        )
+        summaries.append(SearchCostSummary(family.kind, total, minima, missing, difference))
+        if difference is None:
+            reason = (
+                f" (no finite assignment cost for {', '.join(missing)})"
+                if missing
+                else " (individual total unavailable or zero)"
+            )
+            print(f"Relative cost difference ({family.kind} vs individual): unavailable{reason}")
+        else:
+            print(
+                f"Relative cost difference ({family.kind} vs individual): {difference:.6g} % "
+                f"(family {total:.10g}, individual {individual:.10g})"
+            )
+    return CostSummary(individual, tuple(summaries))
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class UavFamilyResult(ImmutableArrayRecord):
+    """Store the key results of one run of the study.
+
+    Attributes
+    ----------
+    options : UavFamilyOptions
+        Settings of the run.
+    run_folder : pathlib.Path or None
+        Folder of the recorded run; ``None`` without files.
+    status : {"model-preview", "complete"}
+        ``"model-preview"`` when only the stored designs were evaluated.
+    problem : UavProblem
+        Product definitions.
+    stored_performance, stored_physical_feasibility : ndarray of shape (5, 5)
+        Model responses of the stored designs, one product per row. The preview does not
+        qualify them.
+    seeds : tuple of UavSeedSearchResult or None
+        Step 1.
+    solution_spaces : tuple of ProductSolutionSpaces or None
+        Step 2.
+    box_family, component_family : FamilySearch or None
+        Step 3.
+    compensation : CompensationStudy or None
+        Step 4; ``None`` when it did not run.
+    commonality_heuristic : tuple of CliqueGroupingResult or None
+        Step 5; ``None`` when it did not run.
+    metaheuristic : tuple of ComponentMetaheuristic or None
+        Step 6; ``None`` when it did not run.
+    independent : IndependentDesigns or None
+        Step 7.
+    cost_summary : CostSummary or None
+        Family cost of each search against the independent designs.
+    step_seconds : mapping of str to float
+        Run time of each step and of the figures.
+    elapsed_seconds : float
+        Run time of the whole run.
+    figures : tuple
+        Matplotlib figures kept open (without a run folder and with ``keep_figures``).
+    """
+
+    options: UavFamilyOptions
+    run_folder: Path | None
+    status: Literal["model-preview", "complete"]
+    problem: UavProblem
+    stored_performance: FloatArray
+    stored_physical_feasibility: FloatArray
+    seeds: tuple[UavSeedSearchResult, ...] | None = None
+    solution_spaces: tuple[ProductSolutionSpaces, ...] | None = None
+    box_family: FamilySearch | None = None
+    component_family: FamilySearch | None = None
+    compensation: CompensationStudy | None = None
+    commonality_heuristic: tuple[CliqueGroupingResult, ...] | None = None
+    metaheuristic: tuple[ComponentMetaheuristic, ...] | None = None
+    independent: IndependentDesigns | None = None
+    cost_summary: CostSummary | None = None
+    step_seconds: Mapping[str, float] = field(default_factory=dict)
+    elapsed_seconds: float = 0.0
+    figures: tuple[object, ...] = field(default=(), metadata={"immutable": "opaque"})
+
+    @property
+    def families(self) -> tuple[FamilySearch, ...]:
+        """Return the family searches that ran: box, component, and compensation.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple of FamilySearch
+            Family searches in this order; empty for a preview.
+        """
+        searches = [self.box_family, self.component_family]
+        if self.compensation is not None:
+            searches.append(self.compensation.family)
+        return tuple(search for search in searches if search is not None)
+
+
+def print_commonality_report(
+    family: FamilySearch, heuristic: Sequence[CliqueGroupingResult]
+) -> None:
+    """Print the exhaustive and the heuristic commonality results of each component.
+
+    Parameters
+    ----------
+    family : FamilySearch
+        Exhaustive component family (step 3).
+    heuristic : sequence of CliqueGroupingResult
+        Clique heuristic (step 5).
+
+    Returns
+    -------
+    None
+        The function prints only.
+
+    Notes
+    -----
+    The exhaustive row is the finite assignment with the fewest designs; the heuristic row
+    stays an estimate.
+    """
+    for component, grouping in zip(family.components, heuristic, strict=True):
+        print(f"Component: {component.name}")
+        _print_pattern_counts(component)
+        fewest = min(
+            component.finite_candidates,
+            key=lambda candidate: candidate.assignment.number_of_groups,
+            default=None,
+        )
+        print(
+            f"  Heuristic assignment: {list(grouping.assignment.groups)}; "
+            f"stop {grouping.stop_reason}"
+        )
+        print(
+            "  Exhaustive assignment with the fewest designs: "
+            f"{'N/A' if fewest is None else list(fewest.assignment.groups)}"
+        )
+
+
+def _print_pattern_counts(component: ComponentFamily) -> None:
+    """Print the feasible, failed, and unresolved patterns of one component family.
+
+    Parameters
+    ----------
+    component : ComponentFamily
+        Component family with a commonality validation.
+
+    Returns
+    -------
+    None
+        The function prints only; a box family prints nothing.
+    """
+    validation = component.validation
+    if validation is None:
+        return
+    print(
+        f"  Patterns: feasible {validation.patterns.shape[0]}; "
+        f"failed {validation.failed_patterns.shape[0]}; "
+        f"unresolved {validation.unresolved_patterns.shape[0]}; "
+        f"checks {validation.number_evaluations}; pruned {validation.number_pruned}; "
+        f"stop {validation.stop_reason}"
+    )
+
+
+def print_metaheuristic_report(
+    family: FamilySearch, study: Sequence[ComponentMetaheuristic]
+) -> None:
+    """Compare the metaheuristic runs with the exhaustive family search of each component.
+
+    Parameters
+    ----------
+    family : FamilySearch
+        Exhaustive component family (step 3).
+    study : sequence of ComponentMetaheuristic
+        Metaheuristic study (step 6).
+
+    Returns
+    -------
+    None
+        The function prints only.
+
+    Notes
+    -----
+    Cost summaries use the finite runs; hit percentages divide by all runs. The exhaustive
+    result is the bounded reference, not a certified optimum.
+    """
+    for component, runs in zip(family.components, study, strict=True):
+        statistics = runs.statistics
+        exhaustive = component.cheapest()
+        best = runs.best
+        print(f"Component: {component.name}")
+        print(
+            f"  Metaheuristic best (run {statistics.ranked_runs[0] + 1} of {len(runs.runs)}): "
+            f"{list(best.assignment.groups)}; cost {_value_text(best.optimization.cost)}"
+        )
+        print(
+            "  Exhaustive best: "
+            f"{'N/A' if exhaustive is None else list(exhaustive.assignment.groups)}; cost "
+            f"{'N/A' if exhaustive is None else _value_text(exhaustive.optimization.cost)}"
+        )
+        print(
+            f"  Finite-cost runs: {statistics.number_finite_runs}/{len(runs.runs)} "
+            f"({statistics.finite_percent:.1f}%); best-cost hits "
+            f"{statistics.best_cost_hit_count}/{len(runs.runs)}"
+        )
+        if statistics.cost_summary is not None:
+            summary = statistics.cost_summary
+            print(
+                f"  Cost: best {summary.minimum:.10g}; median {summary.median:.10g}; "
+                f"worst {summary.maximum:.10g}; IQR {summary.interquartile_range:.6g}"
+            )
+        if statistics.diversity is not None:
+            diversity = statistics.diversity
+            print(
+                f"  Assignment diversity: {diversity.number_distinct} distinct; most frequent "
+                f"{list(diversity.most_frequent)} in {diversity.most_frequent_count}/"
+                f"{diversity.number_finite_runs} runs"
+            )
+        runtime = statistics.runtime_summary
+        print(f"  Runtime (s): total {runtime.total:.3g}; median {runtime.median:.3g}")
+        if statistics.exhaustive_gap is not None:
+            gap = statistics.exhaustive_gap
+            print(
+                f"  Exhaustive-best hits: {gap.hit_count}/{len(runs.runs)}; gap (%) median "
+                f"{gap.median_gap_percent:.3g}, 95th percentile "
+                f"{gap.percentile95_gap_percent:.3g}, worst {gap.worst_gap_percent:.3g}"
+            )
+
+
+def _value_text(value: float) -> str:
+    """Format a cost for a report; ``"N/A"`` for an unavailable (nonfinite) cost.
+
+    Parameters
+    ----------
+    value : float
+        Cost.
+
+    Returns
+    -------
+    str
+        Ten significant digits, or ``"N/A"``.
+    """
+    return f"{value:.10g}" if np.isfinite(value) else "N/A"
+
+
+def preview_stored_designs(
+    problem: UavProblem, data_folder: Path | None
+) -> tuple[FloatArray, FloatArray]:
+    """Evaluate the stored design of each product and print its responses.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the stored designs.
+    data_folder : pathlib.Path or None
+        Catalogue folder of the model.
+
+    Returns
+    -------
+    performance, physical_feasibility : tuple of ndarray of shape (5, 5)
+        Model responses, one product per row. The preview qualifies no design.
+    """
+    performance = np.zeros((len(problem.variant_names), 5))
+    physical = np.zeros((len(problem.variant_names), len(COMPONENT_NAMES)))
+    for variant, name in enumerate(problem.variant_names):
+        result = quadrotor_uav_model(
+            problem.initial_designs[variant : variant + 1],
+            float(problem.payloads[variant]),
+            feasibility_data_folder=data_folder,
+            battery_voltage=problem.battery_voltage,
+        )
+        performance[variant] = result.performance[0]
+        physical[variant] = result.physical_feasibility[0]
+        print(
+            f"Stored design of {name}: thrust-to-weight {performance[variant, 0]:.3g}, hover "
+            f"time {performance[variant, 1]:.3g} min, speed {performance[variant, 2]:.3g} m/s, "
+            f"clearance {performance[variant, 3]:.3g} m, package size "
+            f"{performance[variant, 4]:.3g} inch; largest hull deficit "
+            f"{np.max(physical[variant]):.3g}."
+        )
+    return performance, physical
+
+
+def run(
+    options: UavFamilyOptions | None = None, *, results_folder: str | Path | None = None
+) -> UavFamilyResult:
+    """Run the product-family study: steps 1 to 7, the cost summary, and the figures.
+
+    Parameters
+    ----------
+    options : UavFamilyOptions or None, default=None
+        Settings of the run. ``None`` runs the full study; :data:`FAST_FIRST_RUN` holds small
+        budgets.
+    results_folder : str or pathlib.Path or None, default=None
+        Parent of a new ``uav_product_family/<timestamp>`` run folder, which records the
+        console output and the figures. ``None`` writes no file.
+
+    Returns
+    -------
+    UavFamilyResult
+        Key results of every step, the step times, and the figures kept open.
+
+    Raises
+    ------
+    UavFamilyError
+        If a seed does not qualify, or if the compensation study cannot keep its family.
+
+    Notes
+    -----
+    The run draws from one random generator seeded with ``random_seed``, in step order.
+    With a run folder, every figure is saved there and closed. Without one, the summary
+    figures stay open (``keep_figures``) and the caller shows them with ``plt.show()``.
+    The case figures (one per assignment and the convergence figures of every search) are
+    drawn by default only with a run folder.
+
+    The run time grows with the SSO iterations and samples, the padding, and the planar cut
+    counts; the component searches of step 2 take most of it. Step 4 adds a second set of
+    component searches whose evaluations each run a B-space search.
+    """
+    settings = UavFamilyOptions() if options is None else options
+    started = time.perf_counter()
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive(folder_name="uav_product_family", results_folder=Path(results_folder))
+    ) as archive:
+        run_folder = None if archive is None else archive.path
+        if run_folder is not None:
+            print(f"Run folder: {run_folder}", flush=True)
+        problem = uav_problem(battery_voltage=settings.battery_voltage)
+        performance, physical = preview_stored_designs(problem, settings.feasibility_data_folder)
+        result = UavFamilyResult(
+            settings, run_folder, "model-preview", problem, performance, physical
+        )
+        if not settings.run_optimization:
+            print("Preview only. Set run_optimization=True to run steps 1 to 7.")
+            return replace(result, elapsed_seconds=time.perf_counter() - started)
+        print(
+            f"Steps 1 to 7 start for {len(problem.variant_names)} products. Each box and "
+            f"component solution space search runs {settings.maximum_iterations} exploration "
+            f"and {settings.maximum_iterations} consolidation iterations with "
+            f"{settings.number_samples} samples per iteration. For a short first run, stop "
+            "with Ctrl+C and call run(FAST_FIRST_RUN).",
+            flush=True,
+        )
+        evaluators = tuple(
+            uav_variant_evaluator(
+                problem, variant, feasibility_data_folder=settings.feasibility_data_folder
+            )
+            for variant in range(len(problem.variant_names))
+        )
+        rng = np.random.default_rng(settings.random_seed)
+        start_state: Mapping[str, object] = copy.deepcopy(rng.bit_generator.state)
+        steps: dict[str, float] = {}
+
+        # Step 1: one qualified seed per product, before any search.
+        step_started = time.perf_counter()
+        seeds = qualify_seeds(problem, evaluators, settings)
+        seed_designs = np.vstack([search.seeds[0] for search in seeds])
+        steps["seeds"] = time.perf_counter() - step_started
+        print(f"Step 1: qualified the seeds in {steps['seeds']:.1f} s.", flush=True)
+
+        # Step 2: box and component solution spaces of each product.
+        step_started = time.perf_counter()
+        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, rng)
+        steps["solution_spaces"] = time.perf_counter() - step_started
+        print(f"Step 2: grew the solution spaces in {steps['solution_spaces']:.1f} s.", flush=True)
+        regions = [
+            tuple(candidate_regions(space.component)[index] for space in spaces)
+            for index in range(len(COMPONENT_NAMES))
+        ]
+
+        # Step 3: family design in the box and in the component spaces.
+        step_started = time.perf_counter()
+        box_family = box_family_search(problem, spaces, settings)
+        component_family = FamilySearch(
+            "component", component_family_search(problem, regions, COMPONENT_NAMES, settings)
+        )
+        steps["family"] = time.perf_counter() - step_started
+        print(f"Step 3: searched the families in {steps['family']:.1f} s.", flush=True)
+
+        # Step 4 (optional): solution-compensation spaces.
+        compensation: CompensationStudy | None = None
+        if settings.use_compensation:
+            step_started = time.perf_counter()
+            compensation = compensation_study(
+                problem, evaluators, seed_designs, settings, rng, start_state
+            )
+            steps["compensation"] = time.perf_counter() - step_started
+
+        # Step 5 (optional): fewest designs by the clique heuristic.
+        heuristic: tuple[CliqueGroupingResult, ...] | None = None
+        if settings.run_commonality_heuristic:
+            step_started = time.perf_counter()
+            heuristic = commonality_heuristic(problem, regions, settings)
+            steps["commonality_heuristic"] = time.perf_counter() - step_started
+            print(
+                f"Step 5: estimated the fewest designs in {steps['commonality_heuristic']:.1f} s.",
+                flush=True,
+            )
+
+        # Step 6 (optional): repeated genetic algorithm family searches.
+        metaheuristic: tuple[ComponentMetaheuristic, ...] | None = None
+        if settings.run_metaheuristic:
+            step_started = time.perf_counter()
+            metaheuristic = metaheuristic_study(problem, regions, component_family, settings, rng)
+            steps["metaheuristic"] = time.perf_counter() - step_started
+
+        # Step 7: independent designs from several valid starts, the cost reference.
+        step_started = time.perf_counter()
+        families: list[FamilySearch] = [box_family, component_family]
+        if compensation is not None:
+            families.append(compensation.family)
+        independent = independent_designs(
+            problem,
+            evaluators,
+            independent_starts(problem, seed_designs, families, metaheuristic),
+            settings,
+        )
+        steps["independent"] = time.perf_counter() - step_started
+        print(f"Step 7: optimized the independent designs in {steps['independent']:.1f} s.")
+
+        # Reports and the cost summary.
+        if heuristic is not None:
+            print_commonality_report(component_family, heuristic)
+        if metaheuristic is not None:
+            print_metaheuristic_report(component_family, metaheuristic)
+        summary = cost_summary(families, independent)
+        result = replace(
+            result,
+            status="complete",
+            seeds=seeds,
+            solution_spaces=spaces,
+            box_family=box_family,
+            component_family=component_family,
+            compensation=compensation,
+            commonality_heuristic=heuristic,
+            metaheuristic=metaheuristic,
+            independent=independent,
+            cost_summary=summary,
+        )
+        figures: tuple[object, ...] = ()
+        if settings.create_figures:
+            step_started = time.perf_counter()
+            # Matplotlib loads only when figures are requested.
+            if TYPE_CHECKING or __package__:
+                from .uav_product_family_figures import draw_family_figures
+            else:
+                from uav_product_family_figures import draw_family_figures
+            figures = draw_family_figures(
+                result,
+                save_folder=run_folder,
+                case_figures=run_folder is not None
+                if settings.case_figures is None
+                else settings.case_figures,
+                keep_figures=settings.keep_figures,
+            )
+            steps["figures"] = time.perf_counter() - step_started
+        elapsed = time.perf_counter() - started
+        print(f"Elapsed time: {elapsed:.1f} s.")
+        return replace(result, step_seconds=steps, elapsed_seconds=elapsed, figures=figures)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Run the quadrotor product-family study and record it below RESULTS."
+    )
+    parser.add_argument(
+        "--fast-first-run",
+        action="store_true",
+        help="run the small settings of FAST_FIRST_RUN instead of the full study",
+    )
+    arguments = parser.parse_args()
+    # The library writes progress records but adds no log handlers. Display the INFO records,
+    # one per SSO iteration, while the searches run.
+    logging.basicConfig(level=logging.INFO)
+    run(
+        FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+        results_folder="RESULTS",
+    )

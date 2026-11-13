@@ -12,7 +12,7 @@ Read each model's assumptions and units before applying it to another physical s
 Each module has a callable `run()` entry point with inspectable return values.
 
 - The default call runs the full example configuration of the module.
-  The continuous-area study is the longest default run; [its section](#continuous-area-stiffness) gives a fast first run.
+  The drone product-family study is the longest default run, then the continuous-area study; their sections ([drone](#drone-product-family), [continuous area](#continuous-area-stiffness)) give a fast first run.
 - Direct execution of a script records the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
   The X-Ray scripts instead save their exports in a new folder below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
 - An imported `run()` writes no files by default. `results_folder="RESULTS"` keeps a timestamped run folder and console log.
@@ -29,6 +29,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
 | [quadrotor_uav.py](quadrotor_uav.py) | Calculate payload-carrying drone performance and catalogue compatibility. | Prints performance and physical feasibility responses for a reference design using adjacent catalogue snapshots. |
 | [uav_seed_search.py](uav_seed_search.py) | Find a starting design (seed) that meets every requirement of a drone product. | Checks the stored starting design of five drone products, repairs the ones that fail, and prints whether each one qualifies. |
+| [uav_product_family.py](uav_product_family.py) | Design a family of five drone products that share component designs. | Grows box and component solution spaces, searches which products share each component, compares the family cost with independent designs, and draws the figures. The default run is very long; [its section](#drone-product-family) gives a fast first run. |
 
 From `designoptpy`, after [environment setup](../../README.md#installation-and-availability):
 
@@ -40,6 +41,7 @@ uv run python examples/application_examples/xray_session.py
 uv run python examples/application_examples/xray_stored_data.py
 uv run python examples/application_examples/quadrotor_uav.py
 uv run python examples/application_examples/uav_seed_search.py
+uv run python examples/application_examples/uav_product_family.py --fast-first-run
 ```
 
 The truss, continuous-area, and bead-slide examples need no external data.
@@ -216,8 +218,71 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 - The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
   This is the phase I feasibility problem of constrained optimization.
 - SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
-- On the five stored starts, the repair used 786 to 1079 model evaluations and qualified every start.
+- On the five stored starts, the repair used 815 to 1094 model evaluations and qualified every start.
 - Only the independent check qualifies a design. The solver status never does.
+- `uav_problem()` also holds the production volumes, the economies-of-scale exponent `-0.01`, and the complexity cost 3,500,000 per distinct component design.
+- The racer needs at least 60 m/s and the surveyor at least 50 min of hover time.
+  With the rotor-speed cap, a faster racer (75 m/s) and a longer surveyor hover time (90 min) left their frame regions too small to share a frame with the other products.
+  The racer stays the fastest product and the surveyor the longest-flying product.
+
+## Drone product family
+
+`uav_product_family.py` designs a family of the five drone products.
+A product family is a set of products that can share component designs.
+Sharing raises the demand of one design, which lowers its unit cost, and each distinct design adds a complexity cost.
+`run()` runs seven steps and returns a `UavFamilyResult`:
+
+1. Seeds: it checks the stored design of each product and repairs a design that fails (`uav_seed_search`).
+   A seed that does not qualify raises `UavFamilyError` before any search.
+2. Solution spaces: it grows a box solution space and a component solution space around each seed (`optimize_box`, `optimize_components` with `PlanarRegion`).
+3. Family design: for each component, it searches which products share one design.
+   In the box spaces, the interval intersections are exact.
+   In the component spaces, `validate_component_commonality` finds the feasible, failed, and unresolved commonality patterns.
+   A linear-program test of the region planes and the catalogue hull facets decides a pattern that the local search leaves open.
+   Each assignment of feasible patterns then gets a cost search.
+4. Compensation (`use_compensation=True`, off by default): the A-space holds the motor, frame, electronic speed controller (ESC), and battery coordinates, the early-decision variables.
+   The B-space holds the propeller coordinates, the late-decision (compensation) variables.
+   The study grows solution-compensation spaces, searches the shared family, and then the propeller family.
+5. Commonality heuristic: `clique_compatible_groups` estimates the fewest designs of each component.
+6. Metaheuristic: the genetic algorithm family search runs five times per component; the report summarizes the runs and compares them with step 3.
+7. Independent designs: each product is optimized alone by pattern search from several valid starts: the seed, the stored design, and its designs in the families of steps 3, 4, and 6.
+   The cheapest valid result is the cost reference, so it never costs more than any valid start.
+
+Then `cost_summary` prints the family cost of each search against the independent designs, and the figures are drawn (`uav_product_family_figures.py`).
+A negative relative difference is a saving.
+A component without a finite family cost leaves the total unavailable instead of inventing a number.
+
+Cost searches:
+
+- Each assignment cost search (steps 3, 4, and 6) runs pattern search, then refines the design with SLSQP on a tightened problem (`hybrid_family_optimizer`).
+  The tightened problem moves every region score and hull deficit inward by the back-off `constraint_backoff` (default `1e-4`) and each bound by the back-off times its width.
+  A refined design therefore passes the exact check of the original problem, also on a region boundary.
+  The function returns the cheaper of the two phase designs that pass that check.
+  Tradeoff: the refined design lies inside the boundary by about its back-offs, so it can cost slightly more than a design on the boundary.
+  The box searches use no back-off.
+- The commonality checks use a local SLSQP score search with `commonality_max_iterations` iterations; SLSQP has no evaluation limit.
+- `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
+- Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
+
+Defaults and run time:
+
+- The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
+- The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
+  The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
+- In the default run (random seed 4), the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+  Every commonality pattern was decided (none unresolved), and every genetic algorithm run found a finite family.
+  The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
+  Each product grows its component regions in a separate search, so they need not contain its box regions.
+- `run(FAST_FIRST_RUN)` runs every step with small budgets and writes no file.
+  `uv run python examples/application_examples/uav_product_family.py --fast-first-run` records it below `RESULTS`.
+  Its regions are small, so few products can share a design.
+- `run(UavFamilyOptions(run_optimization=False))` only evaluates the stored designs.
+
+Figures:
+
+- For each component, the summary figures show the solution spaces of all products and of each product, and the family cost against the number of component designs; with step 6, also the distribution of the runs.
+- `case_figures` adds one figure per assignment and the convergence figures of every SSO search. By default they are drawn only when the run has a run folder.
+- With a run folder, every figure is saved as a PNG file and closed. Without one, the figures stay open (`keep_figures`) and `plt.show()` displays them.
 
 ## Drone catalogues
 

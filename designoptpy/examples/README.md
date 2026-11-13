@@ -124,7 +124,16 @@ The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-r
 | `application_examples/xray_session.py` | about 2 | none | short |
 | `application_examples/xray_stored_data.py` | about 3 | none | short |
 | `application_examples/uav_seed_search.py` | about 4 | none | short |
-| `application_examples/continuous_area_stiffness.py` | about 50 | about 0.5 | moderate |
+| `application_examples/continuous_area_stiffness.py` | about 1700 (estimate) | about 7 | very long |
+| `application_examples/uav_product_family.py` | about 3000 | about 20 | very long |
+
+The default continuous-area study is too long for one timed run, so its value is an estimate.
+The four runs with 500 samples (division counts 1 to 4) and the run with 4 divisions and 100 samples were timed one by one.
+The growth of the time with the sample count at 4 divisions scales them to the other sample counts, and the estimate sums the 20 runs. The 4-division runs are the most expensive,
+and corner removal takes most of their time. Most of the fast first run is the export of the figures of each run.
+
+The default drone product-family row was measured without figures (`create_figures=False`); the figures add to it.
+Its component searches (step 2) took about four fifths of that run and the metaheuristic study about one eighth.
 
 The X-Ray rows were measured with the window platform of Qt set to `offscreen`, so the window closed at once.
 An interactive run lasts until you close its window.
