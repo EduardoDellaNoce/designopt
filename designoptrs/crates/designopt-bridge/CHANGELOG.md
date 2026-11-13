@@ -4,7 +4,8 @@
 
 - Common-design options accept `check_with_linear_program` and `physical_linear_rows` (a record with `matrix` and `rhs`).
 - Pareto options accept `hypervolume_target` as a record with `reference_point` and `target`. Pareto records report
-  `hypervolume`, and Pareto results report `final_hypervolume` and `hypervolume_target`. An archive stall reports `stalled`.
+  `hypervolume`, and Pareto results report `final_hypervolume` and `hypervolume_target`. An archive stall reports `converged`
+  with success for a nonempty feasible archive (result signal; supersedes the earlier `stalled` entry of this release).
 - Planar options accept `redundancy_rule` (`exact` or `witness`).
 - Component trimming, leanness, and iteration records report `rank_deficient_trials`, `trimming_rank_deficient_trials`, and
   `leanness_rank_deficient_trials`: hull trials rejected because their inside rows cannot span a full-dimensional hull.

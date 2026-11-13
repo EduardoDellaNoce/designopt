@@ -129,7 +129,8 @@ pub enum PopulationStop {
     /// Sampling found a finite objective at or below the requested finite threshold.
     ObjectiveThreshold,
     /// The finite nondominated archive changed by at most `front_tolerance` for the requested number of
-    /// generations. This is a stall, not convergence: it tests no optimality condition of the front.
+    /// generations. This archive stall is the convergence test of Pareto search. It checks only that the
+    /// archive stopped changing; it proves neither a complete front nor Pareto stationarity.
     ArchiveStall,
     /// The configured generation count ended.
     MaxIterations,
@@ -152,15 +153,15 @@ pub enum PopulationStop {
 impl PopulationStop {
     /// Return the public status of this stopping reason, with the names of DesignOptPy.
     /// A convergence test reports `Converged`, and a finished sweep reports `EvaluationsCompleted`.
-    /// The Pareto archive stall reports `Stalled`, because it tests no optimality condition.
+    /// The Pareto archive stall is the convergence test of Pareto search, so it reports `Converged`.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
     pub fn status(self) -> OptimizationStatus {
         match self {
             Self::PopulationSpread
             | Self::BestObjectiveChange
             | Self::SamplingSpread
-            | Self::FixedBounds => OptimizationStatus::Converged,
-            Self::ArchiveStall => OptimizationStatus::Stalled,
+            | Self::FixedBounds
+            | Self::ArchiveStall => OptimizationStatus::Converged,
             Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
             Self::MaxIterations => OptimizationStatus::MaxIterations,
             Self::MaxEvaluations => OptimizationStatus::MaxEvaluations,
@@ -195,7 +196,8 @@ impl PopulationStop {
 
     /// Return whether this reason represents the method's stated convergence or threshold test.
     /// The result additionally requires a finite incumbent or a nonempty Pareto archive.
-    /// The Pareto archive stall is not a convergence test, so it returns false.
+    /// A spread or archive-stall test checks only that the members or the archive stopped changing;
+    /// it proves neither a global minimum, a complete front, nor stationarity.
     pub fn is_convergence(self) -> bool {
         matches!(
             self,
@@ -204,6 +206,7 @@ impl PopulationStop {
                 | Self::SamplingSpread
                 | Self::FixedBounds
                 | Self::ObjectiveThreshold
+                | Self::ArchiveStall
         )
     }
 }
@@ -2072,7 +2075,9 @@ pub enum FeasiblePopulationStop {
     SamplingSpread,
     /// A caller's convergence criterion passed. Physical qualification remains separate.
     CustomConvergence,
-    /// The physically feasible finite Pareto archive passed its stall criterion. This is a stall, not convergence.
+    /// The physically feasible finite Pareto archive passed its stall criterion, the convergence test of
+    /// Pareto search. It checks only that the archive stopped changing; it proves neither a complete
+    /// front nor Pareto stationarity.
     ArchiveStall,
     /// Every coordinate has only one admissible represented value, and that value was evaluated.
     FixedDomain,
@@ -2104,14 +2109,12 @@ impl ParetoResult {
 }
 
 impl FeasibleParetoResult {
-    /// Return the public status: a nominal `Converged`, `Stalled`, or `ObjectiveThreshold` becomes
-    /// `Infeasible` without a feasible design. A hypervolume target that stopped the search but that
-    /// the checked archive no longer reaches gives `FinalObjectiveThresholdFailed`.
+    /// Return the public status: a nominal `Converged` or `ObjectiveThreshold` becomes `Infeasible`
+    /// without a feasible design. A hypervolume target that stopped the search but that the checked
+    /// archive no longer reaches gives `FinalObjectiveThresholdFailed`.
     pub fn public_status(&self) -> OptimizationStatus {
         match self.status.status() {
-            OptimizationStatus::Converged
-            | OptimizationStatus::Stalled
-            | OptimizationStatus::ObjectiveThreshold
+            OptimizationStatus::Converged | OptimizationStatus::ObjectiveThreshold
                 if !self.feasible =>
             {
                 OptimizationStatus::Infeasible
@@ -2147,15 +2150,15 @@ impl FeasiblePopulationResult {
 impl FeasiblePopulationStop {
     /// Return the public status of this termination reason, with the names of DesignOptPy.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
-    /// The Pareto archive stall reports `Stalled`, because it tests no optimality condition.
+    /// The Pareto archive stall is the convergence test of Pareto search, so it reports `Converged`.
     pub fn status(self) -> OptimizationStatus {
         match self {
             Self::PopulationSpread
             | Self::BestObjectiveChange
             | Self::SamplingSpread
             | Self::CustomConvergence
-            | Self::FixedDomain => OptimizationStatus::Converged,
-            Self::ArchiveStall => OptimizationStatus::Stalled,
+            | Self::FixedDomain
+            | Self::ArchiveStall => OptimizationStatus::Converged,
             Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
             Self::MaxIterations => OptimizationStatus::MaxIterations,
             Self::MaxConstraintEvaluations | Self::MaxTotalEvaluations => {
@@ -4230,8 +4233,8 @@ pub struct ParetoSearchOptions {
     pub history: PopulationHistoryOptions,
     /// Optional hypervolume target. None, the default, runs without a target and changes nothing.
     /// With a target, the search stops with `ObjectiveThreshold` after the first archive update,
-    /// including the initial archive, whose hypervolume reaches the target. This is the success
-    /// criterion of the search: the archive stall alone is not success.
+    /// including the initial archive, whose hypervolume reaches the target. The target is a second
+    /// success besides the archive stall; a stall before the target still reports `Converged`.
     pub hypervolume_target: Option<HypervolumeTarget>,
 }
 
@@ -4312,8 +4315,9 @@ pub struct ParetoResult {
     pub objective_count: Option<usize>,
     /// Exact stopping reason. A populated archive does not turn a budget stop into success.
     pub status: PopulationStop,
-    /// True only for fixed-bound convergence or a reached hypervolume target with a nonempty finite archive.
-    /// An archive stall is not success: it shows only that variation found no material archive change.
+    /// True only for an archive stall, fixed-bound convergence, or a reached hypervolume target with a
+    /// nonempty finite archive. The archive stall shows only that variation found no material archive
+    /// change; it proves neither a complete front nor Pareto stationarity.
     pub success: bool,
     /// True when at least one finite box-feasible archive design exists.
     pub feasible: bool,
@@ -4604,7 +4608,9 @@ pub fn pareto_search(
         success: feasible
             && matches!(
                 status,
-                PopulationStop::FixedBounds | PopulationStop::ObjectiveThreshold
+                PopulationStop::ArchiveStall
+                    | PopulationStop::FixedBounds
+                    | PopulationStop::ObjectiveThreshold
             ),
         feasible,
         n_iterations: completed,
@@ -5030,8 +5036,8 @@ pub struct FeasibleParetoResult {
     pub verification_rejections: Vec<FeasibleParetoCandidate>,
     /// True when independently qualified archive rows remain.
     pub feasible: bool,
-    /// Fixed-domain stop, or a hypervolume target that the checked archive still reaches,
-    /// with a nonempty independently qualified finite archive. An archive stall is not success.
+    /// Archive-stall or fixed-domain stop, or a hypervolume target that the checked archive still
+    /// reaches, with a nonempty independently qualified finite archive.
     pub success: bool,
     /// Stop reason. Final residual-budget exhaustion overrides search termination.
     pub status: FeasiblePopulationStop,
@@ -5404,7 +5410,9 @@ pub fn pareto_search_with_callbacks(
             && target_holds
             && matches!(
                 status,
-                FeasiblePopulationStop::FixedDomain | FeasiblePopulationStop::ObjectiveThreshold
+                FeasiblePopulationStop::ArchiveStall
+                    | FeasiblePopulationStop::FixedDomain
+                    | FeasiblePopulationStop::ObjectiveThreshold
             ),
         status,
         solver_status,

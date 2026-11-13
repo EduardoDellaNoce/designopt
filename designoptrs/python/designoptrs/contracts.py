@@ -1668,7 +1668,8 @@ class ParetoSearchOptions(TypedDict, total=False):
     """Describe checked native fields for ParetoSearchOptions.
 
     hypervolume_target=None (default) runs without a target. A reached target ends the search with
-    status objective_threshold and success. An archive stall reports status stalled and no success.
+    status objective_threshold and success. An archive stall, the convergence test of the search,
+    reports status converged and success for a nonempty feasible archive.
     """
     population_size: int
     offspring_size: int | None

@@ -697,9 +697,10 @@ fn nondominance_uses_exact_weak_comparisons_and_significant_improvement() {
 }
 
 #[test]
-/// A stable archive stops after its requested stall window and reports a stall, not success.
-/// It protects against a return to a convergence claim for the archive stall, which tests no optimality
-/// condition of the front, and against callbacks that change their vector length.
+/// A stable archive stops after its requested stall window and reports the convergence status of the
+/// search, with success for its feasible archive. It protects against a stall status for the archive
+/// stall, which is the convergence test of Pareto search, and against callbacks that change their
+/// vector length.
 fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let initial = array![[0.0], [1.0]];
@@ -724,8 +725,8 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     .unwrap();
     assert_eq!(result.status, PopulationStop::ArchiveStall);
     assert_eq!(result.solver_status.as_str(), "archive_stall");
-    assert_eq!(result.public_status(), OptimizationStatus::Stalled);
-    assert!(!result.success);
+    assert_eq!(result.public_status(), OptimizationStatus::Converged);
+    assert!(result.success);
     assert!(result.feasible && result.pareto_designs.nrows() > 0);
     assert_eq!(result.n_iterations, 2);
     let mut calls = 0;

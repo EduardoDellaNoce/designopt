@@ -11,11 +11,13 @@
 
 ## Unreleased
 
-### Pareto search: archive stall is a stall, and a hypervolume target gives success (result signal)
+### Pareto search: archive stall is the convergence test, and a hypervolume target gives success (result signal)
 
-- The Pareto archive stall reports `Stalled` (public status `stalled`) and `success = false`, in `designopt-point`, the bridge,
-  and Python. `solver_status` stays `archive_stall`. The stall tests no optimality condition of the front. Before, it reported
-  `converged` and success.
+- Result signal, superseding the earlier `Stalled` entry of this release: the Pareto archive stall is the convergence test of the
+  search again. It reports `Converged` (public status `converged`), `is_convergence` true, and success for a nonempty feasible archive,
+  in `designopt-point`, the bridge, and Python, as before. `solver_status` stays `archive_stall`. Rule: each solver reports its own
+  convergence test as converged, also a stall-type test; the documentation states that the stall checks only that the archive
+  stopped changing and proves neither a complete front nor Pareto stationarity.
 - New `hypervolume::pareto_hypervolume` (staircase sum for two objectives, hypervolume by slicing objectives for more, exact
   power-of-two scaling against underflow, `None` on overflow and when a scaled distance or a slice product falls below the normal
   range, where measure can be lost) and `ParetoSearchOptions::hypervolume_target` (default `None`).

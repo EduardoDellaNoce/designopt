@@ -18,8 +18,9 @@
   and component results report the matching `leanness_*` counts.
 - Planar region options accept `redundancy_rule`: `"exact"` (default, no change) or `"witness"`, an opt-in rule that
   removes older cuts without a witness with no proof. It can remove a cut that still bounds the region.
-- Result signal: `pareto_search` and `pareto_search_domain` report an archive stall as `status` `stalled` with `success` false.
-  `solver_status` stays `archive_stall`. Before, the stall reported `converged` and success.
+- Result signal, superseding the earlier `stalled` entry of this release: `pareto_search` and `pareto_search_domain` report an
+  archive stall, the convergence test of the search, as `status` `converged` with success for a nonempty feasible archive, as before.
+  `solver_status` stays `archive_stall`. The stall proves neither a complete front nor Pareto stationarity.
 - `pareto_search` and `pareto_search_domain` accept `options["hypervolume_target"] = {"reference_point": ..., "target": ...}`.
   A reached target reports `objective_threshold` and success. Records hold `hypervolume`; results hold `final_hypervolume` and `hypervolume_target`.
   `pareto_search` now reports `status` from the same public status rule as `pareto_search_domain`.

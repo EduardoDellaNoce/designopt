@@ -164,8 +164,8 @@ fn line_front_options(target: f64) -> ParetoSearchOptions {
 }
 
 /// A target that the initial archive reaches stops the search with a success; an unreachable
-/// target leaves the archive stall, which is not a success.
-/// It protects the only success path of Pareto search with a free coordinate.
+/// target leaves the other stops, the archive stall or the iteration limit.
+/// It protects the target stop of Pareto search with a free coordinate.
 #[test]
 fn hypervolume_target_stops_with_a_checked_success() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
@@ -199,8 +199,15 @@ fn hypervolume_target_stops_with_a_checked_success() {
         None,
     )
     .unwrap();
-    assert_ne!(unreachable.status, PopulationStop::ObjectiveThreshold);
-    assert!(!unreachable.success);
+    assert!(matches!(
+        unreachable.status,
+        PopulationStop::ArchiveStall | PopulationStop::MaxIterations
+    ));
+    // Only the archive stall, the convergence test of the search, is a success here.
+    assert_eq!(
+        unreachable.success,
+        unreachable.status == PopulationStop::ArchiveStall
+    );
     assert!(unreachable.final_hypervolume.unwrap() < 10.0);
     assert!(
         unreachable

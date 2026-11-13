@@ -254,11 +254,12 @@ Default Gaussian mutation scale is 0.1 of each coordinate width.
 ### Archive stall and hypervolume target
 
 The search stops after the archive changed by at most `front_tolerance` for `max_stall_iterations` generations.
-This archive stall reports `solver_status` `archive_stall`, the public status `stalled`, and `success` false.
-The stall shows only that random variation found no material archive change. It tests no optimality condition of the front.
-The archive, `feasible`, the budget flags, and the counts keep their meaning.
+This archive stall is the convergence test of Pareto search. It reports `solver_status` `archive_stall`, the public status `converged`, and `success` true for a nonempty feasible archive.
+The stall shows only that random variation found no material archive change. It proves neither a complete front nor Pareto stationarity.
+A constrained archive that stalls and loses every row in the final check reports `infeasible`.
 
-`hypervolume_target` gives the search a checkable success criterion. Its default `None` changes nothing.
+`hypervolume_target` adds a second checkable success criterion. Its default `None` changes nothing.
+A stall before the target still reports `converged`; a caller that requires the target reads `objective_threshold`.
 `HypervolumeTarget` holds a finite `reference_point`, one value per objective, and a positive finite `target`.
 The hypervolume of an archive is the measure of the objective region that the archive dominates up to the reference point.
 `hypervolume::pareto_hypervolume` computes it without sampling: a staircase sum for two objectives,
@@ -645,9 +646,9 @@ It describes a contracted search distribution, not a first-order stationarity te
 `FixedBounds` requires a finite observation in a box with no free coordinate.
 `BestObjectiveChange` records the singleton criterion. `ObjectiveThreshold` records a finite feasible threshold hit.
 `ArchiveStall` means a nonempty finite Pareto archive remained within its requested change tolerance.
-It reports the public status `stalled` and is not success, because it tests no optimality condition of the front.
+It is the convergence test of Pareto search and reports the public status `converged`. It proves neither a complete front nor Pareto stationarity.
 The other reasons in this paragraph are the only successful scalar stopping reasons.
-Pareto search succeeds only with fixed bounds or a reached hypervolume target (`ObjectiveThreshold`).
+Pareto search succeeds with an archive stall, fixed bounds, or a reached hypervolume target (`ObjectiveThreshold`).
 
 `MaxIterations`, `MaxEvaluations`, `SamplesExhausted`, and `Stopped` are unsuccessful termination.
 They can still return useful finite designs or tradeoffs through `feasible`.

@@ -30,7 +30,7 @@ use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch};
 use crate::pattern_search::pattern_search_counted;
 use crate::population::{
     DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions, PopulationResult,
-    PopulationStop, differential_evolution,
+    differential_evolution,
 };
 use crate::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, ProgramResult,
@@ -839,24 +839,8 @@ impl ConstrainedInnerResult {
     /// Return the actual inner stop reason. It never substitutes for physical verification.
     fn status(&self) -> OptimizationStatus {
         match self {
-            Self::DifferentialEvolution(r) => match r.status {
-                PopulationStop::PopulationSpread
-                | PopulationStop::BestObjectiveChange
-                | PopulationStop::SamplingSpread
-                | PopulationStop::FixedBounds => OptimizationStatus::Converged,
-                PopulationStop::ArchiveStall => OptimizationStatus::Stalled,
-                PopulationStop::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
-                PopulationStop::MaxIterations => OptimizationStatus::MaxIterations,
-                PopulationStop::MaxEvaluations => OptimizationStatus::MaxEvaluations,
-                PopulationStop::SamplesExhausted => OptimizationStatus::EvaluationsCompleted,
-                PopulationStop::Stopped => OptimizationStatus::Stopped,
-                PopulationStop::NumericalError => OptimizationStatus::NumericalError,
-                PopulationStop::NoValidObjective
-                | PopulationStop::NoFiniteCandidate
-                | PopulationStop::InsufficientValidOffspring => {
-                    OptimizationStatus::NoFiniteCandidate
-                }
-            },
+            // The population stop owns the one mapping to the public status names.
+            Self::DifferentialEvolution(r) => r.status.status(),
             Self::QuasiNewton(r) => r.status,
             Self::LimitedMemoryBfgs(r) => r.status,
             Self::PatternSearch(r) => r.status,

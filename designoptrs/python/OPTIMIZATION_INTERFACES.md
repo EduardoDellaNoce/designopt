@@ -637,7 +637,8 @@ Sample exhaustion is unsuccessful completion. A finite threshold hit can report 
 Pareto callbacks return at least two minimized objective values with fixed width.
 Native nondominance ranks and crowding distances select survivors.
 Archive tolerance and archive change use raw objective units. Archive stall does not prove a complete front.
-An archive stall reports `status` `stalled` and `success` false. `solver_status` stays `archive_stall`.
+An archive stall is the convergence test of the search. It reports `status` `converged` and `success` true for a nonempty feasible archive. `solver_status` stays `archive_stall`.
+The stall proves neither a complete front nor Pareto stationarity.
 `hypervolume_target` (default `None`) stops the search when the archive hypervolume up to `reference_point` reaches `target`.
 That stop reports `objective_threshold` and success. `pareto_search_domain` keeps it only when the checked archive still reaches the target,
 and otherwise reports `final_objective_threshold_failed`. Records hold `hypervolume`, and results hold `final_hypervolume`.

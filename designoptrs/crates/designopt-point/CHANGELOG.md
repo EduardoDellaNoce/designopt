@@ -2,10 +2,12 @@
 
 ## Unreleased
 
-- Result signal: the Pareto archive stall is a stall, not convergence. `PopulationStop::ArchiveStall` and
-  `FeasiblePopulationStop::ArchiveStall` report `OptimizationStatus::Stalled`, `is_convergence` is false, and `success` is false.
-  The stall tests no optimality condition of the front. `solver_status`, the archive, `feasible`, the budget flags, and the counts do not change.
+- Result signal, superseding the earlier `Stalled` entry of this release: the Pareto archive stall is the convergence test of Pareto
+  search. `PopulationStop::ArchiveStall` and `FeasiblePopulationStop::ArchiveStall` report `OptimizationStatus::Converged`,
+  `is_convergence` is true, and `success` is true for a nonempty feasible archive, as before. A stall before a hypervolume target also
+  reports `Converged`. The stall checks only that the archive stopped changing; it proves neither a complete front nor Pareto stationarity.
   A constrained archive that stalls and loses every row in the final check still reports `Infeasible`.
+  The differential-evolution inner solver of the constrained methods now takes its public status from `PopulationStop::status`.
 - Add `hypervolume::pareto_hypervolume`: the hypervolume of minimized objective rows up to a reference point, without sampling.
   Two objectives use a staircase sum, and more objectives use hypervolume by slicing objectives (HSO).
   An exact power-of-two scale per objective keeps thin boxes from underflowing. An overflowed value is `None` (unavailable), and so is
