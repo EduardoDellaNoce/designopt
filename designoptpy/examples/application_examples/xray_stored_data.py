@@ -68,6 +68,7 @@ def run(
     save_directory: str | Path | None = None,
     show: bool = False,
     rng: np.random.Generator | int | None = 5,
+    monitor: int | None = None,
     results_folder: str | Path | None = None,
 ) -> XRayStoredDataResult:
     """Evaluate the crash model once and explore its stored designs and responses.
@@ -96,6 +97,12 @@ def run(
         Generator or seed for the initial designs and any randomized classification.
         A supplied generator advances. An integer creates a private generator.
         None uses fresh operating-system entropy.
+    monitor : int | None, default=None
+        One-based number of the monitor for the application window. None keeps the
+        workbook value (2 in the car-crash workbook). A positive integer replaces it before
+        the window or any projection is built, so ``result.domain.monitor`` records the
+        requested number. When fewer monitors are connected, the window opens on the last
+        connected monitor; the domain still records the requested number.
     results_folder : str | Path | None
         Optional run root. A new ``xray_stored_data`` run folder records console
         output, the workbook, and all source rows in ``stored_samples.npz``.
@@ -109,7 +116,10 @@ def run(
     Raises
     ------
     ValueError
-        If the row count, workbook records, or crash inputs are invalid.
+        If the row count, workbook records, or crash inputs are invalid, or ``monitor`` is
+        below one or not a whole number.
+    TypeError
+        If ``monitor`` is a Boolean or not a real number.
     Exception
         Workbook, model, projection, optimization, or export errors propagate. The GUI
         retains operation errors for interactive use; this example raises them.
@@ -139,6 +149,8 @@ def run(
 
         # The workbook declares the model's inputs and requirements; it binds no model.
         domain, _ = parse_xray_workbook(workbook)
+        if monitor is not None:
+            domain.configure(monitor=monitor)
         generator = np.random.default_rng(rng)
         designs = random_sample(domain.design_space, number_rows, rng=generator)
         measures = car_crash_5d(designs, float(domain.parameters[0].value))

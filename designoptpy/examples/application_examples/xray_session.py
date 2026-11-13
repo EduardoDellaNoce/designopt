@@ -106,6 +106,7 @@ def run(
     save_directory: str | Path | None = None,
     show: bool = False,
     rng: np.random.Generator | int | None = 7,
+    monitor: int | None = None,
     results_folder: str | Path | None = None,
 ) -> XRaySessionResult:
     """Evaluate car-crash projections and optionally optimize, display, or export them.
@@ -135,6 +136,12 @@ def run(
         Generator for sampling and optimization: a Generator, an integer seed, or None for
         fresh operating-system entropy. The fixed default seed keeps this example's
         documented output reproducible.
+    monitor : int | None, default=None
+        One-based number of the monitor for the application window. None keeps the
+        workbook value (2 in the car-crash workbook). A positive integer replaces it before
+        the window or any projection is built, so ``result.domain.monitor`` records the
+        requested number. When fewer monitors are connected, the window opens on the last
+        connected monitor; the domain still records the requested number.
 
     results_folder : str | pathlib.Path | None, default=None
         Optional run root. A timestamped ``xray_session`` folder records console output.
@@ -148,6 +155,10 @@ def run(
 
     Raises
     ------
+    ValueError
+        If ``monitor`` is below one or not a whole number.
+    TypeError
+        If ``monitor`` is a Boolean or not a real number.
     Exception
         The model or optimizer error of a failed evaluation or optimization. The direct
         session raises it itself. The controller keeps such an error in ``last_error`` so
@@ -173,6 +184,9 @@ def run(
                 save_directory = archive.path
         generator = np.random.default_rng(rng)
         domain, session = parse_xray_workbook(WORKBOOK, evaluator=_car_crash_5d_evaluator)
+        if monitor is not None:
+            # The domain validates the number; the session reads this same domain.
+            domain.configure(monitor=monitor)
 
         if save_directory is None and not show:
             if optimize:

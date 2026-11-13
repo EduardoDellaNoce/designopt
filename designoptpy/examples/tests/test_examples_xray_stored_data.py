@@ -13,6 +13,7 @@ import pytest
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.sso.xray import parse_xray_workbook
 from examples.application_examples import xray_stored_data as example
 
 
@@ -125,3 +126,25 @@ def test_recorded_stored_crash_run_keeps_all_source_rows(tmp_path: Path) -> None
     assert result.saved_directory is not None
     assert result.saved_directory.parent == run_folder
     assert (result.saved_directory / "data.npz").is_file()
+
+
+def test_monitor_option_replaces_the_workbook_monitor() -> None:
+    """A requested monitor replaces the workbook value in the returned domain.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The car-crash workbook names monitor 2. A headless run with 200 stored rows builds no
+    window, so the test reads the domain that a window would use.
+
+    Regression: a caller being unable to choose the window monitor without editing the workbook.
+    """
+    workbook_domain, _ = parse_xray_workbook(example.WORKBOOK)
+    assert workbook_domain.monitor == 2
+    assert example.run(number_rows=200, rng=1, monitor=1).domain.monitor == 1

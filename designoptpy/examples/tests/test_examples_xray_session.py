@@ -19,6 +19,7 @@ import numpy as np
 import pytest
 
 import examples.application_examples.xray_session as example
+from designoptpy.sso.xray import parse_xray_workbook
 
 
 def test_headless_run_parses_workbook_and_evaluates_all_projections() -> None:
@@ -241,3 +242,25 @@ def test_optimize_updates_the_retained_solution_box() -> None:
     for projection in result.session.projections:
         np.testing.assert_allclose(projection.solution_box.lower, result.domain.solution_box.lower)
         np.testing.assert_allclose(projection.solution_box.upper, result.domain.solution_box.upper)
+
+
+def test_monitor_option_replaces_the_workbook_monitor() -> None:
+    """A requested monitor replaces the workbook value in the returned domain.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The car-crash workbook names monitor 2. A headless run builds no window, so the test
+    reads the domain that a window would use.
+
+    Regression: a caller being unable to choose the window monitor without editing the workbook.
+    """
+    workbook_domain, _ = parse_xray_workbook(example.WORKBOOK)
+    assert workbook_domain.monitor == 2
+    assert example.run(rng=1, monitor=1).domain.monitor == 1
