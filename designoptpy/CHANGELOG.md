@@ -34,16 +34,32 @@ Each component distribution and the X-Ray application has its own changelog:
 - **Result-signal change:** the example defaults change from short test budgets to the full configurations.
   Default counts, measures, error curves, statuses, and costs change, and several default runs are long.
   Pass the former values for the former behavior; each `FAST_FIRST_RUN` holds them.
-  Tradeoff: on one development computer, the default runs of the surrogate, compensation, and continuous-area studies each
-  took about 75 to 100 times as long as their fast first runs.
+  Tradeoff: on one development computer, the default runs of the surrogate and compensation studies each
+  took about 75 to 100 times as long as their fast first runs. The default continuous-area study is estimated at about
+  230 times its fast first run; its `FAST_FIRST_RUN` holds small budgets, not the former values.
   - `benchmarking_surrogate.run_surrogate_sweep`: checkpoints 10, 15, 20, 25, and 30 (formerly 10, 15, 20, and 30),
     100,000 test designs (2,000), and Gaussian-process fits that select their kernel and basis (a fixed family).
     The new option `fast_model_fitting=True` restores the fixed family: faster, but it can be less accurate. It is off by default.
   - `benchmarking_solution_compensation_spaces.run_compensation_sweep`: every catalogue benchmark with A-space and B-space
     variables (formerly six), 10 repetitions (2), and 50 A-space samples per repetition (20).
-  - `continuous_area_stiffness.run`: four area values per bar (one), 100 samples (32), 40 iterations per phase (2),
-    1,000 integration points (50), and 1,000 validation draws (64). After each method it prints the search time, the
-    normalized measure, the termination reason, and the validation purity; `ContinuousAreaSearch.elapsed_seconds` stores the time.
+  - `continuous_area_stiffness.run` (breaking) runs a batch study and returns a `ContinuousAreaStudy` with one
+    `ContinuousAreaRun` per division count, sample count, and seed. Defaults: division counts 1 to 4 (formerly one count,
+    1), sample counts 100 to 500 in steps of 100 (32), seed 4, 50 iterations per phase (2), 1,000 to 10,000 padding rows,
+    1,000 integration points (50), 1,000 validation draws (64), and 1,000 drawn trusses per area figure. The keywords
+    `seeds`, `divisions`, `sample_counts`, `bar_lengths`, `youngs_moduli`, `area_bounds`, `stiffness_lower_factor`,
+    `stiffness_upper_factor`, `methods`, `growth_rate`, `minimum_padding`, `maximum_padding`, `random_truss_count`,
+    `case_figures`, `keep_figures`, and `logging_level` are new; `samples` and `seed` are replaced by `sample_counts` and
+    `seeds`. The searches use selected policies: adaptive growth with a target accepted fraction of 0.8 (library default
+    0.7), one trimming pass (full or reduced) in ascending score order (both orders), the advanced shape construction in
+    both phases, measure estimates from twice the definition rows (10), and a corner redundancy proof at every 20th
+    cut-adding update (10). Tradeoff: the single pass and the cadence 20 do less work and can return other regions, and the
+    factor 2 gives noisier measure estimates. The 50 iterations per phase are a time choice: with 4 divisions and 500
+    samples, 200 iterations took about 6 times as long and gave smaller regions with higher validation purity (corner
+    removal 0.998 against 0.986). After each run, it prints the run time and one line per method (normalized
+    measure, termination reason, validation purity); it then plots the measure figures, the tendency figure, and the area
+    figures, and with a run folder the figures of each run and `Summary.csv`. `ContinuousAreaSearch.elapsed_seconds` now
+    includes the validation. `FAST_FIRST_RUN` holds one and two area values per bar, 100 samples, 10 iterations, 100 to
+    1,000 padding rows, 200 validation draws, and 100 drawn trusses. The default study is a very long run.
   - `point_optimization.run_constrained_workflows`: the default settings of each solver instead of five pattern-search
     iterations, 30 SLSQP iterations, and a genetic algorithm of five iterations with eight members.
   - `truss_analysis.run_tube_designs`: 200 sampled designs (4).

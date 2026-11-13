@@ -23,7 +23,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
-| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 1,000 independent validation draws, and prints the search time, normalized measure, termination reason, and validation purity of each region. |
+| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Runs a batch over division counts and sample counts. Each run searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design and checks each region with 1,000 independent validation draws. Prints each run with the normalized measure, termination reason, and validation purity of each method, then plots the measures, their tendency over the division counts, and sampled area distributions. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
@@ -85,16 +85,30 @@ The model `two_bar_continuous_area_stiffness` treats a sampled area distribution
   Sharp area minima make the integrand `1/A` peak, so the rule needs many points.
   For 4,000 random designs with four area values per bar, 1,000 points gave the labels of a 20,001-point reference for all but one design, and 50 points changed 46 labels.
 
-The default study of `run()`:
+The default study of `run()` is a batch:
 
-- Four area values per bar (eight design variables), 100 samples per iteration, and 40 iterations of each phase.
-- 1,000 integration points per bar and 1,000 validation draws per region.
-- After each method, `run()` prints the search time, the normalized measure, the termination reason, and the validation purity with its interval.
-  `ContinuousAreaSearch.elapsed_seconds` stores the search time.
-- Every search uses growth rate 0.02, fixed iteration counts, and no leanness step.
-  The other trimming settings keep their library defaults.
-- `run(**FAST_FIRST_RUN)` runs the former small study: one area value per bar, 32 samples, two iterations, 50 integration points, and 64 draws.
-  With one value per bar, every method returns a box.
+- Each combination of a division count (area values per bar), a sample count, and a seed is one run.
+  The defaults are the division counts 1 to 4, the sample counts 100 to 500 in steps of 100, and the seed 4: 20 runs.
+- Each run searches the box, planar-trimming, and corner-removal solution spaces with 50 exploration and 50 consolidation iterations.
+  In one measurement with 4 divisions and 500 samples, 200 iterations took about 6 times as long and gave smaller regions with higher validation purity.
+  Component searches use 1,000 to 10,000 padding rows per iteration.
+- 1,000 integration points per bar, a stiffness within 10 percent of the initial design, and 1,000 validation draws per region.
+- The default study is a very long run; the [run-time table](../README.md#relative-run-times) compares it with the other examples.
+- After each run, `run()` prints the run time and one line per method: the normalized measure, the termination reason, and the validation purity with its interval.
+  With the default `logging_level="debug"`, each search writes the label counts and the purity and measure of every iteration; direct execution displays them.
+- After the runs, `run()` plots one measure figure per division count (normalized measure against sample count, logarithmic axis),
+  the tendency figure (largest component measure divided by the largest box measure, for each division count),
+  and one area figure per division count with `random_truss_count` trusses drawn inside the corner-removal region of the last run.
+- With `case_figures=True`, it also plots the figures of each run: the region of each bar (at most three divisions),
+  the metric figures of each method, and their comparison. The default is True with a run folder.
+- With a run folder, the figures are saved in PNG and PDF, and `Summary.csv` holds one row per method and run.
+- The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8,
+  one trimming pass in ascending score order, no leanness, the advanced shape construction in both phases,
+  measure estimates from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update.
+  The single pass and the cadence 20 do less work than the library defaults and can return other regions.
+- `run(**FAST_FIRST_RUN)` runs a small study: one and two area values per bar, 100 samples, 10 iterations,
+  100 to 1,000 padding rows, 200 validation draws, and 100 drawn trusses.
+  With two area values per bar, the methods already return different regions.
   `uv run python examples/application_examples/continuous_area_stiffness.py --fast-first-run` records this small study.
 
 Validation in `run()`:
@@ -102,7 +116,7 @@ Validation in `run()`:
 - `run()` checks each returned region with `designoptpy.sso.estimate_solution_space_purity`.
 - The keyword `validation_samples` sets the independent draws per region. The default is 1,000, and `0` skips the check.
 - Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
-- The result `validation` reports the empirical purity with a 95 percent Wilson interval.
+- The `validation` of each method reports the empirical purity with a 95 percent Wilson interval.
   The empirical purity is the fraction of valid designs among the in-region draws.
   The box is checked with draws from the box; a component region is sampled one component at a time inside its region, so all its draws are evaluated.
 - A finite sample estimates the purity. It does not prove that every design in the region is good.

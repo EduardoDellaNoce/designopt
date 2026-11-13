@@ -6,16 +6,22 @@
 A constant section has the stiffness ``E*A/L``, and parallel bars add their stiffnesses. A
 linear taper from ``A0`` to ``A1`` has the exact compliance ``L*ln(A1/A0)/(E*(A1 - A0))``, so
 the trapezoidal compliance must converge to it as the integration resolution grows. The study
-checks every returned region with independent validation draws.
+runs every case of its batch, checks every returned region with independent validation draws,
+and records a summary table and figures when it has a run folder.
 """
 
 from __future__ import annotations
+
+import csv
+from pathlib import Path
+from typing import Final
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
 from examples.application_examples.continuous_area_stiffness import (
+    ContinuousAreaSettings,
     run,
     two_bar_continuous_area_stiffness,
 )
@@ -129,8 +135,23 @@ def test_invalid_areas_or_parameters_raise(
         two_bar_continuous_area_stiffness(designs, parameters)
 
 
-def test_study_validates_every_returned_region_with_independent_draws() -> None:
-    """Each search reports independent validation evidence with the requested draw count.
+#: Small study budgets of the tests: two division counts, two sample counts, one iteration per
+#: phase, and few padding rows and draws. The long study defaults never reach the tests.
+_SMALL_STUDY: Final[ContinuousAreaSettings] = {
+    "divisions": (1, 2),
+    "sample_counts": (16, 24),
+    "iterations": 1,
+    "interpolation_points": 50,
+    "minimum_padding": 16,
+    "maximum_padding": 32,
+    "validation_samples": 20,
+    "random_truss_count": 5,
+    "logging_level": None,
+}
+
+
+def test_study_runs_every_case_and_validates_every_region() -> None:
+    """The batch holds one run per case, and every method gets all its validation draws.
 
     No inputs.
 
@@ -141,26 +162,93 @@ def test_study_validates_every_returned_region_with_independent_draws() -> None:
 
     Notes
     -----
-    A box is its own sampling box, so every box draw lies in the region. When draws enter a
-    region, the empirical purity lies in ``[0, 1]`` and inside its Wilson interval. The test
-    passes one area value per bar, small sample counts, and 50 integration points, so it stays
-    short.
+    The runs are ordered by division count, then by sample count. Each run holds the three
+    methods in their default order. Every validation draw lies inside its region, so each
+    method evaluates all 20 draws, and the purity lies inside its Wilson interval. The summary
+    figures are one measure figure and one area figure per division count, and one tendency
+    figure. The figures are unmanaged, so no window opens and no global state changes.
 
-    Regression: region studies omitting requested independent validation evidence.
+    Regression: a lost or reordered run, a method that lost validation draws, or a missing
+    summary figure.
     """
-    searches = run(
-        divisions=1, samples=16, iterations=1, interpolation_points=50, validation_samples=20
-    )
-    assert [search.method for search in searches] == ["box", "planar", "corner"]
-    for search in searches:
-        validation = search.validation
-        assert validation is not None
-        assert validation.draw_count == 20
-        assert validation.design_samples.shape == (validation.in_region_count, 2)
-        if validation.in_region_count > 0:
+    study = run(**_SMALL_STUDY)
+    assert [(case.divisions, case.samples) for case in study.runs] == [
+        (1, 16),
+        (1, 24),
+        (2, 16),
+        (2, 24),
+    ]
+    assert study.run_folder is None
+    assert study.settings["case_figures"] is False
+    for case in study.runs:
+        assert [search.method for search in case.methods] == ["box", "planar", "corner"]
+        for search in case.methods:
+            validation = search.validation
+            assert validation is not None
+            assert validation.in_region_count == 20
+            assert validation.design_samples.shape == (20, 2 * case.divisions)
             assert validation.empirical_purity is not None
             assert validation.purity_interval is not None
             lower, upper = validation.purity_interval
             assert 0.0 <= lower <= validation.empirical_purity <= upper <= 1.0
-    assert searches[0].validation is not None
-    assert searches[0].validation.in_region_count == 20
+    assert len(study.figures) == 5
+
+
+def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> None:
+    """A study with a results folder records one table row per method and run, and its figures.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary pytest folder that receives the run folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    One division count gives no tendency figure. The case figures are off, so the run folder
+    holds the summary figures in PNG and PDF, the console log, and the table.
+
+    Regression: a recorded study that loses table rows, figure files, or its console log.
+    """
+    settings: ContinuousAreaSettings = {**_SMALL_STUDY, "divisions": (2,), "sample_counts": (16,)}
+    study = run(
+        **settings,
+        case_figures=False,
+        keep_figures=False,
+        results_folder=tmp_path,
+    )
+    assert study.run_folder is not None
+    assert study.figures == ()
+    with (study.run_folder / "Summary.csv").open(encoding="utf-8") as stream:
+        rows = list(csv.DictReader(stream))
+    assert [row["method"] for row in rows] == ["box", "planar", "corner"]
+    assert all(row["validation_draws"] == "20" for row in rows)
+    names = {path.name for path in study.run_folder.iterdir()}
+    for stem in ("NormalizedMeasures-02-Divisions", "AreaDistribution-02-Divisions"):
+        assert {f"{stem}.png", f"{stem}.pdf"} <= names
+    assert "NormalizedMeasureTendency.png" not in names
+    assert "Console Output.txt" in names
+
+
+def test_study_rejects_repeated_methods() -> None:
+    """A method list with a repeated method raises ValueError before any search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A repeated method would run the same search twice and draw the measure figures twice.
+
+    Regression: an accepted method list that runs one method twice.
+    """
+    with pytest.raises(ValueError, match="methods"):
+        run(**_SMALL_STUDY, methods=("box", "box"))
