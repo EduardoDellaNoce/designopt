@@ -9,6 +9,10 @@ Generate reproducible measurements and cross-validate a linear fast-forward mode
 Find a good seed with margin from the requirement
 boundaries, then grow a box using the surrogate.
 Draw separate validation samples and evaluate the noise-free system.
+
+Direct execution records its console output in a new
+``RESULTS/data_to_model_to_solution_space/<timestamp>`` folder below the current folder. To write
+no file, import :func:`run` and call it without ``results_folder``.
 """
 
 from __future__ import annotations
@@ -300,9 +304,14 @@ def run(
 
 
 if __name__ == "__main__":
-    result = run()
-    print("cross-validation RMSE", result.cross_validation.metrics.rmse)
-    print("solution box")
-    print(result.solution_space.candidate_box.as_array())
-    print(f"independent noise-free purity: {result.validation.empirical_purity:.4f}")
-    print(f"95 percent Wilson interval: {result.validation.purity_interval}")
+    # Record the console output of the whole script in a new run folder below RESULTS.
+    with RunArchive(
+        folder_name="data_to_model_to_solution_space", results_folder=Path("RESULTS")
+    ) as archive:
+        print(f"Run folder: {archive.path}")
+        result = run()
+        print("cross-validation RMSE", result.cross_validation.metrics.rmse)
+        print("solution box")
+        print(result.solution_space.candidate_box.as_array())
+        print(f"independent noise-free purity: {result.validation.empirical_purity:.4f}")
+        print(f"95 percent Wilson interval: {result.validation.purity_interval}")

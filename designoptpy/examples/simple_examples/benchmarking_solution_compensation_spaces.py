@@ -17,16 +17,42 @@ ModeB changes cache reuse and the search cap together, so this is a combined-pol
 Its three-start cap can reduce work and the chance of finding a satisfying compensation.
 The study has no independent B-space witness search and writes no archived summary figures.
 
+A call without options runs the full study: every benchmark of the catalogue with both
+A-space and B-space variables (:data:`DEFAULT_BENCHMARK_KEYS`), ten repetitions, and 50 A-space
+samples per repetition. This run is long. A fast first run with the small settings of
+:data:`FAST_FIRST_RUN` is short::
+
+    from examples.simple_examples.benchmarking_solution_compensation_spaces import (
+        FAST_FIRST_RUN,
+        print_compensation_summary,
+        run_compensation_sweep,
+    )
+
+    print_compensation_summary(run_compensation_sweep(**FAST_FIRST_RUN))
+
+That call writes no file. Direct execution runs the full study and records it in a new
+``RESULTS/benchmarking_solution_compensation_spaces_run_compensation_sweep/<timestamp>``
+folder below the current folder. ``python benchmarking_solution_compensation_spaces.py
+--fast-first-run`` records the small study.
+
 A Latin hypercube divides each coordinate range into equal strata and samples each stratum once.
 This spreads samples across each coordinate range while randomizing their combinations.
+
+Finite sample counts limit what a count can show. Suppose that the good A-space choices fill
+the fraction ``p`` of the A-space box. Then ``N`` independent uniform samples miss them all
+with the probability ``(1 - p)**N``. For ``p = 1/N`` this is about ``exp(-1)``, about 0.37. A
+benchmark whose count stays zero therefore has no certified empty good region, and a small
+good region needs many samples before it appears in the counts.
 """
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final, TypedDict
 
 import numpy as np
 
@@ -37,16 +63,46 @@ from designoptpy.core.sampling import latin_hypercube_sample
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
 from designoptpy.sso import CompensationEvaluator, MappingEvaluator
 
-#: Benchmarks with separate fixed A-space and optimized B-space variables, selected for a
-#: short example study with inexpensive model evaluations.
-DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
-    "Booth",
-    "Branin",
-    "McCormick",
-    "ThreeHumpCamel",
-    "StyblinskiTang-2",
-    "Trid-2",
+#: Every catalogue benchmark with at least one fixed A-space and one optimized B-space
+#: variable, in catalogue order. The list follows the catalogue, so a new benchmark with such
+#: a partition joins the study without an edit here.
+DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = tuple(
+    key
+    for key, entry in BENCHMARK_REGISTRY.items()
+    if entry.compensation_is_a_space is not None
+    and bool(np.any(entry.compensation_is_a_space))
+    and not bool(np.all(entry.compensation_is_a_space))
 )
+
+
+class CompensationSweepSettings(TypedDict, total=False):
+    """Name the study settings that a fast first run replaces.
+
+    Each key is a keyword of :func:`run_compensation_sweep`, with the same meaning and type.
+    A typed dictionary declares the value type of each key, so ``**settings`` passes
+    type-checked keywords.
+    """
+
+    benchmark_keys: Sequence[str]
+    n_points_per_run: int
+    n_runs: int
+
+
+#: Small settings of a fast first run: six inexpensive two-variable benchmarks, two
+#: repetitions, and 20 A-space samples per repetition. These were the former defaults.
+#: Fewer samples give less precise counts.
+FAST_FIRST_RUN: Final[CompensationSweepSettings] = {
+    "benchmark_keys": (
+        "Booth",
+        "Branin",
+        "McCormick",
+        "ThreeHumpCamel",
+        "StyblinskiTang-2",
+        "Trid-2",
+    ),
+    "n_points_per_run": 20,
+    "n_runs": 2,
+}
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -176,8 +232,8 @@ def _compensation_evaluator_modes(
 def run_compensation_sweep(
     *,
     benchmark_keys: Sequence[str] = DEFAULT_BENCHMARK_KEYS,
-    n_points_per_run: int = 20,
-    n_runs: int = 2,
+    n_points_per_run: int = 50,
+    n_runs: int = 10,
     seed: int = 13,
     progress: Callable[[str, str, int], None] | None = None,
     results_folder: str | Path | None = None,
@@ -194,18 +250,27 @@ def run_compensation_sweep(
     The two modes change cache selection and optimization limits together.
     The three-attempt policy may use less work and miss a compensation a longer search finds.
 
+    The defaults run the full study, which is long. ``run_compensation_sweep(**FAST_FIRST_RUN)``
+    runs a short study with the small settings of :data:`FAST_FIRST_RUN`.
+
     Parameters
     ----------
     results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
+        Parent of a new timestamped run folder with a console log. The recorded run also
+        prints the summary of :func:`print_compensation_summary`, so the log holds it. No
+        files are written when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must appear in
         :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
-    n_points_per_run : int, default=20
+    n_points_per_run : int, default=50
         Number of Latin-hypercube A-space samples drawn per Monte Carlo run.
-    n_runs : int, default=2
-        Number of independent Monte Carlo runs per benchmark.
+    n_runs : int, default=10
+        Number of independent Monte Carlo runs per benchmark. The defaults give 500 samples
+        per mode and benchmark. A satisfying fraction ``f`` from ``N`` samples has the standard
+        error ``sqrt(f * (1 - f) / N)`` for independent samples, at most about 0.022 for
+        ``N = 500``. The samples of one repetition are not independent: a Latin hypercube
+        spreads them, and the cache passes candidates between them. Treat this value as a
+        rough guide.
     seed : int, default=13
         Base seed; run ``i`` uses ``seed + i``.
     progress : callable, optional
@@ -282,6 +347,8 @@ def run_compensation_sweep(
                 for name, (satisfying, violating, total) in counters.items()
             )
             results.append(CompensationBenchmarkResult(key, entry.display_name, mode_results))
+        if archive is not None:
+            print_compensation_summary(results)
         return tuple(results)
 
 
@@ -331,5 +398,20 @@ if __name__ == "__main__":
         """
         return print(f"Starting {key}: {mode}, repetition {repetition}", flush=True)
 
-    sweep_results = run_compensation_sweep(progress=print_compensation_progress)
-    print_compensation_summary(sweep_results)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the compensation study and record it below RESULTS in the current folder."
+        )
+    )
+    parser.add_argument(
+        "--fast-first-run",
+        action="store_true",
+        help="run the small settings of FAST_FIRST_RUN instead of the full study",
+    )
+    settings: CompensationSweepSettings = (
+        FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
+    )
+    # The recorded run prints its summary into the console log.
+    run_compensation_sweep(
+        **settings, progress=print_compensation_progress, results_folder="RESULTS"
+    )

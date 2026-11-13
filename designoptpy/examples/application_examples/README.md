@@ -11,8 +11,11 @@ Read each model's assumptions and units before applying it to another physical s
 
 Each module has a callable `run()` entry point with inspectable return values.
 
-- `results_folder="RESULTS"` keeps a timestamped run folder and console log.
-  The folder is `RESULTS/<module>/<timestamp>/`. No files are written by default.
+- The default call runs the full example configuration of the module.
+  The continuous-area study is the longest default run; [its section](#continuous-area-stiffness) gives a fast first run.
+- Direct execution of a script records the run in a new `RESULTS/<module>/<timestamp>/` folder below the current folder.
+  The X-Ray scripts instead save their exports in a new folder below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
+- An imported `run()` writes no files by default. `results_folder="RESULTS"` keeps a timestamped run folder and console log.
 - Run folders contain outputs and input data, including the X-Ray workbook, without source copies.
 - The X-Ray run also writes its exports there unless `save_directory` selects another location.
 - A debugger breakpoint in a run function lets you inspect each algorithm step.
@@ -20,7 +23,7 @@ Each module has a callable `run()` entry point with inspectable return values.
 | Example | Physical problem | What to expect |
 | --- | --- | --- |
 | [truss_analysis.py](truss_analysis.py) | Calculate displacement and stress in a triangular three-bar structure under a downward load. | Prints nodal displacements, bar stresses, and bar forces beside hand statics, and counts the sampled tube designs that meet the strength limits. `run()` also returns reactions and strains. Start with this application. |
-| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 64 independent validation draws, and prints the normalized measure and the validation purity of each region. |
+| [continuous_area_stiffness.py](continuous_area_stiffness.py) | Calculate the axial stiffness of two parallel bars whose cross-sectional area varies along each bar. | Searches box, planar-trimming, and corner-removal solution spaces for a stiffness within 10 percent of the initial design, checks each region with 1,000 independent validation draws, and prints the search time, normalized measure, termination reason, and validation purity of each region. |
 | [engineering_applications.py](engineering_applications.py) | Calculate gravity-driven bead motion and crash-energy absorption by two deforming structures. | Solves the bead's fastest-descent curve and prints analytical and numerical travel times. Import `car_crash_2d` or `car_crash_5d` to evaluate crash energy, peak acceleration, and deformation order. Import `car_crash_good_geometry` for the analytic region of good designs and its largest box. |
 | [xray_session.py](xray_session.py) | Classify crash designs by forces, vehicle mass, and deformation distances. | Evaluates two-variable projections of the five-variable design space. Direct execution saves images and data using the adjacent workbook. |
 | [xray_stored_data.py](xray_stored_data.py) | Explore crash designs from an existing campaign of model results. | Evaluates the crash model once, then filters and relabels its stored rows without further model calls. |
@@ -48,7 +51,10 @@ Keep those units when modifying a design.
 ## Bead slide
 
 - `engineering_applications.run()` returns the cycloid reference and its sampled-polyline travel time.
-- Its root tolerances and iteration budget control the reference solve.
+- Its root tolerances control the reference solve.
+  The bracketed angle solve (Brent's method) converges for every valid endpoint, so `run()` has no iteration option.
+  A stop at an iteration limit could only raise `RuntimeError`.
+  `solve_brachistochrone` keeps its own `max_iterations` (default 100).
 - Its separate `endpoint_tolerance` checks the reconstructed endpoint coordinates.
 - The bead-time grid uses quadratic horizontal spacing, with the shortest segments near release.
 - The segment time `2*length/(v0+v1)` is exact on each straight segment under constant gravity.
@@ -76,14 +82,29 @@ The model `two_bar_continuous_area_stiffness` treats a sampled area distribution
 - The trapezoidal rule integrates the axial compliance `1/(E*A)` along each bar.
 - The reciprocal compliance is the bar stiffness, and the stiffnesses of parallel bars add.
 - Increase the integration point count until the stiffness stops changing.
+  Sharp area minima make the integrand `1/A` peak, so the rule needs many points.
+  For 4,000 random designs with four area values per bar, 1,000 points gave the labels of a 20,001-point reference for all but one design, and 50 points changed 46 labels.
+
+The default study of `run()`:
+
+- Four area values per bar (eight design variables), 100 samples per iteration, and 40 iterations of each phase.
+- 1,000 integration points per bar and 1,000 validation draws per region.
+- After each method, `run()` prints the search time, the normalized measure, the termination reason, and the validation purity with its interval.
+  `ContinuousAreaSearch.elapsed_seconds` stores the search time.
+- Every search uses growth rate 0.02, fixed iteration counts, and no leanness step.
+  The other trimming settings keep their library defaults.
+- `run(**FAST_FIRST_RUN)` runs the former small study: one area value per bar, 32 samples, two iterations, 50 integration points, and 64 draws.
+  With one value per bar, every method returns a box.
+  `uv run python examples/application_examples/continuous_area_stiffness.py --fast-first-run` records this small study.
 
 Validation in `run()`:
 
 - `run()` checks each returned region with `designoptpy.sso.estimate_solution_space_purity`.
-- The keyword `validation_samples` sets the independent draws per region. The default is 64, and `0` skips the check.
+- The keyword `validation_samples` sets the independent draws per region. The default is 1,000, and `0` skips the check.
 - Each method uses a new validation generator with the seed `(seed + 104729) % 2**32`.
 - The result `validation` reports the empirical purity with a 95 percent Wilson interval.
-  The empirical purity is the accepted fraction of the in-region draws.
+  The empirical purity is the fraction of valid designs among the in-region draws.
+  The box is checked with draws from the box; a component region is sampled one component at a time inside its region, so all its draws are evaluated.
 - A finite sample estimates the purity. It does not prove that every design in the region is good.
 
 ## Car-crash workbook and figures
@@ -106,6 +127,11 @@ result = run()  # Evaluate without writing files or opening a window.
 
 Pass `save_directory="my-results"` to save the exported files.
 Pass `show=True` to open the interactive interface.
+Pass `monitor=1` to open the window on monitor 1 instead of the workbook monitor (monitor 2 in this workbook).
+`monitor=None`, the default, keeps the workbook value.
+With fewer connected monitors, the window opens on the last connected monitor.
+The returned `result.domain.monitor` records the requested number.
+Both X-Ray examples accept this option.
 The [X-Ray application README](../../apps/designoptpy-xray/README.md) explains the controller, readiness, and exports.
 
 The stored-data example draws 50,000 designs by default and evaluates the crash model in one batch.

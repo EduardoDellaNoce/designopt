@@ -11,16 +11,32 @@ Both policies start from the same initial designs and use the same independent M
 test set. A seed, the initial value of a random generator, makes these designs repeatable.
 The study classifies predicted means against the benchmark limits and records the
 disagreement fraction. It covers random GP sampling and Bayesian-style active learning. This
-example returns and prints curves without writing intermediate models, archives, or
-convergence plots.
+example returns and prints curves without writing intermediate models or convergence plots.
 
-Fixed GP policy and its tradeoff. Every GP fits one fixed family, a squared-exponential
-kernel with a constant mean basis. Its length
-scales, signal standard deviation, and noise are still fitted by marginal likelihood. The
-default ``GaussianProcessSurrogate`` would first compare 20 kernel and basis pairs by
-cross-validation, about 100 extra fits per output in every fit and active-learning update.
-Skipping that selection reduces fitting work but can change prediction accuracy and the
-acquisition. The kernel fits one length scale per coordinate.
+A call without options runs the full study: the benchmarks of
+:data:`DEFAULT_BENCHMARK_KEYS`, the checkpoints of :data:`DEFAULT_BUDGETS`, 100,000 test
+designs, and GP fits that select their kernel and basis. This run is long. A fast first run
+with the small settings of :data:`FAST_FIRST_RUN` is short::
+
+    from examples.simple_examples.benchmarking_surrogate import (
+        FAST_FIRST_RUN,
+        print_surrogate_summary,
+        run_surrogate_sweep,
+    )
+
+    print_surrogate_summary(run_surrogate_sweep(**FAST_FIRST_RUN))
+
+That call writes no file. Direct execution runs the full study and records it in a new
+``RESULTS/benchmarking_surrogate_run_surrogate_sweep/<timestamp>`` folder below the current
+folder. ``python benchmarking_surrogate.py --fast-first-run`` records the small study.
+
+GP fitting policy and its tradeoff. By default every GP is a default
+``GaussianProcessSurrogate``. It compares 20 kernel and basis pairs by five-fold
+cross-validation, about 100 extra fits per output in every fit and active-learning update,
+and then fits the length scales, signal standard deviation, and noise of the selected pair by
+marginal likelihood. ``fast_model_fitting=True`` skips the selection and fits one fixed family,
+a squared-exponential kernel with a constant mean basis. That is faster but can be less
+accurate, and it can change the acquisition. Both kernels fit one length scale per coordinate.
 
 A Gaussian process models unknown responses using covariance between observed and queried designs.
 Acquisition is a score used to select the next expensive evaluation. Monte Carlo
@@ -29,11 +45,13 @@ estimates use random samples.
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import Final, TypedDict
 
 import numpy as np
 
@@ -48,29 +66,62 @@ from designoptpy.surrogate.active_learning import (
 )
 from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
 
-#: Inexpensive single-output benchmarks selected for a short
-#: example study.
+#: Inexpensive two-variable, single-output benchmarks of the study.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = ("Booth", "Branin", "McCormick", "ThreeHumpCamel")
 
 #: Cumulative training-set sizes at which the convergence curve is sampled.
-DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 30)
+DEFAULT_BUDGETS: tuple[int, ...] = (10, 15, 20, 25, 30)
 
 
-def _fixed_family_gaussian_process() -> GaussianProcessSurrogate:
-    """Return the unfitted GP of this study: one fixed kernel and basis family.
+class SurrogateSweepSettings(TypedDict, total=False):
+    """Name the study settings that a fast first run replaces.
 
-    No inputs.
+    Each key is a keyword of :func:`run_surrogate_sweep`, with the same meaning and type.
+    A typed dictionary declares the value type of each key, so ``**settings`` passes
+    type-checked keywords.
+    """
+
+    benchmark_keys: Sequence[str]
+    budgets: Sequence[int]
+    n_test_samples: int
+    fast_model_fitting: bool
+
+
+#: Small settings of a fast first run: the four default benchmarks, four checkpoints up to
+#: 30 rows, 2,000 test designs, and the fixed GP family. These were the former defaults.
+#: Fewer rows and test designs give less precise curves.
+FAST_FIRST_RUN: Final[SurrogateSweepSettings] = {
+    "benchmark_keys": DEFAULT_BENCHMARK_KEYS,
+    "budgets": (10, 15, 20, 30),
+    "n_test_samples": 2_000,
+    "fast_model_fitting": True,
+}
+
+
+def _study_gaussian_process(fast_model_fitting: bool) -> GaussianProcessSurrogate:
+    """Return a new unfitted GP of this study under the selected fitting policy.
+
+    Parameters
+    ----------
+    fast_model_fitting : bool
+        False returns a default ``GaussianProcessSurrogate``, which selects its kernel and
+        basis by cross-validation. True returns one fixed family without selection.
 
     Returns
     -------
     GaussianProcessSurrogate
-        Squared-exponential kernel with a constant basis and no kernel or basis
-        selection. The continuous settings are fitted by marginal likelihood.
+        Unfitted model. With ``fast_model_fitting=True`` it has a squared-exponential kernel
+        and a constant basis. Both policies fit the continuous settings by marginal
+        likelihood.
 
     Notes
     -----
-    The module docstring describes the cost and quality tradeoff of this fixed policy.
+    The module docstring describes the cost and quality tradeoff of the two policies. Both
+    fits are deterministic for the same rows: the selection uses modulo folds, and the
+    likelihood starts use a fixed seed.
     """
+    if not fast_model_fitting:
+        return GaussianProcessSurrogate()
     return GaussianProcessSurrogate(
         kernel="squared_exponential",
         basis="constant",
@@ -196,11 +247,14 @@ class _CurveOptions:
 
     benchmark owns the exact response, design bounds, and inclusive requirement limits.
     budgets contains validated cumulative training counts in increasing order.
-    Sharing this record keeps paired policies on the same scientific problem and schedule.
+    fast_model_fitting selects the GP fitting policy of :func:`_study_gaussian_process`.
+    Sharing this record keeps paired policies on the same scientific problem, schedule, and
+    model family.
     """
 
     benchmark: BenchmarkDefinition
     budgets: tuple[int, ...]
+    fast_model_fitting: bool
 
 
 def _random_gp_curve(
@@ -257,7 +311,7 @@ def _random_gp_curve(
         y = all_y[:budget]
         if y.ndim == 1:
             y = y[:, None]
-        model = _fixed_family_gaussian_process().fit(x, y)
+        model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
         error = _error_rate(
             model,
             test_points,
@@ -319,8 +373,10 @@ def _active_learning_curve(
     A Gaussian process models unknown responses through covariance between designs.
     The acquisition uses the trainer's unchanged zero exploration factor: signed limit margins
     rank predicted means nearest the requirement boundary. It does not maximize deviation alone.
-    Each checkpoint refits on the available prefix of the same acquired sequence.
-    Requested counts cannot replace missing observations after an early stop.
+    The learner runs once, without a restart between checkpoints. Each checkpoint refits a new
+    model on the available prefix of the acquired sequence. The fit is deterministic for the
+    same rows, so this model equals the model that the learner fitted after the same number of
+    rows. Requested counts cannot replace missing observations after an early stop.
     """
     entry = options.benchmark
     n_initial = min(options.budgets)
@@ -355,29 +411,28 @@ def _active_learning_curve(
 
         training_options["trace_sink"] = report_round
 
-    def fixed_family_factory(**_options: object) -> GaussianProcessSurrogate:
-        """Return a fresh unfitted Gaussian process with the study's fixed families.
+    def study_factory(**_options: object) -> GaussianProcessSurrogate:
+        """Return a fresh unfitted Gaussian process under the study's fitting policy.
 
         Parameters
         ----------
         **_options : object
-            Unused learner-supplied factory options. Arbitrary values are accepted by this
-            fixed-policy adapter.
+            Unused learner-supplied factory options. The model factory protocol of the
+            learner declares them; this adapter ignores them.
 
         Returns
         -------
         GaussianProcessSurrogate
-            a fresh unfitted Gaussian process with the study's fixed kernel and basis
-            families.
+            A fresh unfitted Gaussian process from :func:`_study_gaussian_process`.
 
         Notes
         -----
         Ignoring factory options preserves this study's explicit model-family policy.
         """
-        return _fixed_family_gaussian_process()
+        return _study_gaussian_process(options.fast_model_fitting)
 
     result = training_function(
-        fixed_family_factory,
+        study_factory,
         entry.function,
         initial_design,
         lower_bounds=entry.design_space_lower_bound,
@@ -399,7 +454,7 @@ def _active_learning_curve(
         observed = min(budget, len(result.design_samples))
         x = result.design_samples[:observed]
         y = result.measures[:observed]
-        model = _fixed_family_gaussian_process().fit(x, y)
+        model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
         error = _error_rate(
             model,
             test_points,
@@ -415,7 +470,8 @@ def run_surrogate_sweep(
     *,
     benchmark_keys: Sequence[str] = DEFAULT_BENCHMARK_KEYS,
     budgets: Sequence[int] = DEFAULT_BUDGETS,
-    n_test_samples: int = 2_000,
+    n_test_samples: int = 100_000,
+    fast_model_fitting: bool = False,
     seed: int = 13,
     active_learning_function: Callable[..., ActiveLearningResult] = train_active,
     progress: Callable[[str, str, int], None] | None = None,
@@ -429,20 +485,32 @@ def run_surrogate_sweep(
     A seed is the initial value of a random generator. One curve shows the run of one seed.
     Repeat across seeds to estimate the uncertainty of the comparison.
 
+    The defaults run the full study, which is long. ``run_surrogate_sweep(**FAST_FIRST_RUN)``
+    runs a short study with the small settings of :data:`FAST_FIRST_RUN`.
+
     Parameters
     ----------
     results_folder : str or pathlib.Path, optional
-        Parent of a new timestamped run folder with a console log. No files are
-        written by this option when omitted. Source files are never copied.
+        Parent of a new timestamped run folder with a console log. The recorded run also
+        prints the summary table of :func:`print_surrogate_summary`, so the log holds it. No
+        files are written when omitted. Source files are never copied.
     benchmark_keys : sequence of str, default=DEFAULT_BENCHMARK_KEYS
         Keys in the stored benchmark list to sweep; each must have a single desired-output limit.
     budgets : sequence of int, default=DEFAULT_BUDGETS
         Distinct positive cumulative training-set sizes for the error curve.
         The implementation sorts them before evaluation.
-    n_test_samples : int, default=2000
-        Monte Carlo test-set size used to estimate the misclassification
-        error rate. The default limits example work. A larger set, such as one million,
-        gives a more precise error estimate.
+    n_test_samples : int, default=100000
+        Monte Carlo test-set size used to estimate the misclassification error rate. An
+        estimated error fraction ``p`` from ``N`` independent test designs has the standard
+        error ``sqrt(p * (1 - p) / N)``. Near ``p = 0.05`` this is about 0.0007 for the
+        default and about 0.005 for 2,000 designs. The default therefore resolves error
+        changes of a few thousandths between checkpoints. Prediction work grows linearly
+        with ``N``.
+    fast_model_fitting : bool, default=False
+        GP fitting policy of every fit in both curves. False selects the kernel and basis of
+        each fit by cross-validation. True fits one fixed squared-exponential kernel with a
+        constant basis. True is faster but can be less accurate, and it can change the
+        designs that active learning selects.
     seed : int, default=13
         Base random seed.
     active_learning_function : callable, default=train_active
@@ -464,8 +532,8 @@ def run_surrogate_sweep(
     ------
     ValueError
         If budgets are not distinct positive integers, or the test count is invalid. Also if
-        the benchmark has multiple output limits, or active learning returns no model or
-        observations.
+        ``fast_model_fitting`` is not Boolean, the benchmark has multiple output limits, or
+        active learning returns no model or observations.
     KeyError
         If a requested benchmark key is unavailable.
 
@@ -491,6 +559,8 @@ def run_surrogate_sweep(
             or n_test_samples < 1
         ):
             raise ValueError("n_test_samples must be a positive integer.")
+        if not isinstance(fast_model_fitting, bool):
+            raise ValueError("fast_model_fitting must be True or False.")
         if (
             not budgets
             or any(
@@ -520,7 +590,7 @@ def run_surrogate_sweep(
                 test_measure = test_measure[:, None]
             test_labels = _classify(test_measure, lower_limits, upper_limits)
 
-            curve_options = _CurveOptions(entry, ordered_budgets)
+            curve_options = _CurveOptions(entry, ordered_budgets, fast_model_fitting)
             curve_progress = None if progress is None else partial(progress, key)
             random_curve = _random_gp_curve(
                 options=curve_options,
@@ -540,6 +610,8 @@ def run_surrogate_sweep(
             results.append(
                 BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
             )
+        if archive is not None:
+            print_surrogate_summary(results)
         return tuple(results)
 
 
@@ -599,5 +671,14 @@ if __name__ == "__main__":
         """
         return print(f"{key}: {stage}, count={count}", flush=True)
 
-    sweep_results = run_surrogate_sweep(progress=print_surrogate_progress)
-    print_surrogate_summary(sweep_results)
+    parser = argparse.ArgumentParser(
+        description="Run the surrogate study and record it below RESULTS in the current folder."
+    )
+    parser.add_argument(
+        "--fast-first-run",
+        action="store_true",
+        help="run the small settings of FAST_FIRST_RUN instead of the full study",
+    )
+    settings: SurrogateSweepSettings = FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
+    # The recorded run prints its summary table into the console log.
+    run_surrogate_sweep(**settings, progress=print_surrogate_progress, results_folder="RESULTS")

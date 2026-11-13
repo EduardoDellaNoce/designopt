@@ -13,6 +13,10 @@ data license.
 
 A convex hull is the smallest convex region containing the catalogue points.
 Facet inequalities classify designs relative to its flat boundary faces.
+
+Direct execution records its console output in a new ``RESULTS/quadrotor_uav/<timestamp>``
+folder below the current folder. To write no file, import :func:`run` and call it without
+``results_folder``.
 """
 
 from __future__ import annotations
@@ -897,6 +901,5 @@ def _component_samples(value: ArrayLike, width: int, name: str) -> FloatArray:
 
 
 if __name__ == "__main__":
-    evaluation = run()
-    print("performance", evaluation.performance)
-    print("physical feasibility", evaluation.physical_feasibility)
+    # A recorded run() prints its responses into the console log of the run folder.
+    run(results_folder="RESULTS")

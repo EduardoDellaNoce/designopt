@@ -15,6 +15,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designoptpy.point.adapters import ScipyMinimizeOptions
+from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions
+from designoptpy.point.methods.pattern_search import PatternSearchOptions
 from examples.simple_examples.point_optimization import (
     ProblemFamily,
     himmelblau,
@@ -115,9 +118,15 @@ def test_constrained_example_returns_phase_outcomes() -> None:
     The constrained solution is [0.25,0.25], and the population example retains an integer
     first coordinate.
 
+    The test passes small search and population budgets, so it stays short.
+
     Regression: the hybrid example losing phase results, feasibility, or integer values.
     """
-    hybrid, population = run_constrained_workflows()
+    hybrid, population = run_constrained_workflows(
+        search_options=PatternSearchOptions(max_iterations=5),
+        refinement_options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30}),
+        population_options=GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42),
+    )
     assert hybrid.search_result is not None and hybrid.refinement_result is not None
     assert np.sum(hybrid.point) <= 0.75 + 1e-6
     assert_allclose(hybrid.point, [0.25, 0.25], atol=1e-4)

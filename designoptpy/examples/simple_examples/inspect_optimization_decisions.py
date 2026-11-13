@@ -11,6 +11,10 @@ x = 0.14.
 The residual problem fits a line with slope two and intercept one.
 These formula-based results let the histories illustrate each method's decisions.
 Pass ``figure_folder`` to :func:`run` to save the population-stage and Bayesian views.
+
+Direct execution records its console output in a new
+``RESULTS/inspect_optimization_decisions/<timestamp>`` folder below the current folder. To write
+no file, import :func:`run` and call it without ``results_folder``.
 """
 
 from __future__ import annotations
@@ -393,4 +397,5 @@ def run(
 
 
 if __name__ == "__main__":
-    run()
+    # The run folder receives the console log and the default figures.
+    run(results_folder="RESULTS")

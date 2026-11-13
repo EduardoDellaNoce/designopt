@@ -102,6 +102,18 @@ Put tests of runnable example workflows in `examples/tests`.
 Put cross-component library contract tests in `tests/integration`.
 These tests check how public APIs from several components work together.
 
+Example tests:
+
+- The default call of an example runs its full example configuration, and some of these runs are long.
+  A test of an example therefore passes its own small budgets explicitly.
+- A test of an example passes no `results_folder`, or a temporary folder such as pytest's `tmp_path`.
+  No test writes into the repository tree.
+- An example with a long default study defines a module constant `FAST_FIRST_RUN` with small settings,
+  and its script accepts `--fast-first-run`.
+  The slow standalone test imports each script module and passes this flag when the constant exists.
+- Direct execution of an application or simple example records the run below `RESULTS` in the current folder.
+  The standalone test runs each script in a temporary working folder, so these records stay outside the repository.
+
 Test isolation:
 
 - Use fixtures to isolate the state of each test.

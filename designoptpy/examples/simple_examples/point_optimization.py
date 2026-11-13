@@ -7,6 +7,10 @@ The module provides reusable Rosenbrock, Himmelblau, and weighted
 paraboloid problem definitions.
 It runs a local search, a pattern-search and local-refinement
 sequence, and a mixed-integer genetic algorithm.
+
+Direct execution runs both workflows with their default settings and records each one in a new
+``RESULTS/<workflow>/<timestamp>`` folder below the current folder. To write no file, import
+:func:`run` and :func:`run_constrained_workflows` and call them without ``results_folder``.
 """
 
 from __future__ import annotations
@@ -284,8 +288,9 @@ def run_constrained_workflows(
     with SciPy Sequential Least Squares Programming (SLSQP) through the ``refinement`` option of
     ``solve``. Both phases recover a feasible start and return the best retained feasible design.
     The function solves a second quadratic objective with a genetic algorithm whose first variable
-    is integral. Its random generator starts from a fixed seed, so the result repeats. Small
-    iteration and population limits keep the demonstration bounded.
+    is integral. Its random generator starts from a fixed seed, so the result repeats. The
+    defaults are the default settings of each solver, so each phase runs until its own stopping
+    rules end it. The returned phase statuses are therefore those of complete solver runs.
 
     Parameters
     ----------
@@ -293,12 +298,18 @@ def run_constrained_workflows(
         Parent of a new timestamped run folder with a console log. No files are
         written by this option when omitted. Source files are never copied.
     search_options : PatternSearchOptions, optional
-        Initial pattern-search settings. Omitted permits five iterations.
+        Initial pattern-search settings. Omitted uses ``PatternSearchOptions()``: 100
+        iterations and 10,000 objective evaluations at most.
     refinement_options : ScipyMinimizeOptions, optional
-        Local-refinement settings. Omitted selects SLSQP with 30 iterations.
+        Local-refinement settings. Omitted selects SLSQP with the SciPy default iteration
+        limit.
     population_options : GeneticAlgorithmOptions, optional
-        Mixed-integer population-search settings. Omitted uses five iterations, eight
-        population members, and random seed 42. Larger budgets can improve solution quality.
+        Mixed-integer population-search settings. Omitted uses ``GeneticAlgorithmOptions``
+        with its defaults (100 iterations of 40 members) and random seed 42. Smaller budgets,
+        such as ``PatternSearchOptions(max_iterations=5)`` and
+        ``GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42)``, give a
+        shorter run, but they can stop a phase before its own stopping rules and lower the
+        solution quality.
 
     Returns
     -------
@@ -309,8 +320,9 @@ def run_constrained_workflows(
 
     Notes
     -----
-    The small iteration and population limits keep this example quick. They
-    are not recommendations for production optimization.
+    The refinement workflow returns the refinement design only when it qualifies and costs no
+    more than a qualified search design. ``hybrid.returned_phase`` names the returned phase.
+    Inspect the status of each phase before using the final point.
     """
     with (
         nullcontext()
@@ -367,12 +379,10 @@ def run_constrained_workflows(
         hybrid = solve(
             constrained,
             "pattern-search",
-            options=PatternSearchOptions(max_iterations=5)
-            if search_options is None
-            else search_options,
+            options=PatternSearchOptions() if search_options is None else search_options,
             refinement="scipy-minimize",
             refinement_options=(
-                ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 30})
+                ScipyMinimizeOptions(method="SLSQP")
                 if refinement_options is None
                 else refinement_options
             ),
@@ -414,7 +424,7 @@ def run_constrained_workflows(
             mixed_integer,
             "genetic-algorithm",
             options=(
-                GeneticAlgorithmOptions(max_iterations=5, population_size=8, rng=42)
+                GeneticAlgorithmOptions(rng=42)
                 if population_options is None
                 else population_options
             ),
@@ -429,11 +439,14 @@ def run_constrained_workflows(
             "phases",
             hybrid.search_result.status.value,
             hybrid.refinement_result.status.value,
+            "returned phase",
+            hybrid.returned_phase,
         )
         print("mixed integer", population.point, population.objective_value)
         return hybrid, population
 
 
 if __name__ == "__main__":
-    run()
-    run_constrained_workflows()
+    # Each workflow records its console output in its own run folder.
+    run(results_folder="RESULTS")
+    run_constrained_workflows(results_folder="RESULTS")

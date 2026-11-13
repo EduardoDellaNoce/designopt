@@ -5,6 +5,10 @@
 
 Optimization and validation use separate random generators.
 The validation purity describes sampled feasibility, with a 95 percent Wilson interval.
+
+Direct execution records its console output in a new ``RESULTS/solution_space_sphere/<timestamp>``
+folder below the current folder. To write no file, import :func:`run` and call it without
+``results_folder``.
 """
 
 from __future__ import annotations
@@ -139,7 +143,10 @@ if __name__ == "__main__":
     # The library writes progress records but adds no log handlers.
     # Display the INFO records, one per iteration, while the search runs.
     logging.basicConfig(level=logging.INFO)
-    solution, validation = run()
-    print(solution.as_array())
-    print(f"validation purity: {validation.empirical_purity:.4f}")
-    print(f"95 percent Wilson interval: {validation.purity_interval}")
+    # Record the console output of the whole script in a new run folder below RESULTS.
+    with RunArchive(folder_name="solution_space_sphere", results_folder=Path("RESULTS")) as archive:
+        print(f"Run folder: {archive.path}")
+        solution, validation = run()
+        print(solution.as_array())
+        print(f"validation purity: {validation.empirical_purity:.4f}")
+        print(f"95 percent Wilson interval: {validation.purity_interval}")

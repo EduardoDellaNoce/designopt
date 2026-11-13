@@ -32,7 +32,9 @@ The validation fraction of the sphere example estimates the fraction of good des
 Finite samples cannot prove that every point in the box meets the requirement.
 
 `point_optimization.run_constrained_workflows()` returns a `SequentialOptimizationResult` and a mixed-integer population result.
+Its defaults are the default settings of each solver, so every phase runs until its own stopping rules end it.
 The sequential result keeps `search_result` and `refinement_result` separately.
+`returned_phase` names the phase whose design the workflow returns.
 Inspect each phase's status and actual evaluation counts before using the final point.
 Inequality residuals use `c(x) <= 0`; check those residuals and the bounds independently.
 The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow) add an analytic acceptance check and a deliberately budget-limited outcome.
@@ -42,14 +44,21 @@ The [bounded starting recipes](../tutorials/README.md#choose-a-bounded-workflow)
 | Example | Purpose | Output when run directly |
 | --- | --- | --- |
 | [visualize_benchmark_functions.py](visualize_benchmark_functions.py) | Inspect analytical test functions before comparing algorithms. | A statistics table; import its plotting functions to create curves, surfaces, or classification projections. |
-| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts across a benchmark selection. Read tutorial 05 first. |
-| [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes. Read tutorial 03 first. |
+| [benchmarking_solution_compensation_spaces.py](benchmarking_solution_compensation_spaces.py) | Compare two evaluator configurations that adjust some variables to compensate for fixed choices in others. | Found-satisfying and returned-violating compensation counts for every catalogue benchmark with A-space and B-space variables. Read tutorial 05 first. |
+| [benchmarking_surrogate.py](benchmarking_surrogate.py) | Compare random sampling and active learning when training Gaussian-process approximations. | Classification-error curves printed as tables across training-set sizes, measured on 100,000 test designs. Read tutorial 03 first. |
 
 The library registry `designoptpy.point.benchmarks.BENCHMARK_REGISTRY` defines objectives, bounds, output limits, and variable partitions.
-The study scripts run selected benchmark configurations with modest work limits.
-They may take longer than the small examples.
-Direct script execution reports current work before it prints the final tables.
-Imported `run_compensation_sweep` and `run_surrogate_sweep` calls stay quiet by default.
+The default call of each study runs the full study, so the two studies are the longest simple examples.
+The [run-time table](../README.md#relative-run-times) compares them with the other examples.
+
+- Each study module defines `FAST_FIRST_RUN`, the small settings of a short first run.
+  These are the former defaults of the study.
+- `uv run python examples/simple_examples/benchmarking_surrogate.py --fast-first-run` runs them directly.
+- From Python, `run_surrogate_sweep(**FAST_FIRST_RUN)` runs them and writes no file.
+- Direct script execution reports current work and records the run, including the final tables, in a new `RESULTS/<study>/<timestamp>` folder.
+- Imported `run_compensation_sweep` and `run_surrogate_sweep` calls stay quiet by default.
+  With `results_folder`, they also print their summary into the console log of the run folder.
+
 Select benchmarks and sample counts explicitly for a bounded study.
 For live surrogate progress in a session, supply a callback:
 
@@ -60,6 +69,7 @@ results = run_surrogate_sweep(
     benchmark_keys=("Booth",),
     budgets=(10, 15),
     n_test_samples=200,
+    fast_model_fitting=True,
     progress=lambda key, stage, count: print(key, stage, count, flush=True),
 )
 ```
@@ -79,9 +89,10 @@ Scope of the studies:
 
 - The compensation example has no independent B-space witness search and saves no summary plots.
 - The surrogate example compares random Gaussian-process sampling with active learning only.
-- The surrogate example fits one fixed Gaussian-process family (squared-exponential kernel, constant basis).
-  The default instead selects the kernel and basis.
-  The fixed family reduces fitting work but can change accuracy and acquisition.
+- By default, every Gaussian-process fit of the surrogate example selects its kernel and basis by cross-validation, as the default `GaussianProcessSurrogate` does.
+- `fast_model_fitting=True` fits one fixed family instead (squared-exponential kernel, constant basis).
+  It skips about 100 selection fits per output in every fit, so it is faster.
+  It can change accuracy and the designs that active learning selects. It is off by default.
 
 Import `plot_benchmark` from `examples.simple_examples.visualize_benchmark_functions` to create supported one- and two-dimensional figures.
 Save a returned Matplotlib figure with `figure.savefig(path)`.
@@ -154,10 +165,18 @@ finally:
   Three attempts can reduce work and the chance of finding a satisfying compensation.
 - The modes change the cache policy and the search policy together.
   They do not isolate the effect of the cap.
+- The default study draws 10 repetitions of 50 A-space samples per benchmark.
+- A count of zero does not prove that no good A-space choice exists.
+  If good choices fill the fraction `p` of the A-space box, `N` uniform samples miss them all with the probability `(1 - p)**N`, about `exp(-1)` for `p = 1/N`.
 
 ### Surrogate study
 
 - Surrogate comparisons use nested random sample sets and paired initial designs.
+- Each benchmark runs one active-learning call, without a restart between checkpoints.
+  Each checkpoint refits a model to the acquired rows up to that count.
+  The fit is deterministic for the same rows, so this model equals the learner's own model after the same rows.
+- The default test set holds 100,000 designs.
+  An error fraction `p` from `N` test designs has the standard error `sqrt(p * (1 - p) / N)`, about 0.0007 near `p = 0.05`.
 - The zero exploration factor ranks signed predicted-mean margins near the requirement boundary.
   It does not select designs solely by the largest Gaussian-process deviation.
 - The acquisition function is `gaussian_straddle_acquisition`.

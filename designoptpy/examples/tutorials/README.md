@@ -24,7 +24,7 @@ What `run()` accepts and prints:
 - Box and component lessons accept their typed `options` objects and `rng` arguments directly.
 - Other lessons expose their relevant model settings, score threshold, solver options, or sample counts.
   The function docstrings define those settings.
-  The default budgets and problem constants stay fixed.
+  The defaults are the lesson configurations, and the problem constants stay fixed.
 - Where an exact answer exists, the executed script prints it beside the computed result.
 - Solution space lessons also print an independent sampled purity.
   This is the fraction of new random designs in the result that meet the requirements.
@@ -301,6 +301,29 @@ uv run python examples/tutorials/tutorial_02_box_solution_space.py
 1. Read Tutorial 01 for the shared design-to-output mapping pattern.
 2. Read Tutorial 02 before tutorials 04, 05, 07, and 09.
 3. Select another lesson: surrogate predictions (03), expensive simulations (04), compensation (05), point optimization (06), option studies (07), requirement rules (08), or component regions (09).
+
+The tutorials write no file unless you pass `results_folder` or a figure destination.
+
+### Relative run times
+
+Every lesson is short.
+The table gives the time of one direct script run, `uv run python examples/tutorials/<file>`, as a multiple of the Tutorial 02 run.
+The values come from one run of each script on one development computer.
+Each time includes the start of the interpreter and the imports, which are most of the work of the shortest lessons.
+Another computer or another load changes the times, so read the values as rough ratios.
+
+| Script | Relative run time |
+| --- | --- |
+| `tutorial_01_system_mapping.py` | about 0.5 |
+| `tutorial_02_box_solution_space.py` | 1 (reference) |
+| `tutorial_03_surrogate_model.py` | about 0.9 |
+| `tutorial_04_multi_fidelity.py` | about 0.6 |
+| `tutorial_05_compensation.py` | about 0.6 |
+| `tutorial_06_point_optimization.py` | about 0.9 |
+| `tutorial_07_batch_analysis.py` | about 0.6 |
+| `tutorial_08_requirement_spaces.py` | about 0.5 |
+| `tutorial_09_component_solution_space.py` | about 1 |
+| `starting_recipes.py` | about 0.9 |
 
 ## Modify and extend a lesson
 

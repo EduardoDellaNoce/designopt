@@ -5,6 +5,10 @@
 
 Group compatible intervals heuristically and optimize all
 allowed sharing assignments with a common cost function.
+
+Direct execution records its console output in a new ``RESULTS/product_family_design/<timestamp>``
+folder below the current folder. To write no file, import :func:`run` and call it without
+``results_folder``.
 """
 
 from __future__ import annotations
@@ -119,9 +123,12 @@ def run(*, results_folder: str | Path | None = None) -> tuple[BoxGrouping, BoxEx
 
 
 if __name__ == "__main__":
-    heuristic, result = run()
-    best = result.best_by_component[0]
-    print("heuristic assignment:", heuristic.assignment.groups)
-    print("optimal assignment:", best.assignment.groups)
-    print("optimal design:", best.optimization.design)
-    print("optimal cost:", best.optimization.cost)
+    # Record the console output of the whole script in a new run folder below RESULTS.
+    with RunArchive(folder_name="product_family_design", results_folder=Path("RESULTS")) as archive:
+        print(f"Run folder: {archive.path}")
+        heuristic, result = run()
+        best = result.best_by_component[0]
+        print("heuristic assignment:", heuristic.assignment.groups)
+        print("optimal assignment:", best.assignment.groups)
+        print("optimal design:", best.optimization.design)
+        print("optimal cost:", best.optimization.cost)

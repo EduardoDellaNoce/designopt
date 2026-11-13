@@ -3,15 +3,23 @@
 
 """Run tutorials and examples as standalone Python scripts in the dedicated slow-test group.
 
-Each script runs with the noninteractive Matplotlib Agg backend and a temporary working
-directory. Direct execution runs each module's main block, which import-based checks do not
-execute. The tests capture process output to explain any failure.
+Each script runs with the noninteractive Matplotlib Agg backend, the offscreen Qt platform,
+and a temporary working directory. Direct execution runs each module's main block, which
+import-based checks do not execute. The tests capture process output to explain any failure.
+The offscreen platform draws Qt windows into memory, so a script that opens the X-Ray window
+shows nothing on the desktop and does not wait for a user to close it.
+
+A script whose default call runs a long study defines a module constant ``FAST_FIRST_RUN``
+and accepts ``--fast-first-run``. The tests import each module to find this constant and then
+pass the flag, so the check runs the small settings instead of the full study. Scripts that
+record their runs write below the temporary working directory, never into the repository.
 
 pytest.mark.parametrize runs a test once for each specified input case.
 """
 
 from __future__ import annotations
 
+import importlib
 import os
 import subprocess
 import sys
@@ -35,6 +43,31 @@ EXAMPLE_SCRIPTS = sorted(
 )
 
 
+def _script_arguments(path: Path) -> list[str]:
+    """Return the command-line arguments of a short run of the script at ``path``.
+
+    Parameters
+    ----------
+    path : Path
+        Discovered example or tutorial script below the examples folder.
+
+    Returns
+    -------
+    list of str
+        ``["--fast-first-run"]`` when the module of the script defines ``FAST_FIRST_RUN``, and
+        an empty list otherwise.
+
+    Notes
+    -----
+    The module is imported by its package name, for example
+    ``examples.simple_examples.benchmarking_surrogate``. Importing an example runs no study,
+    so the discovery needs no hand-kept list of long scripts.
+    """
+    module_name = ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
+    module = importlib.import_module(module_name)
+    return ["--fast-first-run"] if hasattr(module, "FAST_FIRST_RUN") else []
+
+
 def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     """Run ``path`` in a separate process with a non-interactive plotting implementation.
 
@@ -52,15 +85,18 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
     -----
     A process that this program starts is a subprocess.
 
-    The child uses the current interpreter and Agg backend; its temporary working directory
-    is removed on every exit.
+    The child uses the current interpreter, the Agg backend, and the offscreen Qt platform;
+    its temporary working directory is removed on every exit. The environment changes apply
+    only to the child. A script with a ``FAST_FIRST_RUN`` constant runs its small settings
+    (see :func:`_script_arguments`).
     """
 
     env = dict(os.environ)
     env["MPLBACKEND"] = "Agg"
+    env["QT_QPA_PLATFORM"] = "offscreen"
     with TemporaryDirectory(prefix="designoptpy-example-") as working_directory:
         return subprocess.run(
-            [sys.executable, str(path)],
+            [sys.executable, str(path), *_script_arguments(path)],
             cwd=working_directory,
             env=env,
             capture_output=True,

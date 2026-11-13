@@ -142,11 +142,15 @@ def test_study_validates_every_returned_region_with_independent_draws() -> None:
     Notes
     -----
     A box is its own sampling box, so every box draw lies in the region. When draws enter a
-    region, the empirical purity lies in ``[0, 1]`` and inside its Wilson interval.
+    region, the empirical purity lies in ``[0, 1]`` and inside its Wilson interval. The test
+    passes one area value per bar, small sample counts, and 50 integration points, so it stays
+    short.
 
     Regression: region studies omitting requested independent validation evidence.
     """
-    searches = run(samples=16, iterations=1, validation_samples=20)
+    searches = run(
+        divisions=1, samples=16, iterations=1, interpolation_points=50, validation_samples=20
+    )
     assert [search.method for search in searches] == ["box", "planar", "corner"]
     for search in searches:
         validation = search.validation

@@ -10,13 +10,27 @@ sampled property distribution, not one value per bar. The number of samples per 
 dimension of each component, so the model is a natural many-variable test case for component
 solution spaces.
 
-:func:`run` runs the default study. It uses one area value per bar, 32 samples per
-iteration, two iterations per phase, 50 integration points, and a stiffness within 10 percent of the
-initial design. The function searches a box solution space and two component solution spaces, one
-with planar trimming and one with corner removal. Then it checks each returned region with 64
-independent validation draws (:func:`designoptpy.sso.estimate_solution_space_purity`). Running the
-module prints the normalized measure of each returned region and its validation purity with a 95
-percent Wilson interval. Importing the module runs no search.
+:func:`run` runs the full study by default. It uses four area values per bar (eight
+variables), 100 samples per iteration, 40 iterations per phase, 1,000 integration points, and a
+stiffness within 10 percent of the initial design. The function searches a box solution space
+and two component solution spaces, one with planar trimming and one with corner removal. Then
+it checks each returned region with 1,000 independent validation draws inside the region
+(:func:`designoptpy.sso.estimate_solution_space_purity`). After each method it prints the
+search time, the normalized measure, the termination reason, and the validation purity with a
+95 percent Wilson interval. This run is moderate in length; the README of the examples gives
+its cost relative to other examples.
+
+A fast first run with the small settings of :data:`FAST_FIRST_RUN` is short and writes no
+file::
+
+    from examples.application_examples.continuous_area_stiffness import FAST_FIRST_RUN, run
+
+    searches = run(**FAST_FIRST_RUN)
+
+Direct execution runs the full study and records it in a new
+``RESULTS/continuous_area_stiffness/<timestamp>`` folder below the current folder.
+``python continuous_area_stiffness.py --fast-first-run`` records the small study. Importing
+the module runs no search.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A bar compliance that leaves the positive finite range raises ValueError.
@@ -24,11 +38,13 @@ their plain form. A bar compliance that leaves the positive finite range raises 
 
 from __future__ import annotations
 
+import argparse
 import logging
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Final, TypedDict, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -58,6 +74,33 @@ from designoptpy.sso import (
 type FloatArray = NDArray[np.float64]
 
 
+class ContinuousAreaSettings(TypedDict, total=False):
+    """Name the study settings that a fast first run replaces.
+
+    Each key is a keyword of :func:`run`, with the same meaning and type. A typed dictionary
+    declares the value type of each key, so ``**settings`` passes type-checked keywords.
+    """
+
+    divisions: int
+    samples: int
+    iterations: int
+    interpolation_points: int
+    validation_samples: int
+
+
+#: Small settings of a fast first run: one area value per bar, 32 samples per iteration, two
+#: iterations per phase, 50 integration points, and 64 validation draws. These were the former
+#: defaults. With one value per bar, every method returns a box, so this run shows the workflow
+#: but not the difference between the geometries.
+FAST_FIRST_RUN: Final[ContinuousAreaSettings] = {
+    "divisions": 1,
+    "samples": 32,
+    "iterations": 2,
+    "interpolation_points": 50,
+    "validation_samples": 64,
+}
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class ContinuousAreaSearch(ImmutableArrayRecord):
     """Store one search of solution spaces of the continuous-area study.
@@ -76,13 +119,19 @@ class ContinuousAreaSearch(ImmutableArrayRecord):
         Independent validation evidence of the returned region. It holds the draw counts, the
         in-region designs and their acceptance labels, the empirical purity, and its 95
         percent Wilson interval. ``None`` when :func:`run` received ``validation_samples=0``.
-        The purity and its interval are ``None`` when no draw entered the region.
+        The purity and its interval are ``None`` when no draw entered the region, or when a
+        component region could not be filled with draws.
+    elapsed_seconds : float
+        Nonnegative wall-clock time of the search, in seconds, without the validation. It
+        depends on the computer and its load, so compare it only with the other methods of
+        the same run.
     """
 
     method: str
     result: BoxOptimizationResult | ComponentOptimizationResult
     normalized_measure: float | None
     validation: SolutionSpacePurityEstimate | None
+    elapsed_seconds: float
 
 
 def two_bar_continuous_area_stiffness(
@@ -182,12 +231,12 @@ def two_bar_continuous_area_stiffness(
 
 def run(
     *,
-    divisions: int = 1,
-    samples: int = 32,
-    iterations: int = 2,
+    divisions: int = 4,
+    samples: int = 100,
+    iterations: int = 40,
     seed: int = 4,
-    interpolation_points: int = 50,
-    validation_samples: int = 64,
+    interpolation_points: int = 1000,
+    validation_samples: int = 1000,
     results_folder: str | Path | None = None,
 ) -> tuple[ContinuousAreaSearch, ...]:
     """Search box, planar-trimming, and corner-removal solution spaces and validate each region.
@@ -197,27 +246,39 @@ def run(
     A design is acceptable when its stiffness lies within 10 percent of the initial stiffness.
     The component searches treat the area samples of each bar as one component. After each
     search, :func:`designoptpy.sso.estimate_solution_space_purity` checks the returned region
-    with ``validation_samples`` independent uniform draws. The three checks evaluate at most
-    ``3 * validation_samples`` additional model rows.
+    with ``validation_samples`` independent uniform draws inside the region. A component region
+    is sampled one component at a time, so all its draws are evaluated. The three checks
+    evaluate at most ``3 * validation_samples`` additional model rows. After each method, the
+    function prints one progress line: the method, its search time, the normalized measure, the
+    termination reason, and the validation purity with its interval.
+
+    The defaults are the full study. ``run(**FAST_FIRST_RUN)`` runs the small settings of
+    :data:`FAST_FIRST_RUN`; any other keyword can still be changed.
 
     Parameters
     ----------
-    divisions : int, default=1
+    divisions : int, default=4
         Positive number of area samples per bar. The design space has ``2 * divisions``
-        variables.
-    samples : int, default=32
+        variables. With one sample per bar, every component region is an interval, so all
+        methods return boxes; four samples give the planar and corner geometries room to
+        differ.
+    samples : int, default=100
         Positive number of samples per iteration in both phases. The component searches also
         use ``samples`` to ``2 * samples`` padding rows.
-    iterations : int, default=2
+    iterations : int, default=40
         Nonnegative number of iterations of each phase, exploration and consolidation.
     seed : int, default=4
         Nonnegative seed of the random generator. Each search starts a new generator from this
         seed.
-    interpolation_points : int, default=50
-        Integration points per bar, an integer of at least two.
-    validation_samples : int, default=64
+    interpolation_points : int, default=1000
+        Integration points per bar, an integer of at least two. Sharp area minima make the
+        integrand ``1/A`` peak, so the trapezoidal rule needs many points. In a measurement for
+        4,000 uniform random designs with four samples per bar, 1,000 points gave the labels of
+        a 20,001-point reference for all but one design; 50 points changed 46 labels.
+    validation_samples : int, default=1000
         Nonnegative number of independent validation draws for each returned region. ``0``
-        skips the check, and every ``validation`` is ``None``.
+        skips the check, and every ``validation`` is ``None``. With 1,000 draws that all pass,
+        the lower Wilson bound of the purity is about 0.996.
 
     results_folder : str | pathlib.Path | None, default=None
         Optional run root. A timestamped ``continuous_area_stiffness`` folder records
@@ -228,7 +289,7 @@ def run(
     -------
     tuple of ContinuousAreaSearch
         The box, planar, and corner searches, in this order, each with its validation
-        evidence.
+        evidence and search time.
 
     Raises
     ------
@@ -238,31 +299,39 @@ def run(
     Notes
     -----
     Every search uses the growth rate 0.02, a fixed number of iterations, and no leanness
-    step. Each search starts its own generator from the same
-    seed, so all methods begin from the same random numbers. This technique is called common
-    random numbers. It makes the method comparison less sensitive to the draws.
+    step. All other trimming settings, such as the trimming passes, their order, and the
+    planar and corner options, keep their library defaults. Each search starts its own
+    generator from the same seed, so all methods begin from the same random numbers. This
+    technique is called common random numbers. It makes the method comparison less sensitive
+    to the draws.
 
     With one area value per bar, the stiffness is ``45e9*(A1 + A2)``. The acceptable designs
     therefore form a band ``0.9*1.001 <= A1 + A2 <= 1.1*1.001`` between two parallel lines.
     A box must fit inside this band, so its measure stays small. Each component then holds one
-    variable, so every component region is an interval and every method returns a box. Set
-    ``divisions`` above one to give the planar and corner geometries room to differ. The
-    returned regions are candidates supported by finite samples. They do not prove that every
-    design inside them is acceptable.
+    variable, so every component region is an interval and every method returns a box. With
+    several area values per bar, a planar or corner region can follow the band more closely
+    than a box. The returned regions are candidates supported by finite samples. They do not
+    prove that every design inside them is acceptable.
 
     The validation is the independent quality signal of each returned region. It draws
-    designs uniformly from a sampling box and keeps the draws inside the region. This step is
-    called rejection sampling. It evaluates the kept draws once and reports the accepted
-    fraction, the empirical purity, with a 95 percent Wilson score interval. For the box
-    search, the region and the sampling box are the returned box. For a component search, the
-    region is the product of the returned component regions. Its sampling box joins the
-    sampling box of each component region in layout order. Each method starts a new
-    validation generator from ``(seed + 104729) % 2**32``. All methods are therefore checked
-    with common random numbers, and the validation draws stay apart from the search draws.
+    designs uniformly inside the region and evaluates each draw once. It reports the fraction
+    of valid designs, the empirical purity, with a 95 percent Wilson score interval. For the box
+    search, the draws come from the returned box. For a component search, the region is the
+    product of the returned component regions. Each component is drawn inside its own region
+    by rejection sampling: proposals come from the component's sampling box, and only the
+    proposals inside the region are kept. Independent uniform draws of each component give
+    uniform draws of the product. Each method starts a new validation generator from
+    ``(seed + 104729) % 2**32``. All methods are therefore checked with common random
+    numbers, and the validation draws stay apart from the search draws.
 
-    Limits: a finite sample estimates the purity; it does not prove it. A small region inside
-    a large sampling box receives few draws, so its interval is wide. When no draw enters the
-    region, the purity and its interval are ``None``.
+    The search time of each method is measured with :func:`time.perf_counter`. It is printed
+    and stored, so the methods of one run can be compared. Absolute times depend on the
+    computer and its load.
+
+    Limits: a finite sample estimates the purity; it does not prove it. Purity is a volume
+    fraction, so a thin bad layer at the boundary gets few draws. A component region that the
+    proposals cannot fill within the batch limit of the estimator reports an unavailable
+    purity.
     """
 
     with (
@@ -340,6 +409,7 @@ def run(
             """
             return np.random.default_rng((seed + 104729) % 2**32)
 
+        started = time.perf_counter()
         box = optimize_box(
             evaluator,
             initial,
@@ -355,6 +425,7 @@ def run(
             ),
             rng=np.random.default_rng(seed),
         )
+        box_seconds = time.perf_counter() - started
         # Validate the box with fresh draws from the box itself.
         box_validation = estimate_solution_space_purity(
             evaluator,
@@ -364,9 +435,13 @@ def run(
             rng=validation_generator(),
         )
         searches = [
-            ContinuousAreaSearch("box", box, _normalized(box.final_measure, volume), box_validation)
+            ContinuousAreaSearch(
+                "box", box, _normalized(box.final_measure, volume), box_validation, box_seconds
+            )
         ]
+        _print_progress(searches[-1])
         for method, factory in (("planar", PlanarRegion), ("corner", CornerRemovalRegion)):
+            started = time.perf_counter()
             component = optimize_components(
                 evaluator,
                 initial,
@@ -386,8 +461,9 @@ def run(
                 ),
                 rng=np.random.default_rng(seed),
             )
-            # Validate the product of the component regions. The draws come from the full-design
-            # box that joins the sampling box of each component region in layout order.
+            component_seconds = time.perf_counter() - started
+            # Validate the product of the component regions. Each component is drawn inside its
+            # own region; the full-design box joins the sampling box of each component region.
             regions = cast(tuple[CandidateRegion, ...], component.candidate_regions)
             validation_lower = np.empty(variable_count)
             validation_upper = np.empty(variable_count)
@@ -408,16 +484,47 @@ def run(
                     component,
                     _normalized(component.final_measure, volume),
                     component_validation,
+                    component_seconds,
                 )
             )
-        if archive is not None:
-            for search in searches:
-                print(f"{search.method}: normalized measure {search.normalized_measure}")
-                if search.validation is not None:
-                    print(
-                        f"{search.method}: validation purity {search.validation.empirical_purity}"
-                    )
+            _print_progress(searches[-1])
         return tuple(searches)
+
+
+def _print_progress(search: ContinuousAreaSearch) -> None:
+    """Print one progress line for a completed search and its validation.
+
+    Parameters
+    ----------
+    search : ContinuousAreaSearch
+        Completed search with its normalized measure, validation, and search time.
+
+    Returns
+    -------
+    None
+        No return value. The line names the method, the search time in seconds, the normalized
+        measure, the termination reason, and the validation purity with its 95 percent Wilson
+        interval and draw count. Unavailable values print as ``unavailable``.
+    """
+    measure = (
+        "unavailable" if search.normalized_measure is None else f"{search.normalized_measure:.4g}"
+    )
+    validation = search.validation
+    if validation is None:
+        purity = "no validation"
+    elif validation.empirical_purity is None or validation.purity_interval is None:
+        purity = "validation purity unavailable"
+    else:
+        lower, upper = validation.purity_interval
+        purity = (
+            f"validation purity {validation.empirical_purity:.3f} "
+            f"[{lower:.3f}, {upper:.3f}] from {validation.in_region_count} draws"
+        )
+    print(
+        f"{search.method}: search {search.elapsed_seconds:.3g} s, normalized measure {measure}, "
+        f"{search.result.termination_reason.value}, {purity}",
+        flush=True,
+    )
 
 
 def _bar_stiffness(
@@ -480,20 +587,19 @@ def _normalized(measure: float | None, volume: float) -> float | None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description=(
+            "Run the continuous-area study and record it below RESULTS in the current folder."
+        )
+    )
+    parser.add_argument(
+        "--fast-first-run",
+        action="store_true",
+        help="run the small settings of FAST_FIRST_RUN instead of the full study",
+    )
+    settings: ContinuousAreaSettings = FAST_FIRST_RUN if parser.parse_args().fast_first_run else {}
     # The library writes progress records but adds no log handlers.
     # Display the INFO records, one per iteration, while the searches run.
     logging.basicConfig(level=logging.INFO)
-    for search in run():
-        measure = "unavailable" if search.normalized_measure is None else search.normalized_measure
-        print(f"{search.method}: normalized measure {measure}")
-        validation = search.validation
-        if validation is None:
-            print(f"{search.method}: no validation")
-        elif validation.empirical_purity is None:
-            print(f"{search.method}: no validation draw entered the region")
-        else:
-            print(
-                f"{search.method}: validation purity {validation.empirical_purity:.3f} from "
-                f"{validation.in_region_count} in-region draws, 95 percent Wilson interval "
-                f"{validation.purity_interval}"
-            )
+    # Each method prints its progress line into the console log of the run folder.
+    run(**settings, results_folder="RESULTS")

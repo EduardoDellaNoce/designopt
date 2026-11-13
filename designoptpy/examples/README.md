@@ -21,7 +21,7 @@ The other folders group examples by the problem they describe.
 - Spheres, analytical functions, synthetic data, and abstract component-sharing intervals are mathematical examples.
   Analytical functions provide formula-based results.
   Synthetic data are generated, not measured from a physical system.
-- Some mathematical examples contain advanced studies that take longer to run.
+- Some mathematical and physical examples contain advanced studies that take longer to run.
 
 ## Run the first examples
 
@@ -45,6 +45,8 @@ What the three scripts print:
   It also counts the sampled tube designs that meet the strength limits.
 
 These three examples print terminal output and open no plot window.
+The sphere and truss scripts also record the run in a new folder below `RESULTS` in the current folder
+(see [run records](#default-runs-fast-first-runs-and-run-records)).
 Each folder guide describes the remaining scripts, required data, and figure options.
 
 ## Read and modify an example
@@ -71,7 +73,63 @@ These scripts demonstrate the public APIs. They are licensed under the MIT OR Ap
 For algorithm options, read the component guides listed in the
 [workspace README](../README.md#solve-and-check-a-design).
 
-The learning workflows accept `results_folder="RESULTS"` to record an optional run.
+## Default runs, fast first runs, and run records
+
+The default call of each example runs the full example configuration, the study as designed.
+It therefore shows the method working, not a shortened preview.
+The tutorial defaults are the lesson configurations.
+Some example studies are long; the [run-time table](#relative-run-times) compares them.
+
+- Each long study defines a module constant `FAST_FIRST_RUN` with small settings.
+  Its module docstring shows the call.
+- `uv run python <script> --fast-first-run` runs these small settings directly.
+- From Python, pass them as keywords, for example `run(**FAST_FIRST_RUN)`.
+  Then you can still change any other keyword.
+- Smaller settings reduce work and can change solution quality.
+
+Direct execution of an application or simple example records the run:
+
+- The script writes a new `RESULTS/<workflow>/<timestamp>` folder below the current folder and prints its path.
+- The folder holds `Console Output.txt` with the printed results and progress records.
+  A workflow with default figures also saves them there.
+- The X-Ray examples instead save their exports in a new folder below `RESULTS/XRay` or `RESULTS/XRayStoredData`.
+- `geometric_models.py` and `visualize_benchmark_functions.py` only print a few values and write no file.
+- The tutorials write no file.
+- To write no file, import the function and call it without `results_folder`.
+- Tests pass their own small budgets and write only into temporary folders.
+
+### Relative run times
+
+The table gives the time of one direct script run, `uv run python examples/<folder>/<file>`, as a multiple of the
+`solution_space_sphere.py` run.
+The values come from one run of each script on one development computer without other heavy work.
+Each time includes the start of the interpreter and the imports, which are most of the work of the shortest scripts.
+Another computer or another load changes the times, so read the values as rough ratios.
+The tutorials are all short; the [tutorial guide](tutorials/README.md#relative-run-times) compares them.
+
+| Script | Default run | `--fast-first-run` | Length of the default run |
+| --- | --- | --- | --- |
+| `simple_examples/solution_space_sphere.py` | 1 (reference) | none | short |
+| `simple_examples/geometric_models.py` | about 0.4 | none | short |
+| `simple_examples/point_optimization.py` | about 0.5 | none | short |
+| `simple_examples/product_family_design.py` | about 0.5 | none | short |
+| `simple_examples/visualize_benchmark_functions.py` | about 0.6 | none | short |
+| `simple_examples/data_to_model_to_solution_space.py` | about 0.8 | none | short |
+| `simple_examples/inspect_optimization_decisions.py` | about 2 | none | short |
+| `simple_examples/benchmarking_solution_compensation_spaces.py` | about 140 | about 2 | long |
+| `simple_examples/benchmarking_surrogate.py` | about 150 | about 1.5 | long |
+| `application_examples/engineering_applications.py` | about 0.4 | none | short |
+| `application_examples/quadrotor_uav.py` | about 0.4 | none | short |
+| `application_examples/truss_analysis.py` | about 0.6 | none | short |
+| `application_examples/xray_session.py` | about 2 | none | short |
+| `application_examples/xray_stored_data.py` | about 3 | none | short |
+| `application_examples/uav_seed_search.py` | about 4 | none | short |
+| `application_examples/continuous_area_stiffness.py` | about 50 | about 0.5 | moderate |
+
+The X-Ray rows were measured with the window platform of Qt set to `offscreen`, so the window closed at once.
+An interactive run lasts until you close its window.
+
+The learning workflows accept `results_folder="RESULTS"` to record a run from Python.
 
 - A recorded run creates a new `<results_folder>/<workflow>/<timestamp>` folder and prints its path.
 - `Console Output.txt` captures console output while the function runs.
@@ -140,11 +198,12 @@ Or import the function and inspect its result.
 - Scripts reside in the two problem folders. Include the folder in commands and imports.
   The ellipse and distance models are in [simple_examples/geometric_models.py](simple_examples/geometric_models.py).
 - The [tests](tests/) folder verifies behavior.
-  The `examples` Nox session, a separate check group, runs the full scripts without a display in temporary directories.
+  The `examples` Nox session, a separate check group, runs the scripts without a display in temporary directories.
+  A script with `FAST_FIRST_RUN` runs there with `--fast-first-run`, so the check stays short.
   See [local checks](../CONTRIBUTING.md#local-checks).
 - Application inputs reside under `application_examples/data`.
     - Drone snapshots, saved copies of catalogue data, reside in its `quadrotor_catalogues` subdirectory.
     - Keep that directory when copying source examples.
     - Read the [source and license](application_examples/data/quadrotor_catalogues/README.md#source-and-license) of the snapshots.
     - Runtime distributions exclude these source-example inputs.
-- For long studies, select an output directory explicitly. Importing the library creates no result folders.
+- Importing the library or an example creates no result folders.

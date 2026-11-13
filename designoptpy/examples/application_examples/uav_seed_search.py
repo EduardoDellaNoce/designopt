@@ -16,6 +16,10 @@ fail, and prints the outcome. Importing the module reads no catalogue files and 
 
 This module contains the seed search and the product definitions that it needs. It does not
 contain a product-family workflow; the seeds are its starting designs.
+
+Direct execution records its console output in a new ``RESULTS/uav_seed_search/<timestamp>``
+folder below the current folder. To write no file, import :func:`run` and call it without
+``results_folder``.
 """
 
 from __future__ import annotations
@@ -897,15 +901,18 @@ def _is_integer(value: object, minimum: int) -> bool:
 if __name__ == "__main__":
     # Display the INFO progress records of each product search while it runs.
     logging.basicConfig(level=logging.INFO)
-    names = uav_problem().variant_names
-    for product, search in zip(names, run(), strict=True):
-        start_residual = search.initial_residuals[0]
-        repaired = search.repairs[0] is not None
-        if search.complete:
-            outcome = "qualified after the repair" if repaired else "qualified as stored"
-        else:
-            outcome = "no qualified seed after the repair"
-        start_deficit = (
-            "unavailable" if start_residual is None else f"{float(np.max(start_residual)):.4g}"
-        )
-        print(f"{product}: {outcome}; largest deficit of the stored start {start_deficit}")
+    # Record the console output of the whole script in a new run folder below RESULTS.
+    with RunArchive(folder_name="uav_seed_search", results_folder=Path("RESULTS")) as archive:
+        print(f"Run folder: {archive.path}")
+        names = uav_problem().variant_names
+        for product, search in zip(names, run(), strict=True):
+            start_residual = search.initial_residuals[0]
+            repaired = search.repairs[0] is not None
+            if search.complete:
+                outcome = "qualified after the repair" if repaired else "qualified as stored"
+            else:
+                outcome = "no qualified seed after the repair"
+            start_deficit = (
+                "unavailable" if start_residual is None else f"{float(np.max(start_residual)):.4g}"
+            )
+            print(f"{product}: {outcome}; largest deficit of the stored start {start_deficit}")

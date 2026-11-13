@@ -9,6 +9,10 @@ two answers can be compared. ``run_tube_designs`` evaluates sampled two-bar tube
 ``meets_strength_limits`` marks the designs whose stress and buckling ratios are at most one.
 Running the module prints the displacements, the stresses, the computed and hand-derived bar
 forces side by side, and the number of sampled tube designs that meet both limits.
+
+Direct execution records its console output in a new ``RESULTS/truss_analysis/<timestamp>``
+folder below the current folder. To write no file, import :func:`run` and call it without
+``results_folder``.
 """
 
 from __future__ import annotations
@@ -119,7 +123,7 @@ def three_bar_member_forces(
     return np.array([bottom, inclined, inclined])
 
 
-def run_tube_designs(*, number_samples: int = 4) -> MappingResult:
+def run_tube_designs(*, number_samples: int = 200) -> MappingResult:
     """Sample tube designs and return their truss performance and feasibility measures.
 
     The function draws radii in ``[0.01, 0.02]`` metres and wall-thickness/radius fractions in
@@ -130,7 +134,7 @@ def run_tube_designs(*, number_samples: int = 4) -> MappingResult:
 
     Parameters
     ----------
-    number_samples : int, default=4
+    number_samples : int, default=200
         Positive number of six-variable designs. A private generator uses seed 7.
 
     Returns
@@ -234,20 +238,23 @@ def meets_strength_limits(evaluation: MappingResult) -> BoolArray:
 
 
 if __name__ == "__main__":
-    result = run()
-    print("Nodal displacements (m), one row per node:")
-    print(result.displacements)
-    print("Bar stresses (MPa), tension positive:")
-    print(result.stress / 1e6)
-    print("Bar axial forces (N), tension positive:")
-    print(f"{'bar':<8}{'computed':>14}{'hand statics':>14}")
-    for bar, computed, hand in zip(
-        ("bottom", "left", "right"), result.axial_force, three_bar_member_forces(), strict=True
-    ):
-        print(f"{bar:<8}{computed:>14.2f}{hand:>14.2f}")
-    tube_designs = run_tube_designs(number_samples=200)
-    meets = meets_strength_limits(tube_designs)
-    print(
-        f"{int(np.count_nonzero(meets))} of {meets.size} sampled tube designs meet "
-        "the stress and buckling limits."
-    )
+    # Record the console output of the whole script in a new run folder below RESULTS.
+    with RunArchive(folder_name="truss_analysis", results_folder=Path("RESULTS")) as archive:
+        print(f"Run folder: {archive.path}")
+        result = run()
+        print("Nodal displacements (m), one row per node:")
+        print(result.displacements)
+        print("Bar stresses (MPa), tension positive:")
+        print(result.stress / 1e6)
+        print("Bar axial forces (N), tension positive:")
+        print(f"{'bar':<8}{'computed':>14}{'hand statics':>14}")
+        for bar, computed, hand in zip(
+            ("bottom", "left", "right"), result.axial_force, three_bar_member_forces(), strict=True
+        ):
+            print(f"{bar:<8}{computed:>14.2f}{hand:>14.2f}")
+        tube_designs = run_tube_designs()
+        meets = meets_strength_limits(tube_designs)
+        print(
+            f"{int(np.count_nonzero(meets))} of {meets.size} sampled tube designs meet "
+            "the stress and buckling limits."
+        )

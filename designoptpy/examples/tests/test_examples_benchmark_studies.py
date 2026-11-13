@@ -29,6 +29,7 @@ from examples.simple_examples.benchmarking_solution_compensation_spaces import (
 )
 from examples.simple_examples.benchmarking_surrogate import (
     BenchmarkSurrogateResult,
+    SurrogateSweepSettings,
     print_surrogate_summary,
     run_surrogate_sweep,
 )
@@ -162,7 +163,10 @@ def test_surrogate_sweep_returns_one_curve_point_per_budget_for_each_benchmark()
     Regression: surrogate sweeps losing checkpoints or reporting invalid error fractions.
     """
     results = run_surrogate_sweep(
-        benchmark_keys=("Booth", "Branin"), budgets=(8, 10), n_test_samples=50
+        benchmark_keys=("Booth", "Branin"),
+        budgets=(8, 10),
+        n_test_samples=50,
+        fast_model_fitting=True,
     )
     assert all(isinstance(result, BenchmarkSurrogateResult) for result in results)
     assert [result.benchmark_key for result in results] == ["Booth", "Branin"]
@@ -343,6 +347,7 @@ def test_early_learning_stop_reports_actual_and_requested_training_counts() -> N
         benchmark_keys=("Booth",),
         budgets=(2, 4),
         n_test_samples=8,
+        fast_model_fitting=True,
         active_learning_function=_stopped_learner,
     )
     points = results[0].active_learning
@@ -583,7 +588,9 @@ def test_surrogate_progress_is_live_and_preserves_checkpoint_results(
             model, designs, measures, (), stop_reason="iterations-completed"
         )
 
-    settings = dict(benchmark_keys=("Booth",), budgets=(2, 3), n_test_samples=8)
+    settings = SurrogateSweepSettings(
+        benchmark_keys=("Booth",), budgets=(2, 3), n_test_samples=8, fast_model_fitting=True
+    )
     quiet = run_surrogate_sweep(**settings, active_learning_function=learner)
     live = run_surrogate_sweep(**settings, active_learning_function=learner, progress=report)
     assert ("Booth", "active-round", 1) in events
@@ -657,4 +664,10 @@ def test_progress_observer_failure_stops_the_study(
         if study is run_compensation_sweep:
             study(benchmark_keys=("Booth",), n_points_per_run=2, n_runs=1, progress=fail)
         else:
-            study(benchmark_keys=("Booth",), budgets=(2,), n_test_samples=3, progress=fail)
+            study(
+                benchmark_keys=("Booth",),
+                budgets=(2,),
+                n_test_samples=3,
+                fast_model_fitting=True,
+                progress=fail,
+            )
