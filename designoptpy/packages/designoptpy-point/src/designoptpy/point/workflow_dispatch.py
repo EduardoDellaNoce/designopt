@@ -26,6 +26,7 @@ from typing import Literal, cast
 import numpy as np
 
 from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import OptimizationProblem
@@ -456,9 +457,11 @@ def solve(
     :func:`_shared_generator`). The recovery and the solver then advance the same generator,
     so one integer seed reproduces both phases.
 
-    With ``refinement``, the policies apply to both phases. The top-level design and status
-    describe the refinement phase, and the history identifiers of the refinement phase continue
-    after the completed search iterations.
+    With ``refinement``, the policies apply to both phases. The top-level design, objective, and
+    status describe one phase, named by ``returned_phase``. The refinement design is returned only
+    when it passes its final check and costs no more than a qualified search design; otherwise
+    the search design is returned. Both checks use the constraint tolerances of the problem. The
+    history identifiers of the refinement phase continue after the completed search iterations.
 
     During a workflow run the phases call counted callbacks, which enforce the evaluation
     budget. When the workflow returns, the retained ``search_result``, ``refinement_result``, and
@@ -556,6 +559,7 @@ def solve(
             feasible_start=feasible_start,
             return_best_feasible=return_best_feasible,
             recovery_generator=recovery_generator,
+            evaluation_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
         )
         return _with_caller_callbacks(scalar, problem)
     refinement_entry = _named_entry(refinement, problem)
@@ -578,6 +582,8 @@ def solve(
         return_best_feasible=return_best_feasible,
         search_generator=recovery_generator,
         refinement_generator=refinement_generator,
+        search_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
+        refinement_policy=getattr(refinement_effective_options, "evaluation", EvaluationOptions()),
     )
     return _with_caller_callbacks(sequential, problem)
 

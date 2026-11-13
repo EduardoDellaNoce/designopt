@@ -127,6 +127,7 @@ from designoptpy.point.methods.nelder_mead import (
 from designoptpy.point.methods.pareto_search import (
     ParetoSearchOptions,
     nondominated_mask,
+    pareto_hypervolume,
     pareto_search,
 )
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
@@ -346,6 +347,7 @@ __all__ = [
     "optimize_performance_score",
     "optimize_quantities_of_interest",
     "optimize_quantities_of_interest_pareto",
+    "pareto_hypervolume",
     "pareto_search",
     "particle_swarm",
     "pattern_search",

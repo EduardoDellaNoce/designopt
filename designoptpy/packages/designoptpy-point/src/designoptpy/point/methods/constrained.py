@@ -710,7 +710,9 @@ def _is_stationary(
     Parameters
     ----------
     problem : OptimizationProblem
-        Problem with at least one constraint source.
+        Problem whose bounds and constraint sources define the cone. Without residual columns
+        (for example, without a constraint source), the cone holds only the bound restrictions
+        and no Jacobian is evaluated.
     point : FloatArray
         Design vector inside the bounds, shape (n_variables,).
     values : ConstraintValues
@@ -775,7 +777,10 @@ def _is_stationary(
         problem.bounds,
         value_at_point=objective_value,
     )
-    inequality, equality = _jacobians(problem, point, values, jacobian_function, policy)
+    if values.inequality.shape[1] + values.equality.shape[1] == 0:
+        inequality = equality = np.empty((0, point.size))
+    else:
+        inequality, equality = _jacobians(problem, point, values, jacobian_function, policy)
     active = values.inequality.reshape(-1) >= -active_tolerance
     if inequality_multipliers is not None and inequality.shape[0] > 0:
         multiplier_term = as_float_array(

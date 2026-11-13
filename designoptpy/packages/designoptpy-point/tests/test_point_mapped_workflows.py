@@ -2283,6 +2283,89 @@ def test_noisy_pareto_mode_qualifies_the_archive_with_one_fresh_observation() ->
     assert result.optimization.solver_status is reference.optimization.status
 
 
+def test_noisy_final_response_rechecks_a_pareto_hypervolume_target() -> None:
+    """A fresh archive observation below the hypervolume target withdraws the target success.
+
+    Regression: Prevent a noisy Pareto run from reporting a target success that the returned
+    fresh objective rows do not reach.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    A first run counts the mapping calls, N, of a seeded search whose initial archive reaches
+    the small target 0.5 with the reference point (2, 2). A second run repeats the same requests
+    and changes only call N, the fresh archive observation, which adds 10 to the first objective
+    column. Every fresh row then lies beyond the reference point, so the fresh hypervolume is 0.
+    The rows stay feasible, so the status is FINAL_OBJECTIVE_THRESHOLD_FAILED with success False,
+    and ``solver_status`` keeps OBJECTIVE_THRESHOLD.
+    """
+    calls = [0]
+    final_call = [0]
+
+    def model(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return x**2 and (1 - x)**2, offset only on the selected call number.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Performance rows, shape (n_samples, 2), and zero physical rows, shape (n_samples, 1).
+        """
+        calls[0] += 1
+        first = points[:, 0] ** 2
+        if calls[0] == final_call[0]:
+            first = first + 10.0
+        return np.column_stack((first, (1.0 - points[:, 0]) ** 2)), np.zeros((len(points), 1))
+
+    def run() -> MappedParetoResult:
+        """Run the seeded noisy Pareto workflow from a reset call counter.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        MappedParetoResult
+            Archive designs, fresh objective rows, and the rechecked search result.
+        """
+        calls[0] = 0
+        return optimize_quantities_of_interest_pareto(
+            CallableMapping(model),
+            [0.5],
+            [0.0],
+            [1.0],
+            lambda performance, physical: performance,
+            options=ParetoSearchOptions(
+                population_size=4,
+                max_iterations=3,
+                rng=7,
+                hypervolume_reference_point=np.array([2.0, 2.0]),
+                hypervolume_target=0.5,
+            ),
+            noisy_repeat_evaluations=True,
+        )
+
+    reference = run()
+    assert reference.optimization.success
+    assert reference.optimization.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    final_call[0] = calls[0]
+    result = run()
+    assert np.all(result.final_feasible)
+    assert not result.optimization.success
+    assert result.optimization.status is OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED
+    assert result.optimization.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    assert result.optimization.final_hypervolume == 0.0
+
+
 def test_failed_noisy_threshold_recheck_reports_final_objective_threshold_failed() -> None:
     """A fresh final objective above the sampling threshold withdraws the threshold success.
 
@@ -2379,3 +2462,133 @@ def test_deterministic_run_keeps_the_record_that_qualified_the_returned_design()
     assert_allclose(final.performance, [[0.0]], atol=1e-12)
     assert final is result.evaluations[-1]
     assert result.number_of_evaluations == 4
+
+
+class _CountingBowlEvaluator:
+    """Return one bowl performance deficit and constant physical deficits, and count model rows.
+
+    The performance deficit is ``(x - 0.3)**2 + (y + 0.2)**2 - 0.5``, so the score is smooth near
+    the interior minimum (0.3, -0.2). Each physical deficit is ``x - 5``, satisfied in the test
+    bounds. Rows with ``x > reject_above`` are rejected with a raw ``+inf`` performance deficit.
+    """
+
+    def __init__(self, physical_width: int, reject_above: float = np.inf) -> None:
+        """Store the physical width and the rejection threshold, and reset the row counter.
+
+        Parameters
+        ----------
+        physical_width : int
+            Number of physical feasibility deficit columns, zero or more.
+        reject_above : float, default=inf
+            First-coordinate value above which a row is rejected.
+
+        Returns
+        -------
+        None
+            The constructor initializes the fixture state.
+        """
+        self.physical_width = physical_width
+        self.reject_above = reject_above
+        self.rows = 0
+
+    def evaluate(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
+        """Return the bowl deficit, the physical deficits, and no metadata.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Design rows, shape (n_samples, 2).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray, None]
+            Performance deficits, shape (n_samples, 1), and physical deficits, shape
+            (n_samples, physical_width).
+        """
+        self.rows += len(samples)
+        performance = np.sum((samples - [0.3, -0.2]) ** 2, axis=1, keepdims=True) - 0.5
+        performance[samples[:, 0] > self.reject_above] = np.inf
+        physical = np.repeat(samples[:, :1] - 5.0, self.physical_width, axis=1)
+        return performance, physical, None
+
+
+def test_default_solver_omits_the_constant_rejection_inequality() -> None:
+    """The default solver gets no constraint when the rejection column is constant near the start.
+
+    Regression: Prevent finite differences of a constant rejection column from costing model rows,
+    and the omission from skipping the final qualification.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Without physical requirements, the rejection column is -1 at every accepted design, so it
+    carries no information near the accepted interior start (0.9, 0.9). The solver then calls
+    no constraint callback. The workflow observes the start once and the solver's first request
+    reuses it, so the model rows do not exceed the objective rows of the solver.
+    """
+    evaluator = _CountingBowlEvaluator(physical_width=0)
+    result = optimize_performance_score(evaluator, [0.9, 0.9], [-2.0, -2.0], [2.0, 2.0])
+    assert result.optimization.counts.constraints == 0
+    assert evaluator.rows == result.number_of_evaluations <= result.optimization.counts.objective
+    assert result.optimization.feasible
+    assert_allclose(result.design, [0.3, -0.2], atol=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("physical_width", "start", "solver", "noisy", "reject_above"),
+    [
+        (1, [0.9, 0.9], "scipy-minimize", False, np.inf),
+        (0, [2.0, 0.9], "scipy-minimize", False, np.inf),
+        (0, [0.9, 0.9], "pattern-search", False, np.inf),
+        (0, [0.9, 0.9], "scipy-minimize", True, np.inf),
+        (0, [0.9, 0.9], "scipy-minimize", False, 0.8),
+    ],
+)
+def test_rejection_inequality_stays_where_it_informs_or_costs_no_row(
+    physical_width: int, start: list[float], solver: str, noisy: bool, reject_above: float
+) -> None:
+    """The rejection inequality stays in every case outside the omission rule.
+
+    Regression: Prevent the omission from removing a constraint that informs the solver or that
+    other solvers rely on.
+
+    Parameters
+    ----------
+    physical_width : int
+        Physical deficit columns of the fixture; one column is a physical requirement.
+    start : list[float]
+        Start design; ``[2.0, 0.9]`` lies on the upper bound of the first coordinate.
+    solver : str
+        Solver name; pattern search does not estimate a constraint Jacobian.
+    noisy : bool
+        Noisy mode, in which the start response cannot be reused.
+    reject_above : float
+        Rejection threshold of the first coordinate; 0.8 rejects the start.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Each case breaks one condition of the omission rule: a physical requirement, a start on a
+    bound, another solver, noisy mode, or a rejected start. The solver then keeps a constraint
+    source, so it evaluates constraint rows.
+    """
+    evaluator = _CountingBowlEvaluator(physical_width, reject_above)
+    result = optimize_performance_score(
+        evaluator,
+        start,
+        [-2.0, -2.0],
+        [2.0, 2.0],
+        solver=solver,
+        noisy_repeat_evaluations=noisy,
+    )
+    assert result.optimization.counts.constraints > 0

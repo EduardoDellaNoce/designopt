@@ -1569,6 +1569,53 @@ def electrostatic_parallel_plate_micro_actuator_model(points: FloatArray) -> Flo
     return np.column_stack((gap_pull_in, voltage_pull_in))
 
 
+def electrostatic_parallel_plate_micro_actuator_log10_voltage_model(
+    points: FloatArray,
+) -> FloatArray:
+    """Evaluate the micro-actuator model with the pull-in voltage on a base-10 log scale.
+
+    The function returns the same pull-in displacement as
+    :func:`electrostatic_parallel_plate_micro_actuator_model` and replaces the pull-in voltage
+    ``v`` in volts by ``log10(v)``. The input columns, units, and checks are the same.
+
+    Output scaling: over the registered domain, the voltage spans several decades. A regression
+    surrogate, such as a Gaussian process, then fits a target whose scale varies strongly across
+    the domain. The base-10 logarithm maps the same responses to a range of a few units. The
+    logarithm is strictly increasing on positive voltages, so ``v <= 100`` holds exactly when
+    ``log10(v) <= 2``. The good designs and the classification boundary therefore stay the same.
+    A classifier that sees only good or bad labels, such as a support vector machine, gives the same
+    result on both scales.
+
+    Parameters
+    ----------
+    points : ndarray of shape (n_samples, 3) or (n_samples, 4)
+        Rest gap in micrometers, electrode area in square micrometers, spring stiffness in N/m, and
+        optional permittivity in pF/m, as for the voltage model. All values must be finite and
+        strictly positive.
+
+    Returns
+    -------
+    ndarray of shape (n_samples, 2)
+        Column 0 is the pull-in displacement in micrometers. Column 1 is the base-10 logarithm of
+        the pull-in voltage in volts.
+
+    Raises
+    ------
+    ValueError
+        If ``points`` is not a finite sample-major array with three or four strictly positive
+        columns.
+
+    Notes
+    -----
+    Limit: the logarithm is rounded. A voltage that exceeds a limit by only a few rounding units
+    can round to the logarithm of that limit. Labels of the two scales can therefore differ only
+    for responses within a few rounding units of a limit.
+    """
+
+    responses = electrostatic_parallel_plate_micro_actuator_model(points)
+    return np.column_stack((responses[:, 0], np.log10(responses[:, 1])))
+
+
 # ---------------------------------------------------------------------------
 # Composite benchmarks.
 # ---------------------------------------------------------------------------
@@ -2352,6 +2399,17 @@ _BENCHMARKS: dict[str, BenchmarkDefinition] = {
         (True, True, False),
         output_names=("Pull-in displacement", "Pull-in voltage"),
         output_units=("micrometer", "V"),
+    ),
+    "MicroActuator3D-Log10Voltage": _def(
+        "Electrostatic Parallel-Plate Micro Actuator, Log10 Voltage (3D)",
+        electrostatic_parallel_plate_micro_actuator_log10_voltage_model,
+        [0.5, 400, 0.1],
+        [10, 250000, 100],
+        [1, -np.inf],
+        [np.inf, 2.0],
+        (True, True, False),
+        output_names=("Pull-in displacement", "Log10 of pull-in voltage"),
+        output_units=("micrometer", "log10(V)"),
     ),
     "MicroActuator4D": _def(
         "Electrostatic Parallel-Plate Micro Actuator (4D)",

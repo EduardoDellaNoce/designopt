@@ -24,6 +24,7 @@ from designoptpy.point.adapters import (
     scipy_differential_evolution,
     scipy_minimize,
 )
+from designoptpy.point.methods.constrained import StationarityOptions
 from designoptpy.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import OptimizationStatus
 
@@ -115,6 +116,8 @@ def test_scipy_history_costs_no_objective_rows_beyond_scipy_work() -> None:
     -----
     L-BFGS-B passes its observation (x, fun) to the callback, so a history record
     needs no new objective call. Each record holds the backend value of its design.
+    The stationarity check after a SciPy success evaluates its own gradient rows, so the
+    test turns it off to isolate the history cost.
 
     Regression: Prevent SciPy history from adding rows or recording mismatched trial costs.
     """
@@ -145,7 +148,12 @@ def test_scipy_history_costs_no_objective_rows_beyond_scipy_work() -> None:
         return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
 
     problem = OptimizationProblem(objective, [[0.9, 0.9]], Bounds([0.0, 0.0], [1.0, 1.0]))
-    result = scipy_minimize(problem, options=ScipyMinimizeOptions(method="L-BFGS-B"))
+    result = scipy_minimize(
+        problem,
+        options=ScipyMinimizeOptions(
+            method="L-BFGS-B", stationarity=StationarityOptions(verify=False)
+        ),
+    )
     assert result.history
     assert rows == result.counts.objective == result.backend_result.nfev + 1
     for record in result.history:
@@ -349,16 +357,20 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
         return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
 
     bounds = Bounds([0.0, 0.0], [1.0, 1.0])
+    # The stationarity check after a SciPy success queries every source together, so it is off.
+    unchecked = ScipyMinimizeOptions(stationarity=StationarityOptions(verify=False))
     separate = scipy_minimize(
         OptimizationProblem(
             bowl,
             [[0.9, 0.9]],
             bounds,
             NonlinearConstraints(inequality=inequality, equality=equality),
-        )
+        ),
+        options=unchecked,
     )
     together = scipy_minimize(
-        OptimizationProblem(bowl, [[0.9, 0.9]], bounds, NonlinearConstraints(combined=combined))
+        OptimizationProblem(bowl, [[0.9, 0.9]], bounds, NonlinearConstraints(combined=combined)),
+        options=unchecked,
     )
     assert_allclose(separate.point, [0.3, 0.3], atol=1e-6)
     np.testing.assert_array_equal(separate.point, together.point)
@@ -661,3 +673,84 @@ def test_scipy_de_polish_is_explicit_and_generation_budget_remains_honest() -> N
     assert polished.counts.objective >= plain.counts.objective
     assert polished.budget_exhausted
     assert not polished.converged
+
+
+def test_scipy_success_without_stationarity_reports_a_stall() -> None:
+    """A SciPy success at a design with remaining descent reports STALLED.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective (x - 3)**2 + (y - 3)**2 on [-5, 5]**2 has its minimum at (3, 3). SLSQP with
+    the very loose objective-change tolerance ``ftol=1e3`` reports success after its first step,
+    at a design where the projected gradient is far above the default threshold
+    ``1e-3 * max(1, ||pg_0||_inf)``. The same run without the check reports CONVERGED.
+
+    Regression: Prevent a SciPy stop on a small objective change from passing as convergence.
+    """
+    problem = OptimizationProblem(
+        lambda points: np.sum((points - 3.0) ** 2, axis=1),
+        [[-4.0, -4.0]],
+        Bounds([-5.0, -5.0], [5.0, 5.0]),
+    )
+    loose = {"ftol": 1e3}
+    result = scipy_minimize(problem, options=ScipyMinimizeOptions(scipy_options=loose))
+    assert result.backend_result.success
+    assert np.linalg.norm(result.point - 3.0) > 0.1
+    assert result.status is OptimizationStatus.STALLED
+    assert not result.success
+    assert "descent rate" in result.message
+    unchecked = scipy_minimize(
+        problem,
+        options=ScipyMinimizeOptions(
+            scipy_options=loose, stationarity=StationarityOptions(verify=False)
+        ),
+    )
+    assert unchecked.status is OptimizationStatus.CONVERGED
+
+
+def test_scipy_success_at_a_stationary_design_reports_converged() -> None:
+    """A SciPy success at a first-order stationary design keeps CONVERGED.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    SLSQP minimizes (x - 0.3)**2 + (y - 0.4)**2 subject to x + y <= 0.5 to (0.2, 0.3), where the
+    gradient is a multiple of the active constraint normal, so the linearized feasible cone has
+    no descent direction. L-BFGS-B ends at the active upper bound of the bowl
+    (x - 2)**2 + (y - 0.5)**2 on [0, 1]**2, where the only descent direction leaves the box.
+    Nelder-Mead stops on the size of its simplex and is not checked.
+
+    Regression: Prevent the stationarity check from rejecting true constrained or bounded minima.
+    """
+    bounds = Bounds([0.0, 0.0], [1.0, 1.0])
+    constrained = OptimizationProblem(
+        lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
+        [[0.0, 0.0]],
+        bounds,
+        NonlinearConstraints(inequality=lambda points: points[:, :1] + points[:, 1:2] - 0.5),
+    )
+    result = scipy_minimize(constrained)
+    assert_allclose(result.point, [0.2, 0.3], atol=1e-6)
+    assert result.status is OptimizationStatus.CONVERGED and result.success
+    bounded = OptimizationProblem(
+        lambda points: (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 0.5) ** 2,
+        [[0.1, 0.1]],
+        bounds,
+    )
+    for method in ("L-BFGS-B", "Nelder-Mead"):
+        result = scipy_minimize(bounded, options=ScipyMinimizeOptions(method=method))
+        assert_allclose(result.point, [1.0, 0.5], atol=1e-3)
+        assert result.status is OptimizationStatus.CONVERGED and result.success

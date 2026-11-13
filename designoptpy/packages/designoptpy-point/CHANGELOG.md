@@ -25,6 +25,17 @@ This distribution provides point optimization: the search for one best design. I
   `constraint_selection="scalar-merit"` keeps the scalar comparison. A merit term in `EvaluationOptions` has an effect only there, and setting one with `"feasible-first"` raises `ValueError`.
   Tradeoff: directly constrained population results move, and a run can use more evaluations. Problems without constraints do not change.
 - Population iteration records keep `population_constraint_excess`, the excess that selection used.
+- Result-signal change: the archive-stall stop of `pareto_search` reports `STALLED` with `success` False instead of `CONVERGED` with `success` True.
+  An unchanged archive tests no optimality condition of the Pareto front. The archive, `feasible`, and the counts do not change.
+- `pareto_hypervolume` computes the exact hypervolume of objective rows up to a reference point:
+  a rectangle sweep for two objectives and hypervolume by slicing objectives (HSO) for more.
+  Exact power-of-two scaling prevents intermediate underflow and overflow. A measure beyond the float64 range is unavailable (`None`),
+  and so is a measure whose scaled distances or slice products fall below the normal float64 range, where measure can be lost.
+- `ParetoSearchOptions.hypervolume_reference_point` and `hypervolume_target` (default `None`) give Pareto search a checkable success criterion.
+  A reached target stops the run with `OBJECTIVE_THRESHOLD`. The final archive check recomputes the hypervolume and reports
+  `FINAL_OBJECTIVE_THRESHOLD_FAILED` when removed rows lower it below the target.
+  Noisy `optimize_quantities_of_interest_pareto` rechecks the target with the fresh objective rows.
+  Results add `final_hypervolume`, `hypervolume_reference_point`, and `objective_threshold`; `ParetoIteration` adds `hypervolume`.
 - A population method on a fixed box stops at initialization with `CONVERGED` and zero generations.
 - Differential evolution takes a donor coordinate when its draw is below `CR`, so `CR=0` takes only the forced coordinate.
 - `PenaltyOptions.rng` (default seed `0`) makes the default inner differential evolution of `penalty_barrier` repeatable: one generator per outer invocation advances across the inner solves.
@@ -39,6 +50,10 @@ This distribution provides point optimization: the search for one best design. I
   Physical feasibility requires the corresponding requirements to be included in those constraints.
 - Benchmark definitions hold their classification `regime`, `output_names`, and `output_units`.
   Levy-2 states its all-good regime beside its finite limit; micro-actuator entries state their physical output units.
+- Benchmark `MicroActuator3D-Log10Voltage` and its model `electrostatic_parallel_plate_micro_actuator_log10_voltage_model`:
+  the three-variable micro-actuator with the pull-in voltage on a base-10 log scale and the upper limit 2.
+  The domain, the compensation mask, and the good designs are those of `MicroActuator3D`.
+  The log scale gives a regression surrogate a target that spans a few units instead of several decades.
 - `plot_constraint_boundaries_2d` draws sampled zero-level inequality and equality boundaries in given axes.
   It returns separate contour-handle tuples and labels each constraint by kind and number.
   Result dashboards and constraint-progress plots share this public helper and retain their style controls.
@@ -54,11 +69,26 @@ This distribution provides point optimization: the search for one best design. I
   pattern search, sampling, Pareto search, and Bayesian optimization.
   Each method has its own options record, iteration records, and explanation.
 - SciPy adapters: `scipy-minimize` and `scipy-differential-evolution`.
+  Result-signal change: after a SciPy success of SLSQP, L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG, Powell, dogleg, or a trust-region Newton method,
+  `scipy_minimize` checks first-order stationarity with `ScipyMinimizeOptions.stationarity` (default on). A failed check reports `STALLED` with `success` False instead of `CONVERGED`.
+  SciPy success also covers stops on a small objective or step change, which test no optimality condition.
+  The check adds one constraint row, two objective gradients, and one constraint Jacobian, so evaluation counts change.
+  Nelder-Mead, COBYLA, COBYQA, and differential evolution keep `CONVERGED` for a SciPy success.
 - Linear and quadratic programs: HiGHS and two-phase simplex LP solvers, an active-set convex QP solver,
   callback LP and QP wrappers, and coefficient recovery from callbacks.
 - Workflow options of `solve`: evaluation logging, feasible-start recovery, best-feasible selection, and a refinement phase.
+  Result-signal change: a refinement workflow returns the refinement design only when it passes its final check and costs no more
+  than a qualified search design. Otherwise the top-level design, objective, status, and `success` come from the search phase.
+  A phase whose custom solver leaves `feasible` unset is checked at its design before the selection (one counted row per nonlinear
+  constraint callback; linear rows cost none). A custom solver result without a recorded merit policy records the `evaluation`
+  policy of its options, so the phases are compared on their configured policies.
+  `SequentialOptimizationResult.returned_phase` names the returned phase. Before, the refinement design was always returned.
 - Mapped workflows: `optimize_quantities_of_interest`, `optimize_performance_score`, and
   `optimize_quantities_of_interest_pareto` optimize quantities from a bottom-up mapping.
+  Result-signal change: with the default gradient solver, `optimize_performance_score` omits the rejection inequality when it is the only
+  constraint and constant near the start (no physical feasibility requirement, deterministic mode, accepted start strictly inside the free bounds).
+  Finite differences of that constant column cost model rows at every iterate; in a three-variable run the model rows fell from 32 to 15.
+  The solver then follows another path, so evaluation counts and returned designs can change. Final qualification still reports `REJECTED_DESIGN`.
 - Result signals: `status`, `success`, `converged`, `feasible`, and `budget_exhausted` state why a run stopped.
   Results count the actual callback rows and batches. An evaluation budget is a hard cap on callback rows.
 - Retained history: `history_stride` and `history_limit` limit saved records. They do not reduce the model work.

@@ -38,6 +38,7 @@ from designoptpy.point.adapters import (
     scipy_differential_evolution,
     scipy_minimize,
 )
+from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
@@ -49,6 +50,7 @@ from designoptpy.point.problem import (
 )
 from designoptpy.point.results import (
     ConstrainedOptimizationResult,
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
@@ -276,6 +278,7 @@ def _run_scalar_workflow(
     feasible_start: FeasibleStartOptions | None,
     return_best_feasible: bool,
     recovery_generator: np.random.Generator | None,
+    evaluation_policy: EvaluationOptions,
 ) -> OptimizationResult:
     """Run one scalar solver with the requested logging, recovery, and selection policies.
 
@@ -302,6 +305,10 @@ def _run_scalar_workflow(
         True selects the best feasible retained design after the solve.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
+    evaluation_policy : EvaluationOptions
+        Merit policy of the solver options: their ``evaluation`` field, or the default policy
+        when the options have none. A result that records no policy (a custom solver) receives
+        it, as the final check of a direct solver call records it.
 
     Returns
     -------
@@ -312,11 +319,13 @@ def _run_scalar_workflow(
         logged, objective_logger, constraint_logger = _logged_problem(
             problem, enabled=log_evaluations, history_limit=log_history_limit
         )
+        result = run(logged)
         return replace(
-            run(logged),
+            result,
             problem=problem,
             objective_log=None if objective_logger is None else objective_logger.history,
             constraint_log=None if constraint_logger is None else constraint_logger.history,
+            evaluation_options=_recorded_policy(result, evaluation_policy),
         )
     return _run_scalar_policies(
         problem,
@@ -326,7 +335,28 @@ def _run_scalar_workflow(
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
         recovery_generator=recovery_generator,
+        evaluation_policy=evaluation_policy,
     )
+
+
+def _recorded_policy(
+    result: OptimizationResult, evaluation_policy: EvaluationOptions
+) -> EvaluationOptions:
+    """Return the merit policy that a phase result records, or the policy of its options.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Result of one solver call.
+    evaluation_policy : EvaluationOptions
+        Merit policy of the solver options.
+
+    Returns
+    -------
+    EvaluationOptions
+        ``result.evaluation_options`` when the solver recorded it, else ``evaluation_policy``.
+    """
+    return evaluation_policy if result.evaluation_options is None else result.evaluation_options
 
 
 @account_evaluations
@@ -339,6 +369,7 @@ def _run_scalar_policies(
     feasible_start: FeasibleStartOptions | None,
     return_best_feasible: bool,
     recovery_generator: np.random.Generator | None,
+    evaluation_policy: EvaluationOptions,
 ) -> OptimizationResult:
     """Recover a feasible start, run the solver, and select the best retained feasible design.
 
@@ -363,6 +394,10 @@ def _run_scalar_policies(
         True selects the best feasible retained design after the solve.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
+    evaluation_policy : EvaluationOptions
+        Merit policy of the solver options: their ``evaluation`` field, or the default policy
+        when the options have none. A result that records no policy (a custom solver) receives
+        it, as the final check of a direct solver call records it.
 
     Returns
     -------
@@ -378,13 +413,15 @@ def _run_scalar_policies(
         prepared, feasibility = _find_feasible_initial(
             prepared, options=feasible_start, generator=recovery_generator
         )
+    solved = run(prepared)
     result = replace(
-        run(prepared),
+        solved,
         problem=problem,
         objective_log=None if objective_logger is None else objective_logger.history,
         constraint_log=None if constraint_logger is None else constraint_logger.history,
         feasibility_result=feasibility,
         feasibility_options=None if feasibility is None else feasibility.feasibility_options,
+        evaluation_options=_recorded_policy(solved, evaluation_policy),
     )
     return _return_best_feasible(problem, result) if return_best_feasible else result
 
@@ -401,6 +438,8 @@ def _run_sequential_workflow(
     return_best_feasible: bool,
     search_generator: np.random.Generator | None,
     refinement_generator: np.random.Generator | None,
+    search_policy: EvaluationOptions,
+    refinement_policy: EvaluationOptions,
 ) -> SequentialOptimizationResult:
     """Run a search solver, then refine its returned design with a second scalar solver.
 
@@ -409,9 +448,19 @@ def _run_sequential_workflow(
     merges the derivative and subproblem counts and the callback logs. The accounting decorator
     of this function fills the callback row and batch counts, because it observes every row of
     both phases.
-    The top-level design and status describe the final refinement phase.
-    The top-level ``evaluation_options`` are those of the refinement phase, so the merit of the
-    combined result matches its ``objective_value``.
+
+    The top-level design, objective, status, ``solver_status``, ``success``, message, and
+    ``evaluation_options`` come from one phase, which ``returned_phase`` names. The rule of
+    :func:`_refinement_is_returned` selects it from the final checks of the two phases: the
+    refinement design is returned only when it qualifies and costs no more than a qualified
+    search design. Both phases are judged with the same constraint tolerances of the problem,
+    so the selection uses one acceptance rule. A phase whose solver reports its final check
+    costs the selection no callback row. A phase whose custom solver leaves ``feasible`` unset
+    is checked at its design: each nonlinear constraint callback evaluates that design once, and
+    linear rows and bounds cost no callback row. The workflow counts these rows, and an
+    evaluation budget limits them like any other row. A refinement that fails
+    or ends at a costlier design therefore cannot replace a better qualified search design.
+    The top-level merit of the returned phase matches its ``objective_value``.
     The combined result offsets refinement history identifiers by completed search iterations.
     Each phase result keeps its original history identifiers, including sparse retained records.
 
@@ -431,12 +480,19 @@ def _run_sequential_workflow(
         True applies best-feasible selection to each phase.
     search_generator, refinement_generator : np.random.Generator | None
         Shared random generators of the two phases, used for integer recovery, or None.
+    search_policy, refinement_policy : EvaluationOptions
+        Merit policies of the phase options (their ``evaluation`` field, or the default
+        policy when the options have none). A phase result that records no policy receives
+        this policy, as the final check of a direct solver call would record it, so the
+        selection compares the phases on their configured policies.
 
     Returns
     -------
     SequentialOptimizationResult
-        Combined result with both phase results. Gradient and Hessian counts are the sums of
-        the phases, or None when either phase reports them as unavailable.
+        Combined result with both phase results and ``returned_phase``. Iterations, gradient
+        counts, Hessian counts, subproblem counts, histories, and logs cover both phases.
+        Gradient and Hessian counts are the sums of the phases, or None when either phase
+        reports them as unavailable.
     """
     search = _run_scalar_workflow(
         problem,
@@ -446,6 +502,7 @@ def _run_sequential_workflow(
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
         recovery_generator=search_generator,
+        evaluation_policy=search_policy,
     )
     refinement = _run_scalar_workflow(
         _problem_with_initial(problem, search.point),
@@ -455,15 +512,25 @@ def _run_sequential_workflow(
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
         recovery_generator=refinement_generator,
+        evaluation_policy=refinement_policy,
     )
+    refinement_is_returned = _refinement_is_returned(
+        search,
+        refinement,
+        search_feasible=_phase_feasible(problem, search),
+        refinement_feasible=_phase_feasible(problem, refinement),
+        search_policy=_recorded_policy(search, search_policy),
+        refinement_policy=_recorded_policy(refinement, refinement_policy),
+    )
+    returned = refinement if refinement_is_returned else search
     return SequentialOptimizationResult(
         problem=problem,
-        point=refinement.point.copy(),
-        objective_value=refinement.objective_value,
-        status=refinement.status,
-        solver_status=refinement.solver_status,
-        success=refinement.success,
-        message=refinement.message,
+        point=returned.point.copy(),
+        objective_value=returned.objective_value,
+        status=returned.status,
+        solver_status=returned.solver_status,
+        success=returned.success,
+        message=returned.message,
         n_iterations=search.n_iterations + refinement.n_iterations,
         # The accounting decorator replaces the row and batch counts with the rows it observed.
         counts=EvaluationCounts(
@@ -486,10 +553,102 @@ def _run_sequential_workflow(
         constraint_log=_merge_logs(
             search.constraint_log, refinement.constraint_log, history_limit=log_history_limit
         ),
-        evaluation_options=refinement.evaluation_options,
+        evaluation_options=returned.evaluation_options,
         search_result=search,
         refinement_result=refinement,
+        returned_phase="refinement" if returned is refinement else "search",
     )
+
+
+def _phase_feasible(problem: OptimizationProblem, result: OptimizationResult) -> bool | None:
+    """Return the final-check verdict of one phase result, checking it when the solver did not.
+
+    A bundled solver reports ``feasible`` itself. A custom solver can leave it None, because the
+    workflow boundary makes the final check only after the phase selection. This function then
+    makes the same check at the phase design: the design lies in the domain, and every
+    constraint residual meets its tolerance. Each nonlinear constraint callback evaluates the
+    design once, and the workflow counts these rows; linear rows cost no callback row.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem of the workflow, with counted callbacks.
+    result : OptimizationResult
+        Result of one phase.
+
+    Returns
+    -------
+    bool | None
+        ``result.feasible`` when the solver set it. Otherwise True or False from the check, or
+        None when no design was evaluated (a NaN objective) or the budget denied the check.
+    """
+    if result.feasible is not None:
+        return result.feasible
+    if np.isnan(result.objective_value):
+        return None
+    if not bool(problem.domain_contains(result.point)[0]):
+        return False
+    if not problem.has_constraints:
+        return True
+    try:
+        return bool(problem.evaluate_constraints(result.point).feasible()[0])
+    except EvaluationBudgetExceededError:
+        return None
+
+
+def _refinement_is_returned(
+    search: OptimizationResult,
+    refinement: OptimizationResult,
+    *,
+    search_feasible: bool | None,
+    refinement_feasible: bool | None,
+    search_policy: EvaluationOptions,
+    refinement_policy: EvaluationOptions,
+) -> bool:
+    """Decide whether a two-phase workflow returns its refinement design or its search design.
+
+    The refinement design is returned only when its final check passed (verdict True) and
+    one of these conditions holds:
+
+    - the search design did not pass its final check (verdict False or None);
+    - both phases report their objective on the same merit policy (equal effective
+      policies), and the refinement objective is at most the search objective;
+    - the phases use different merit policies. Their objective values are then on different
+      scales, so no cost comparison is made, and the qualified refinement design is returned.
+
+    Otherwise the search design is returned. This includes the case in which neither phase
+    passed its final check. Equal costs keep the refinement, the later phase.
+
+    Parameters
+    ----------
+    search, refinement : OptimizationResult
+        Results of the search and refinement phases.
+    search_feasible, refinement_feasible : bool | None
+        Final-check verdicts of the phases from :func:`_phase_feasible`; None is unavailable.
+    search_policy, refinement_policy : EvaluationOptions
+        Effective merit policies of the phases: the recorded ``evaluation_options``, or the
+        policy of the phase options when the result records none.
+
+    Returns
+    -------
+    bool
+        True when the workflow returns the refinement design.
+
+    Notes
+    -----
+    A local refinement starts at the search design, so it usually ends at no higher cost. This
+    is not guaranteed: a refinement can stop at a worse iterate, or end slightly outside a
+    constraint. The final checks of both phases use the constraint tolerances of the same
+    problem, so a design returned by this rule passes the same acceptance rule as the design it
+    replaces.
+    """
+    if refinement_feasible is not True:
+        return False
+    if search_feasible is not True:
+        return True
+    if search_policy != refinement_policy:
+        return True
+    return bool(refinement.objective_value <= search.objective_value)
 
 
 @account_evaluations

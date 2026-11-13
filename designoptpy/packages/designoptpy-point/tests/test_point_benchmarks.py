@@ -382,6 +382,62 @@ def test_benchmark_metadata_states_exceptional_regimes_and_physical_units() -> N
         assert entry.output_units == ("micrometer", "V")
 
 
+def test_log10_voltage_actuator_keeps_the_good_designs() -> None:
+    """The log10-voltage actuator entry gives the labels of the volt entry.
+
+    No inputs. The test draws 2000 designs uniformly in the shared domain from a private seeded
+    stream and returns None after comparing both registered entries.
+
+    Notes
+    -----
+    The base-10 logarithm is strictly increasing, so ``v <= 100`` and ``log10(v) <= 2`` select the
+    same designs except within a few rounding units of the limit. Random draws in this domain do not
+    land in that band. Column 0 is the same displacement formula in both entries.
+
+    Regression: Prevent a log-scaled benchmark from changing the good designs or the displacement.
+    """
+    volts = get_benchmark("MicroActuator3D")
+    log_volts = get_benchmark("MicroActuator3D-Log10Voltage")
+    np.testing.assert_array_equal(
+        log_volts.design_space_lower_bound, volts.design_space_lower_bound
+    )
+    np.testing.assert_array_equal(
+        log_volts.design_space_upper_bound, volts.design_space_upper_bound
+    )
+    assert log_volts.compensation_is_a_space == volts.compensation_is_a_space
+    rng = np.random.default_rng(20261112)
+    designs = rng.uniform(
+        volts.design_space_lower_bound, volts.design_space_upper_bound, size=(2000, 3)
+    )
+    volt_responses = volts.function(designs)
+    log_responses = log_volts.function(designs)
+    np.testing.assert_array_equal(log_responses[:, 0], volt_responses[:, 0])
+    np.testing.assert_array_equal(log_responses[:, 1], np.log10(volt_responses[:, 1]))
+
+    def good(entry: BenchmarkDefinition, responses: np.ndarray) -> np.ndarray:
+        """Return the rows whose responses meet every inclusive output limit of an entry.
+
+        Parameters
+        ----------
+        entry : BenchmarkDefinition
+            Registered benchmark with one lower and one upper limit per output.
+        responses : ndarray of shape (n_samples, n_outputs)
+            Evaluated responses of that entry.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            True where every response lies inside its limits.
+        """
+        lower = entry.desired_output_lower_limit
+        upper = entry.desired_output_upper_limit
+        return np.all((responses >= lower) & (responses <= upper), axis=1)
+
+    volt_good = good(volts, volt_responses)
+    np.testing.assert_array_equal(good(log_volts, log_responses), volt_good)
+    assert 0 < np.count_nonzero(volt_good) < volt_good.size
+
+
 def test_unlimited_benchmark_derives_shape_only_metadata() -> None:
     """Derive an all-good regime when every response limit is absent.
 

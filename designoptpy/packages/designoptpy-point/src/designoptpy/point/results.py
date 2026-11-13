@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -856,8 +856,11 @@ class SequentialOptimizationResult(OptimizationResult):
     """Result of a search phase followed by a local-refinement phase.
 
     The result retains both the search and refinement results alongside the combined top-level
-    result.
-    Separate phase results preserve each phase termination and work evidence.
+    result. Separate phase results preserve each phase termination and work evidence. The
+    top-level design, objective, and termination fields come from the phase that
+    ``returned_phase`` names: the refinement only when its design passed its final check and
+    costs no more than a qualified search design. Iterations, counts, histories, and logs cover
+    both phases.
 
     Attributes
     ----------
@@ -865,10 +868,13 @@ class SequentialOptimizationResult(OptimizationResult):
         Complete result from the first search phase.
     refinement_result : OptimizationResult
         Complete result from the following local refinement phase.
+    returned_phase : {"search", "refinement"}
+        Phase whose design, objective, and termination fields the top-level result holds.
     """
 
     search_result: OptimizationResult
     refinement_result: OptimizationResult
+    returned_phase: Literal["search", "refinement"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -1280,6 +1286,9 @@ class ParetoIteration(ImmutableArrayRecord):
         Feasible nondominated archive after incorporating this generation.
     pareto_objectives : FloatArray
         Objective matrix aligned with pareto_designs, shape (n_archive, n_objectives).
+    hypervolume : float | None
+        Hypervolume of this archive up to the reference point of the hypervolume target. None
+        without a target, or when the measure exceeds the float64 range. Default None.
     """
 
     iteration: int
@@ -1289,6 +1298,7 @@ class ParetoIteration(ImmutableArrayRecord):
     nondominated: BoolArray
     pareto_designs: FloatArray
     pareto_objectives: FloatArray
+    hypervolume: float | None = None
 
 
 class ParetoStopCallback(Protocol):
@@ -1403,6 +1413,15 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         ``bit_generator.state`` before its first random draw. The replay rule and its limits
         are those of :attr:`OptimizationResult.initial_rng_state`. A recovery
         ``feasibility_result`` records its own state.
+    final_hypervolume : float | None
+        Hypervolume of the returned archive after the final check, up to
+        ``hypervolume_reference_point``. None without a hypervolume target, when the final check
+        was unavailable, or when the measure exceeds the float64 range.
+    hypervolume_reference_point : FloatArray | None
+        Reference point of the hypervolume target, one value per objective. None without a
+        target.
+    objective_threshold : float | None
+        Hypervolume target of the run. None without a target.
     """
 
     problem: OptimizationProblem
@@ -1429,6 +1448,9 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
     feasibility_options: FeasibleStartOptions | None = None
     elapsed_seconds: float | None = None
     initial_rng_state: Mapping[str, Any] | None = None
+    final_hypervolume: float | None = None
+    hypervolume_reference_point: FloatArray | None = None
+    objective_threshold: float | None = None
 
     def __post_init__(self) -> None:
         """Fill an omitted solver status with status, then freeze the record fields.
@@ -1451,22 +1473,26 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
 
     @property
     def converged(self) -> bool:
-        """Whether evolutionary archive convergence was established.
+        """Whether the run established its success criterion.
 
-        The property is True only for CONVERGED termination.
-        An archive can contain useful feasible designs after a budget stop without archive
-        convergence.
+        The property is True for CONVERGED termination, and for a successful OBJECTIVE_THRESHOLD
+        termination: the checked archive reaches its hypervolume target. The native Pareto
+        search never reports CONVERGED; its archive-stall stop is STALLED, because an unchanged
+        archive tests no optimality condition. An archive can contain useful feasible designs
+        after a stall or a budget stop without convergence.
 
-        No explicit inputs. The property reads ``status`` from this
+        No explicit inputs. The property reads ``status`` and ``success`` from this
         MultiobjectiveOptimizationResult instance.
 
         Returns
         -------
         bool
-            Whether the stored termination status certifies this result type's convergence
+            Whether the stored termination status certifies this result type's success
             criterion.
         """
-        return self.status is OptimizationStatus.CONVERGED
+        return self.status is OptimizationStatus.CONVERGED or (
+            self.status is OptimizationStatus.OBJECTIVE_THRESHOLD and self.success
+        )
 
     @property
     def feasible(self) -> bool | None:

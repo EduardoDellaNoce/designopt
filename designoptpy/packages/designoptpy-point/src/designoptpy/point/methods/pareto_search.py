@@ -7,10 +7,19 @@ The function accepts finite bounds and an objective callback returning at least 
 design row. It returns feasible archive designs and objectives, final population data, counts,
 stopping evidence, and archive history. It minimizes the objective columns directly without
 scalarization. It projects initial designs and offspring through the problem's design-domain
-rules. Success requires the archive-stall stop (CONVERGED) and a nonempty feasible archive. An
-iteration-budget stop reports MAX_ITERATIONS with success False; a nonempty archive
-(``feasible`` True) then still marks usable tradeoffs. Success does not certify that the complete
+rules. Success requires an optional hypervolume target: the run stops with OBJECTIVE_THRESHOLD
+when the hypervolume of its archive reaches the target, and the checked archive must still reach
+it. Without a target, no stop is a success. The archive-stall stop reports STALLED with success
+False, because a stalled archive shows only that random variation found no material change; it
+tests no optimality condition of the Pareto front. An iteration-budget stop reports
+MAX_ITERATIONS with success False. After a stall or a budget stop, a nonempty archive
+(``feasible`` True) still marks usable tradeoffs. Success does not certify that the complete
 Pareto front has been found.
+
+The hypervolume of an archive is the measure of the objective-space region that the archive
+dominates up to a reference point. It grows when the archive moves toward smaller objectives or
+covers more of the front, so a target on it is a checkable success criterion.
+:func:`pareto_hypervolume` computes it exactly.
 
 A design dominates another when it is no worse in every objective and significantly better in at
 least one. The function ranks feasible members by Pareto dominance and crowding distance.
@@ -18,9 +27,10 @@ Crowding distance favors objective-space coverage within each rank. It ranks inf
 after feasible members using the summed overall constraint violation. Tournament selection,
 convex crossover, and Gaussian mutation produce offspring. The function ranks combined parents
 and offspring to choose survivors. It keeps a separate feasible nondominated archive, optionally
-limited by crowding distance. The search stops after successive archive changes remain within
-front_tolerance. ParetoIteration records the post-selection population, its
-(n_population, n_objectives) values, violations, and updated archive.
+limited by crowding distance. The search stops when the archive hypervolume reaches an optional
+target, or after successive archive changes remain within front_tolerance. ParetoIteration
+records the post-selection population, its (n_population, n_objectives) values, violations, the
+updated archive, and its hypervolume when a target is set.
 
 When the problem ``evaluation_budget`` denies a callback batch, the run returns MAX_EVALUATIONS
 with ``success`` False instead of raising. A denied initial population leaves no evaluated design:
@@ -90,7 +100,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     and mutation_scale=0.1 of the bound width. The search stops after ten successive archive
     changes no larger than front_tolerance=1e-6. history_limit and archive_size_limit are absent
     by default. Archive caps select representative points through crowding distance rather than
-    certifying a complete front.
+    certifying a complete front. No hypervolume target is set by default, so no stop is a success.
 
     Attributes
     ----------
@@ -135,6 +145,16 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         ``numpy.random.default_rng``. An integer seed creates a new generator at each solve.
     stop_callback : ParetoStopCallback | None
         Optional callback called after each iteration. A true return value requests termination.
+    hypervolume_reference_point : FloatArray | None
+        Reference point of the hypervolume target: one finite value per objective, in raw
+        objective units. Rows that are not strictly below it in every objective add no
+        hypervolume. Give it together with ``hypervolume_target``. Default None (no target).
+    hypervolume_target : float | None
+        Positive finite hypervolume, in the product of the objective units. After an archive
+        update, including the initial archive, an archive hypervolume of at least this value stops
+        the run with OBJECTIVE_THRESHOLD. The final archive check recomputes the hypervolume, and
+        success requires that it still reaches the target. Give it together with
+        ``hypervolume_reference_point``. Default None (no target).
     """
 
     history_stride: int = 1
@@ -150,9 +170,11 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     front_tolerance: float = 1e-6
     rng: Generator | int | None = None
     stop_callback: ParetoStopCallback | None = None
+    hypervolume_reference_point: FloatArray | None = None
+    hypervolume_target: float | None = None
 
     def __post_init__(self) -> None:
-        """Validate population, variation, archive, and retention controls.
+        """Validate population, variation, archive, retention, and hypervolume-target controls.
 
         The method requires nonnegative finite mutation scale and front tolerance.
         These values define mutation spread, significant dominance, and archive-change stopping.
@@ -170,7 +192,9 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError, ValueError
-            A Pareto search control has an unsupported type or value.
+            A Pareto search control has an unsupported type or value. Only one of the two
+            hypervolume-target controls is given, the target is not positive and finite, or the
+            reference point is not a finite nonempty vector.
         """
         _normalize_real_fields(self)
         validate_integer(self.history_stride, "history_stride", minimum=1)
@@ -194,6 +218,19 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        if (self.hypervolume_reference_point is None) != (self.hypervolume_target is None):
+            raise ValueError(
+                "hypervolume_reference_point and hypervolume_target must be given together."
+            )
+        if self.hypervolume_target is not None:
+            if not (np.isfinite(self.hypervolume_target) and self.hypervolume_target > 0.0):
+                raise ValueError("hypervolume_target must be positive and finite.")
+            reference = _exact_float_values(
+                self.hypervolume_reference_point, "hypervolume_reference_point"
+            )
+            if reference.ndim != 1 or reference.size == 0 or not np.all(np.isfinite(reference)):
+                raise ValueError("hypervolume_reference_point must be a finite nonempty vector.")
+            object.__setattr__(self, "hypervolume_reference_point", reference)
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -208,12 +245,15 @@ def pareto_search(
     evolves bounded offspring. It returns the feasible nondominated archive, final population,
     residuals, counts, and generation history. It rechecks the returned archive against bounds,
     integer restrictions, and original residual constraints, and removes rows failing this
-    independent final check. Success requires the archive-stall stop and a nonempty archive after
-    this check. An iteration-budget stop is never a
-    success: it reports MAX_ITERATIONS, and a nonempty archive (``feasible`` True) marks usable
-    tradeoffs without convergence. Success does not prove completeness of the front. A batch that
-    the problem ``evaluation_budget`` denies ends the run with MAX_EVALUATIONS (see the module
-    docstring); this budget stop is never a success either.
+    independent final check. Success requires a hypervolume target
+    (``options.hypervolume_target``): the archive hypervolume reached it during the run, and the
+    archive after the final check still reaches it. Without a target, no stop is a success. The
+    archive-stall stop reports STALLED, because an unchanged archive tests no optimality
+    condition of the front. An iteration-budget stop reports MAX_ITERATIONS. After either stop, a
+    nonempty archive (``feasible`` True) marks usable tradeoffs without convergence. Success does
+    not prove completeness of the front. A batch that the problem ``evaluation_budget`` denies
+    ends the run with MAX_EVALUATIONS (see the module docstring); this budget stop is never a
+    success either.
 
     A design dominates another when it is no worse in every objective and better in at least one.
     The archive stores feasible tradeoffs found so far.
@@ -233,10 +273,21 @@ def pareto_search(
     MultiobjectiveOptimizationResult
         Nondominated feasible designs/objectives, final population data,
         termination status, evaluation counts, and generation archive history.
-        ``success`` is True only for CONVERGED with a nonempty archive. Status: CONVERGED,
-        INFEASIBLE (the archive stalled, but the final check removed every row), STOPPED,
-        MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch). After a
-        denied initial population, ``final_population_objectives`` has zero columns,
+        ``success`` is True only for OBJECTIVE_THRESHOLD with a nonempty checked archive. Status:
+
+        - OBJECTIVE_THRESHOLD: the archive hypervolume reached the target, and the checked
+          archive still reaches it.
+        - FINAL_OBJECTIVE_THRESHOLD_FAILED: the target was reached, but the final check removed
+          rows and the hypervolume of the remaining archive is below the target.
+        - STALLED: the archive changed by at most ``front_tolerance`` for
+          ``max_stall_iterations`` generations.
+        - INFEASIBLE: the run stalled or reached the target, but the final check removed every
+          row.
+        - STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch).
+
+        With a target, ``final_hypervolume`` holds the hypervolume of the returned archive and
+        each history record holds the hypervolume of its archive. After a denied initial
+        population, ``final_population_objectives`` has zero columns,
         ``final_population_constraints`` is None, and ``qualification_available`` is False.
         After a denied final archive check, ``qualification_available`` is False and
         ``solver_status`` keeps the loop status.
@@ -245,8 +296,9 @@ def pareto_search(
     ------
     ValueError
         The bounds are not finite, there are more initial designs than ``population_size``, the
-        objective has fewer than two columns, or the span of an objective column in a ranked
-        front exceeds the float64 range (rescale the objectives).
+        objective has fewer than two columns, the hypervolume reference point has another length
+        than the objective rows, or the span of an objective column in a ranked front exceeds the
+        float64 range (rescale the objectives).
     """
 
     options = ParetoSearchOptions() if options is None else options
@@ -306,9 +358,52 @@ def pareto_search(
     offspring_size = (
         options.population_size if options.offspring_size is None else options.offspring_size
     )
+    reference_point = options.hypervolume_reference_point
+    target = options.hypervolume_target
+    if reference_point is not None and reference_point.shape[0] != objectives.shape[1]:
+        raise ValueError("hypervolume_reference_point must hold one value per objective column.")
+
+    def archive_hypervolume(archive: FloatArray) -> float | None:
+        """Return the hypervolume of archive objective rows, or None without a target.
+
+        Parameters
+        ----------
+        archive : FloatArray
+            Archive objective rows, shape (n_archive, n_objectives).
+
+        Returns
+        -------
+        float | None
+            Hypervolume up to the reference point. None without a target, and None when the
+            measure exceeds the float64 range.
+        """
+        if reference_point is None:
+            return None
+        return pareto_hypervolume(archive, reference_point)
+
+    def reaches_target(hypervolume: float | None) -> bool:
+        """Return whether an available hypervolume reaches the configured target.
+
+        Parameters
+        ----------
+        hypervolume : float | None
+            Archive hypervolume. None is unavailable and never reaches a target.
+
+        Returns
+        -------
+        bool
+            True when a target is set and the hypervolume is at least the target.
+        """
+        return target is not None and hypervolume is not None and hypervolume >= target
+
+    if reaches_target(archive_hypervolume(archive_objectives)):
+        status = OptimizationStatus.OBJECTIVE_THRESHOLD
+        message = "The initial archive reached the hypervolume target."
 
     try:
         for iteration in range(1, options.max_iterations + 1):
+            if status is OptimizationStatus.OBJECTIVE_THRESHOLD:
+                break
             ranks, crowding = _constrained_ranking(
                 objectives,
                 constraints,
@@ -376,6 +471,7 @@ def pareto_search(
                 current_nondominated[feasible_indices] = nondominated_mask(
                     objectives[feasible], tolerance=options.front_tolerance
                 )
+            hypervolume = archive_hypervolume(archive_objectives)
             history.append(
                 ParetoIteration(
                     iteration=iteration,
@@ -385,6 +481,7 @@ def pareto_search(
                     nondominated=current_nondominated,
                     pareto_designs=archive_designs.copy(),
                     pareto_objectives=archive_objectives.copy(),
+                    hypervolume=hypervolume,
                 )
             )
             _retain_history(history, options.history_stride, options.history_limit)
@@ -392,9 +489,15 @@ def pareto_search(
                 status = OptimizationStatus.STOPPED
                 message = "Stopped by callback."
                 break
+            if reaches_target(hypervolume):
+                status = OptimizationStatus.OBJECTIVE_THRESHOLD
+                message = "The archive hypervolume reached the target."
+                break
             if stall_iterations >= options.max_stall_iterations and archive_designs.shape[0]:
-                status = OptimizationStatus.CONVERGED
-                message = "The nondominated archive remained within tolerance."
+                # An unchanged archive shows only that random variation made no material
+                # progress. It tests no optimality condition of the front, so it is a stall.
+                status = OptimizationStatus.STALLED
+                message = "The nondominated archive remained within tolerance (archive stall)."
                 break
     except EvaluationBudgetExceededError as error:
         # A budget stop keeps the population and archive of the last completed generation.
@@ -423,12 +526,23 @@ def pareto_search(
             archive_designs = archive_designs[qualified].copy()
             archive_objectives = archive_objectives[qualified].copy()
 
-    # A budget or callback stop is never a success. A nonempty archive after such a stop
-    # remains usable evidence through the feasible property, not through success.
-    success = archive_designs.shape[0] > 0 and status is OptimizationStatus.CONVERGED
-    if archive_designs.shape[0] == 0 and status is OptimizationStatus.CONVERGED:
-        status = OptimizationStatus.INFEASIBLE
-        message = "No feasible point was found; the Pareto archive is empty."
+    # Only a hypervolume target that the checked archive still reaches is a success. A stall,
+    # budget, or callback stop is never a success. A nonempty archive after such a stop remains
+    # usable evidence through the feasible property, not through success.
+    final_hypervolume = archive_hypervolume(archive_objectives) if qualification_available else None
+    if status in (OptimizationStatus.OBJECTIVE_THRESHOLD, OptimizationStatus.STALLED):
+        if archive_designs.shape[0] == 0:
+            status = OptimizationStatus.INFEASIBLE
+            message = "No feasible point was found; the Pareto archive is empty."
+        elif status is OptimizationStatus.OBJECTIVE_THRESHOLD and not reaches_target(
+            final_hypervolume
+        ):
+            status = OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED
+            message = (
+                "The final archive check removed rows, and the hypervolume of the remaining "
+                "archive is below the target."
+            )
+    success = archive_designs.shape[0] > 0 and status is OptimizationStatus.OBJECTIVE_THRESHOLD
     return MultiobjectiveOptimizationResult(
         problem=problem,
         pareto_designs=archive_designs,
@@ -449,6 +563,9 @@ def pareto_search(
         initial_feasible_design=problem.initial_design.copy(),
         history=tuple(history),
         initial_rng_state=initial_rng_state,
+        final_hypervolume=final_hypervolume,
+        hypervolume_reference_point=reference_point,
+        objective_threshold=target,
     )
 
 
@@ -499,6 +616,187 @@ def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.nd
         if np.any(weakly_better & strictly_better):
             mask[index] = False
     return mask
+
+
+_SMALLEST_NORMAL = float(np.finfo(np.float64).tiny)
+"""Smallest positive normal float64; a smaller positive value has lost significand bits."""
+
+
+def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> float | None:
+    """Return the hypervolume that minimized objective rows dominate up to a reference point.
+
+    The hypervolume is the measure (length, area, volume, and so on) of the objective-space region
+    of the points ``z`` with ``row <= z <= reference_point`` in every objective, for at least one
+    row. A row that is not strictly below the reference point in every objective adds nothing. An
+    input without such a row gives 0. The value grows when rows move toward smaller objectives or
+    cover more of a front, so it measures the quality of a Pareto archive.
+
+    The computation is exact up to floating-point rounding; it uses no sampling.
+
+    - One objective: the largest distance to the reference point.
+    - Two objectives: the rows are sorted by their distance in the last objective, and the
+      covered area is a sum of rectangles (a sweep).
+    - Three or more objectives: the region is cut into slices along the last objective. The rows
+      that reach a slice cover it, and its cross-section is the hypervolume of those rows in the
+      other objectives. This method is hypervolume by slicing objectives (HSO). Its work grows
+      like ``n**(m-1) log n`` for ``n`` rows and ``m`` objectives, so it suits small archives
+      or few objectives.
+
+    Parameters
+    ----------
+    objectives : array_like of shape (n_rows, n_objectives)
+        Finite minimized objective rows. Integer data must have magnitudes of at most ``2**53``,
+        so that its float64 conversion is exact.
+    reference_point : array_like of shape (n_objectives,)
+        Finite reference point, in the units of the objectives, with the same integer rule.
+
+    Returns
+    -------
+    float | None
+        Hypervolume in the product of the objective units. None means unavailable: a distance to
+        the reference point or the measure exceeds the float64 range, or a scaled distance, a
+        partial product, or the measure falls below the normal float64 range, where measure can
+        be lost.
+
+    Raises
+    ------
+    ValueError
+        The objectives are not a finite matrix with at least one column, the reference point is
+        not a finite vector with one value per objective, or integer data exceeds ``2**53`` in
+        magnitude.
+
+    Notes
+    -----
+    Before the products, the distances to the reference point of each objective are scaled by a
+    power of two, so that their largest value lies in [0.5, 1). A power-of-two scaling is exact,
+    so it changes no rounding, and the scale factor returns exactly at the end. It keeps a thin
+    box from underflowing in an intermediate product: one row at the distances ``2**-600``,
+    ``2**-600``, and ``2**500`` from the reference point has the hypervolume ``2**-700``, but
+    the unscaled cross-section ``2**-1200`` is below the smallest float64 value. The same
+    scaling prevents an intermediate overflow. It cannot help a row whose distance is more than
+    about ``2**1021`` times smaller than the largest distance of its objective, or a slice whose
+    product falls below the normal float64 range. Such a contribution would be lost or rounded
+    without a bound, so the function returns None instead of a value that is too small. Tradeoff:
+    a front with one such extreme row gives None, even when that row adds a negligible share.
+
+    Examples
+    --------
+    >>> pareto_hypervolume([[1.0, 3.0], [2.0, 1.0]], [4.0, 4.0])
+    7.0
+    """
+
+    values = _exact_float_values(objectives, "objectives")
+    reference = _exact_float_values(reference_point, "reference_point")
+    if values.ndim != 2 or values.shape[1] == 0:
+        raise ValueError("objectives must be a matrix with at least one objective column.")
+    if reference.shape != (values.shape[1],):
+        raise ValueError("reference_point must hold one value per objective column.")
+    if not (np.all(np.isfinite(values)) and np.all(np.isfinite(reference))):
+        raise ValueError("objectives and reference_point must be finite.")
+    covering = np.all(values < reference, axis=1)
+    if not np.any(covering):
+        return 0.0
+    with np.errstate(over="ignore", invalid="ignore"):
+        distances = reference[None, :] - values[covering]
+    if not np.all(np.isfinite(distances)):
+        return None
+    # Scale each objective by a power of two, so the scaled products cannot overflow.
+    _, exponents = np.frexp(np.max(distances, axis=0))
+    with np.errstate(under="ignore"):
+        scaled = np.ldexp(distances, -exponents[None, :])
+    if np.any(scaled < _SMALLEST_NORMAL):
+        return None
+    scaled_measure = _dominated_measure(scaled)
+    if scaled_measure is None:
+        return None
+    with np.errstate(over="ignore", under="ignore"):
+        measure = float(np.ldexp(scaled_measure, int(np.sum(exponents))))
+    if not np.isfinite(measure) or measure < _SMALLEST_NORMAL:
+        return None
+    return measure
+
+
+def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
+    """Convert real data to float64 and reject integers that the conversion would round.
+
+    Parameters
+    ----------
+    value : array_like | None
+        Real data. Integer data must have magnitudes of at most ``2**53``.
+    name : str
+        Argument name used in errors.
+
+    Returns
+    -------
+    FloatArray
+        Independent float64 copy with the input shape.
+
+    Raises
+    ------
+    ValueError
+        The data is missing or complex, or integer data exceeds ``2**53`` in magnitude.
+
+    Notes
+    -----
+    A float64 value has a 53-bit significand. It represents every integer of magnitude at most
+    ``2**53`` exactly, and it rounds some larger integers.
+    """
+    if value is None:
+        raise ValueError(f"{name} is required.")
+    array = np.asarray(value)
+    if array.dtype.kind in "iu" and array.size:
+        limit = 2**53
+        if np.any(array > limit) or (array.dtype.kind == "i" and np.any(array < -limit)):
+            raise ValueError(
+                f"{name} holds integers beyond 2**53 in magnitude; their float64 conversion is "
+                "inexact."
+            )
+    return np.array(as_float_array(array, name=name), dtype=np.float64)
+
+
+def _dominated_measure(extents: FloatArray) -> float | None:
+    """Return the measure of the union of the origin-anchored boxes ``[0, extents[i]]``.
+
+    Parameters
+    ----------
+    extents : FloatArray
+        Positive box extents, shape (n_boxes, n_dimensions), with at least one box and one
+        dimension.
+
+    Returns
+    -------
+    float | None
+        Measure of the union of the boxes. None when a positive slice product falls below the
+        normal float64 range, because its contribution can be lost.
+
+    Notes
+    -----
+    The boxes are sorted by their last extent in descending order. Between the levels ``L[i]``
+    and ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice
+    measure is its thickness times the union measure of those boxes in the other coordinates. In
+    two dimensions, that cross-section is the running maximum of the first extent.
+    """
+    if extents.shape[1] == 1:
+        return float(np.max(extents[:, 0]))
+    ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
+    levels = ordered[:, -1]
+    thickness = levels - np.append(levels[1:], 0.0)
+    if extents.shape[1] == 2:
+        with np.errstate(under="ignore"):
+            slices = thickness * np.maximum.accumulate(ordered[:, 0])
+        if np.any((thickness > 0.0) & (slices < _SMALLEST_NORMAL)):
+            return None
+        return float(np.sum(slices))
+    measure = 0.0
+    for index in np.flatnonzero(thickness > 0.0):
+        section = _dominated_measure(ordered[: index + 1, :-1])
+        if section is None:
+            return None
+        product = float(thickness[index]) * section
+        if product < _SMALLEST_NORMAL:
+            return None
+        measure += product
+    return measure
 
 
 def _initial_population(

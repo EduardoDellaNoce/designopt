@@ -32,9 +32,17 @@ from scipy.optimize import differential_evolution as scipy_de
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.differentiation import DerivativePolicy
+from designoptpy.point.methods._gradient import (
+    GradientFunction,
+    _gradient,
+    _projected_gradient,
+)
+from designoptpy.point.methods.constrained import StationarityOptions, _is_stationary
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
+    EvaluationBudgetExceededError,
     EvaluationCounts,
     IterationRecord,
     OptimizationResult,
@@ -46,6 +54,25 @@ type DerivativeFunction = Callable[[FloatArray], FloatArray]
 # The differential-evolution adapter sets these keyword arguments itself.
 _ADAPTER_DE_KEYWORDS = frozenset(
     {"args", "bounds", "callback", "constraints", "func", "integrality", "rng", "seed", "x0"}
+)
+
+# SciPy reports success for these methods also after a small objective or step change. Such a
+# stop is not an optimality test, so the adapter verifies first-order stationarity after it.
+_STATIONARITY_CHECKED_METHODS = frozenset(
+    {
+        "slsqp",
+        "l-bfgs-b",
+        "tnc",
+        "trust-constr",
+        "bfgs",
+        "cg",
+        "newton-cg",
+        "powell",
+        "dogleg",
+        "trust-ncg",
+        "trust-krylov",
+        "trust-exact",
+    }
 )
 
 
@@ -81,6 +108,12 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         none and makes no history work. Counters and ``n_iterations`` include all completed work.
     retain_backend_result : bool
         Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
+    stationarity : StationarityOptions
+        First-order check after a SciPy success of a method whose success can be a small
+        objective or step change (see :func:`scipy_minimize`). The default verifies with the
+        tolerances of :class:`~designoptpy.point.methods.constrained.StationarityOptions`.
+        ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED without
+        the check: faster, but a stall can then pass as convergence.
     """
 
     method: str = "SLSQP"
@@ -89,6 +122,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     hessian: DerivativeFunction | None = None
     history_limit: int | None = None
     retain_backend_result: bool = True
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
 
     def __post_init__(self) -> None:
         """Validate the method name, SciPy controls, derivatives, and retention settings.
@@ -119,6 +153,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
             )
         if not isinstance(self.retain_backend_result, bool):
             raise TypeError("retain_backend_result must be a boolean.")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -225,7 +261,8 @@ def scipy_minimize(
     -------
     OptimizationResult
         Final design and objective, translated SciPy termination status, evaluation counts, and
-        callback iteration history.
+        callback iteration history. ``success`` is True only for CONVERGED; a SciPy success
+        whose stationarity check fails reports STALLED with ``success`` False.
 
     Raises
     ------
@@ -241,6 +278,28 @@ def scipy_minimize(
     matching message text. A code that SciPy uses for a work limit becomes ``MAX_ITERATIONS`` or
     ``MAX_EVALUATIONS``, so ``budget_exhausted`` is true. An unknown code becomes ``STOPPED``.
     See :func:`_scipy_status` for the codes.
+
+    SciPy success is not always an optimality test. SLSQP stops on a small objective change,
+    L-BFGS-B also on a small relative objective reduction (``ftol``), TNC also on small objective
+    or step changes, trust-constr also on a small step (``xtol``), and Powell on small relative
+    decreases. Such a stop shows only that progress became small. After a SciPy success of SLSQP,
+    L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG, Powell, dogleg, or a trust-region Newton
+    method, the adapter therefore checks first-order stationarity at a feasible returned design
+    with ``options.stationarity``. It uses the check of the native constrained methods: a linear
+    program finds the steepest descent rate over the directions that keep the active linearized
+    constraints and the active bounds. The claim passes when that rate is at most
+    ``tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` the projected gradient at the start.
+    Otherwise the status is STALLED. A budget that denies the check gives MAX_EVALUATIONS.
+
+    The check costs one constraint row at the returned design, two objective gradients (at the
+    start and at the returned design), and one constraint Jacobian. The bound-aware finite
+    differences evaluate two probe rows per coordinate for each of them (central differences,
+    one-sided near a bound). The analytic ``gradient`` replaces the objective probes. For a short
+    run, the check can cost as many rows as the solve itself; ``StationarityOptions(verify=False)``
+    removes this cost and the guarantee. Nelder-Mead, COBYLA, and COBYQA stop on the size
+    of their simplex or trust region, the analog of a mesh-size test, so their success stays
+    CONVERGED without the check. An infeasible returned design is not checked; the final
+    feasibility check reports it as INFEASIBLE.
     """
 
     controls = ScipyMinimizeOptions() if options is None else options
@@ -377,18 +436,40 @@ def scipy_minimize(
         hess=derivative(controls.hessian, "hessian"),
     )
     status = _scipy_status(method, result, controls.scipy_options, problem.bounds.dimension)
+    point = np.asarray(result.x, dtype=np.float64)
+    message = str(result.message)
+    check_gradients = 0
+    if status is OptimizationStatus.CONVERGED and method.casefold() in (
+        _STATIONARITY_CHECKED_METHODS
+    ):
+        analytic_gradient = derivative(controls.gradient, "gradient")
+        status, message, check_gradients = _verify_scipy_stationarity(
+            problem,
+            point,
+            float(result.fun),
+            initial,
+            initial_objective_value,
+            controls.stationarity,
+            None
+            if analytic_gradient is None
+            else lambda _scalar, design: analytic_gradient(design),
+            message,
+        )
+    backend_gradients = _backend_count(result, "njev")
     return OptimizationResult(
         problem=problem,
-        point=np.asarray(result.x, dtype=np.float64),
+        point=point,
         objective_value=float(result.fun),
         status=status,
-        success=bool(result.success),
-        message=str(result.message),
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
         n_iterations=int(getattr(result, "nit", iterations)),
         counts=EvaluationCounts(
             gradient=derivative_calls["gradient"]
             if controls.gradient is not None
-            else _backend_count(result, "njev"),
+            else None
+            if backend_gradients is None
+            else backend_gradients + check_gradients,
             hessian=derivative_calls["hessian"]
             if controls.hessian is not None
             else _backend_count(result, "nhev"),
@@ -840,6 +921,127 @@ def _scipy_status(
         "cobyqa": {5: OptimizationStatus.MAX_EVALUATIONS, 6: OptimizationStatus.MAX_ITERATIONS},
     }
     return known.get(name, {}).get(code, OptimizationStatus.STOPPED)
+
+
+def _verify_scipy_stationarity(
+    problem: OptimizationProblem,
+    point: FloatArray,
+    objective_value: float,
+    initial: FloatArray,
+    initial_objective_value: float,
+    stationarity: StationarityOptions,
+    gradient_function: GradientFunction | None,
+    message: str,
+) -> tuple[OptimizationStatus, str, int]:
+    """Check first-order stationarity after a SciPy success and qualify the CONVERGED claim.
+
+    The function returns CONVERGED only when no significant first-order feasible descent remains
+    at the returned design. It leaves the claim unchanged when verification is off, when no
+    coordinate is free, or when the returned design is outside the bounds or violates a
+    constraint; the final feasibility check of the accounting boundary then judges that design.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with counted callbacks.
+    point : FloatArray
+        Design returned by SciPy, shape (n_variables,).
+    objective_value : float
+        SciPy objective value at ``point``, the base value of the gradient stencil.
+    initial : FloatArray
+        Start design, shape (n_variables,).
+    initial_objective_value : float
+        Objective at ``initial``, the base value of the start gradient stencil.
+    stationarity : StationarityOptions
+        Verification switch, tolerances, and linear-program settings.
+    gradient_function : GradientFunction | None
+        Counted analytic gradient, or None for bound-aware finite differences.
+    message : str
+        SciPy message of the claim.
+
+    Returns
+    -------
+    status : OptimizationStatus
+        CONVERGED when the check passes or does not apply, STALLED when descent remains or the
+        verification linear program ends without an optimum, and MAX_EVALUATIONS when the
+        evaluation budget denies a batch of the check.
+    message : str
+        SciPy message, extended with the reason for a changed status.
+    gradients : int
+        Number of completed finite-difference gradients of the check (0, 1, or 2). Analytic
+        gradient calls are counted by their own counter.
+    """
+    if not stationarity.verify or not np.any(problem.bounds.lower < problem.bounds.upper):
+        return OptimizationStatus.CONVERGED, message, 0
+    if not problem.bounds.contains(point)[0]:
+        return OptimizationStatus.CONVERGED, message, 0
+    step = DerivativePolicy().gradient_relative_step
+    gradients = 0
+
+    def scalar(design: FloatArray) -> float:
+        """Return the objective of one design vector.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        float
+            Finite scalar objective.
+        """
+        return _single_objective(problem, design)
+
+    try:
+        values = problem.evaluate_constraints(point.reshape(1, -1))
+        if not bool(values.feasible()[0]):
+            return OptimizationStatus.CONVERGED, message, 0
+        initial_gradient = _gradient(
+            scalar,
+            initial,
+            step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=initial_objective_value,
+        )
+        gradients += int(gradient_function is None)
+        initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)
+        scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
+        stationary, measure, threshold, lp_status = _is_stationary(
+            problem,
+            point,
+            values,
+            problem.constraint_tolerance,
+            scalar,
+            scale,
+            objective_value=objective_value,
+            gradient_function=gradient_function,
+            options=stationarity,
+        )
+        gradients += int(gradient_function is None)
+    except EvaluationBudgetExceededError as error:
+        return (
+            OptimizationStatus.MAX_EVALUATIONS,
+            f"{message} SciPy reported success, but the evaluation budget denied a "
+            f"{error.callback_kind} batch of {error.requested_rows} rows of the stationarity "
+            "check.",
+            gradients,
+        )
+    if stationary:
+        return OptimizationStatus.CONVERGED, message, gradients
+    if lp_status is OptimizationStatus.OPTIMAL:
+        reason = (
+            f"first-order descent remains: descent rate {measure:.3g} is above the threshold "
+            f"{threshold:.3g}."
+        )
+    else:
+        reason = f"the stationarity linear program ended with status {lp_status.value}."
+    return (
+        OptimizationStatus.STALLED,
+        f"{message} SciPy reported success, but {reason}",
+        gradients,
+    )
 
 
 def _limit_history(history: list[IterationRecord], limit: int | None) -> None:

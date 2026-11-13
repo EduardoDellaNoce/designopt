@@ -139,7 +139,7 @@ Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaO
 Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
 The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designoptpy.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
 
-- `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True)`.
+- `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True, stationarity=StationarityOptions())`.
   `method` selects the `scipy.optimize.minimize` method. `scipy_options` is its method-specific `options` mapping, for example `{"maxiter": 50, "ftol": 1e-10}`.
 - `ScipyDifferentialEvolutionOptions(rng=..., scipy_options={...}, history_limit=..., retain_backend_result=True)`.
   `rng` is the random generator of the population draws: a NumPy `Generator`, an integer seed, or `None`. `scipy_options` holds the keyword arguments of `scipy.optimize.differential_evolution`, for example `{"maxiter": 50, "popsize": 15}`.
@@ -687,7 +687,14 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds SLSQP with the pattern-search result.
   `refinement_options` sets the options of the second solver, for example `ScipyMinimizeOptions(scipy_options={"maxiter": 50})`. The other workflow options apply to both phases.
   The returned `SequentialOptimizationResult` retains both phase results, their histories, and merged logs.
-  Its `evaluation_options` are those of the refinement phase, so its `merit_function` matches its `objective_value`.
+  Its design, objective, status, `success`, and `evaluation_options` come from one phase, named by `returned_phase`.
+  The refinement design is returned only when it passes its final check and costs no more than a qualified search design.
+  Otherwise the search design is returned, also when neither phase qualifies.
+  A local refinement usually ends no higher than its start, but a refinement that stops at a worse iterate,
+  or slightly outside a constraint, cannot replace a better qualified search design.
+  Both checks use the constraint tolerances of the problem, so the selection costs no callback row.
+  When the two phases use different merit policies, their objective values are not compared, and a qualified refinement design is returned.
+  The `merit_function` of the result matches its `objective_value`.
   `log_history_limit` also caps the merged logs.
 
 Recovery is an attempt, not a feasibility certificate.
@@ -771,6 +778,12 @@ Finite solver values:
 - A rejected row uses the objective placeholder one and the residual placeholder zero in every mapped column, in both workflows.
   Its partial physical deficits are not trusted solver evidence.
 - A separate unweighted inequality, +1 for a rejected row and -1 otherwise, preserves rejection even when a custom mapper omits that response.
+- Exception: `optimize_performance_score` with the default gradient solver (`"scipy-minimize"` with SLSQP or trust-constr) omits this inequality
+  when it is the only constraint and constant near the start: no physical feasibility requirement, deterministic mode,
+  and an accepted start strictly inside the free bounds. These methods estimate the constraint Jacobian by finite differences,
+  so the constant column would cost model rows at every iterate. The workflow observes the start once to decide; the solver's first request reuses that response.
+  A row rejected during the solve is then seen only through the objective placeholder 1. The final qualification below still applies.
+  In a three-variable score run without physical requirements, the model rows fell from 32 to 15 with the stationarity check off.
 - A solver that ranks infeasible rows by summed violation, such as pattern search or Pareto search, therefore ranks all rejected rows equally.
 - Final qualification always rejects a raw `+inf` row. The reported objective of a rejected selected design is `inf`, not the placeholder.
 - These finite placeholders keep the solver arithmetic defined. The raw response stays authoritative.
@@ -829,6 +842,8 @@ Pareto workflow:
 - When any archive row fails its final check, in either mode, `optimization.feasible` and `optimization.success` are False.
   The status is `REJECTED_DESIGN` (any rejected row) or `FINAL_FEASIBILITY_FAILED`.
 - The scalar mapped workflow uses the same rule.
+- In noisy mode, a hypervolume-target success is rechecked with the hypervolume of the fresh objective rows.
+  A fresh hypervolume below the target sets `success=False` and the status `FINAL_OBJECTIVE_THRESHOLD_FAILED`.
 
 ## Linear and quadratic programs
 
@@ -1197,6 +1212,28 @@ One design dominates another when no objective is worse and at least one is bett
 The Pareto archive retains feasible designs that no other compared design dominates.
 The crowding distance divides neighbor gaps by the objective span of a front; a finite span above the float64 range raises `ValueError`, so rescale such objectives.
 
+The hypervolume of an archive is the measure of the objective region that the archive dominates up to a reference point `r`:
+the union of the boxes `[f_i, r]` of the archive rows `f_i`. It grows when the archive moves toward smaller objectives or covers more of the front.
+`pareto_hypervolume(objectives, reference_point)` computes it exactly, without sampling:
+a sum of rectangles for two objectives, and hypervolume by slicing objectives (HSO) for more, with work that grows like `n**(m-1) log n`.
+It scales each objective by an exact power of two, so an intermediate product of a thin or wide box cannot underflow or overflow.
+A measure beyond the float64 range is unavailable (`None`). Integer inputs beyond `2**53` in magnitude raise `ValueError`, because their float64 conversion is inexact.
+
+`ParetoSearchOptions(hypervolume_reference_point=..., hypervolume_target=...)` sets a target; both default to `None` (no target).
+After each archive update, including the initial archive, a hypervolume at least the target stops the run.
+The final archive check then recomputes the hypervolume:
+
+| Final archive | Status | `success` |
+| --- | --- | --- |
+| Still reaches the target | `OBJECTIVE_THRESHOLD` | True |
+| Rows removed, hypervolume below the target | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | False |
+| Empty | `INFEASIBLE` | False |
+
+Without a target, no Pareto stop is a success.
+The archive-stall stop (the archive changed by at most `front_tolerance` for `max_stall_iterations` generations) reports `STALLED`.
+An unchanged archive shows only that random variation found no material change; it tests no optimality condition of the front.
+`final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
+
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
 The first step calls the coefficient function with a zero previous projected gradient and always uses the effective coefficient zero.
 BFGS records contain `update_applied`: `None` before an update attempt, `False` when skipped, and `True` when applied.
@@ -1336,6 +1373,20 @@ A SciPy work limit gives `MAX_ITERATIONS` or `MAX_EVALUATIONS`, so `budget_exhau
 An unknown code gives `STOPPED`; `backend_result` keeps the SciPy status and message.
 `scipy_differential_evolution` reports `MAX_ITERATIONS` when its `maxiter` generation limit ends the run.
 
+A SciPy success is not always an optimality test.
+SLSQP stops on a small objective change, L-BFGS-B also on a small relative reduction (`ftol`), TNC also on small objective or step changes,
+trust-constr also on a small step (`xtol`), and Powell on small relative decreases.
+After a SciPy success of SLSQP, L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG, Powell, dogleg, or a trust-region Newton method,
+`scipy_minimize` checks first-order stationarity at a feasible returned design with `ScipyMinimizeOptions.stationarity`.
+The check is the one of the native constrained methods ([`StationarityOptions`](src/designoptpy/point/methods/constrained.py)):
+a linear program finds the steepest descent rate over the directions that keep the active linearized constraints and the active bounds.
+The success stays `CONVERGED` when that rate is at most `tolerance * max(1, ||pg_0||_inf)`; otherwise the status is `STALLED` with `success=False`.
+The check costs one constraint row, two objective gradients (at the start and at the returned design), and one constraint Jacobian.
+The bound-aware finite differences evaluate two probe rows per coordinate for each of them; an analytic `gradient` replaces the objective probes.
+`StationarityOptions(verify=False)` turns it off: faster, but a stall can then pass as convergence.
+Nelder-Mead, COBYLA, and COBYQA stop on the size of their simplex or trust region, the analog of a mesh-size test, so their success stays `CONVERGED` without the check.
+`scipy_differential_evolution` keeps `CONVERGED` for a SciPy success, the population-spread test, as the native population methods do.
+
 `solver_status` keeps the termination of the solver run after the final feasibility check.
 It equals `status` unless best-feasible selection returned an earlier design, or the evaluation budget denied the final feasibility check; then `status` is `MAX_EVALUATIONS`, `feasible` is `None`, and `solver_status` keeps the nominal termination.
 A mapped workflow whose final qualification fails also keeps `solver_status`: `status` names the qualification failure (`REJECTED_DESIGN`, `FINAL_FEASIBILITY_FAILED`, or `FINAL_OBJECTIVE_THRESHOLD_FAILED`), and `solver_status` keeps the termination of the solver run.
@@ -1355,7 +1406,7 @@ Trust-region Newton and projected L-BFGS converge on the same test, at the initi
 Nelder-Mead and CMA-ES use point-spread and objective-spread criteria, the population methods use objective spread, and pattern search uses its mesh size.
 All of these also require final feasibility.
 An iteration or evaluation budget stop is never a success.
-Sampling and Pareto search report `success` only for `OBJECTIVE_THRESHOLD` and archive-stall `CONVERGED`, respectively.
+Sampling and Pareto search report `success` only for `OBJECTIVE_THRESHOLD`. For Pareto search, this is a reached hypervolume target, and an archive stall reports `STALLED`.
 After a budget stop, `feasible` tells whether the returned design or archive is usable.
 Bayesian `success` and `converged` require a feasible design that meets `objective_threshold`.
 `useful_completion` separately marks a finite feasible incumbent after threshold, iteration-limit, or no-new-design termination.
@@ -1467,7 +1518,7 @@ Set `retain_backend_result=False` in the options record to omit that record; wor
 
 The SciPy adapters evaluate the objective once at the start for `initial_objective_value`. SciPy makes the other objective calls.
 Each history record stores the observation (x, fun) that SciPy passes to its iteration callback, so retained history adds no objective calls.
-Then the objective rows equal SciPy `nfev` plus one.
+Then the objective rows equal SciPy `nfev` plus one, plus the rows of the stationarity check after a success (see [Result signals](#result-signals)).
 TNC passes only x, as SLSQP and COBYLA do in older SciPy versions; the adapter then evaluates the objective at x for each retained record.
 `history_limit=0` retains no record and makes no such call.
 Differential evolution does not evaluate the objective of a member that violates the constraints. SciPy reports its value as positive infinity, and a record of such a generation keeps that value.
@@ -1603,6 +1654,10 @@ Omitted evidence and constraint plots:
 An `all-good-shape-only` entry accepts every design in its domain and cannot test good-versus-bad classification.
 Levy-2 states this regime explicitly because its finite upper limit accepts every response in its domain.
 The micro-actuator entries label pull-in displacement in micrometers and pull-in voltage in volts.
+`MicroActuator3D-Log10Voltage` replaces the voltage by its base-10 logarithm, with the upper limit `log10(100) = 2`.
+The logarithm is strictly increasing, so the good designs and the classification boundary stay the same.
+Only the output scale changes: the voltage spans several decades over the domain, and its logarithm spans a few units.
+A regression surrogate then fits a well-scaled target. A label-only classifier gives the same result on both scales.
 Other entries default to `Output 1`, `Output 2`, and so on, with dimensionless units.
 The A-space holds early-decision variables. The B-space holds late-decision variables used for compensation.
 

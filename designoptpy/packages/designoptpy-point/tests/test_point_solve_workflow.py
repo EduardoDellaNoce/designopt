@@ -150,6 +150,74 @@ def _outside_design_solver(
     )
 
 
+def _upper_bound_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: evaluate the start and the upper bound, return the bound.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        One-variable problem whose objective, initial design, and upper bound the fixture uses.
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Result at the upper bound with status CONVERGED, standing for a refinement that ends
+        at a feasible but costlier design.
+    """
+    points = np.vstack((problem.initial_design[0], problem.bounds.upper))
+    values = problem.objective(points)
+    return OptimizationResult(
+        problem=problem,
+        point=points[1],
+        objective_value=float(values[1]),
+        status=OptimizationStatus.CONVERGED,
+        success=True,
+        message="fixture",
+        n_iterations=1,
+        counts=EvaluationCounts(),
+        initial_point=points[0],
+        initial_objective_value=float(values[0]),
+    )
+
+
+def _known_minimum_solver(
+    problem: OptimizationProblem, *, options: dict[str, int] | None = None
+) -> OptimizationResult:
+    """Custom refinement for a SolverSpec: evaluate the start and x = 0.2, return x = 0.2.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        One-variable problem whose minimum is x = 0.2, such as (x - 0.2)**2 on [0, 1].
+    options : dict[str, int] | None
+        Unused; the workflow passes it to every solver of a SolverSpec.
+
+    Returns
+    -------
+    OptimizationResult
+        Result at x = 0.2 with status CONVERGED and ``feasible`` None, as a custom solver
+        that leaves the final check to the workflow returns it.
+    """
+    points = np.vstack((problem.initial_design[0], [0.2]))
+    values = problem.objective(points)
+    return OptimizationResult(
+        problem=problem,
+        point=points[1],
+        objective_value=float(values[1]),
+        status=OptimizationStatus.CONVERGED,
+        success=True,
+        message="fixture",
+        n_iterations=1,
+        counts=EvaluationCounts(),
+        initial_point=points[0],
+        initial_objective_value=float(values[0]),
+    )
+
+
 def _quasi_newton_pair(
     problem: OptimizationProblem, *, options: LocalOptions | None = None
 ) -> OptimizationResult:
@@ -2013,3 +2081,102 @@ def test_final_check_rejects_a_fractional_returned_integer_design() -> None:
     assert not result.success
     assert result.status is OptimizationStatus.INFEASIBLE
     assert result.point[0] == pytest.approx(0.5, abs=1e-12)
+
+
+def test_refinement_workflow_keeps_a_better_search_design() -> None:
+    """A costlier or infeasible refinement design does not replace a qualified search design.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Pattern search minimizes (x - 0.2)**2 on [0, 1] to x = 0.2. The first refinement fixture
+    ends at the feasible upper bound x = 1, with the higher objective 0.64. The second fixture
+    ends at x = 3, outside the bounds, so its final check fails. In both cases the workflow
+    returns the search design with its own objective and status, and names the search phase.
+    The first fixture also refines a Nelder-Mead search, with the merit policy 2 * f in the
+    options of both phases, with and without feasible-start recovery. It records no policy in
+    its result, so the workflow records the policy of its options, and the selection compares
+    the costs instead of treating the phases as having different merit scales.
+
+    Regression: Prevent a failed or costlier refinement from replacing a better qualified
+    search design, also when a custom refinement records no merit policy.
+    """
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    )
+    for fixture in ("_upper_bound_solver", "_outside_design_solver"):
+        spec = SolverSpec(fixture, f"{__name__}.{fixture}", None)
+        result = solve(problem, "pattern-search", refinement=spec)
+        assert isinstance(result, SequentialOptimizationResult)
+        assert result.returned_phase == "search"
+        assert_allclose(result.point, result.search_result.point, atol=0.0)
+        assert result.point[0] == pytest.approx(0.2, abs=1e-5)
+        assert result.objective_value == result.search_result.objective_value
+        assert result.status is result.search_result.status
+        assert result.success is result.search_result.success
+        assert result.feasible
+    doubled = EvaluationOptions(scalarizer=lambda values: 2.0 * values[:, 0])
+    upper = SolverSpec(
+        "_upper_bound_solver",
+        f"{__name__}._upper_bound_solver",
+        "designoptpy.point.options.LocalOptions",
+    )
+    for feasible_start in (None, FeasibleStartOptions()):
+        weighted = solve(
+            problem,
+            "nelder-mead",
+            options=NelderMeadOptions(evaluation=doubled),
+            refinement=upper,
+            refinement_options=LocalOptions(evaluation=doubled),
+            feasible_start=feasible_start,
+        )
+        assert isinstance(weighted, SequentialOptimizationResult)
+        assert weighted.returned_phase == "search"
+        assert weighted.point[0] == pytest.approx(0.2, abs=1e-3)
+        assert weighted.refinement_result.evaluation_options is doubled
+
+
+def test_refinement_workflow_returns_a_qualified_refinement_that_costs_no_more() -> None:
+    """A qualified refinement design that costs no more than the search design is returned.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Pattern search with two iterations stops away from the minimum x = 0.2 of (x - 0.2)**2.
+    SLSQP then reaches x = 0.2 from there, which costs less, so the workflow returns the
+    refinement design and names the refinement phase. A custom SolverSpec refinement that
+    returns x = 0.2 without its own final check (``feasible`` None) is checked before the
+    selection, so it is returned as well.
+
+    Regression: Prevent the phase selection from discarding an improving refinement, also one
+    from a custom solver that leaves the final check to the workflow.
+    """
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 0.2) ** 2, [[0.9]], Bounds([0.0], [1.0])
+    )
+    custom = SolverSpec("_known_minimum_solver", f"{__name__}._known_minimum_solver", None)
+    for refinement in ("scipy-minimize", custom):
+        result = solve(
+            problem,
+            "pattern-search",
+            options=PatternSearchOptions(max_iterations=2),
+            refinement=refinement,
+        )
+        assert isinstance(result, SequentialOptimizationResult)
+        assert result.search_result.objective_value > 1e-4
+        assert result.returned_phase == "refinement"
+        assert_allclose(result.point, result.refinement_result.point, atol=0.0)
+        assert result.point[0] == pytest.approx(0.2, abs=1e-5)
+        assert result.feasible

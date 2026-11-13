@@ -40,8 +40,9 @@ from designoptpy.core.evaluation import (
     deficit_to_label_score,
     finite_solver_residuals,
 )
+from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.point.evaluation import ObjectiveEvaluator
-from designoptpy.point.methods.pareto_search import ParetoSearchOptions
+from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_hypervolume
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
@@ -427,6 +428,10 @@ def optimize_quantities_of_interest_pareto(
     4. ``final_feasible`` keeps the per-row verdict. When any row fails, ``optimization`` is a
        copy with ``feasible`` and ``success`` False and the status REJECTED_DESIGN (any
        rejected row) or FINAL_FEASIBILITY_FAILED. ``solver_status`` keeps the loop termination.
+    5. In noisy mode, a search that reached its hypervolume target is checked again: the
+       hypervolume of the fresh objective rows must still reach the target. Otherwise
+       ``optimization`` is a copy with ``success`` False, the status
+       FINAL_OBJECTIVE_THRESHOLD_FAILED, and ``final_hypervolume`` of the fresh rows.
 
     The permanent rejection inequality normally keeps rejected rows out of the archive already.
     This check verifies the returned rows from the model evidence, independently of the solver
@@ -574,6 +579,27 @@ def optimize_quantities_of_interest_pareto(
             if any_rejected
             else "The final observation of an archive design violates a mapped constraint.",
         )
+    elif (
+        noisy_repeat_evaluations
+        and optimization.success
+        and optimization.status is OptimizationStatus.OBJECTIVE_THRESHOLD
+        and optimization.hypervolume_reference_point is not None
+        and optimization.objective_threshold is not None
+    ):
+        # Step 5: the target success rests on the solver's objective rows. The returned rows come
+        # from the fresh observation, so the target must hold for them as well.
+        fresh_hypervolume = pareto_hypervolume(objectives, optimization.hypervolume_reference_point)
+        if fresh_hypervolume is None or fresh_hypervolume < optimization.objective_threshold:
+            optimization = replace(
+                optimization,
+                success=False,
+                status=OptimizationStatus.FINAL_OBJECTIVE_THRESHOLD_FAILED,
+                message=(
+                    "The hypervolume of the fresh final observation of the archive is below the "
+                    "target."
+                ),
+                final_hypervolume=fresh_hypervolume,
+            )
     return MappedParetoResult(
         designs=cache.expand(archive),
         objectives=objectives,
@@ -632,6 +658,7 @@ def _optimize_mapped_quantities(
     noisy_repeat_evaluations: bool = False,
     constraint_tolerance: float | None = None,
     physical_feasibility_check: bool = False,
+    omit_constant_rejection: bool = False,
 ) -> MappedOptimizationResult:
     """Run the shared mapped workflow with an optionally known objective width.
 
@@ -698,6 +725,11 @@ def _optimize_mapped_quantities(
     physical_feasibility_check : bool
         True also requires every raw physical deficit in the qualifying observation to be
         nonpositive. The performance-score entry point enables this final check.
+    omit_constant_rejection : bool
+        True lets the workflow give the solver no constraint source when the rejection
+        inequality is the only constraint and is constant near the start; see
+        :func:`_rejection_inequality_is_uninformative`. Only the performance-score entry point
+        passes True, for the default gradient solver.
 
     Returns
     -------
@@ -750,7 +782,18 @@ def _optimize_mapped_quantities(
 
     # Step 1: the free-coordinate problem shares one response cache across the objective and
     # constraint callbacks.
-    constraints = _mapped_constraints(cache, inequality, equality)
+    constraints: NonlinearConstraints | None = _mapped_constraints(cache, inequality, equality)
+    if omit_constant_rejection and _rejection_inequality_is_uninformative(
+        cache,
+        initial,
+        bounds,
+        fixed,
+        inequality,
+        equality,
+        noisy=noisy_repeat_evaluations,
+        evaluation_budget=evaluation_budget,
+    ):
+        constraints = None
     free_problem = OptimizationProblem(
         objective=mapped_objective,
         initial_design=initial[:, ~fixed],
@@ -855,6 +898,14 @@ def optimize_performance_score(
     raw ``+inf`` deficit rejects the design: the status is REJECTED_DESIGN and the reported
     objective is positive infinity. ``solver_status`` keeps the termination of the solver run.
 
+    The solver normally receives the weighted physical residuals and a rejection inequality. With
+    the default gradient solver, the workflow omits that inequality when it is the only
+    constraint and constant near the start: no physical feasibility requirement, deterministic
+    mode, and an accepted start strictly inside the free bounds (see Notes). The default solver
+    is ``"scipy-minimize"`` with SLSQP, or ``ScipyMinimizeOptions`` with SLSQP or trust-constr;
+    these methods estimate a constraint Jacobian by finite differences, so the constant column
+    would cost model rows at every iterate. Other solvers keep the inequality.
+
     Parameters
     ----------
     evaluator : DesignEvaluator
@@ -915,6 +966,19 @@ def optimize_performance_score(
 
     Notes
     -----
+    Omitted rejection inequality: the column is +1 for a rejected row and -1 otherwise, so near
+    an accepted interior start it is the constant -1 and carries no information. The workflow
+    observes the start once to count the physical columns and to read its rejection; the
+    solver's first request reuses that response, so no model row is added. Without the column, a
+    row that the evaluator rejects during the solve is seen only through the objective
+    placeholder 1, and the solver follows another path. Evaluation counts and returned designs
+    can therefore differ from a run with the column. The final qualification still reports
+    REJECTED_DESIGN with the score ``+inf`` for a rejected returned design.
+
+    The default score has a kink (no derivative) where an active requirement has zero margin:
+    the geometric mean of the margins falls to zero there. A gradient solver started at such a
+    design can stop at once. Start strictly inside or strictly outside the limits.
+
     The weighted physical residuals that the solver receives are ``finite_solver_residuals``
     of the raw deficits of the usable rows. Their signs equal the raw deficit signs, because the
     weights are positive and ``-inf`` maps to -1. A rejected row (any raw ``+inf``) gets the
@@ -1015,6 +1079,13 @@ def optimize_performance_score(
         """
         return finite_solver_residuals(physical, physical_feasibility_weight)
 
+    default_gradient_solver = solver == "scipy-minimize" and (
+        options is None
+        or (
+            isinstance(options, ScipyMinimizeOptions)
+            and options.method.casefold() in ("slsqp", "trust-constr")
+        )
+    )
     return _optimize_mapped_quantities(
         deficits,
         initial_design,
@@ -1031,6 +1102,7 @@ def optimize_performance_score(
         objective_width=1,
         noisy_repeat_evaluations=noisy_repeat_evaluations,
         physical_feasibility_check=True,
+        omit_constant_rejection=default_gradient_solver,
     )
 
 
@@ -1181,6 +1253,80 @@ class _ResponseCache:
             else:
                 self.history[-1] = record
         return record
+
+
+def _rejection_inequality_is_uninformative(
+    cache: _ResponseCache,
+    initial: FloatArray,
+    bounds: Bounds,
+    fixed: np.ndarray,
+    inequality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    equality: Callable[[FloatArray, FloatArray], FloatArray | float] | None,
+    *,
+    noisy: bool,
+    evaluation_budget: EvaluationBudget | None,
+) -> bool:
+    """Decide whether the rejection inequality is the only, and a constant, solver constraint.
+
+    The function returns True when all of these conditions hold:
+
+    1. The mode is deterministic (``noisy`` False), so the start response can be reused.
+    2. The run has one start, strictly inside the bounds of every free coordinate.
+    3. An evaluation budget, if any, admits at least one row, so the solver evaluates the start.
+    4. The start response is not rejected (no raw ``+inf``).
+    5. The mapped inequality and equality residuals of the start have zero columns, so the
+       rejection column is the only constraint.
+
+    To check conditions 4 and 5, the function observes the start once through the response
+    cache. The solver's first request is that same design, so the cache reuses the response, and
+    the check adds no model row to the run.
+
+    Parameters
+    ----------
+    cache : _ResponseCache
+        Shared response cache of the workflow.
+    initial : FloatArray
+        Full start designs, shape (n_starts, n_variables).
+    bounds : Bounds
+        Full design bounds.
+    fixed : np.ndarray
+        Fixed-coordinate mask, shape (n_variables,).
+    inequality, equality : Callable[[FloatArray, FloatArray], FloatArray | float] | None
+        Residual mappers of the workflow.
+    noisy : bool
+        True when every request needs a fresh observation.
+    evaluation_budget : EvaluationBudget | None
+        Optional row cap of the solver callbacks.
+
+    Returns
+    -------
+    bool
+        True when the workflow can give the solver no constraint source.
+
+    Notes
+    -----
+    The rejection column is +1 for a rejected row and -1 otherwise. Near an accepted interior
+    start it is the constant -1, so it carries no information. A gradient solver still estimates
+    its derivatives by finite differences at every iterate, and the latest-response cache reuses
+    only an identical request, so those probes cost model rows. Without the column, a row that
+    the model rejects during the solve is seen only through the objective placeholder 1. The
+    final qualification of the returned design still reads its raw response and reports
+    REJECTED_DESIGN with the objective ``+inf``. A start on a bound is excluded, because a
+    projected or bound-aware probe can leave the reused start.
+    """
+    if noisy or initial.shape[0] != 1:
+        return False
+    budget = None if evaluation_budget is None else evaluation_budget.total
+    if budget is not None and budget < 1:
+        return False
+    free_start = initial[0, ~fixed]
+    if not np.all((bounds.lower[~fixed] < free_start) & (free_start < bounds.upper[~fixed])):
+        return False
+    start = cache.evaluate(free_start.reshape(1, -1))
+    if bool(_rejected_rows(start)[0]):
+        return False
+    start_inequality, start_equality = _constraint_values(cache, start, inequality, equality)
+    return bool(start_inequality.shape[1] == 1 and start_equality.shape[1] == 0)
 
 
 def _mapped_constraints(
