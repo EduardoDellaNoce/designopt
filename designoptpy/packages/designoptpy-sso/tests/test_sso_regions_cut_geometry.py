@@ -1342,20 +1342,27 @@ def test_pruning_witnesses_prove_each_kept_cut_necessary() -> None:
     -----
     Regression: Prevents invalid witnesses from justifying retention of unnecessary cuts.
 
-    The violation of its own cut is the linear-program minimum. It is 0.2 for each square
-    side, 0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at (0.2, 1.0).
+    With the per-cut proof, the violation of its own cut is the linear-program minimum. It is
+    0.2 for each square side, 0.15 for x + y <= 1.4 at (0.8, 0.75), and 0.4 for the new cut at
+    (0.2, 1.0). The screened proof keeps the same cuts; its witness can be another point of the
+    region of the test, so it must only lie outside its own cut and inside the other cuts.
     """
     bounds, square, new = _cut_square()
-    cuts, witnesses = prune_planar_cuts((*square, new), bounds)
-    assert len(cuts) == 5
-    points = np.stack([witness for witness in witnesses if witness is not None])
-    assert points.shape == (5, 2)
-    projections = np.array(
-        [[point @ cut.direction - cut.threshold for cut in cuts] for point in points]
-    )
-    np.testing.assert_allclose(np.diag(projections), [-0.2, -0.2, -0.2, -0.15, -0.4], atol=1e-9)
-    assert np.all(projections[~np.eye(5, dtype=bool)] >= -1e-12)
-    assert np.all((points >= 0.0) & (points <= 1.0))
+    for rule in ("per-cut", "screened"):
+        cuts, witnesses = prune_planar_cuts((*square, new), bounds, redundancy_proof=rule)
+        assert len(cuts) == 5
+        points = np.stack([witness for witness in witnesses if witness is not None])
+        assert points.shape == (5, 2)
+        projections = np.array(
+            [[point @ cut.direction - cut.threshold for cut in cuts] for point in points]
+        )
+        if rule == "per-cut":
+            np.testing.assert_allclose(
+                np.diag(projections), [-0.2, -0.2, -0.2, -0.15, -0.4], atol=1e-9
+            )
+        assert np.all(np.diag(projections) < 0.0)
+        assert np.all(projections[~np.eye(5, dtype=bool)] >= -1e-12)
+        assert np.all((points >= 0.0) & (points <= 1.0))
 
 
 @pytest.mark.parametrize("point", [[0.5, 0.95], [0.5, 0.5], [0.5, 5.0]])
@@ -2273,3 +2280,115 @@ def test_corner_comparison_labels_equal_scored_labels() -> None:
     scored = region.classify(points, include_bounding_box=False)
     np.testing.assert_array_equal(~removed, scored.is_inside)
     assert 0 < np.count_nonzero(removed) < points.shape[0]
+
+
+def _random_cuts(rng: np.random.Generator, bounds: Box, count: int) -> tuple[PlanarCut, ...]:
+    """Return planar cuts around the box center, many of them implied by others.
+
+    Parameters
+    ----------
+    rng : numpy.random.Generator
+        Generator of the normals and anchor offsets.
+    bounds : Box
+        Finite design box with positive widths.
+    count : int
+        Number of cuts.
+
+    Returns
+    -------
+    tuple of PlanarCut
+        Cuts with unit inward normals and unit normalization. Each anchor lies on the line from
+        the box center against its normal, at a random distance, so near cuts bind and far
+        cuts are often implied by others.
+    """
+    dimension = bounds.dimension
+    center = (bounds.lower + bounds.upper) / 2.0
+    cuts = []
+    for _ in range(count):
+        normal = rng.normal(size=dimension)
+        normal /= np.linalg.norm(normal)
+        distance = rng.uniform(0.05, 0.6) * float(np.mean(bounds.upper - bounds.lower))
+        anchor = np.clip(center - normal * distance, bounds.lower, bounds.upper)
+        cuts.append(PlanarCut(anchor, normal, np.ones(dimension)))
+    return tuple(cuts)
+
+
+def test_screened_redundancy_proof_removes_exactly_the_cuts_of_the_per_cut_proof() -> None:
+    """The screened proof keeps the same cuts, in the same order, as one program per cut.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The screened proof decides most cuts with block-diagonal programs and weak-duality bounds.
+    Its decisions agree with one program per cut unless a solver misses a minimum by more than
+    the margin. Random cut sets in two to four coordinates, with up to 40 cuts and many cuts
+    implied by others, exercise the screen, the joint bounds, the keeps by point, and the
+    fallback programs. With a zero margin, the diagonal ``x + y >= 1`` before ``x >= 0.5`` and
+    ``y >= 0.5`` on the unit square is implied with equality: its minimum over the other cuts
+    is exactly its threshold, so both proofs remove it.
+
+    Regression: a faster redundancy proof that keeps or removes other cuts than the per-cut
+    proof, which would change the regions of every planar search.
+    """
+    square = Box(np.zeros(2), np.ones(2))
+    touching = (
+        PlanarCut(np.array([0.5, 0.5]), np.array([1.0, 1.0]), np.ones(2)),
+        PlanarCut(np.array([0.5, 0.0]), np.array([1.0, 0.0]), np.ones(2)),
+        PlanarCut(np.array([0.0, 0.5]), np.array([0.0, 1.0]), np.ones(2)),
+    )
+    kept = {
+        rule: [
+            id(cut)
+            for cut in prune_planar_cuts(
+                touching, square, redundancy_margin=0.0, redundancy_proof=rule
+            )[0]
+        ]
+        for rule in ("per-cut", "screened")
+    }
+    assert kept["screened"] == kept["per-cut"]
+    rng = np.random.default_rng(3)
+    for _ in range(25):
+        dimension = int(rng.integers(2, 5))
+        bounds = Box(np.zeros(dimension), rng.uniform(1.0, 500.0, dimension))
+        cuts = _random_cuts(rng, bounds, int(rng.integers(2, 41)))
+        per_cut, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="per-cut")
+        screened, witnesses = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
+        assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
+        # Every returned witness satisfies the other returned cuts, as the contract states.
+        for index, witness in enumerate(witnesses):
+            if witness is None:
+                continue
+            for other, cut in enumerate(screened):
+                if other != index:
+                    assert witness @ cut.direction >= cut.threshold - 1e-7
+
+
+def test_equal_unit_normals_that_differ_only_in_the_sign_of_a_zero_are_grouped() -> None:
+    """Normals ``(1, 0)`` and ``(1, -0)`` are equal, so only the stronger cut stays.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The cheap pass groups cuts whose unit normals are exactly equal. ``-0.0`` equals ``0.0``,
+    so the cuts ``x >= 0.2`` and ``x >= 0.4`` form one group, and ``x >= 0.4`` implies the
+    other cut.
+
+    Regression: a grouping key that compares the stored bits and therefore keeps both cuts.
+    """
+    bounds = Box(np.zeros(2), np.ones(2))
+    weaker = PlanarCut(np.array([0.2, 0.5]), np.array([1.0, 0.0]), np.ones(2))
+    stronger = PlanarCut(np.array([0.4, 0.5]), np.array([1.0, -0.0]), np.ones(2))
+    retained, _ = prune_planar_cuts((weaker, stronger), bounds, detailed=False)
+    assert retained == (stronger,)

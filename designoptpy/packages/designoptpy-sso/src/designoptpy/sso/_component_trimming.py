@@ -14,7 +14,7 @@ A removal mask contains true for each row that a proposed cut would remove.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from functools import partial
 from time import perf_counter
 from typing import Protocol, cast
@@ -191,6 +191,64 @@ class CutDiagnostics(ImmutableArrayRecord):
     component_excluded_removed: int = 0
     component_nonexcluded_inside: int = 0
     viable_volume_source: float | Callable[[], float] | None = None
+
+    @classmethod
+    def _from_counts(
+        cls,
+        component_index: int,
+        cut: object,
+        counts: IntArray,
+        measures: tuple[float, float] | Callable[[], tuple[float, float]],
+        viable_volume_source: Callable[[], float],
+    ) -> CutDiagnostics:
+        """Return diagnostics from integer counts without the generic record snapshot.
+
+        Component trimming builds one record per proposal. Every field here is an integer, a
+        function, an immutable tuple of floats, or the proposal itself. When the proposal is an
+        immutable record (the planar and corner cuts of the library), the snapshot of
+        :class:`~designoptpy.core.arrays.ImmutableArrayRecord` would return every field
+        unchanged, so this path stores them directly. It skips the type checks of that
+        snapshot, which took about a fifth of a drone component search. Any other proposal
+        payload, for example an array from a custom region, goes through the normal
+        constructor, so the record keeps a read-only copy as usual.
+
+        Parameters
+        ----------
+        component_index : int
+            Zero-based index of the cut component.
+        cut : object
+            Proposed cut.
+        counts : IntArray, shape (7,)
+            The seven counts in field order (see :func:`_cut_counts`).
+        measures : tuple of float or callable
+            Measures, or a function that computes them on first use.
+        viable_volume_source : callable
+            Function that estimates the viable volume on first read.
+
+        Returns
+        -------
+        CutDiagnostics
+            Record with the same field values as the constructor gives.
+        """
+        values = (
+            int(component_index),
+            cut,
+            int(counts[0]),
+            int(counts[1]),
+            int(counts[2]),
+            int(counts[3]),
+            measures,
+            int(counts[4]),
+            int(counts[5]),
+            int(counts[6]),
+            viable_volume_source,
+        )
+        if not isinstance(cut, ImmutableArrayRecord):
+            return cls(*values)
+        diagnostic = object.__new__(cls)
+        for record_field, value in zip(fields(cls), values, strict=True):
+            object.__setattr__(diagnostic, record_field.name, value)
+        return diagnostic
 
     @property
     def component_measure(self) -> float:
@@ -1102,7 +1160,16 @@ class _ProposalCache:
     trial is therefore rejected and counted again, as a repeated shortcut trial counts again.
     Each ranked trial thus adds one to its count, whether it is new or a repeat. The repeat is
     cheap: the hull rank test fails before any hull fit.
+
+    ``store_proposals`` is false for single passes: then ``entries`` stays empty. Single passes
+    in several removal orders rarely meet the same state, because each order removes other rows
+    first. In a component search of the drone family example (two orders, 10+10 iterations, 300
+    samples), 4,810 lookups found no stored proposal, while the stored masks took 853 MB in
+    total. A stored entry only replaces the identical computation, so the setting changes no
+    result.
     """
+
+    store_proposals: bool = True
 
     entries: dict[tuple[int, int, int, bytes, bytes], tuple[BoolArray, tuple[object, ...]]] = field(
         default_factory=dict
@@ -1233,23 +1300,97 @@ def _product_measures(
     return region_measure, total_measure
 
 
-def _cut_diagnostic(
-    component: int,
-    cut: object,
-    measures: tuple[float, float] | Callable[[], tuple[float, float]],
+def _cut_counts(
     component_inside: BoolArray,
     combined_inside: BoolArray,
     viable: BoolArray,
     exclude: BoolArray,
-    points: FloatArray,
     component_inside_before: BoolArray,
-) -> CutDiagnostics:
-    """Count the rows that a component cut keeps and removes.
+) -> IntArray:
+    """Count the rows that each of several component cuts keeps and removes.
 
-    ``component_inside`` is the component membership with the cut, and ``combined_inside``
-    the joint membership of all components before it. ``measures`` holds the region measures
-    or a function that computes them (see :class:`CutDiagnostics`). ``viable`` and ``exclude``
-    mark the protected rows and the rows listed in any removal order of the call.
+    Column ``j`` of ``component_inside`` is the component membership with cut ``j``.
+    ``combined_inside`` is the joint membership of all components before the cuts, and
+    ``viable`` and ``exclude`` mark the protected rows and the rows listed in any removal order
+    of the call.
+
+    Parameters
+    ----------
+    component_inside : BoolArray, shape (n_samples, n_cuts)
+        Membership in the cut component after each cut.
+    combined_inside : BoolArray, shape (n_samples,)
+        Joint membership of all components before the cuts.
+    viable : BoolArray, shape (n_samples,)
+        Protected rows.
+    exclude : BoolArray, shape (n_samples,)
+        Rows listed in any removal order.
+    component_inside_before : BoolArray, shape (n_samples,)
+        Membership in the cut component before the cuts. A row already outside the component
+        gives a cut no credit in the local exclusion count.
+
+    Returns
+    -------
+    IntArray, shape (n_cuts, 7)
+        One row per cut with the counts of :class:`CutDiagnostics`, in its field order:
+        ``viable_inside``, ``excluded_inside``, ``excluded_removed``, ``nonexcluded_inside``,
+        ``component_viable_inside``, ``component_excluded_removed``, and
+        ``component_nonexcluded_inside``. The product counts use the rows inside jointly
+        before the cut and inside the component after it.
+
+    Notes
+    -----
+    Each count is the number of rows of one membership column inside one fixed row set, so
+    one column reduction of the membership matrix gives it for every cut. The counts over the
+    rows outside a set follow as the set total minus the inside count. One call for all cuts
+    of a component replaces about ten passes over every row for each cut.
+    """
+    inside_before_excluded = component_inside_before & exclude
+
+    def counted(rows: BoolArray) -> IntArray:
+        """Return, for each cut, the number of its member rows inside ``rows``.
+
+        Parameters
+        ----------
+        rows : BoolArray, shape (n_samples,)
+            Fixed row set.
+
+        Returns
+        -------
+        IntArray, shape (n_cuts,)
+            Member counts of each column of ``component_inside`` within ``rows``.
+        """
+        counts: IntArray = np.count_nonzero(component_inside & rows[:, None], axis=0)
+        return counts
+
+    joint_viable = counted(combined_inside & viable)
+    joint_excluded = counted(combined_inside & exclude)
+    joint = counted(combined_inside)
+    component_viable = counted(viable)
+    component_excluded = counted(exclude)
+    component_total: IntArray = np.count_nonzero(component_inside, axis=0)
+    return np.column_stack(
+        (
+            joint_viable,
+            joint_excluded,
+            int(np.count_nonzero(exclude)) - joint_excluded,
+            joint - joint_excluded,
+            component_viable,
+            int(np.count_nonzero(inside_before_excluded)) - counted(inside_before_excluded),
+            component_total - component_excluded,
+        )
+    )
+
+
+def _cut_diagnostic(
+    component: int,
+    cut: object,
+    measures: tuple[float, float] | Callable[[], tuple[float, float]],
+    counts: IntArray,
+    component_inside: BoolArray,
+    joint_viable: BoolArray,
+    points: FloatArray,
+) -> CutDiagnostics:
+    """Return the diagnostics of one component cut from its row counts.
 
     Parameters
     ----------
@@ -1259,42 +1400,27 @@ def _cut_diagnostic(
         Proposed cut.
     measures : tuple[float, float] | Callable[[], tuple[float, float]]
         Measures, or a function that computes them on first use.
+    counts : IntArray, shape (7,)
+        Row counts of the cut from :func:`_cut_counts`.
     component_inside : BoolArray, shape (n_samples,)
         Membership in the cut component after the cut.
-    combined_inside : BoolArray, shape (n_samples,)
-        Joint membership of all components before the cut.
-    viable : BoolArray, shape (n_samples,)
-        Protected rows.
-    exclude : BoolArray, shape (n_samples,)
-        Rows listed in any removal order.
+    joint_viable : BoolArray, shape (n_samples,)
+        Protected rows inside jointly before the cut. The caller does not change the array.
     points : FloatArray, shape (n_samples, n_variables)
         Full-design trimming rows. They supply the viable-volume estimate.
-    component_inside_before : BoolArray, shape (n_samples,)
-        Membership in the cut component before the cut. A row already outside the component
-        gives this cut no credit in the local exclusion count.
 
     Returns
     -------
     CutDiagnostics
-        Product counts from ``combined_inside & component_inside`` and local counts from
-        ``component_inside`` alone. The viable-volume estimate of the proposed product is
+        Counts and measures of the cut. The viable-volume estimate of the proposed product is
         computed on first read, because the default rankings never read it.
     """
-    inside = combined_inside & component_inside
-    excluded_inside = int(np.count_nonzero(inside & exclude))
-    retained_viable = inside & viable
-    return CutDiagnostics(
+    return CutDiagnostics._from_counts(
         component,
         cut,
-        int(np.count_nonzero(retained_viable)),
-        excluded_inside,
-        int(np.count_nonzero(~inside & exclude)),
-        int(np.count_nonzero(inside)) - excluded_inside,
+        counts,
         measures,
-        int(np.count_nonzero(component_inside & viable)),
-        int(np.count_nonzero(component_inside_before & ~component_inside & exclude)),
-        int(np.count_nonzero(component_inside & ~exclude)),
-        lambda: _viable_box_volume(points, retained_viable),
+        lambda: _viable_box_volume(points, component_inside & joint_viable),
     )
 
 
@@ -1594,7 +1720,7 @@ def _component_trim_pass(
             try:
                 key = None
                 stored = None
-                if exact_masks and proposal_cache is not None:
+                if exact_masks and proposal_cache is not None and proposal_cache.store_proposals:
                     key = (
                         id(region),
                         component,
@@ -1636,9 +1762,20 @@ def _component_trim_pass(
                 bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray, BoolArray | None]
             ]
             best_by_anchor = {}
+            joint_viable = combined_inside & viable
+            # The exact masks give the memberships of every proposal, so one call counts the
+            # rows of all of them.
+            all_labels = inside_component[:, component][:, None] & ~removal_masks
+            mask_counts = (
+                _cut_counts(
+                    all_labels, combined_inside, viable, exclude, inside_component[:, component]
+                )
+                if exact_masks
+                else None
+            )
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
-                labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
+                labels = all_labels[:, candidate_index]
                 trial = _TrialRegion(region, local, labels, (*accepted[component], cut), work)
                 expected_membership: BoolArray | None = None
                 if exact_masks:
@@ -1670,16 +1807,25 @@ def _component_trim_pass(
                     or not inside_component[anchor, component]
                     or bool(component_inside[anchor])
                 )
+                counts = (
+                    mask_counts[candidate_index]
+                    if mask_counts is not None
+                    else _cut_counts(
+                        component_inside[:, None],
+                        combined_inside,
+                        viable,
+                        exclude,
+                        inside_component[:, component],
+                    )[0]
+                )
                 diagnostic = _cut_diagnostic(
                     component,
                     cut,
                     _measure_on_demand(trial, component, regions_before),
+                    counts,
                     component_inside,
-                    combined_inside,
-                    viable,
-                    exclude,
+                    joint_viable,
                     points,
-                    inside_component[:, component],
                 )
                 ranking = _proposal_ranking(cut_cost, diagnostic, "cut_cost", work)
                 if ranking is None:
@@ -1791,12 +1937,16 @@ def _component_trim_pass(
                     proposal_component,
                     proposal_cut,
                     retained_measures,
+                    _cut_counts(
+                        proposal_inside[:, None],
+                        combined_inside,
+                        viable,
+                        exclude,
+                        inside_component[:, proposal_component],
+                    )[0],
                     proposal_inside,
-                    combined_inside,
-                    viable,
-                    exclude,
+                    combined_inside & viable,
                     points,
-                    inside_component[:, proposal_component],
                 )
                 _ = retained.viable_volume
                 selected_diagnostics.append(retained)
@@ -2098,7 +2248,9 @@ def trim_components(
         else []
     )
     proposal_cache = (
-        _ProposalCache() if removal.shape[1] > 1 or passes is not TrimmingPasses.SINGLE else None
+        _ProposalCache(store_proposals=passes is not TrimmingPasses.SINGLE)
+        if removal.shape[1] > 1 or passes is not TrimmingPasses.SINGLE
+        else None
     )
 
     def prefers(incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult) -> bool:
@@ -2260,7 +2412,8 @@ def component_trimming_leanness(
     It considers individual cuts that remove non-kept rows and preserve all protected kept
     rows. It then attempts to combine the safe cuts. If their combined geometry is
     unavailable, loses a protected row, or retains the rejected target, the function applies
-    the first individually safe trial instead.
+    the first individually safe trial instead. A region with exact proposal masks is tested on
+    its masks, without a trial region per cut; the regions are the same.
     The accepted geometry can therefore remove fewer rows than the union of proposed removal
     masks. If no safe cut exists, the function leaves that component unchanged for the
     rejected sample.
@@ -2343,10 +2496,22 @@ def _component_leanness_pass(
     then cover both stages.
     Unavailable proposal arithmetic preserves the affected component and records
     work.trimming_unavailable. Other available component proposals still run.
-    The full update of each individual proposal is its trial. A rank-deficient hull trial
+    For a region without exact proposal masks, the full update of each individual proposal is
+    its trial. A rank-deficient hull trial
     (:class:`~designoptpy.sso.regions.base.RankDeficientEvidenceError`) is rejected: it adds one
     to ``work.rank_deficient_trials`` and records no unavailable geometry. The combined update
     of the safe proposals has no work, so it keeps its fallback to the first safe trial.
+
+    For a region with exact proposal masks (``exact_proposal_masks``), each mask is the
+    membership change of its applied cut, so the masks decide the individual proposals and no
+    trial region is built. Only the combined update, and the update of the first safe proposal
+    when the pass falls back to it, are built; a retained diagnostic builds the update of its
+    own proposal. The regions are the same as with one full trial per proposal. Such a trial
+    differs only for geometry that is unavailable in floating point: a proposal whose own
+    update is unavailable is then found only when it is applied, and the component stays
+    unchanged for that rejected row. Before, a trial dropped the proposal and the next safe one
+    could apply. In a component search of the drone family example (10+10 iterations, 300
+    samples), the trials took more than nine tenths of the search time.
 
     Parameters
     ----------
@@ -2429,10 +2594,18 @@ def _component_leanness_pass(
                     work.trimming_unavailable.append(GeometryEvidence(None, False, status))
                 continue
             work.proposed += len(payloads)
-            proposals: list[tuple[object, CandidateRegion, BoolArray]] = []
+            # A region with exact proposal masks removes exactly the rows of a mask when it
+            # applies that proposal (see RegionQuery), so its masks decide the trials without
+            # building a region. A region is built only when it is needed below.
+            exact_masks = bool(getattr(region, "exact_proposal_masks", False))
+            proposals: list[tuple[object, CandidateRegion | None, BoolArray, BoolArray]] = []
             for candidate_index, cut in enumerate(payloads):
                 work.completed += 1
                 labels = inside_component[:, component] & ~removal_masks[:, candidate_index]
+                if exact_masks:
+                    # Every returned mask removes the target row (see _region_removal_proposals).
+                    proposals.append((cut, None, ~labels & inside_component[:, component], labels))
+                    continue
                 # The full update of one proposal is its trial, because a safe proposal can
                 # become the update (see the fallback below). A rank-deficient one is rejected.
                 proposal = _apply_region_trimming(
@@ -2444,10 +2617,10 @@ def _component_leanness_pass(
                 if actual_inside[remove_index]:
                     continue
                 removed = inside_component[:, component] & ~actual_inside
-                proposals.append((cut, proposal, removed))
+                proposals.append((cut, proposal, removed, labels))
             if not proposals:
                 continue
-            candidate_matrix = np.column_stack([removed for _, _, removed in proposals])
+            candidate_matrix = np.column_stack([removed for _, _, removed, _ in proposals])
             perform_removal, trim_removal = _select_leanness_removal(
                 candidate_matrix, inside_all_keep
             )
@@ -2456,9 +2629,20 @@ def _component_leanness_pass(
             performed = [
                 proposal for proposal, flag in zip(proposals, perform_removal, strict=True) if flag
             ]
+            if exact_masks and collect_diagnostics:
+                # The diagnostics read the full update of each performed proposal.
+                performed = [
+                    (
+                        cut,
+                        _apply_region_trimming(region, local, labels, (cut,), work=work),
+                        removed,
+                        labels,
+                    )
+                    for cut, _, removed, labels in performed
+                ]
             labels = inside_component[:, component] & ~trim_removal
             updated = _apply_region_trimming(
-                region, local, labels, tuple(cut for cut, _, _ in performed)
+                region, local, labels, tuple(cut for cut, _, _, _ in performed)
             )
             combined_membership = None if updated is None else updated.classify(local).is_inside
             if (
@@ -2470,13 +2654,22 @@ def _component_leanness_pass(
                 # Individually safe proposal descriptions need not be safe when combined.
                 # A repeatable safe trial still makes progress without losing kept evidence.
                 performed = performed[:1]
-                updated = performed[0][1]
-            assert updated is not None
+                first_cut, updated, _, first_labels = performed[0]
+                if updated is None:
+                    # A region with exact masks builds the first safe proposal only now.
+                    updated = _apply_region_trimming(
+                        region, local, first_labels, (first_cut,), work=work
+                    )
+            if updated is None:
+                # The update is unavailable; work records why, and the component stays.
+                continue
             actual_inside = updated.classify(local).is_inside
             component_inside = inside_component[:, component]
             work.diagnostics_generated += len(performed)
             if collect_diagnostics:
-                for performed_cut, performed_region, performed_removed in performed:
+                for performed_cut, performed_region, performed_removed, _ in performed:
+                    if performed_region is None:
+                        continue
                     diagnostics.append(
                         _leanness_diagnostics(
                             component,

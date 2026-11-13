@@ -442,8 +442,16 @@ Planar pruning:
 - Detailed pruning then keeps a cut unless the other cuts imply it with at least `redundancy_margin`, default 1e-6 domain fractions.
   A non-redundancy witness is a point of the bounds that satisfies every other cut and projects below this cut's threshold plus the margin.
 - Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
-- A bounded linear program finds such a witness or shows that none exists, so planar pruning has no batch-size control.
-- `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
+- A bounded linear program finds such a witness or shows that none exists.
+- `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness no longer holds.
+- `redundancy_proof="screened"` (default) decides most of these tests with two block-diagonal programs.
+  A screen first bounds every untested cut over the domain and the cuts that a witness keeps; a bound of at least the threshold plus twice the margin removes the cut in any test order.
+  One joint program then bounds each remaining test. Its point keeps a cut, and before the first removal its bound can remove one; each other test solves its own program.
+  Weak duality turns the solver multipliers into lower bounds that solver error can weaken but not make wrong.
+- `redundancy_proof="per-cut"` solves one program for each test, in input order.
+  The two proofs keep the same cuts unless a solver misses a minimum by more than the margin.
+  In a component search of the drone family example (10+10 iterations, 300 samples), the screened proof needed about 0.6 times as many solver calls, with identical regions.
+- The equal-normal grouping looks up each unit normal in a dictionary of the retained normals, so the cheap rule costs one pass over the cuts.
 
 Redundancy-check schedule:
 
@@ -633,6 +641,9 @@ Cost of ranking:
 
 - A cut's region measures (`CutDiagnostics.component_measure` and `total_measure`) are computed only when a ranking reads them.
 - The default rankings use only sample counts, so mask ranking builds no trial region and computes no Monte Carlo measure.
+- The row counts of all exact-mask proposals of one component and step come from one set of column reductions of their membership matrix.
+- Anchored passes (`REDUCED` and `FULL`) store the exact-mask proposals of each state, because they repeat the states of earlier passes.
+  Single passes store none: each removal order removes other rows first, so their states rarely repeat.
 - A ranking that reads a measure builds the trial copy of that proposal, with the accepted cuts of the pass.
 - A planar trial copy skips the detailed redundancy check, so it can keep cuts that the check would remove as redundant by at least its margin.
   Such cuts exclude no point, so the trial copy has the same membership and ranks the proposal like a fully checked copy.
@@ -656,6 +667,11 @@ Consolidation and leanness:
 - Leanness means removing geometry unsupported by kept evaluated samples.
   Final and per-iteration leanness remove this geometry while preserving jointly viable evaluated rows.
 - Leanness first tests individual safe cuts, then their combined update. If the combination is unsafe, it can keep only the first safe cut.
+- For a region with exact proposal masks, the masks decide the individual cuts, so leanness builds no trial region for them.
+  It builds the combined update, and the update of the first safe cut only when it falls back to that cut.
+  A region without exact masks gets one full trial update per proposal.
+  Both ways give the same regions: an exact mask is the membership of the applied cut (see above).
+  In a component search of the drone family example (10+10 iterations, 300 samples), leanness took about 1/400 of its former time, with bit-identical regions and measures.
 - If an iteration rolls back, it retains evidence from the accepted candidate.
 
 Box leanness:

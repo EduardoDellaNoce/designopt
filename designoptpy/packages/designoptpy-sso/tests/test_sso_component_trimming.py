@@ -2795,3 +2795,52 @@ def test_empty_order_retains_observed_geometry_and_ingests_evidence() -> None:
         _UNIT_REGION.classify([[0.0], [0.5], [1.0]]).is_inside,
         [True, True, True],
     )
+
+
+def test_planar_leanness_gives_the_same_regions_from_masks_and_from_full_trials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leanness decided by exact proposal masks gives the same planar regions as full trials.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that hides the exact proposal masks of planar regions for one run and restores
+        them afterwards.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A planar region has exact proposal masks, so leanness reads each mask instead of building a
+    trial region for each proposal. Hiding the masks makes leanness build a full update for
+    every proposal, with the redundancy proof at every update (cadence one). Both runs must
+    keep the same cuts, bit for bit, and the same membership.
+
+    Regression: a mask-based leanness that selects other cuts, or leaves another redundancy
+    state, than one full trial per proposal.
+    """
+    rng = np.random.default_rng(11)
+    points = rng.uniform(0.0, 1.0, size=(60, 2))
+    is_keep = np.linalg.norm(points - 0.5, axis=1) <= 0.3
+    bounds = Box(np.zeros(2), np.ones(2))
+    region = PlanarRegion(bounds, check_redundancy_cadence=1).generated(points, ())
+    order = np.flatnonzero(~is_keep)
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+    cheap = component_trimming_leanness(points, is_keep, order, layout, (region,))
+    monkeypatch.setattr(PlanarRegion, "exact_proposal_masks", property(lambda self: False))
+    full = component_trimming_leanness(points, is_keep, order, layout, (region,))
+    monkeypatch.undo()
+    cheap_region, full_region = cheap[0], full[0]
+    assert isinstance(cheap_region, PlanarRegion) and isinstance(full_region, PlanarRegion)
+    assert len(cheap_region.cuts) > 0
+    assert len(cheap_region.cuts) == len(full_region.cuts)
+    for first, second in zip(cheap_region.cuts, full_region.cuts, strict=True):
+        assert first.anchor.tobytes() == second.anchor.tobytes()
+        assert first.inward_normal.tobytes() == second.inward_normal.tobytes()
+    np.testing.assert_array_equal(
+        cheap_region.classify(points).is_inside, full_region.classify(points).is_inside
+    )

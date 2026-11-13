@@ -19,10 +19,12 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from itertools import combinations, islice
 from math import comb
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.optimize import linprog
+from scipy.sparse import block_diag, coo_array
 from scipy.spatial import ConvexHull, QhullError
 
 from designoptpy.core.arrays import (
@@ -230,6 +232,7 @@ def prune_planar_cuts(
     redundancy_margin: float = 1e-6,
     detailed: bool = True,
     witnesses: Sequence[FloatArray | None] | None = None,
+    redundancy_proof: Literal["screened", "per-cut"] = "screened",
 ) -> tuple[tuple[PlanarCut, ...], tuple[FloatArray | None, ...]]:
     """Remove duplicate, dominated, and geometrically redundant half-spaces.
 
@@ -262,6 +265,13 @@ def prune_planar_cuts(
         detailed check, or None. Each supplied point is checked again before use, so an
         invalid point costs one linear program but cannot keep a redundant cut.
         None, the default, supplies no witnesses.
+    redundancy_proof : {"screened", "per-cut"}, default="screened"
+        How the detailed check reaches its linear-program decisions. ``"per-cut"`` solves one
+        linear program for each cut without a witness, in input order. ``"screened"`` decides
+        most cuts with block-diagonal programs and weak-duality bounds and solves only the
+        remaining tests one by one (see :func:`_screened_proof`). Both give the same cuts
+        unless a solver misses a minimum by more than ``redundancy_margin``; ``"screened"``
+        needs far fewer solver calls when many cuts lack a witness.
 
     Returns
     -------
@@ -277,8 +287,8 @@ def prune_planar_cuts(
     Raises
     ------
     ValueError
-        ``redundancy_margin`` is negative or not finite, or ``witnesses`` does not have one
-        entry per cut.
+        ``redundancy_margin`` is negative or not finite, ``witnesses`` does not have one
+        entry per cut, or ``redundancy_proof`` is unknown.
     GeometryUnavailableError
         A unit-box coefficient or threshold is outside the floating-point range.
 
@@ -318,14 +328,21 @@ def prune_planar_cuts(
 
     if not np.isfinite(redundancy_margin) or redundancy_margin < 0:
         raise ValueError("redundancy_margin must be finite and nonnegative")
+    if redundancy_proof not in ("screened", "per-cut"):
+        raise ValueError("redundancy_proof must be 'screened' or 'per-cut'")
     supplied = (None,) * len(cuts) if witnesses is None else tuple(witnesses)
     if len(supplied) != len(cuts):
         raise ValueError("witnesses must have one entry per cut")
     # Each retained entry holds a cut, its unit direction, its unit-box threshold, and its witness.
-    retained: list[tuple[PlanarCut, FloatArray, float, FloatArray | None]] = []
+    # The entries keep insertion order under integer keys. A dominated entry leaves, and its
+    # stronger replacement joins at the end, as a list deletion and append would place it.
+    entries: dict[int, tuple[PlanarCut, FloatArray, float, FloatArray | None]] = {}
+    # Exact unit normals map to the key of their retained entry. A dictionary lookup finds the
+    # same entry as a comparison with every retained unit, in constant expected time.
+    by_unit: dict[bytes, int] = {}
     active = np.flatnonzero(bounds.lower < bounds.upper)
     widths = bounds.upper - bounds.lower
-    for cut, witness in zip(cuts, supplied, strict=True):
+    for key, (cut, witness) in enumerate(zip(cuts, supplied, strict=True)):
         # Use the unscaled coefficients m = widths * w, so equal coefficients give a
         # bitwise-equal unit normal whatever the threshold.
         with np.errstate(over="ignore", invalid="ignore"):
@@ -338,71 +355,399 @@ def prune_planar_cuts(
             )
         if not np.any(coefficients):
             # A cut that is constant on a flat domain has no unit normal, so it joins no group.
-            retained.append((cut, coefficients, offset, witness))
+            entries[key] = (cut, coefficients, offset, witness)
             continue
         scale = float(np.max(np.abs(coefficients)))
         norm = float(np.linalg.norm(coefficients / scale))
         unit = coefficients / scale / norm
         threshold = offset / scale / norm
-        parallel_index = next(
-            (
-                index
-                for index, (_, other_unit, _, _) in enumerate(retained)
-                if np.array_equal(unit, other_unit)
-            ),
-            None,
-        )
-        if parallel_index is None:
-            retained.append((cut, unit, threshold, witness))
-        elif threshold > retained[parallel_index][2]:
+        # Adding zero turns -0.0 into 0.0, so the bytes are equal exactly when the values are.
+        unit_key = (unit + 0.0).tobytes()
+        parallel_key = by_unit.get(unit_key)
+        if parallel_key is None:
+            entries[key] = (cut, unit, threshold, witness)
+            by_unit[unit_key] = key
+        elif threshold > entries[parallel_key][2]:
             # The weaker cut leaves. The stronger cut stays in its own input position.
-            del retained[parallel_index]
-            retained.append((cut, unit, threshold, witness))
+            del entries[parallel_key]
+            entries[key] = (cut, unit, threshold, witness)
+            by_unit[unit_key] = key
+    retained = list(entries.values())
     if not detailed or len(retained) <= 1:
         return tuple(item[0] for item in retained), tuple(item[3] for item in retained)
 
     # Rows encode ``rows @ unit_point >= thresholds`` with ``point = lower + widths * unit_point``.
     rows = np.stack([item[1] for item in retained])
     thresholds = np.asarray([item[2] for item in retained])
-    # Rounding allowance per unit of term magnitude, as in planar membership.
-    allowance = planar_rounding_factor(active.size) * np.finfo(float).eps
-    keep = np.ones(len(retained), dtype=bool)
-    proofs = [item[3] for item in retained]
-    for index, (_, unit, threshold, witness) in enumerate(retained):
-        others = keep.copy()
-        others[index] = False
-        if witness is not None:
-            # Clipping maps the supplied point into the bounds; the checks apply to that point.
-            point = np.clip((witness - bounds.lower)[active] / widths[active], 0.0, 1.0)
-            other_rows, other_thresholds = rows[others], thresholds[others]
-            rounding = allowance * (np.abs(other_rows) @ point + np.abs(other_thresholds))
-            satisfies_others = np.all(other_rows @ point - other_thresholds >= -rounding)
-            if satisfies_others and float(unit @ point) < threshold + redundancy_margin:
-                continue
-        proofs[index] = None
-        if not np.any(others):
-            continue
-        result = linprog(
-            unit,
-            A_ub=-rows[others],
-            b_ub=-thresholds[others],
-            bounds=[(0.0, 1.0)] * active.size,
-            method="highs",
-        )
-        if not result.success:
-            continue
-        # The other cuts imply this cut with at least the margin, so it excludes no point.
-        if float(result.fun) >= threshold + redundancy_margin:
-            keep[index] = False
+    # Witnesses in unit-box coordinates. Clipping maps a supplied point into the bounds; the
+    # checks apply to that point.
+    unit_witnesses = [
+        None
+        if item[3] is None
+        else np.clip((item[3] - bounds.lower)[active] / widths[active], 0.0, 1.0)
+        for item in retained
+    ]
+    proof_rule = (
+        _per_cut_proof if redundancy_proof == "per-cut" or not active.size else _screened_proof
+    )
+    keep, unit_proofs = proof_rule(rows, thresholds, unit_witnesses, redundancy_margin)
+    proofs: list[FloatArray | None] = []
+    for item, unit_proof, supplied_unit in zip(retained, unit_proofs, unit_witnesses, strict=True):
+        if unit_proof is None:
+            proofs.append(None)
+        elif unit_proof is supplied_unit:
+            # A supplied witness that still holds stays as it was given.
+            proofs.append(item[3])
         else:
             proof = bounds.lower.copy()
-            proof[active] += widths[active] * np.clip(result.x, 0.0, 1.0)
+            proof[active] += widths[active] * np.clip(unit_proof, 0.0, 1.0)
             proof.setflags(write=False)
-            proofs[index] = proof
+            proofs.append(proof)
     return (
         tuple(item[0] for item, kept in zip(retained, keep, strict=True) if kept),
         tuple(proof for proof, kept in zip(proofs, keep, strict=True) if kept),
     )
+
+
+#: Most constraint rows of one block linear program of the screened redundancy proof. The limit
+#: bounds the memory of one program; it changes only time and memory, not a decision.
+_MAXIMUM_BLOCK_ROWS = 32768
+
+
+def _witness_holds(
+    rows: FloatArray,
+    thresholds: FloatArray,
+    index: int,
+    others: BoolArray,
+    point: FloatArray,
+    margin: float,
+) -> bool:
+    """Return whether a unit-box point shows that cut ``index`` is needed.
+
+    Parameters
+    ----------
+    rows, thresholds : ndarray
+        Unit rows ``g`` and thresholds ``h`` of the cuts ``g @ u >= h``.
+    index : int
+        Cut to test.
+    others : ndarray of bool
+        Cuts that the point must satisfy.
+    point : ndarray of shape (d,)
+        Point in unit-box coordinates.
+    margin : float
+        Redundancy margin.
+
+    Returns
+    -------
+    bool
+        True when the point satisfies every other cut within the rounding allowance of planar
+        membership, ``max(10, d + 2) * eps`` times the magnitude of the terms, and its
+        projection on cut ``index`` lies below the threshold plus ``margin``.
+    """
+    allowance = planar_rounding_factor(rows.shape[1]) * np.finfo(float).eps
+    other_rows, other_thresholds = rows[others], thresholds[others]
+    rounding = allowance * (np.abs(other_rows) @ point + np.abs(other_thresholds))
+    satisfies_others = bool(np.all(other_rows @ point - other_thresholds >= -rounding))
+    return satisfies_others and float(rows[index] @ point) < thresholds[index] + margin
+
+
+def _single_program(
+    rows: FloatArray, thresholds: FloatArray, index: int, others: BoolArray
+) -> tuple[float, FloatArray] | None:
+    """Minimize the projection on cut ``index`` over the unit box and the other cuts.
+
+    Parameters
+    ----------
+    rows, thresholds : ndarray
+        Unit rows and thresholds of the cuts ``rows @ u >= thresholds``.
+    index : int
+        Objective cut.
+    others : ndarray of bool
+        Constraint cuts.
+
+    Returns
+    -------
+    tuple of (float, ndarray) or None
+        Minimum and minimizer in unit-box coordinates; ``None`` when the solver fails.
+    """
+    result = linprog(
+        rows[index],
+        A_ub=-rows[others],
+        b_ub=-thresholds[others],
+        bounds=[(0.0, 1.0)] * rows.shape[1],
+        method="highs",
+    )
+    if not result.success:
+        return None
+    return float(result.fun), np.asarray(result.x, dtype=float)
+
+
+def _per_cut_proof(
+    rows: FloatArray,
+    thresholds: FloatArray,
+    witnesses: Sequence[FloatArray | None],
+    margin: float,
+) -> tuple[BoolArray, list[FloatArray | None]]:
+    """Decide the cuts in input order with one linear program per cut without a witness.
+
+    Parameters
+    ----------
+    rows, thresholds : ndarray
+        Unit rows and thresholds of the cuts ``rows @ u >= thresholds``.
+    witnesses : sequence of ndarray or None
+        Supplied witness of each cut in unit-box coordinates.
+    margin : float
+        Redundancy margin.
+
+    Returns
+    -------
+    keep : ndarray of bool
+        Cuts that stay.
+    proofs : list of ndarray or None
+        Witness of each cut in unit-box coordinates; the supplied object when it still holds.
+
+    Notes
+    -----
+    Cut ``i`` is tested against the cuts that are kept at its turn. A supplied witness that
+    still holds keeps it. Otherwise a linear program minimizes its projection over the other
+    cuts and the unit box. A minimum of at least its threshold plus ``margin`` removes it; a
+    smaller minimum keeps it, and the minimizer becomes its witness. A failed solve keeps it
+    without a witness, and a cut without another kept cut stays.
+    """
+    keep = np.ones(rows.shape[0], dtype=bool)
+    proofs = list(witnesses)
+    for index, witness in enumerate(witnesses):
+        others = keep.copy()
+        others[index] = False
+        if witness is not None and _witness_holds(rows, thresholds, index, others, witness, margin):
+            continue
+        proofs[index] = None
+        if not np.any(others):
+            continue
+        solved = _single_program(rows, thresholds, index, others)
+        if solved is None:
+            continue
+        minimum, point = solved
+        # The other cuts imply this cut with at least the margin, so it excludes no point.
+        if minimum >= thresholds[index] + margin:
+            keep[index] = False
+        else:
+            proofs[index] = point
+    return keep, proofs
+
+
+def _block_program_bounds(
+    rows: FloatArray,
+    thresholds: FloatArray,
+    objectives: Sequence[int],
+    masks: Sequence[BoolArray],
+) -> tuple[FloatArray, FloatArray, FloatArray | None]:
+    """Bound several cut projections with one block-diagonal linear program.
+
+    Block ``b`` minimizes ``rows[objectives[b]] @ u`` over the unit box and the cuts selected by
+    ``masks[b]``. The blocks share no variable, so one program solves all of them: the optimum
+    of the sum is the sum of the block optima, and each block of the solution is optimal.
+
+    Parameters
+    ----------
+    rows, thresholds : ndarray
+        Unit rows and thresholds of the cuts ``rows @ u >= thresholds``.
+    objectives : sequence of int
+        Objective cut of each block.
+    masks : sequence of ndarray of bool
+        Constraint cuts of each block.
+
+    Returns
+    -------
+    bounds : ndarray
+        Guaranteed lower bound of each block minimum; ``-inf`` when the solver fails.
+    values : ndarray
+        Objective of each block at the solver point; ``inf`` when the solver fails.
+    points : ndarray of shape (n_blocks, d) or None
+        Solver point of each block; ``None`` when the solver fails.
+
+    Notes
+    -----
+    For multipliers ``y >= 0`` of the rows ``G @ u >= h`` of one block and every feasible ``u``
+    of that block, ``g @ u = (g - y @ G) @ u + y @ G @ u >= sum(min(g - y @ G, 0)) + y @ h``,
+    because ``0 <= u <= 1``. The right side is a lower bound for any ``y >= 0`` (weak duality);
+    at exact optimal multipliers it equals the minimum (strong duality). The solver
+    multipliers therefore give a bound that solver error can weaken but not make wrong. The
+    function subtracts a rounding allowance of ``(n_rows + d + 2) * eps`` times the sum of the
+    magnitudes of the terms, so the bound also holds in floating-point arithmetic.
+    """
+    count, dimension = len(objectives), rows.shape[1]
+    objective_rows = rows[list(objectives)]
+    blocks = [-rows[mask] for mask in masks]
+    total_rows = sum(block.shape[0] for block in blocks)
+    result = linprog(
+        objective_rows.reshape(-1),
+        A_ub=block_diag([coo_array(block) for block in blocks], format="csr")
+        if total_rows
+        else None,
+        b_ub=np.concatenate([-thresholds[mask] for mask in masks]) if total_rows else None,
+        bounds=(0.0, 1.0),
+        method="highs",
+    )
+    if not result.success:
+        return np.full(count, -np.inf), np.full(count, np.inf), None
+    points = np.asarray(result.x, dtype=float).reshape(count, dimension)
+    values = np.sum(objective_rows * points, axis=1)
+    multipliers = (
+        np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
+        if total_rows
+        else np.empty(0)
+    )
+    bounds = np.empty(count)
+    first = 0
+    for block, (objective, mask) in enumerate(zip(objective_rows, masks, strict=True)):
+        block_rows, block_thresholds = rows[mask], thresholds[mask]
+        y = multipliers[first : first + block_rows.shape[0]]
+        first += block_rows.shape[0]
+        reduced = objective - y @ block_rows
+        magnitude = (
+            y @ np.abs(block_thresholds)
+            + np.sum(np.abs(objective))
+            + np.sum(y @ np.abs(block_rows))
+        )
+        allowance = (block_rows.shape[0] + dimension + 2) * np.finfo(float).eps * magnitude
+        bounds[block] = y @ block_thresholds + np.sum(np.minimum(reduced, 0.0)) - allowance
+    return bounds, values, points
+
+
+def _screened_proof(
+    rows: FloatArray,
+    thresholds: FloatArray,
+    witnesses: Sequence[FloatArray | None],
+    margin: float,
+) -> tuple[BoolArray, list[FloatArray | None]]:
+    """Decide the cuts as :func:`_per_cut_proof` does, with most decisions from block programs.
+
+    Parameters
+    ----------
+    rows, thresholds : ndarray
+        Unit rows and thresholds of the cuts ``rows @ u >= thresholds``.
+    witnesses : sequence of ndarray or None
+        Supplied witness of each cut in unit-box coordinates.
+    margin : float
+        Redundancy margin.
+
+    Returns
+    -------
+    keep : ndarray of bool
+        Cuts that stay.
+    proofs : list of ndarray or None
+        Witness of each cut in unit-box coordinates; the supplied object when it still holds.
+
+    Notes
+    -----
+    The proof runs four steps:
+
+    1. Witnesses. A supplied witness that holds against all other cuts keeps its cut. It
+       holds later too, because removals only enlarge the region of a test. These kept cuts
+       form the set ``K``; the other cuts are the candidates.
+    2. Screen. One block program bounds the projection of every candidate over the unit box
+       and ``K`` (:func:`_block_program_bounds`). The region of each test lies inside that
+       region, because ``K`` is never removed. A bound of at least the threshold plus
+       ``2 * margin`` therefore proves the candidate redundant for every test order. Such a cut
+       never bounds the region of another test, so these cuts leave at once.
+    3. Joint bounds. For the remaining candidates, in input order and in blocks of at most
+       :data:`_MAXIMUM_BLOCK_ROWS` constraint rows, one block program solves the test of each
+       candidate with the cuts kept at the start of the block. It gives a point and a lower
+       bound per test.
+    4. Tests, in input order. A point strictly beyond its cut keeps the cut, because a later
+       removal only enlarges the region of the test; the point becomes the witness. Before the
+       first removal in a block, a lower bound of at least the threshold plus ``2 * margin``
+       removes the cut. A removal makes the later bounds of the block out of date, because they
+       used the removed cut. Every other test solves its own program, as the per-cut proof
+       does.
+
+    Agreement with the per-cut proof: a removal here needs a proven minimum of at least the
+    threshold plus ``2 * margin``, and the per-cut proof removes at a computed minimum of at
+    least the threshold plus ``margin``. A keep by a point needs a minimum below the threshold,
+    and the per-cut proof keeps below the threshold plus ``margin``. The decisions
+    can therefore differ only when a program misses its minimum by more than ``margin``, the
+    error that the margin is chosen to exceed. The witnesses can differ, but a witness only
+    keeps a cut that its program also keeps. As in the per-cut proof, a cut that has no other
+    kept cut at its turn stays: only the last cut can meet this case, when every earlier cut
+    left.
+    """
+    count = rows.shape[0]
+    keep = np.ones(count, dtype=bool)
+    proofs: list[FloatArray | None] = list(witnesses)
+    decided = np.zeros(count, dtype=bool)
+    for index, witness in enumerate(witnesses):
+        others = np.ones(count, dtype=bool)
+        others[index] = False
+        if witness is not None and _witness_holds(rows, thresholds, index, others, witness, margin):
+            decided[index] = True
+        else:
+            proofs[index] = None
+    candidates = [index for index in range(count) if not decided[index]]
+
+    # Step 2: the screen over the unit box and the witnessed cuts.
+    if len(candidates) >= 2:
+        screened: list[int] = []
+        per_block = max(1, _MAXIMUM_BLOCK_ROWS // max(1, int(np.count_nonzero(decided))))
+        for start in range(0, len(candidates), per_block):
+            block = candidates[start : start + per_block]
+            lower_bounds, _, _ = _block_program_bounds(
+                rows, thresholds, block, [decided] * len(block)
+            )
+            screened.extend(
+                index
+                for index, bound in zip(block, lower_bounds, strict=True)
+                if bound - thresholds[index] >= 2.0 * margin
+            )
+        keep[screened] = False
+        candidates = [index for index in candidates if keep[index]]
+
+    # Steps 3 and 4: joint bounds with the current cuts, then the tests in input order.
+    position = 0
+    while position < len(candidates):
+        per_block = max(1, _MAXIMUM_BLOCK_ROWS // max(1, int(np.count_nonzero(keep)) - 1))
+        block = candidates[position : position + per_block]
+        position += len(block)
+        masks = []
+        for index in block:
+            mask = keep.copy()
+            mask[index] = False
+            masks.append(mask)
+        if len(block) >= 2:
+            lower_bounds, values, points = _block_program_bounds(rows, thresholds, block, masks)
+        else:
+            lower_bounds, values, points = np.full(1, -np.inf), np.full(1, np.inf), None
+        removed_in_block = False
+        for offset, index in enumerate(block):
+            others = keep.copy()
+            others[index] = False
+            if not np.any(others):
+                continue
+            if points is not None and values[offset] - thresholds[index] < 0.0:
+                # A point of the test region lies strictly beyond the cut, so the cut is needed.
+                # A point exactly on the cut proves nothing: with a zero margin, the per-cut
+                # proof removes a cut whose minimum equals its threshold.
+                proofs[index] = points[offset]
+                continue
+            if not removed_in_block and lower_bounds[offset] - thresholds[index] >= 2.0 * margin:
+                keep[index] = False
+                removed_in_block = True
+                continue
+            solved = _single_program(rows, thresholds, index, others)
+            if solved is None:
+                continue
+            minimum, point = solved
+            if minimum >= thresholds[index] + margin:
+                keep[index] = False
+                removed_in_block = True
+            else:
+                proofs[index] = point
+    if count and not np.any(keep):
+        # The per-cut proof keeps the last cut when every earlier cut left: it has no other
+        # cut to imply it at its turn.
+        keep[-1] = True
+        proofs[-1] = None
+    return keep, proofs
 
 
 @dataclass(frozen=True, slots=True, eq=False)

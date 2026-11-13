@@ -118,6 +118,11 @@ class CornerCut(ImmutableArrayRecord):
         return np.where(self.corner_direction, self.anchor, -self.anchor)
 
 
+#: Most directed differences in one block of :meth:`CornerRemovalRegion.classify`. The limit
+#: bounds the temporary memory of one block; it changes only time and memory, not a label.
+_CLASSIFY_BLOCK_ENTRIES = 2**21
+
+
 def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     """Remove duplicate or dominated corner orthants while preserving order.
 
@@ -137,26 +142,34 @@ def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     removed by a larger signed anchor. The function keeps only the undominated anchors for
     each direction.
     The comparison is exact, so it uses no tolerance.
+    Cuts with other directions cannot dominate each other, so the function compares each cut
+    only with the retained cuts of its direction. It keeps them grouped by direction, so the
+    work grows with the cuts times the size of their group instead of the cuts squared.
     """
 
-    retained: list[CornerCut] = []
-    for cut in cuts:
-        matching = [
-            index
-            for index, other in enumerate(retained)
-            if np.array_equal(cut.corner_direction, other.corner_direction)
-        ]
+    # The retained cuts keep insertion order under integer keys. A dominated cut leaves, and the
+    # new cut joins at the end, as a list deletion and append would place them.
+    retained: dict[int, CornerCut] = {}
+    # Each direction pattern maps to the keys and the signed anchors of its retained cuts. Only
+    # cuts with equal directions can dominate each other, so a cut is compared with its group.
+    groups: dict[tuple[int, bytes], tuple[list[int], list[FloatArray]]] = {}
+    for key, cut in enumerate(cuts):
+        direction = cut.corner_direction
+        members, anchors = groups.setdefault((direction.size, direction.tobytes()), ([], []))
         threshold = cut.signed_anchor
-        dominated = any(np.all(retained[index].signed_anchor <= threshold) for index in matching)
-        if dominated:
-            continue
-        retained = [
-            other
-            for index, other in enumerate(retained)
-            if index not in matching or not np.all(threshold <= other.signed_anchor)
-        ]
-        retained.append(cut)
-    return tuple(retained)
+        if members:
+            signed = np.stack(anchors)
+            if np.any(np.all(signed <= threshold, axis=1)):
+                continue
+            weaker = np.all(threshold <= signed, axis=1)
+            for member in np.asarray(members)[weaker]:
+                del retained[int(member)]
+            members[:] = [member for member, drop in zip(members, weaker, strict=True) if not drop]
+            anchors[:] = [anchor for anchor, drop in zip(anchors, weaker, strict=True) if not drop]
+        retained[key] = cut
+        members.append(key)
+        anchors.append(threshold)
+    return tuple(retained.values())
 
 
 def _classify_corner_geometry(
@@ -823,12 +836,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     measure_estimation_factor : int
         Multiplier used to derive the measure-estimation sample count.
     use_3d_operations : bool
-        If true, use temporary arrays with axes (samples, cuts, coordinates).
-        This supports any coordinate count, not only three-variable geometry.
-        Temporary coordinate storage scales as samples times cuts times
-        coordinates. False, the default, processes one cut at a time and limits
-        that workspace to samples times coordinates. Both retain a sample-by-cut
-        deficit matrix.
+        If true, membership classifies every row in one block. False, the default, classifies
+        the rows in blocks of at most ``2**21`` row-cut-coordinate entries, which bounds the
+        temporary memory. Both compute the same deficits: for each coordinate, they form the
+        directed differences of the block rows and all cuts and keep their running minimum.
+        Both retain a sample-by-cut deficit matrix.
     compute_variant_score : bool
         If false (the default), the score is the largest cut deficit. If true, the score is the
         negative geometric mean of inside margins or the Euclidean norm of positive
@@ -1189,28 +1201,36 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         bounding_box = self.membership_box if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
-        if self.use_3d_operations:
-            anchors = np.stack([cut.anchor for cut in self.cuts])
-            directions = np.stack([cut.corner_direction for cut in self.cuts])
-            directional = np.where(
-                directions[None, :, :],
-                points[:, None, :] - anchors[None, :, :],
-                anchors[None, :, :] - points[:, None, :],
-            )
-            deficits = np.min(directional, axis=2)
-            removed = np.any(np.all(directional > 0, axis=2), axis=1)
-        else:
-            removed_scores: list[FloatArray] = []
-            removed = np.zeros(points.shape[0], dtype=bool)
-            for cut in self.cuts:
-                directional_cut = np.where(
-                    cut.corner_direction,
-                    points - cut.anchor,
-                    cut.anchor - points,
+        anchors = np.stack([cut.anchor for cut in self.cuts])
+        directions = np.stack([cut.corner_direction for cut in self.cuts])
+        # One block holds every row with use_3d_operations; otherwise a block holds at most
+        # _CLASSIFY_BLOCK_ENTRIES differences, so the temporary memory stays bounded. Both
+        # give the same values.
+        block_rows = (
+            max(points.shape[0], 1)
+            if self.use_3d_operations
+            else max(1, _CLASSIFY_BLOCK_ENTRIES // directions.size)
+        )
+        deficits = np.empty((points.shape[0], len(self.cuts)))
+        for start in range(0, points.shape[0], block_rows):
+            rows = points[start : start + block_rows]
+            # The deficit is the smallest directed difference over the coordinates. A running
+            # minimum over the coordinates gives the same values as a minimum over a
+            # rows-by-cuts-by-coordinates array, without that array.
+            block = deficits[start : start + rows.shape[0]]
+            for coordinate in range(anchors.shape[1]):
+                directed = np.where(
+                    directions[None, :, coordinate],
+                    rows[:, coordinate, None] - anchors[None, :, coordinate],
+                    anchors[None, :, coordinate] - rows[:, coordinate, None],
                 )
-                removed |= np.all(directional_cut > 0, axis=1)
-                removed_scores.append(np.min(directional_cut, axis=1))
-            deficits = np.column_stack(removed_scores)
+                if coordinate == 0:
+                    block[...] = directed
+                else:
+                    np.minimum(block, directed, out=block)
+        # A cut removes a row when every directed difference is positive, that is, when their
+        # smallest value is positive.
+        removed = np.any(deficits > 0, axis=1)
         if self.compute_variant_score:
             inside, score = deficit_to_label_score(deficits)
         else:
