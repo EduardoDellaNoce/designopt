@@ -331,6 +331,7 @@ fn parallel_dominance(cuts: &[PlanarCut], widths: &Array1<f64>) -> Vec<bool> {
 /// Return retained cuts and aligned physical witness points. A failed solve keeps its cut.
 /// A stored witness on the keep side of the margin proves that a cut is needed, so it replaces a repeated solve.
 /// The finite nonnegative margin lies on the keep side, so near-parallel narrow strips are preserved.
+/// Each minimum comes from `redundancy_minimum`, which solves the program on a growing subset of rows.
 /// This is the rule `PlanarRedundancyRule::Exact`.
 pub fn prune_planar_cuts(
     cuts: &[PlanarCut],
@@ -362,11 +363,12 @@ pub fn prune_planar_cuts(
                     continue;
                 }
             }
-            let matrix = Array2::from_shape_fn((others.len(), bounds.dimension()), |(i, j)| {
-                -retained[others[i]].1[j]
-            });
-            let rhs = Array1::from_iter(others.iter().map(|&other| -retained[other].2));
-            let solution = solve_unit_lp(retained[index].1.clone(), matrix, rhs)?;
+            let solution = redundancy_minimum(
+                &retained,
+                index,
+                &others,
+                retained[index].2 + redundancy_margin,
+            )?;
             retained[index].3 = None;
             if let Some((value, point)) = solution {
                 if value >= retained[index].2 + redundancy_margin {
@@ -467,6 +469,67 @@ pub fn prune_planar_cuts_by_witness(
         };
     }
     Ok(collect_retained(retained, keep))
+}
+
+/// Return the minimum of the unit normal of cut `index` over the unit box and the `others` cuts,
+/// with a minimizing point, or None when a program fails.
+///
+/// Behavior: the method solves the program with a subset of the rows of `others`, which starts empty.
+/// It stops when the minimum reaches `stop_at`, or when the minimizing point meets every other row
+/// within the simplex feasibility tolerance (relative to the row threshold, at least 1). Otherwise it
+/// adds the most violated rows, at most `max(2 * dimension, 8)`, and solves again. Each round adds at
+/// least one row, so at most `others.len()` rounds run. This is constraint generation.
+///
+/// Theory: fewer rows give a larger feasible set, so each subset minimum is a lower bound of the full
+/// minimum. A subset minimum at or above `stop_at` therefore proves redundancy at once. A minimizing
+/// point that meets every row is feasible for the full program, so its value is the full minimum.
+/// The decision of `prune_planar_cuts` compares only this minimum with `stop_at`, so in exact arithmetic
+/// it equals the decision of one program with every row. Only the stored witness point can differ when
+/// the program has several minimizing points. The subset programs have few rows, so each one costs far
+/// less than the full program, whose dense simplex work grows with the cube of the row count. They also
+/// fail less often. Where a full program fails numerically, its cut stays without proof; the subset
+/// programs can then prove the removal, so later growth and trimming can differ in floating point.
+fn redundancy_minimum(
+    retained: &[PlanarCutCandidate],
+    index: usize,
+    others: &[usize],
+    stop_at: f64,
+) -> RegionResult<Option<(f64, Array1<f64>)>> {
+    let dimension = retained[index].1.len();
+    let tolerance = SimplexOptions::default().feasibility_tolerance;
+    let batch = (2 * dimension).max(8);
+    let mut active: Vec<usize> = Vec::new();
+    let mut is_active = vec![false; retained.len()];
+    loop {
+        let matrix = Array2::from_shape_fn((active.len(), dimension), |(i, j)| {
+            -retained[active[i]].1[j]
+        });
+        let rhs = Array1::from_iter(active.iter().map(|&other| -retained[other].2));
+        let Some((value, point)) = solve_unit_lp(retained[index].1.clone(), matrix, rhs)? else {
+            return Ok(None);
+        };
+        if value >= stop_at {
+            return Ok(Some((value, point)));
+        }
+        let mut violated: Vec<(f64, usize)> = others
+            .iter()
+            .filter(|&&other| !is_active[other])
+            .filter_map(|&other| {
+                let (_, normal, threshold, _) = &retained[other];
+                let gap = threshold - normal.dot(&point);
+                (gap > tolerance * threshold.abs().max(1.0)).then_some((gap, other))
+            })
+            .collect();
+        if violated.is_empty() {
+            return Ok(Some((value, point)));
+        }
+        // The most violated rows first; equal gaps keep the input order, so the rounds are reproducible.
+        violated.sort_by(|first, second| second.0.total_cmp(&first.0).then(first.1.cmp(&second.1)));
+        for &(_, other) in violated.iter().take(batch) {
+            is_active[other] = true;
+            active.push(other);
+        }
+    }
 }
 
 /// Return a stored physical witness in domain-unit coordinates, clamped to the unit box.

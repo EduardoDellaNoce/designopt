@@ -162,7 +162,11 @@ Reported iterations remain adapter evidence; they do not become native model-cal
 
 `maximum_evaluations` counts admitted solver callback requests and final-check requests.
 Actual cost, constraint, scored-row, and classification counts remain separate in diagnostics.
-A budget can prevent final checks. Such an interruption does not fabricate a verified incumbent.
+The search stops two requests before the budget, and the native searches receive that smaller budget.
+The checks of the start and the final proposal then use the two reserved requests, also after a budget stop.
+A search that used its share therefore still returns a verified design when it found one.
+The termination stays `EvaluationLimit`, because the budget cut the search short.
+A budget below two checks the start only, or nothing. A missing check never fabricates a verified incumbent.
 
 ## Clique, random grouping, and commonality
 

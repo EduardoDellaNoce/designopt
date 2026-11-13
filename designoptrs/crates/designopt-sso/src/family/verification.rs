@@ -287,8 +287,18 @@ pub(super) struct VerifiedSubproblem {
     pub output: Option<ContinuousOptimizerOutput>,
 }
 
+/// Evaluations of an allowance that the final checks of the start and the proposal need.
+const FINAL_CHECK_EVALUATIONS: usize = 2;
+
 /// Solve one bounded subproblem, then verify only its start and final proposal.
 /// Native derivative queries and adapter observations never become implicit final proposals.
+///
+/// With an evaluation allowance, the search stops `FINAL_CHECK_EVALUATIONS` evaluations early, and the
+/// native searches receive that smaller allowance, so they return their own best design. The checks of
+/// the start and the proposal then use the two reserved evaluations, also after the search reached its
+/// share. A search that used its whole share therefore still leaves a checked design when it found one.
+/// The termination stays `EvaluationLimit`, because the allowance cut the search short. Cancellation
+/// skips the checks. An allowance below two checks the start only, or nothing.
 pub(super) fn solve_subproblem<R: Rng>(
     model: VerificationModel<'_>,
     initial: &Array1<f64>,
@@ -314,6 +324,9 @@ pub(super) fn solve_subproblem<R: Rng>(
     let evaluated = Cell::new(0_usize);
     let stop = Cell::new(FamilyTermination::Complete);
     let cancel = RefCell::new(cancellation);
+    let search_limit = options
+        .maximum_evaluations
+        .map(|limit| limit.saturating_sub(FINAL_CHECK_EVALUATIONS));
     let admit = || -> Result<()> {
         if cancel
             .borrow_mut()
@@ -321,10 +334,7 @@ pub(super) fn solve_subproblem<R: Rng>(
             .is_some_and(|callback| callback())
         {
             stop.set(FamilyTermination::Cancelled);
-        } else if options
-            .maximum_evaluations
-            .is_some_and(|limit| evaluated.get() >= limit)
-        {
+        } else if search_limit.is_some_and(|limit| evaluated.get() >= limit) {
             stop.set(FamilyTermination::EvaluationLimit);
         }
         if stop.get() != FamilyTermination::Complete {
@@ -428,9 +438,12 @@ pub(super) fn solve_subproblem<R: Rng>(
             }
             // A family model can reject a design with an infinite value. This adapter owns that signal.
             .with_rejection();
+            // The solver's own row budget ends it with its accepted design before the share runs out.
             let settings = SequentialOptions {
                 common: designopt_point::constrained::ConstrainedOptions {
                     max_iterations: options.maximum_iterations,
+                    max_evaluations: search_limit
+                        .map(|limit| limit.saturating_sub(evaluated.get())),
                     retain_history: options.retain_history,
                     ..Default::default()
                 },
@@ -448,6 +461,10 @@ pub(super) fn solve_subproblem<R: Rng>(
                 None,
             )?;
             iterations = result.n_iterations;
+            // A solver stopped by its row budget reached the search share of the allowance.
+            if result.budget_exhausted {
+                stop.set(FamilyTermination::EvaluationLimit);
+            }
             output = Some(ContinuousOptimizerOutput {
                 proposal: Some(result.point.clone()),
                 reported_iterations: Some(result.n_iterations),
@@ -456,8 +473,9 @@ pub(super) fn solve_subproblem<R: Rng>(
             Ok(Some(result.point))
         })()
     } else {
+        // The search's own row budget ends it with its best design before the share runs out.
         let mut native_options = options.clone();
-        native_options.maximum_evaluations = None;
+        native_options.maximum_evaluations = search_limit;
         let result = search_bounded(
             bounds,
             std::slice::from_ref(initial),
@@ -475,6 +493,10 @@ pub(super) fn solve_subproblem<R: Rng>(
         );
         result.map(|run| {
             iterations = run.iterations;
+            // A search stopped by its row budget reached the search share of the allowance.
+            if run.termination == FamilyTermination::EvaluationLimit {
+                stop.set(FamilyTermination::EvaluationLimit);
+            }
             run.best.or(run.best_proposal).map(|trial| trial.design)
         })
     };
@@ -495,20 +517,41 @@ pub(super) fn solve_subproblem<R: Rng>(
         FamilyTermination::Cancelled => SubproblemStopReason::Cancelled,
         _ => SubproblemStopReason::EvaluationBudget,
     });
-    if stop.get() == FamilyTermination::Complete {
-        let incumbent = match admit() {
-            Ok(()) => Some(calls.borrow_mut().check(Some(initial))?),
-            Err(error) if stop.get() == FamilyTermination::Complete => return Err(error),
-            Err(_) => None,
+    // The checks use the complete allowance, which includes the two reserved evaluations.
+    let admit_check = || -> Result<bool> {
+        if cancel
+            .borrow_mut()
+            .as_mut()
+            .is_some_and(|callback| callback())
+        {
+            stop.set(FamilyTermination::Cancelled);
+            return Ok(false);
+        }
+        if options
+            .maximum_evaluations
+            .is_some_and(|limit| evaluated.get() >= limit)
+        {
+            stop.set(FamilyTermination::EvaluationLimit);
+            return Ok(false);
+        }
+        evaluated.set(
+            evaluated
+                .get()
+                .checked_add(1)
+                .ok_or_else(|| DesignOptError::Numerical("family solver count overflow".into()))?,
+        );
+        Ok(true)
+    };
+    if stop.get() != FamilyTermination::Cancelled {
+        let incumbent = if admit_check()? {
+            Some(calls.borrow_mut().check(Some(initial))?)
+        } else {
+            None
         };
         let candidate = if proposal.is_none() {
             Some(calls.borrow_mut().check(None)?)
-        } else if stop.get() == FamilyTermination::Complete {
-            match admit() {
-                Ok(()) => Some(calls.borrow_mut().check(proposal.as_ref())?),
-                Err(error) if stop.get() == FamilyTermination::Complete => return Err(error),
-                Err(_) => None,
-            }
+        } else if stop.get() != FamilyTermination::Cancelled && admit_check()? {
+            Some(calls.borrow_mut().check(proposal.as_ref())?)
         } else {
             None
         };

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Family searches keep a checked design at their evaluation allowance (result signal)
+
+- A family subproblem with `ContinuousSearchOptions::maximum_evaluations` stops its search two evaluations early. The native
+  SQP and bounded searches receive that smaller allowance, so they return their own best design. The checks of the start and
+  the proposal use the two reserved evaluations, also after the search reached its share. Before, a search that used the
+  whole allowance skipped both checks and returned no design, even when it had found a valid one. Assignment costs, common
+  designs, outcomes (`Feasible` instead of `SearchMiss`), and reasons can change at a finite allowance. The termination stays
+  `EvaluationLimit`. An allowance of one now checks the start instead of starting a search.
+
 ### Linear-program commonality test (result signal)
 
 - `find_common_design` runs a linear-program intersection test as the last step when no witness was found and every

@@ -212,7 +212,8 @@ fn common_design_distinguishes_empty_boxes_search_misses_and_verified_boundary_w
     let missed = find_common_design(&[&reject], &settings, &mut rng, None, None)?;
     assert_eq!(missed.outcome, SearchOutcome::SearchMiss);
     assert!(missed.design.is_none());
-    assert_eq!(missed.diagnostics.scored_rows, 1);
+    // The single evaluation is reserved for the start check, whose membership test rejects the start.
+    assert_eq!(missed.diagnostics.scored_rows, 0);
     assert_eq!(missed.diagnostics.classification_cells, 1);
     Ok(())
 }

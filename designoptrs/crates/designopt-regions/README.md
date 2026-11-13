@@ -99,6 +99,11 @@ Delayed proofs retain redundant anchors longer. Later evidence, growth, and solu
 `PlanarRegionOptions::redundancy_rule` decides the cuts without a witness in a detailed pass.
 A witness is a point on the plane that the domain and every other cut accept. A cut with a witness stays.
 `Exact`, the default, removes a cut without a stored witness only when a linear program proves that the others imply it by the margin.
+Each program runs by constraint generation: it starts with no cut rows and adds the most violated rows until its minimizer meets every row,
+or until a minimum already proves redundancy. A subset minimum is a lower bound of the full minimum, so the decisions equal those of one
+program with every row in exact arithmetic. The subset programs have few rows, so pruning many cuts costs far less than full programs.
+They also fail less often: where a full program failed numerically, its cut stayed without proof, and the small programs can prove
+the removal. Such a removal changes no region at once, but later growth and trimming can then differ.
 `Witness` is opt-in: it projects the evidence rows onto each plane to find witnesses, solves no program,
 and removes every cut without a witness that existed before the current update. The cuts of the current update stay.
 Tradeoff: a failed witness search does not prove redundancy. The rule can remove a cut that still bounds the region,

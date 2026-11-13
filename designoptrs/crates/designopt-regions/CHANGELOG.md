@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Planar redundancy proofs by constraint generation (performance)
+
+- The exact planar redundancy rule (`prune_planar_cuts` with proofs, and the detailed pass of planar updates) solves each
+  program by constraint generation. It starts with no cut rows and adds the most violated rows, at most `max(2*d, 8)` per
+  round, until the minimizer meets every row or a minimum already proves redundancy. A subset minimum is a lower bound of the
+  full minimum, so the decisions equal those of one program with every row in exact arithmetic. Only a stored witness point
+  can differ when a program has several minimizers. Result signal: when the full program failed numerically, the old rule kept
+  the cut without proof; the small programs can then prove the removal. Of four measured UAV component searches, three kept
+  bit-identical cuts. In the fourth (Indoor, 15 + 15 iterations, 100 samples), the full program had failed twice; the later
+  regions then differ (measure +0.34 percent, sampled purity unchanged at 0.9802 on 5000 draws). The dense simplex of the full programs computed an SVD of the whole basis and copied the whole
+  tableau on each pivot, so the cost grew with the cube of the cut count; these programs took most of the time of a planar
+  component search. One planar component search of the UAV study took about 0.36 times as long over 20 + 20 iterations,
+  and its cost per iteration no longer grows with the iteration count.
+
 ### Linear membership description
 
 - Add `CandidateRegion::membership_half_spaces` and `MembershipHalfSpace`. A box returns no rows and a planar region one row
