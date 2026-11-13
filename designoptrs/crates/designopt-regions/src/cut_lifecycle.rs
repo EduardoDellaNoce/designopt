@@ -5,7 +5,8 @@
 
 use super::{CornerCut, PlanarCut};
 use crate::base::{
-    linear_program_iteration_limit, sorted_unique_last_rows, unavailable, validate_points,
+    linear_program_iteration_limit, projection_rounding_factor, sorted_unique_last_rows,
+    unavailable, validate_points,
 };
 use crate::{CandidateRegion, GeometryStatus, RegionDefinition, RegionError, RegionResult};
 use designopt_core::DesignBox;
@@ -13,7 +14,7 @@ use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
     LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
 };
-use ndarray::{Array1, Array2, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 
 /// Evidence rows that component search tries to retain. Geometry membership does not use this policy.
@@ -47,6 +48,48 @@ impl ShapeDefinition {
             "extremes-and-anchors" => Ok(Self::ExtremesAndAnchors),
             _ => Err(RegionError::InvalidInput(
                 "shape_definition must be none, extremes, or extremes-and-anchors".into(),
+            )),
+        }
+    }
+}
+
+/// Rule that decides, in a detailed redundancy pass, the planar cuts without a witness.
+///
+/// A witness of a cut is a point on its plane that the domain and every other cut accept. A witness
+/// shows that the cut bounds the region, so a cut with a witness always stays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanarRedundancyRule {
+    /// Remove a cut without a stored witness only when a linear program proves that the domain and
+    /// the other cuts imply it by at least the redundancy margin. Removal never changes the region.
+    /// This is the default.
+    #[default]
+    Exact,
+    /// Search a witness among the evidence rows projected onto each plane, then remove without proof
+    /// every cut without a witness that existed before the current update. It solves no linear
+    /// program; its effect on run time was not measured. Tradeoff: a failed witness search does not
+    /// prove redundancy, so the rule can remove a cut that still bounds the region. The region then
+    /// grows beyond its cuts, it can accept bad designs, and run statuses can change. The cuts of the
+    /// current update stay, so the proposal masks of that update stay exact for the current members.
+    Witness,
+}
+
+impl PlanarRedundancyRule {
+    /// Return the public option name used by every binding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Witness => "witness",
+        }
+    }
+
+    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    pub fn parse(name: &str) -> RegionResult<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "exact" => Ok(Self::Exact),
+            "witness" => Ok(Self::Witness),
+            _ => Err(RegionError::InvalidInput(
+                "redundancy_rule must be exact or witness".into(),
             )),
         }
     }
@@ -107,6 +150,9 @@ pub struct PlanarRegionOptions {
     pub perform_detailed_redundancy_check: bool,
     /// Nonnegative keep-side normalized proof margin. Default 1e-6.
     pub redundancy_margin: f64,
+    /// Rule for the cuts without a witness in a detailed pass. Default `Exact`, which proves every
+    /// removal. `Witness` is an opt-in rule without proofs that can remove cuts that still bound the region.
+    pub redundancy_rule: PlanarRedundancyRule,
 }
 
 impl Default for PlanarRegionOptions {
@@ -126,6 +172,7 @@ impl Default for PlanarRegionOptions {
             check_redundancy_cadence: 5,
             perform_detailed_redundancy_check: true,
             redundancy_margin: 1e-6,
+            redundancy_rule: PlanarRedundancyRule::Exact,
         }
     }
 }
@@ -284,6 +331,7 @@ fn parallel_dominance(cuts: &[PlanarCut], widths: &Array1<f64>) -> Vec<bool> {
 /// Return retained cuts and aligned physical witness points. A failed solve keeps its cut.
 /// A stored witness on the keep side of the margin proves that a cut is needed, so it replaces a repeated solve.
 /// The finite nonnegative margin lies on the keep side, so near-parallel narrow strips are preserved.
+/// This is the rule `PlanarRedundancyRule::Exact`.
 pub fn prune_planar_cuts(
     cuts: &[PlanarCut],
     bounds: &DesignBox,
@@ -291,6 +339,191 @@ pub fn prune_planar_cuts(
     detailed: bool,
     witnesses: &[Option<Array1<f64>>],
 ) -> RegionResult<PrunedPlanarCuts> {
+    let (_, mut retained) =
+        pruning_candidates(cuts, bounds, redundancy_margin, detailed, witnesses)?;
+    let mut keep = vec![true; retained.len()];
+    if detailed && retained.len() > 1 {
+        for index in 0..retained.len() {
+            let others: Vec<usize> = (0..retained.len())
+                .filter(|&other| other != index && keep[other])
+                .collect();
+            if others.is_empty() {
+                continue;
+            }
+            if let Some(point) = &retained[index].3 {
+                let normalized = unit_point(bounds, point)?;
+                if witness_holds(
+                    &retained,
+                    index,
+                    &others,
+                    normalized.view(),
+                    redundancy_margin,
+                ) {
+                    continue;
+                }
+            }
+            let matrix = Array2::from_shape_fn((others.len(), bounds.dimension()), |(i, j)| {
+                -retained[others[i]].1[j]
+            });
+            let rhs = Array1::from_iter(others.iter().map(|&other| -retained[other].2));
+            let solution = solve_unit_lp(retained[index].1.clone(), matrix, rhs)?;
+            retained[index].3 = None;
+            if let Some((value, point)) = solution {
+                if value >= retained[index].2 + redundancy_margin {
+                    keep[index] = false;
+                } else {
+                    retained[index].3 = Some(
+                        bounds
+                            .interpolate(point.insert_axis(Axis(0)).view())?
+                            .row(0)
+                            .to_owned(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(collect_retained(retained, keep))
+}
+
+/// Remove parallel weaker cuts, then remove without proof every older cut without a witness.
+///
+/// Inputs: the cuts, the domain, the margin, stored witnesses (empty or one per cut), finite evidence
+/// rows of domain dimension, and one flag per cut that marks the cuts of the current update.
+/// Output: retained cuts and aligned physical witnesses, as `prune_planar_cuts` returns them.
+///
+/// Behavior: the cuts are tested in input order against the cuts that remain and the domain. A cut
+/// keeps a stored witness that is still valid. Otherwise each evidence row is projected orthogonally
+/// onto the cut's plane in domain-unit coordinates and clamped to the unit box; the first projected
+/// row that the other cuts accept and that lies within the margin of the plane becomes the witness.
+/// A cut with a witness stays. A cut of the current update without a witness also stays. Every other
+/// cut without a witness is removed, with no linear program. This is the rule
+/// `PlanarRedundancyRule::Witness`.
+///
+/// Theory: a witness on the plane inside the other cuts proves that the cut bounds the region, so a
+/// kept cut is always needed. A failed search proves nothing: the evidence rows can miss a facet that
+/// still bounds the region. Removing such a cut enlarges the region. Removing cuts never invalidates
+/// the witness of another cut, because the witness then faces fewer constraints.
+pub fn prune_planar_cuts_by_witness(
+    cuts: &[PlanarCut],
+    bounds: &DesignBox,
+    redundancy_margin: f64,
+    witnesses: &[Option<Array1<f64>>],
+    evidence: ArrayView2<'_, f64>,
+    is_new: &[bool],
+) -> RegionResult<PrunedPlanarCuts> {
+    if is_new.len() != cuts.len() {
+        return Err(RegionError::InvalidInput(
+            "witness pruning needs one current-update flag per cut".into(),
+        ));
+    }
+    validate_points(evidence, bounds.dimension())?;
+    let (original, mut retained) =
+        pruning_candidates(cuts, bounds, redundancy_margin, true, witnesses)?;
+    let unit_evidence = bounds.unit_coordinates(evidence)?;
+    let mut keep = vec![true; retained.len()];
+    for index in 0..retained.len() {
+        let others: Vec<usize> = (0..retained.len())
+            .filter(|&other| other != index && keep[other])
+            .collect();
+        if others.is_empty() {
+            continue;
+        }
+        if let Some(point) = &retained[index].3 {
+            let normalized = unit_point(bounds, point)?;
+            if witness_holds(
+                &retained,
+                index,
+                &others,
+                normalized.view(),
+                redundancy_margin,
+            ) {
+                continue;
+            }
+        }
+        let (unit, threshold) = (&retained[index].1, retained[index].2);
+        let found = unit_evidence.rows().into_iter().find_map(|row| {
+            let projected =
+                (&row + &(unit * (threshold - unit.dot(&row)))).mapv(|value| value.clamp(0.0, 1.0));
+            witness_holds(
+                &retained,
+                index,
+                &others,
+                projected.view(),
+                redundancy_margin,
+            )
+            .then_some(projected)
+        });
+        retained[index].3 = match found {
+            Some(point) => Some(
+                bounds
+                    .interpolate(point.insert_axis(Axis(0)).view())?
+                    .row(0)
+                    .to_owned(),
+            ),
+            None => {
+                keep[index] = is_new[original[index]];
+                None
+            }
+        };
+    }
+    Ok(collect_retained(retained, keep))
+}
+
+/// Return a stored physical witness in domain-unit coordinates, clamped to the unit box.
+fn unit_point(bounds: &DesignBox, point: &Array1<f64>) -> RegionResult<Array1<f64>> {
+    Ok(bounds
+        .unit_coordinates(point.clone().insert_axis(Axis(0)).view())?
+        .row(0)
+        .mapv(|value| value.clamp(0.0, 1.0)))
+}
+
+/// Return whether a unit-box point is a witness of cut `index`: every other listed cut accepts it,
+/// with the planar rounding allowance, and it lies on the keep side of the plane by less than the margin.
+fn witness_holds(
+    retained: &[PlanarCutCandidate],
+    index: usize,
+    others: &[usize],
+    normalized: ArrayView1<'_, f64>,
+    redundancy_margin: f64,
+) -> bool {
+    let (_, unit, threshold, _) = &retained[index];
+    others.iter().all(|&other| {
+        let row = &retained[other].1;
+        // K * eps of planar membership, K = max(10, d + 2), on unit-box terms.
+        let rounding = projection_rounding_factor(normalized.len())
+            * f64::EPSILON
+            * (row
+                .iter()
+                .zip(normalized)
+                .map(|(a, b)| (a * b).abs())
+                .sum::<f64>()
+                + retained[other].2.abs());
+        row.dot(&normalized) - retained[other].2 >= -rounding
+    }) && unit.dot(&normalized) < *threshold + redundancy_margin
+}
+
+/// Return the retained cuts and witnesses of the kept candidates, in input order.
+fn collect_retained(retained: Vec<PlanarCutCandidate>, keep: Vec<bool>) -> PrunedPlanarCuts {
+    let mut output = Vec::new();
+    let mut proofs = Vec::new();
+    for ((cut, _, _, witness), retained) in retained.into_iter().zip(keep) {
+        if retained {
+            output.push(cut);
+            proofs.push(witness);
+        }
+    }
+    (output, proofs)
+}
+
+/// Validate pruning inputs, drop parallel weaker cuts, and prepare unit normals and thresholds.
+/// Return the input index of every candidate and the candidates in input order.
+fn pruning_candidates(
+    cuts: &[PlanarCut],
+    bounds: &DesignBox,
+    redundancy_margin: f64,
+    detailed: bool,
+    witnesses: &[Option<Array1<f64>>],
+) -> RegionResult<(Vec<usize>, Vec<PlanarCutCandidate>)> {
     if !redundancy_margin.is_finite()
         || redundancy_margin < 0.0
         || (!witnesses.is_empty() && witnesses.len() != cuts.len())
@@ -304,6 +537,7 @@ pub fn prune_planar_cuts(
     }
     let widths = bounds.lengths();
     let redundant = parallel_dominance(cuts, &widths);
+    let mut original = Vec::new();
     let mut retained: Vec<PlanarCutCandidate> = Vec::new();
     for (index, cut) in cuts.iter().enumerate() {
         if redundant[index] {
@@ -332,68 +566,10 @@ pub fn prune_planar_cuts(
             ));
         }
         let witness = witnesses.get(index).cloned().flatten();
+        original.push(index);
         retained.push((cut.clone(), unit, threshold, witness));
     }
-    let mut keep = vec![true; retained.len()];
-    if detailed && retained.len() > 1 {
-        for index in 0..retained.len() {
-            let others: Vec<usize> = (0..retained.len())
-                .filter(|&other| other != index && keep[other])
-                .collect();
-            if others.is_empty() {
-                continue;
-            }
-            let (_, unit, threshold, witness) = &retained[index];
-            if let Some(point) = witness {
-                let normalized = bounds
-                    .unit_coordinates(point.clone().insert_axis(Axis(0)).view())?
-                    .row(0)
-                    .mapv(|value| value.clamp(0.0, 1.0));
-                if others.iter().all(|&other| {
-                    let row = &retained[other].1;
-                    let rounding = 10.0
-                        * f64::EPSILON
-                        * (row
-                            .iter()
-                            .zip(&normalized)
-                            .map(|(a, b)| (a * b).abs())
-                            .sum::<f64>()
-                            + retained[other].2.abs());
-                    row.dot(&normalized) - retained[other].2 >= -rounding
-                }) && unit.dot(&normalized) < *threshold + redundancy_margin
-                {
-                    continue;
-                }
-            }
-            let matrix = Array2::from_shape_fn((others.len(), bounds.dimension()), |(i, j)| {
-                -retained[others[i]].1[j]
-            });
-            let rhs = Array1::from_iter(others.iter().map(|&other| -retained[other].2));
-            let solution = solve_unit_lp(unit.clone(), matrix, rhs)?;
-            retained[index].3 = None;
-            if let Some((value, point)) = solution {
-                if value >= retained[index].2 + redundancy_margin {
-                    keep[index] = false;
-                } else {
-                    retained[index].3 = Some(
-                        bounds
-                            .interpolate(point.insert_axis(Axis(0)).view())?
-                            .row(0)
-                            .to_owned(),
-                    );
-                }
-            }
-        }
-    }
-    let mut output = Vec::new();
-    let mut proofs = Vec::new();
-    for ((cut, _, _, witness), retained) in retained.into_iter().zip(keep) {
-        if retained {
-            output.push(cut);
-            proofs.push(witness);
-        }
-    }
-    Ok((output, proofs))
+    Ok((original, retained))
 }
 
 /// Solve a finite linear objective over unit-box inequalities. A failed solve returns None, not a proof.
@@ -1076,22 +1252,53 @@ impl super::PlanarRegion {
                 if region.redundancy_check_count >= self.options.check_redundancy_cadence {
                     region.redundancy_check_count = 0;
                     if !trial && self.options.perform_detailed_redundancy_check {
-                        (region.cuts, witnesses) = prune_planar_cuts(
-                            &region.cuts,
-                            &self.bounds,
-                            self.options.redundancy_margin,
-                            true,
-                            &witnesses,
-                        )?;
+                        (region.cuts, witnesses) = match self.options.redundancy_rule {
+                            PlanarRedundancyRule::Exact => prune_planar_cuts(
+                                &region.cuts,
+                                &self.bounds,
+                                self.options.redundancy_margin,
+                                true,
+                                &witnesses,
+                            )?,
+                            PlanarRedundancyRule::Witness => {
+                                let is_new: Vec<bool> = region
+                                    .cuts
+                                    .iter()
+                                    .map(|cut| new_cuts.contains(cut))
+                                    .collect();
+                                let prior = self.definition.as_ref().map_or_else(
+                                    || Array2::zeros((0, self.bounds.dimension())),
+                                    |definition| definition.samples().clone(),
+                                );
+                                let anchors: Vec<_> =
+                                    region.cuts.iter().map(|cut| cut.anchor().clone()).collect();
+                                let evidence = evidence_rows(
+                                    &[prior.view(), samples],
+                                    &anchors,
+                                    self.bounds.dimension(),
+                                    false,
+                                )?;
+                                prune_planar_cuts_by_witness(
+                                    &region.cuts,
+                                    &self.bounds,
+                                    self.options.redundancy_margin,
+                                    &witnesses,
+                                    evidence.view(),
+                                    &is_new,
+                                )?
+                            }
+                        };
                     }
                 }
             }
         }
         region.redundancy_witnesses = witnesses;
-        // A redundancy removal keeps the nominal region, so the stored optima stay valid.
+        // An exact redundancy removal keeps the nominal region, so the stored optima stay valid.
         // With a positive tolerance the programs bound shifted cuts, and a removal can enlarge that shifted region.
-        let is_tolerance_positive = self.options.tolerance.is_some_and(|value| value > 0.0);
-        if is_tolerance_positive && region.cuts.len() < self.cuts.len() + new_cuts.len() {
+        // The witness rule removes cuts without proof, so a removal can enlarge the nominal region.
+        let can_enlarge = self.options.tolerance.is_some_and(|value| value > 0.0)
+            || self.options.redundancy_rule == PlanarRedundancyRule::Witness;
+        if can_enlarge && region.cuts.len() < self.cuts.len() + new_cuts.len() {
             region.sampling_optima.replace(None);
         }
         if let Some(optima) = region.sampling_optima.get_mut().as_mut() {

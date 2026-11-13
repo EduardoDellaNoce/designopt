@@ -299,6 +299,10 @@ impl CandidateRegion for BoundingBoxRegion {
     fn is_dynamic(&self) -> bool {
         false
     }
+    /// A box is exactly its inclusive membership box, so it needs no half-space.
+    fn membership_half_spaces(&self) -> Option<Vec<crate::MembershipHalfSpace>> {
+        Some(Vec::new())
+    }
     fn bounds(&self) -> &DesignBox {
         &self.bounds
     }

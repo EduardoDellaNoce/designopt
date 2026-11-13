@@ -6,7 +6,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::base::{check_work, unavailable, validate_points};
+use crate::base::{check_work, projection_rounding_factor, unavailable, validate_points};
 use crate::{
     CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
     RegionResult,
@@ -297,8 +297,10 @@ fn prepare_planar_cuts(
         let mut projections = Vec::with_capacity(samples.nrows());
         let mut allowances = Vec::with_capacity(samples.nrows());
         for displacement in displacements.rows() {
+            // The allowance of planar membership: K * eps times the term magnitudes, K = max(10, d + 2).
             allowances.push(options.tolerance.unwrap_or_else(|| {
-                10.0 * f64::EPSILON
+                projection_rounding_factor(displacement.len())
+                    * f64::EPSILON
                     * displacement
                         .iter()
                         .zip(&normal)

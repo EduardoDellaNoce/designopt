@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Catalogue rounding allowance grows with the coordinate count
+
+- `CatalogueTolerance::LocalRoundoff` subtracts `max(10, d + 2)` floating-point spacings at the local projection scale, for `d`
+  facet coordinates (formerly 10). The factor follows the forward rounding bound of a `d`-term projection. Every quadrotor
+  catalogue has at most 8 coordinates, so its labels do not change.
+
 ### Quadrotor speed and energy
 
 - Add positive finite configurable battery voltage, defaulting to 24 V, and forward it through fleet configuration.

@@ -222,6 +222,11 @@ fn planar_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<PlanarRegi
                     options.perform_detailed_redundancy_check = checked_extract(&value)?
                 }
                 "redundancy_margin" => options.redundancy_margin = checked_extract(&value)?,
+                "redundancy_rule" => {
+                    options.redundancy_rule =
+                        designopt_regions::PlanarRedundancyRule::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
+                }
                 "growth_direction_type" => {
                     options.growth_direction = match value.extract::<String>()?.as_str() {
                         "plane-direction" => PlanarGrowthDirection::PlaneDirection,

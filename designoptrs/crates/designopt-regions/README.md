@@ -96,6 +96,14 @@ Planar detailed proofs default to every fifth cut-adding update. Corner proofs d
 Growth and evidence-only refreshes use no cadence slots. Cadence one gives the earlier planar proof frequency.
 Delayed proofs retain redundant anchors longer. Later evidence, growth, and solution quality can therefore change.
 
+`PlanarRegionOptions::redundancy_rule` decides the cuts without a witness in a detailed pass.
+A witness is a point on the plane that the domain and every other cut accept. A cut with a witness stays.
+`Exact`, the default, removes a cut without a stored witness only when a linear program proves that the others imply it by the margin.
+`Witness` is opt-in: it projects the evidence rows onto each plane to find witnesses, solves no program,
+and removes every cut without a witness that existed before the current update. The cuts of the current update stay.
+Tradeoff: a failed witness search does not prove redundancy. The rule can remove a cut that still bounds the region,
+so the region can grow beyond its cuts, accept bad designs, and change run statuses. No speed ratio was measured.
+
 Corner `sampling_box()` tightens envelope faces with complete, bounded slice tests.
 The hard membership box and plotting envelope remain unchanged.
 `sampling_box_maximum_points`, default 100000, caps each slice test. An unproved face stays conservative.
@@ -105,7 +113,8 @@ Zero disables local proofs. Estimated overlap chooses neighbors but never proves
 Planar `sampling_box()` moves one box face per cut when every cut is axis-aligned.
 Other cuts use one linear program per bound. The program results retain their optima.
 A narrowing update reuses an old bound exactly when its optimum satisfies every cut added since its solve.
-A redundancy removal keeps the optima, except with a positive tolerance, where it can enlarge the shifted region.
+A redundancy removal keeps the optima, except with a positive tolerance, where it can enlarge the shifted region,
+and under the witness rule, where it can enlarge the nominal region. Those removals solve every bound program again.
 Plane-direction growth without a clipped kept anchor sets the box to the grown envelope and needs no program.
 Proposal rounding never decides geometric membership.
 
@@ -233,7 +242,11 @@ A half-space includes a plane and all points on one side.
 For each `PlanarCut`, retained points satisfy
 `(point - anchor) dot (inward_normal / normalization) >= 0`.
 Every normalization entry must be strictly positive.
-Default membership applies the allowance `10 * eps * sum(|(anchor - point) * direction|)` for each point/cut pair.
+Default membership applies the allowance `K * eps * sum(|(anchor - point) * direction|)` for each point/cut pair,
+with `K = max(10, d + 2)` for `d` coordinates. A `d`-term projection rounds each term at most `d + 1` times, so its
+forward error is at most `gamma_(d+1)` times the term magnitudes (`gamma_n = n*u/(1 - n*u)`, `u = eps/2`).
+`K * eps` exceeds this bound in every dimension below `2^50`, so a point exactly on a plane is retained.
+Up to 8 coordinates, `K` is 10. Hull membership uses `K` units in the last place of its local scale.
 The projection forms the scaled direction before multiplying physical displacement.
 This order preserves small representable deficits when normal and scale are both large.
 A nonzero product lost to underflow returns unavailable arithmetic instead of false boundary membership.

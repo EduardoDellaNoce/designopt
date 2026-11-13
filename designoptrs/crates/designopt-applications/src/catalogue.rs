@@ -101,7 +101,9 @@ impl QuadrotorComponent {
 /// Projection allowance for caller-supplied facet inequalities.
 #[derive(Debug, Clone, Copy, Default)]
 pub enum CatalogueTolerance {
-    /// Subtract ten floating-point spacings at the local projection scale.
+    /// Subtract `K = max(10, d + 2)` floating-point spacings at the local projection scale, for `d`
+    /// facet coordinates. The factor is ten up to eight coordinates and grows with `d` above, as the
+    /// forward rounding bound `gamma_(d+1)` of a `d`-term projection sum does.
     #[default]
     LocalRoundoff,
     /// Subtract one finite nonnegative allowance from every outward facet projection.
@@ -321,7 +323,8 @@ impl CatalogueHull {
                     CatalogueTolerance::Absolute(value) => value,
                     CatalogueTolerance::LocalRoundoff => {
                         let scale = query_magnitude.max(facet_magnitude).max(f64::MIN_POSITIVE);
-                        10.0 * (scale.next_up() - scale).abs()
+                        let factor = self.dimension().saturating_add(2).max(10) as f64;
+                        factor * (scale.next_up() - scale).abs()
                     }
                 };
                 let deficit = -projection - allowance;

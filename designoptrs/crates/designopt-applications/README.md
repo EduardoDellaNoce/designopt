@@ -58,12 +58,12 @@ The returned score is the largest `raw_deficit - allowance` across all supplied 
 Nonpositive scores satisfy every inequality. Scores can depend on source units and nonunit normal scaling.
 They are not generally Euclidean distances.
 
-The default `CatalogueTolerance::LocalRoundoff` subtracts ten floating-point spacings at the larger local scale:
+The default `CatalogueTolerance::LocalRoundoff` subtracts `K = max(10, d + 2)` floating-point spacings at the larger local scale, for `d` facet coordinates:
 
 ```text
 query_scale = sum(abs(query - facet_point) * abs(normal))
 facet_scale = sum(abs(normal) * coordinate_extent(facet_points))
-allowance = 10 * spacing(max(query_scale, facet_scale, smallest_positive_normal_float))
+allowance = max(10, d + 2) * spacing(max(query_scale, facet_scale, smallest_positive_normal_float))
 ```
 
 Local coordinate differences make the allowance independent of common coordinate translation.

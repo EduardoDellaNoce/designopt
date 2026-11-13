@@ -2,6 +2,43 @@
 
 ## Unreleased
 
+### Linear membership description
+
+- Add `CandidateRegion::membership_half_spaces` and `MembershipHalfSpace`. A box returns no rows and a planar region one row
+  per cut, with its stored tolerance. Other classes return `None`. The family linear-program commonality test uses it.
+
+### Label-only membership for corner box removal
+
+- Add `CandidateRegion::inside_labels`, which returns only the inside labels. Its labels and errors are those of `classify`.
+  The default calls `classify`. `CornerRemovalRegion` answers it with coordinate comparisons: the box test first, then each
+  row that is still inside is compared with the cuts until one removes it. No signed difference or score matrix is formed.
+  `CornerRemovalRegion::inside_labels_with_options` does the same with or without the envelope.
+- Theory: for finite values, `x - a > 0` exactly when `x > a`, so the labels are bit-identical. With variant scoring, or when
+  a coordinate exceeds `f64::MAX / 2` in magnitude, the scored path runs, so its `ArithmeticUnavailable` errors stay.
+- Rejection sampling, the Monte Carlo measure, the hit-and-run seed search, and corner evidence labels use it.
+  No result signal changes. No speed ratio was measured.
+
+### Opt-in witness rule for planar redundancy
+
+- Add `PlanarRegionOptions::redundancy_rule` with `PlanarRedundancyRule::Exact` (default, no change) and `Witness`.
+  `Witness` searches a witness for each cut among the evidence rows projected onto its plane, solves no linear program,
+  and removes every cut without a witness that existed before the current update. The cuts of the current update stay.
+  Add `prune_planar_cuts_by_witness` for this rule.
+- Tradeoff: the rule solves no proof program, but a failed witness search does not prove redundancy. It can remove a cut that still bounds
+  the region, so the region can grow beyond its cuts, accept bad designs, and change run statuses. A removal under this rule
+  solves the sampling-box programs again, because the nominal region can grow. No speed ratio was measured.
+
+### Rounding allowance grows with the coordinate count (result signal for 9 or more coordinates)
+
+- The automatic allowance of planar membership, of the planar proposal slack, and of the witness check of planar pruning is
+  `K * eps` times the sum of the absolute projection terms, with `K = max(10, d + 2)` for `d` coordinates (formerly `K = 10`).
+  Hull membership uses `K` units in the last place of its local scale (formerly 10).
+- Theory: a `d`-term projection rounds each term at most `d + 1` times, so its forward error is at most `gamma_(d+1)` times
+  the term magnitudes, with `gamma_n = n*u/(1 - n*u)` and `u = eps/2`. `K * eps` exceeds `gamma_(d+1)` for every `d` below `2^50`,
+  so a point exactly on a plane is retained. The fixed factor 10 bounded this error only up to about 19 coordinates.
+- Result signal: labels with at most 8 coordinates do not change. With 9 or more coordinates, a row outside a plane or a facet
+  by less than about `(d + 2) * eps` times the local magnitude is now inside, so seeded high-dimensional runs can change.
+
 ### Rank-deficient hull trials
 
 - Add `Region::trimming_trial_is_rank_deficient`. It returns whether the inside rows of a hull trial update cannot span a
@@ -11,7 +48,7 @@
 - The single-fit shortcut of `fast_trial_membership` runs the rank test of the skipped preliminary fit on the kept rows
   in trial order. A failure returns `None`, so the full trial decides. Before, the shortcut could give a membership to a
   rank-deficient trial, because its own fit sees the rows in sorted order. The guarded shortcut already excluded this case
-  with its inradius bound. The extra rank test did not change the five-seed `component_hull_4d` time with the option (1.63 s to 1.60 s, median of three).
+  with its inradius bound. The extra rank test did not change the five-seed `component_hull_4d` time with the option (time ratio 0.98, median of three, within noise).
 - `ConvexHullRegion::refit` keeps its behavior. Its evidence merge is now a separate private step, so the query uses the same rows.
 
 ### Hull trial shortcuts become one option
@@ -28,7 +65,7 @@
   full trial is one fit, and there is no preliminary fit to skip. Before, an uninitialized hull on `[0, 1]^4` with the trial
   rows `[0; e1; e2; e3; e4; ones]` reported `HullSingleFit`, so component trimming counted an ordinary trial as a shortcut.
 - On `component_hull_4d`, the option gave the same regions on the five benchmark seeds, and the median time of the five
-  seeds went from 3.93 s to 1.42 s. The exact default took the same time as the former single-fit default (3.93 s),
+  seeds fell to 0.36 times the time without the option. The exact default took the same time as the former single-fit default,
   because the single fit rarely applies when earlier evidence rows are not among the trial rows.
 
 ### Performance with the same results

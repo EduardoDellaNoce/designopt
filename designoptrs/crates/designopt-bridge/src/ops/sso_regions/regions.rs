@@ -171,6 +171,11 @@ fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarRegionOption
                     options.perform_detailed_redundancy_check = read(value)?
                 }
                 "redundancy_margin" => options.redundancy_margin = read(value)?,
+                "redundancy_rule" => {
+                    options.redundancy_rule =
+                        designopt_regions::PlanarRedundancyRule::parse(value.as_text()?)
+                            .map_err(region_error)?
+                }
                 "growth_direction_type" => {
                     options.growth_direction = match value.as_text()? {
                         "plane-direction" => PlanarGrowthDirection::PlaneDirection,

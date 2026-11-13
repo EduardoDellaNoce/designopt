@@ -4,7 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::ConvexHullRegion;
-use crate::base::{merge_labeled_rows, unavailable, validate_domain, validate_points};
+use crate::base::{
+    merge_labeled_rows, projection_rounding_factor, unavailable, validate_domain, validate_points,
+};
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
     RegionScoringOptions, TrialMembership, TrialMembershipRule,
@@ -254,7 +256,10 @@ impl ConvexHullRegion {
                         span += extent[j] * normal;
                     }
                     let scale = magnitude.max(span).max(f64::MIN_POSITIVE);
-                    let allowance = 10.0 * (scale.next_up() - scale);
+                    // K units in the last place, K = max(10, d + 2): the allowance grows with the
+                    // coordinate count as the forward error bound of the projection sum does.
+                    let allowance =
+                        projection_rounding_factor(point.len()) * (scale.next_up() - scale);
                     if !magnitude.is_finite() || !span.is_finite() || !allowance.is_finite() {
                         return Err(unavailable(
                             GeometryStatus::ArithmeticUnavailable,

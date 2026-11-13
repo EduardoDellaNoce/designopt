@@ -209,7 +209,7 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
             .min(count)
             .min(remaining);
         let points = sample_box(region.sampling_box(), batch_count, rng)?;
-        let labels = region.classify(points.view())?.is_inside;
+        let labels = region.inside_labels(points.view())?;
         proposals = proposals
             .checked_add(batch_count)
             .ok_or_else(|| RegionError::InvalidInput("sampler work counter overflowed".into()))?;
@@ -356,7 +356,7 @@ pub fn sample_hit_and_run(
                 break;
             }
             result.attempted_count += 1;
-            if region.classify(row.insert_axis(Axis(0)))?.is_inside[0] {
+            if region.inside_labels(row.insert_axis(Axis(0)))?[0] {
                 seed = Some(row.to_owned());
                 break;
             }
@@ -669,8 +669,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
         let mut rng = ChaCha8Rng::seed_from_u64(options.seed);
         let points = sample_box(support, count, &mut rng)?;
         let inside = region
-            .classify(points.view())?
-            .is_inside
+            .inside_labels(points.view())?
             .iter()
             .filter(|inside| **inside)
             .count();

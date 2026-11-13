@@ -5,7 +5,8 @@
 
 use crate::RegionScoringOptions;
 use crate::base::{
-    check_work, checked_volume, classify_box, unavailable, validate_contained, validate_rate,
+    check_work, checked_volume, classify_box, projection_rounding_factor, unavailable,
+    validate_contained, validate_rate,
 };
 use crate::{
     CandidateRegion, ConvexHullRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification,
@@ -16,8 +17,9 @@ use std::cell::{OnceCell, RefCell};
 #[path = "cut_lifecycle.rs"]
 mod lifecycle;
 pub use lifecycle::{
-    CornerGrowthDirection, CornerRegionOptions, PlanarGrowthDirection, PlanarRegionOptions,
-    ShapeDefinition, prune_corner_cuts_detailed, prune_planar_cuts,
+    CornerGrowthDirection, CornerRegionOptions, PlanarGrowthDirection, PlanarRedundancyRule,
+    PlanarRegionOptions, ShapeDefinition, prune_corner_cuts_detailed, prune_planar_cuts,
+    prune_planar_cuts_by_witness,
 };
 use lifecycle::{
     detach_corners, evidence_envelope, evidence_rows, extreme_evidence, inside_center,
@@ -96,7 +98,9 @@ impl PlanarCut {
 
     /// Return one signed retained-side deficit for a finite point of matching dimension.
     /// Optional tolerance is a nonnegative offset in projection units.
-    /// `None` uses `10 * eps * sum(|(anchor - point) * direction|)`, the forward rounding bound of the sum.
+    /// `None` uses `K * eps * sum(|(anchor - point) * direction|)` with `K = max(10, d + 2)` for `d`
+    /// coordinates. It exceeds the forward rounding bound `gamma_(d+1)` of the sum, so a point
+    /// exactly on the plane is retained in every dimension.
     /// Negative or zero deficits retain the point. The default allowance depends only on this point/cut pair.
     /// Form the scaled direction before multiplying displacement. This avoids recoverable intermediate underflow.
     /// A nonzero product lost to underflow makes the projection unavailable; it never becomes a false boundary.
@@ -140,7 +144,8 @@ impl PlanarCut {
             projection += term;
             magnitude += term.abs();
         }
-        let offset = tolerance.unwrap_or(10.0 * f64::EPSILON * magnitude);
+        let offset =
+            tolerance.unwrap_or(projection_rounding_factor(point.len()) * f64::EPSILON * magnitude);
         let deficit = projection - offset;
         if !deficit.is_finite() || (tolerance.is_none() && !magnitude.is_finite()) {
             return Err(unavailable(
@@ -207,6 +212,21 @@ impl CornerCut {
             minimum = minimum.min(delta);
         }
         Ok(minimum)
+    }
+
+    /// Return whether this cut removes a finite point of matching width: every directed comparison is strict.
+    ///
+    /// For finite values, the rounded difference `x - a` is positive exactly when `x > a`, so this
+    /// label equals the sign of `deficit` whenever `deficit` is available. The caller checks the
+    /// width and the overflow-free range, because this comparison does not detect an overflow.
+    pub(crate) fn removes(&self, point: ArrayView1<'_, f64>) -> bool {
+        (0..point.len()).all(|j| {
+            if self.direction[j] {
+                point[j] > self.anchor[j]
+            } else {
+                point[j] < self.anchor[j]
+            }
+        })
     }
 }
 
@@ -535,6 +555,19 @@ impl CandidateRegion for PlanarRegion {
     fn is_dynamic(&self) -> bool {
         false
     }
+    /// Membership is the envelope intersected with every retained cut, with the stored tolerance.
+    fn membership_half_spaces(&self) -> Option<Vec<crate::MembershipHalfSpace>> {
+        Some(
+            self.cuts
+                .iter()
+                .map(|cut| crate::MembershipHalfSpace {
+                    anchor: cut.anchor.clone(),
+                    direction: cut.direction(),
+                    tolerance: self.options.tolerance,
+                })
+                .collect(),
+        )
+    }
     fn bounds(&self) -> &DesignBox {
         &self.bounds
     }
@@ -780,7 +813,7 @@ impl CornerRemovalRegion {
         }
         self.measure_cache.clear();
         self.sampling_cache.take();
-        let labels = self.classify(samples)?.is_inside;
+        let labels = self.inside_labels(samples)?;
         self.definition = Some(RegionDefinition::new(samples.to_owned(), labels)?);
         if infer {
             let active = self.definition.as_ref().unwrap().active_design();
@@ -827,6 +860,57 @@ impl CornerRemovalRegion {
         combine_cut_scores(&mut result, deficits.view(), &self.scoring)?;
         Ok(result)
     }
+
+    /// Return the inside labels of `classify_with_options` without the score of every row and cut.
+    ///
+    /// Behavior: the envelope (or the domain) labels come from the box test. Then each row that is
+    /// still inside is compared with the cuts, and the first cut that removes it ends its tests.
+    /// No signed difference is formed. Labels and errors equal those of `classify_with_options`.
+    ///
+    /// Theory: the scored path builds a rows-by-cuts matrix of minimum directed differences, so its
+    /// work grows with rows times cuts times coordinates. Both counts grow during consolidation:
+    /// padding rows accumulate and cuts are added. The label of a cut needs only the sign of each
+    /// difference, and for finite values `x - a > 0` exactly when `x > a`. A row that one cut removes
+    /// needs no further cut.
+    ///
+    /// Limits: the scored path raises `ArithmeticUnavailable` when a difference overflows, and the
+    /// variant score can raise its own errors. To keep these signals, this method uses the scored path
+    /// when variant scoring is enabled or when a sample or an anchor coordinate exceeds `f64::MAX / 2`
+    /// in magnitude (only then can a difference overflow).
+    pub fn inside_labels_with_options(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        include_envelope: bool,
+    ) -> RegionResult<Array1<bool>> {
+        let limit = f64::MAX / 2.0;
+        let is_moderate = |value: &f64| value.abs() <= limit;
+        if self.scoring.enabled
+            || !samples.iter().all(is_moderate)
+            || !self
+                .cuts
+                .iter()
+                .all(|cut| cut.anchor.iter().all(is_moderate))
+        {
+            return Ok(self
+                .classify_with_options(samples, include_envelope)?
+                .is_inside);
+        }
+        let mut inside = classify_box(
+            if include_envelope {
+                &self.envelope
+            } else {
+                &self.bounds
+            },
+            samples,
+        )?
+        .is_inside;
+        for (label, row) in inside.iter_mut().zip(samples.rows()) {
+            if *label && self.cuts.iter().any(|cut| cut.removes(row)) {
+                *label = false;
+            }
+        }
+        Ok(inside)
+    }
 }
 
 impl CandidateRegion for CornerRemovalRegion {
@@ -868,6 +952,9 @@ impl CandidateRegion for CornerRemovalRegion {
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.classify_with_options(samples, true)
+    }
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        self.inside_labels_with_options(samples, true)
     }
     /// Return the exact measure from the anchor-coordinate cells.
     /// Return None when the cells exceed `maximum_cells`, or when the cell arithmetic is not representable: a width product or the total underflows or overflows.

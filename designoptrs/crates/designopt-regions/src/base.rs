@@ -142,6 +142,23 @@ pub(crate) fn linear_program_iteration_limit(rows: usize, variables: usize) -> u
     rows.saturating_add(variables).saturating_mul(10).max(1000)
 }
 
+/// Return the factor `K = max(10, dimension + 2)` of the automatic rounding allowance of a projection.
+///
+/// Behavior: plane, facet, and witness membership tests add `K * eps * L` (or `K` units in the last
+/// place of a local scale) to their keep side, where `L` is the sum of the absolute projection terms.
+/// The factor is 10 up to eight coordinates and `dimension + 2` above, so labels with at most eight
+/// coordinates are the same as with the earlier fixed factor 10.
+///
+/// Theory: a `d`-term projection `sum((a - x) * c)` rounds each term at most `d + 1` times (one
+/// subtraction, one product, and at most `d - 1` additions). Its forward error is at most
+/// `gamma_(d+1) * L`, with `gamma_n = n*u/(1 - n*u)` and the unit roundoff `u = eps/2`.
+/// `K * eps = 2*K*u` exceeds `gamma_(d+1)` for every `d` below `2^50`, so a query exactly on a plane,
+/// or exactly on its retained side, always gets a nonpositive deficit. A fixed factor 10 bounds
+/// this error only up to about 19 coordinates.
+pub(crate) fn projection_rounding_factor(dimension: usize) -> f64 {
+    dimension.saturating_add(2).max(10) as f64
+}
+
 /// Ranking policy for facet or cut deficits. Labels always come from the unweighted deficit signs.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RegionScoringOptions {
@@ -308,6 +325,22 @@ impl RegionDefinition {
     }
 }
 
+/// One retained half-space of a linear membership description, in physical coordinates.
+///
+/// Every point that the region accepts lies in its membership box and satisfies
+/// `direction · (point - anchor) >= -allowance`. The allowance is `tolerance` when it is given, and
+/// otherwise the automatic rounding allowance `K * eps * sum(|(anchor - point) * direction|)` with
+/// `K = max(10, d + 2)`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MembershipHalfSpace {
+    /// Finite point on the plane.
+    pub anchor: Array1<f64>,
+    /// Finite scaled inward direction of the plane.
+    pub direction: Array1<f64>,
+    /// Explicit nonnegative allowance in projection units, or `None` for the automatic allowance.
+    pub tolerance: Option<f64>,
+}
+
 /// Inclusive membership and aligned signed ranking scores.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RegionClassification {
@@ -348,6 +381,15 @@ pub trait CandidateRegion {
     fn is_dynamic(&self) -> bool {
         true
     }
+    /// Return the half-spaces of an exact linear membership description, or `None` without one.
+    ///
+    /// `Some(rows)` states that membership is the membership box intersected with these half-spaces,
+    /// up to their allowances. A box returns no rows; a planar region returns one row per cut.
+    /// Hulls, corner removals, and custom geometry return `None`. A linear program can then decide
+    /// an intersection of such regions (see the family common-design search).
+    fn membership_half_spaces(&self) -> Option<Vec<MembershipHalfSpace>> {
+        None
+    }
     /// Return a complete frozen geometry/dependency revision key, or None to disable callback cache reuse.
     /// A display name, snapshot identity, or proposal envelope is not a complete dependency key.
     fn cache_dependency_key(&self) -> Option<&str> {
@@ -361,6 +403,14 @@ pub trait CandidateRegion {
     fn definition(&self) -> Option<&RegionDefinition>;
     /// Classify finite sample rows of local dimension, returning aligned labels and scores.
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification>;
+    /// Return only the inside labels of finite sample rows of local dimension.
+    ///
+    /// The labels and the errors are those of `classify`. The default calls `classify` and drops the
+    /// scores. A region overrides it when labels cost less without scores: corner box removal
+    /// compares coordinates instead of computing the signed differences of every row and cut.
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        Ok(self.classify(samples)?.is_inside)
+    }
     /// Return exact ambient measure when implemented, or `None` when estimation is required.
     /// Reject unrepresentable computed measures instead of returning a false zero.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>>;
@@ -430,6 +480,13 @@ impl CandidateRegion for Region {
     fn is_dynamic(&self) -> bool {
         matches!(self, Self::Dynamic(_))
     }
+    fn membership_half_spaces(&self) -> Option<Vec<MembershipHalfSpace>> {
+        match self {
+            Self::BoundingBox(region) => region.membership_half_spaces(),
+            Self::Planar(region) => region.membership_half_spaces(),
+            Self::ConvexHull(_) | Self::CornerRemoval(_) | Self::Dynamic(_) => None,
+        }
+    }
     fn cache_dependency_key(&self) -> Option<&str> {
         match self {
             Self::Dynamic(region) => region.cache_dependency_key(),
@@ -447,6 +504,9 @@ impl CandidateRegion for Region {
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         dispatch!(self, region, region.classify(samples))
+    }
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        dispatch!(self, region, region.inside_labels(samples))
     }
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         dispatch!(self, region, region.exact_measure(policy))
