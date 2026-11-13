@@ -10,7 +10,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignOptError, InterpolationCurve, InterpolationMethod,
     MappedDesignEvaluator, MappingResponse, Result,
 };
-use designopt_regions::{CandidateRegion, GeometryWorkPolicy};
+use designopt_regions::GeometryWorkPolicy;
 use designopt_sso::components::{
     ComponentLayout, ComponentOptimizationResult, ComponentRegionKind, ComponentSsoOptions,
     initialize_component_regions, optimize_components_seeded,
@@ -123,7 +123,10 @@ pub fn two_bar_continuous_area_stiffness(
     Ok(total)
 }
 
-/// Study controls corresponding to the new Python continuous-area application example.
+/// Study controls of the continuous-area example.
+///
+/// `Default::default()` is the study configuration, in which the regions grow and the three methods differ.
+/// Tests and quick runs pass their own small budgets explicitly.
 #[derive(Debug, Clone)]
 pub struct ContinuousAreaStudyOptions {
     /// Positive area samples per bar. Full design dimension is twice this value.
@@ -143,15 +146,23 @@ pub struct ContinuousAreaStudyOptions {
 }
 
 impl Default for ContinuousAreaStudyOptions {
-    /// Return one area per bar, 32 samples, two iterations per phase, 50 integration points, and 64 validation draws.
+    /// Return the study configuration: two area values per bar, 100 samples per iteration,
+    /// 20 fixed iterations per phase, seed 4, 50 integration points, and 1000 validation draws.
+    ///
+    /// Two values per bar make each component region two-dimensional. Planar trimming can then cut
+    /// with oblique planes and corner removal with axis-aligned corners, so the methods differ.
+    /// With one value per bar each component is an interval, and all three methods return boxes.
+    /// Twenty iterations per phase let the regions grow well away from the start design and then
+    /// consolidate. A thousand validation draws give a 95 percent Wilson interval about 0.02 wide
+    /// near a purity of 0.97. This configuration costs much more than the small budgets of the tests.
     fn default() -> Self {
         Self {
-            divisions: 1,
-            number_samples: 32,
-            iterations_per_phase: 2,
+            divisions: 2,
+            number_samples: 100,
+            iterations_per_phase: 20,
             seed: 4,
             integration_points: 50,
-            validation_samples: 64,
+            validation_samples: 1000,
             keep_diagnostics: true,
         }
     }
@@ -186,10 +197,18 @@ pub struct ContinuousAreaSearch {
 
 /// Search box, planar, and corner regions for two unit-length bars with Young's modulus 45 GPa.
 /// Every area lies in `[0.001,1]`. Accept stiffness within ten percent of the midpoint design.
+/// The model has no physical feasibility requirement, so every good design is also valid.
 /// Return three complete results, normalized measures, and independent validation records.
 /// This study uses growth 0.02, fixed phase counts, and no leanness. It preserves full geometry-search defaults.
 /// Validation uses a new generator with `(seed+104729) modulo 2^32` for each method.
 /// Finite validation estimates purity. It does not certify every design in a returned region.
+///
+/// Termination with fixed iteration counts: each search runs every requested iteration, so its
+/// termination reason describes only the last consolidation batch. `ConsolidationComplete` means
+/// that every design of that batch was good (the default consolidation purity target is 1).
+/// `IterationLimit` means that at least one was bad; the search still returns its region.
+/// At a sampled purity `p` in the region, a pure batch of `n` designs has probability `p^n`.
+/// For `p = 0.99` and `n = 100` this is about 0.37, so the reason can change with the seed.
 pub fn run_continuous_area_study(
     options: &ContinuousAreaStudyOptions,
 ) -> Result<Vec<ContinuousAreaSearch>> {
@@ -198,6 +217,8 @@ pub fn run_continuous_area_study(
 
 /// Run the same study with optional live messages before and after each search and validation.
 /// Inputs and returned evidence follow `run_continuous_area_study`. The callback changes reporting only.
+/// After each search, a message states its termination, normalized measure, model rows, and search time.
+/// After each validation, a message states the valid draws, the purity, and its 95 percent Wilson interval.
 pub fn run_continuous_area_study_with_progress(
     options: &ContinuousAreaStudyOptions,
     mut progress: Option<&mut dyn FnMut(&str)>,
@@ -261,6 +282,16 @@ pub fn run_continuous_area_study_with_progress(
         },
         options.seed,
     )?;
+    let box_measure = box_result.final_measure / volume;
+    if let Some(callback) = progress.as_deref_mut() {
+        callback(&search_message(
+            "box",
+            &format!("{:?}", box_result.termination_reason),
+            Some(box_measure),
+            box_result.evaluated_rows,
+            box_result.elapsed_seconds,
+        ));
+    }
     let validation_seed = ((options.seed % (1_u64 << 32)) + 104729) % (1_u64 << 32);
     if let Some(callback) = progress.as_deref_mut() {
         callback("Checking the box with independent validation draws.");
@@ -268,13 +299,15 @@ pub fn run_continuous_area_study_with_progress(
     let validation = estimate_solution_space_purity(
         &mut evaluator,
         PurityRegion::Box(&box_result.candidate_box),
-        &box_result.candidate_box,
         options.validation_samples,
         &mut ChaCha8Rng::seed_from_u64(validation_seed),
     )?;
+    if let Some(callback) = progress.as_deref_mut() {
+        callback(&validation_message("box", validation.as_ref()));
+    }
     let mut searches = vec![ContinuousAreaSearch {
         method: "box",
-        normalized_measure: Some(box_result.final_measure / volume),
+        normalized_measure: Some(box_measure),
         result: ContinuousAreaSearchResult::Box(box_result),
         validation,
     }];
@@ -323,16 +356,15 @@ pub fn run_continuous_area_study_with_progress(
             },
             options.seed,
         )?;
-        let mut lower = Array1::zeros(dimension);
-        let mut upper = Array1::zeros(dimension);
-        for (region, indices) in result.candidate_regions.iter().zip(layout.indices()) {
-            for (local, &global) in indices.iter().enumerate() {
-                lower[global] = region.sampling_box().lower()[local];
-                upper[global] = region.sampling_box().upper()[local];
-            }
-        }
-        let sampling_box = DesignBox::new(lower, upper)?;
+        let normalized_measure = result.final_measure.map(|value| value / volume);
         if let Some(callback) = progress.as_deref_mut() {
+            callback(&search_message(
+                method,
+                &format!("{:?}", result.termination_reason),
+                normalized_measure,
+                result.evaluated_rows,
+                result.elapsed_seconds,
+            ));
             callback(if method == "planar" {
                 "Checking planar regions with independent validation draws."
             } else {
@@ -345,16 +377,52 @@ pub fn run_continuous_area_study_with_progress(
                 regions: &result.candidate_regions,
                 layout: &layout,
             },
-            &sampling_box,
             options.validation_samples,
             &mut ChaCha8Rng::seed_from_u64(validation_seed),
         )?;
+        if let Some(callback) = progress.as_deref_mut() {
+            callback(&validation_message(method, validation.as_ref()));
+        }
         searches.push(ContinuousAreaSearch {
             method,
-            normalized_measure: result.final_measure.map(|value| value / volume),
+            normalized_measure,
             result: ContinuousAreaSearchResult::Components(result),
             validation,
         });
     }
     Ok(searches)
+}
+
+/// Return the progress line of one finished search: termination, normalized measure, rows, and time.
+/// An unavailable measure prints as `unavailable`. The time is the search's own wall-clock record.
+fn search_message(
+    method: &str,
+    termination: &str,
+    normalized_measure: Option<f64>,
+    rows: usize,
+    seconds: f64,
+) -> String {
+    let measure =
+        normalized_measure.map_or("unavailable".to_string(), |value| format!("{value:.4e}"));
+    format!(
+        "{method}: termination {termination}; normalized measure {measure}; model rows {rows}; search time {seconds:.3} s"
+    )
+}
+
+/// Return the progress line of one validation: valid draws, purity, and the 95 percent Wilson interval.
+/// Disabled validation and a region that the sampler could not fill each print their own reason.
+fn validation_message(method: &str, validation: Option<&SolutionSpacePurityEstimate>) -> String {
+    match validation {
+        None => format!("{method}: validation disabled"),
+        Some(estimate) => match (estimate.empirical_purity, estimate.purity_interval) {
+            (Some(purity), Some((lower, upper))) => format!(
+                "{method}: {} of {} validation draws inside the region are valid; purity {purity:.4}; 95 percent Wilson interval [{lower:.4}, {upper:.4}]",
+                estimate.accepted_count, estimate.draw_count
+            ),
+            _ => format!(
+                "{method}: validation unavailable, because the sampler could not fill the region ({:?})",
+                estimate.sampling_termination
+            ),
+        },
+    }
 }

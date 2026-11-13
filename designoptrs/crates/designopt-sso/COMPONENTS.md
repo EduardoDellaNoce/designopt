@@ -33,6 +33,19 @@ The counts count executed trial attempts. Trimming skips a repeated retained mas
 On the `component_hull_4d` benchmark case, every unavailable trial was rank-deficient: it kept 1 or 2 of about
 100 inside rows of a 2-variable component. Seed 1 ended with the geometry-unavailable status before this rule.
 
+Leanness gives planar regions, and corner regions with zero detach tolerance, one combined update.
+Their proposal masks give each exclusion's membership exactly, so during the exclusions such a component takes its
+membership from the masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts
+to the starting region. A check requires that the update is available and that the starting members inside the
+updated region are exactly the rows that the masks keep. If a check fails, leanness repeats the exclusions with one
+update per exclusion and returns that result. Boxes and hulls always use one update per exclusion, and retained cut
+diagnostics select one update per exclusion, because they need the measure after each exclusion.
+The region of a cut set is the envelope intersected with the side that each cut keeps, so the combined update gives the
+region of the last per-exclusion update. `ComponentLeannessResult` counts `combined_updates`, `per_removal_updates`, and
+`combined_update_fallbacks` (0 or 1). Each iteration record holds `leanness_combined_updates`,
+`leanness_per_removal_updates`, and `leanness_combined_update_fallbacks`, and the run result holds their totals.
+They are `None` when leanness did not run. `candidates_evaluated` counts one construction per combined update.
+
 Default anchored passes reuse the earlier unanchored prefix while that prefix retains their anchor.
 The first cut that excludes the anchor ends the reusable prefix. The anchored search resumes before that cut.
 Custom rankers and dynamic providers retain every call.

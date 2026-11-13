@@ -268,6 +268,25 @@ fn common_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<CommonDesi
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "search" => options.search = continuous_options(Some(value.cast::<PyDict>()?))?,
+                "check_with_linear_program" => {
+                    options.check_with_linear_program = checked_extract(&value)?
+                }
+                "physical_linear_rows" => {
+                    options.physical_linear_rows = if value.is_none() {
+                        None
+                    } else {
+                        let rows = value.cast::<PyDict>()?;
+                        let field = |name: &str| {
+                            rows.get_item(name)?.ok_or_else(|| {
+                                PyValueError::new_err(format!("physical_linear_rows needs {name}"))
+                            })
+                        };
+                        Some(designopt_sso::family::LinearInequalities {
+                            matrix: field("matrix")?.extract::<super::RealArray2>()?.0,
+                            rhs: field("rhs")?.extract::<RealArray1>()?.0,
+                        })
+                    }
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown common_options option: {name}"
@@ -581,6 +600,7 @@ fn finder_value(
             adapter_output: None,
             evidence: None,
             reason: CommonDesignReason::ConfiguredFinder,
+            linear_program: None,
         })
     })();
     match answer {

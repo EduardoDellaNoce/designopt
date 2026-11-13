@@ -95,6 +95,21 @@ fn common_options(dictionary: Option<&Value>) -> BridgeResult<CommonDesignOption
                 "use_variant_score" => options.use_variant_score = read(value)?,
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "search" => options.search = continuous_options(Some(value))?,
+                "check_with_linear_program" => options.check_with_linear_program = read(value)?,
+                "physical_linear_rows" => {
+                    options.physical_linear_rows = if matches!(value, Value::None) {
+                        None
+                    } else {
+                        Some(designopt_sso::family::LinearInequalities {
+                            matrix: read(setting(Some(value), "matrix")?.ok_or_else(|| {
+                                BridgeError::invalid("physical_linear_rows needs matrix")
+                            })?)?,
+                            rhs: vector(setting(Some(value), "rhs")?.ok_or_else(|| {
+                                BridgeError::invalid("physical_linear_rows needs rhs")
+                            })?)?,
+                        })
+                    }
+                }
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown common_options option: {name}"
@@ -551,6 +566,7 @@ fn finder(
             adapter_output: None,
             evidence: None,
             reason: CommonDesignReason::ConfiguredFinder,
+            linear_program: None,
         })
     })();
     callback_result(result, latch)

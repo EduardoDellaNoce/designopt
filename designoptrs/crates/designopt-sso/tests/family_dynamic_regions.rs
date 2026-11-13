@@ -294,9 +294,11 @@ fn commonality_budget_retains_unresolved_rows_and_the_next_pattern()
     let result = validate_component_commonality(
         &[&regions[0], &regions[1]],
         None,
+        // Without samples, a score search, or the linear program, no search can resolve a pattern.
         &CommonDesignOptions {
             check_existing_samples: false,
             check_score_optimization: false,
+            check_with_linear_program: false,
             ..Default::default()
         },
         &GroupingOptions {

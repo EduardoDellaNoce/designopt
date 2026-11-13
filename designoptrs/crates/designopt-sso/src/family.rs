@@ -460,6 +460,8 @@ pub struct FamilyDiagnostics {
     pub singleton_fallbacks: usize,
     /// Retained conclusive subset and assignment records in this call.
     pub cache_entries: usize,
+    /// Linear-program intersection tests of common-design searches.
+    pub linear_program_tests: usize,
     /// Requested clique method, when applicable.
     pub requested_method: Option<CliqueSelectionMethod>,
     /// Resolved clique method. `None` means that no method applied, for example without regions.
@@ -1358,6 +1360,10 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
     )?;
     add_count(&mut total.backtracking_steps, current.backtracking_steps)?;
     add_count(&mut total.singleton_fallbacks, current.singleton_fallbacks)?;
+    add_count(
+        &mut total.linear_program_tests,
+        current.linear_program_tests,
+    )?;
     Ok(())
 }
 
@@ -1365,10 +1371,12 @@ mod common;
 mod enumeration;
 mod grouping;
 mod optimization;
+mod polyhedral;
 mod verification;
 
 pub use common::*;
 pub use enumeration::*;
 pub use grouping::*;
 pub use optimization::*;
+pub use polyhedral::*;
 pub use verification::*;

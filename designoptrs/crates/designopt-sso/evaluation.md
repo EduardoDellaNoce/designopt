@@ -449,16 +449,17 @@ Python wrappers require separate binding work.
 
 ## Independent solution-space purity
 
-`estimate_solution_space_purity` estimates acceptance among uniformly drawn candidate members.
-Pass a `PurityRegion::Box`, or `PurityRegion::Components { regions, layout }`.
-Pass the containing full-design `sampling_box`, a draw count, and an independent caller-owned generator.
-The component path intersects local memberships using `ComponentLayout` coordinate order.
-Only in-region designs reach the evaluator. Both deficit groups must be nonpositive for acceptance.
-Positive infinity rejects a row. Negative infinity leaves a requirement inactive.
+`estimate_solution_space_purity` estimates the fraction of valid designs among uniform draws inside the region.
+Pass a `PurityRegion::Box`, or `PurityRegion::Components { regions, layout }`, a draw count, and an independent caller-owned generator.
+A box draws its rows directly. The component path draws `count` rows inside each component region with `sample_region`
+and the default sampler options, one component at a time, and assembles full designs in `ComponentLayout` coordinate order.
+Every draw lies inside the region, so every method gets all its draws. Each draw reaches the evaluator.
+A valid design has both deficit groups nonpositive. Positive infinity rejects a row. Negative infinity leaves a requirement inactive.
 
 Zero draws returns `None` after input validation and performs no sampling or evaluation.
-Otherwise the result retains the draw count, in-region count, accepted count, evaluated designs, and acceptance labels.
-`empirical_purity` and `purity_interval` are `None` when no draw lies inside the region.
-The interval is a 95% Wilson score interval for the conditional acceptance probability.
+Otherwise the result retains the draw count, accepted count, evaluated designs, labels, the rejection proposal count, and the sampler termination.
+A component region that the sampler cannot fill within its batch limit gives `draw_count = 0`, no evaluation, and `None` purity and interval.
+The interval is the 95% Wilson score interval of `wilson_interval`. It stays inside `[0, 1]` and has a positive width when every draw is valid.
+Purity is a volume fraction, so a thin bad boundary layer gets few draws.
 It remains informative for all-accepted and all-rejected finite samples.
 This estimate concerns finite validation evidence and does not certify continuous feasibility.

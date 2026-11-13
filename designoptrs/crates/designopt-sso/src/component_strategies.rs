@@ -639,7 +639,7 @@ pub(crate) fn refresh_evidence(
                 &tracker.options.geometry_work,
             )
             .and_then(|updated| {
-                let labels = updated.classify(local.view())?.is_inside;
+                let labels = updated.inside_labels(local.view())?;
                 Ok((updated, labels))
             });
         match updated {
@@ -1127,7 +1127,11 @@ fn native_trim_with_initial(
             .iter()
             .all(|region| !matches!(region, Region::Dynamic(_)))
         && options.passes != TrimmingPasses::Single;
+    // Exact-mask proposals are stored only where a later pass can reuse them.
     // A single pass of one order meets each target once, so it stores no proposals.
+    // Only the unanchored pass of each order inserts entries, so the store holds at most one entry per
+    // order, target, and component. Later orders and anchored passes look them up. An anchored pass
+    // leaves the unanchored path where it protects its anchor, so its own entries were not reused.
     let use_proposal_cache = request.orders.len() > 1 || options.passes != TrimmingPasses::Single;
     let mut replays: Vec<Option<PassReplay>> = (0..request.orders.len()).map(|_| None).collect();
     let mut proposal_cache: HashMap<ProposalKey, Vec<TrimmingProposal>> = HashMap::new();
@@ -1263,7 +1267,7 @@ fn native_trim_with_initial(
                             target_local,
                             keep.view(),
                         );
-                        if let (Some(key), Ok(proposals)) = (key, &proposed) {
+                        if let (Some(key), Ok(proposals), None) = (key, &proposed, anchor) {
                             proposal_cache.insert(key, proposals.clone());
                         }
                         proposed
@@ -1615,7 +1619,7 @@ fn apply_waiting_cuts(
             }
             Err(error) => return Err(error),
         };
-        let labels = region.classify(local)?.is_inside;
+        let labels = region.inside_labels(local)?;
         let applied = &initial[component] & &labels;
         if applied != best.component_inside[component] {
             return Err(invalid_mask().into());
@@ -1680,7 +1684,7 @@ fn usable_candidate(
             labels
         } else {
             let trial = candidate.trial(context, tracker)?;
-            trial.classify(context.samples)?.is_inside
+            trial.inside_labels(context.samples)?
         };
         candidate.component_inside =
             Array1::from_shape_fn(rows, |i| component_members[i] && labels[i]);
@@ -1731,7 +1735,7 @@ fn accept_candidate(
     );
     // An unavailable update states no membership, so the caller records the incomplete search.
     let region = region?;
-    let labels = region.classify(local)?.is_inside;
+    let labels = region.inside_labels(local)?;
     let members = &state.component_inside[component];
     let applied = Array1::from_shape_fn(rows, |i| members[i] && labels[i]);
     if candidate.source != MembershipSource::Trial && applied != candidate.component_inside {
@@ -1945,7 +1949,7 @@ fn memberships(
         .zip(input.layout.indices())
         .map(|(region, indices)| {
             let local = input.samples.select(Axis(1), indices);
-            Ok(region.classify(local.view())?.is_inside)
+            Ok(region.inside_labels(local.view())?)
         })
         .collect()
 }

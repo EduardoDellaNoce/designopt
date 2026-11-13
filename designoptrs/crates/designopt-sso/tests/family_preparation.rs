@@ -301,6 +301,7 @@ fn box_component_traversal_shares_the_outer_assignment_budget() -> Result<()> {
 /// Construct one configured finder result. Native verification supplies the actual common bounds and score.
 fn finder_answer(outcome: SearchOutcome, design: Option<Array1<f64>>) -> CommonDesignResult {
     CommonDesignResult {
+        linear_program: None,
         outcome,
         design,
         score: Some(-1.0),

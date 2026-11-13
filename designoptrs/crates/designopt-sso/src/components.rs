@@ -802,6 +802,14 @@ pub struct ComponentLeannessResult {
     /// Their geometry has zero measure. They are not unavailable trials, and they keep the search complete.
     /// Leanness has no repeated-mask skip, so each repeated proposal counts.
     pub rank_deficient_trials: usize,
+    /// Planar and corner components whose accepted cuts applied in one combined update after the last exclusion.
+    pub combined_updates: usize,
+    /// Region updates applied right after one accepted exclusion: every box and hull exclusion, and every
+    /// planar or corner exclusion when leanness does not combine their cuts.
+    pub per_removal_updates: usize,
+    /// 1 when a combined update was unavailable or failed its containment check, so leanness repeated the
+    /// exclusions with one update per exclusion and returned that result; otherwise 0.
+    pub combined_update_fallbacks: usize,
     /// False when a proposal was dropped, or when the leaner regions could not be measured.
     /// A rejected rank-deficient proposal is not a dropped proposal.
     pub search_complete: bool,
@@ -827,6 +835,20 @@ pub struct ComponentLeannessResult {
 /// Combine all proposals that remove an unprotected row and no protected row in one update.
 /// If the combination loses a protected row, retains the target, or is unavailable, use the first safe proposal.
 /// A proposal that a `trial=false` update measured keeps that update. A mask or a helper membership must match its update, otherwise this returns a numerical error.
+///
+/// Combined update: a planar region and a corner region with zero detach tolerance give each proposal's
+/// membership exactly by its mask. During the exclusions, such a component takes its membership from the
+/// masks and stores the accepted cuts. After the last exclusion, one update applies all of its cuts to the
+/// starting region. A check then requires that the update is available and that the starting members
+/// inside the updated region are exactly the rows that the masks keep, so every kept row stays inside.
+/// If a check fails, leanness repeats the exclusions with one update per exclusion and returns that
+/// result (`combined_update_fallbacks = 1`). Boxes and hulls always use one update per exclusion. Retained
+/// cut diagnostics need the measure after each exclusion, so they also select one update per exclusion.
+/// Theory: the region of a set of cuts is the envelope intersected with the side that each cut keeps, so
+/// one update with every cut gives the same region as the last of the per-exclusion updates, which also
+/// applies every accepted cut to the starting region. The proposals of these classes depend only on the
+/// rows, the target, the keep labels, and the options, so deferring the update does not change them.
+/// The results are those of the per-exclusion updates whenever each per-exclusion update is available.
 /// A proposal whose hull update is rank-deficient (its inside rows cannot span a full-dimensional hull) is rejected
 /// and counted in `rank_deficient_trials`. It has zero measure, so it is not unavailable, and the search stays complete.
 /// Other unavailable proposal updates are dropped, counted in `unavailable_trials`, and make the search incomplete.
@@ -887,7 +909,7 @@ pub fn make_components_lean_with_ordering(
         })
         .collect::<Result<Vec<_>>>()?;
     let regions = regions.as_slice();
-    let mut membership =
+    let membership =
         component_membership(regions, layout, data.samples.view()).map_err(region_error)?;
     let mut tracker = crate::component_strategies::Tracker::new(options);
     let keep_labels = Array1::from_shape_fn(rows, |i| {
@@ -914,8 +936,6 @@ pub fn make_components_lean_with_ordering(
             DesignOptError::Numerical(format!("leanness refresh unavailable: {status:?}"))
         }
     })?;
-    let mut current = starting.clone();
-    let mut accepted_cuts: Vec<Vec<RegionCut>> = vec![Vec::new(); current.len()];
     let initial_inside = intersect_membership(&membership, rows);
     let protected = Array1::from_shape_fn(rows, |i| initial_inside[i] && keep_labels[i]);
     let remove = Array1::from_shape_fn(rows, |i| !data.useful[i] && !data.is_auxiliary[i]);
@@ -932,8 +952,8 @@ pub fn make_components_lean_with_ordering(
         ));
     }
     let order = orders.into_iter().next().unwrap_or_default();
-    let mut result = ComponentLeannessResult {
-        candidate_regions: current.clone(),
+    let template = ComponentLeannessResult {
+        candidate_regions: starting.clone(),
         is_inside: initial_inside,
         protected_rows: protected.iter().filter(|v| **v).count(),
         residual_removals: 0,
@@ -942,6 +962,9 @@ pub fn make_components_lean_with_ordering(
         unavailable_trials: 0,
         shortcut_trials: 0,
         rank_deficient_trials: 0,
+        combined_updates: 0,
+        per_removal_updates: 0,
+        combined_update_fallbacks: 0,
         search_complete: true,
         status: ComponentTrimStatus::Complete,
         geometry_status: None,
@@ -949,7 +972,90 @@ pub fn make_components_lean_with_ordering(
         diagnostics: options.retain_diagnostics.then(Vec::new),
         elapsed_seconds: 0.0,
     };
-    for target in order {
+    let setup = LeannessSetup {
+        layout,
+        data,
+        options,
+        starting: &starting,
+        membership: &membership,
+        protected: &protected,
+        remove: &remove,
+        keep_labels: &keep_labels,
+        template: &template,
+    };
+    // Retained cut diagnostics need the measure after each exclusion, so they keep one update per exclusion.
+    let combine =
+        !options.retain_diagnostics && starting.iter().any(Region::has_exact_proposal_masks);
+    let (mut result, combined_ok) = run_leanness_exclusions(&setup, &order, combine)?;
+    if !combined_ok {
+        // The failed attempt built real regions, so its constructions stay in the count.
+        let constructions = result.candidates_evaluated;
+        (result, _) = run_leanness_exclusions(&setup, &order, false)?;
+        result.candidates_evaluated += constructions;
+        result.combined_update_fallbacks = 1;
+    }
+    result.elapsed_seconds = start.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+/// Totals of the leanness update counts across the leanness calls of one run. None until leanness runs.
+#[derive(Default)]
+struct LeannessUpdateTotals {
+    combined: Option<usize>,
+    per_removal: Option<usize>,
+    fallbacks: Option<usize>,
+}
+
+impl LeannessUpdateTotals {
+    /// Add the update counts of one leanness call.
+    fn add(&mut self, lean: &ComponentLeannessResult) {
+        *self.combined.get_or_insert(0) += lean.combined_updates;
+        *self.per_removal.get_or_insert(0) += lean.per_removal_updates;
+        *self.fallbacks.get_or_insert(0) += lean.combined_update_fallbacks;
+    }
+}
+
+/// Shared inputs of one leanness exclusion sequence, which can run twice: combined, then per exclusion.
+struct LeannessSetup<'a> {
+    layout: &'a ComponentLayout,
+    data: &'a ComponentTrimData,
+    options: &'a ComponentTrimmingOptions,
+    /// Refreshed starting regions. Exact-mask components apply their accepted cuts to these regions.
+    starting: &'a [Region],
+    /// Starting component membership of every row.
+    membership: &'a [Array1<bool>],
+    protected: &'a Array1<bool>,
+    remove: &'a Array1<bool>,
+    keep_labels: &'a Array1<bool>,
+    /// Result fields before any exclusion.
+    template: &'a ComponentLeannessResult,
+}
+
+/// Run the leanness exclusions in `order` and return the result with `true`, or the partial result with
+/// `false` when a combined update was unavailable or failed its containment check.
+/// With `combine_exact` false, every accepted exclusion applies its update at once.
+fn run_leanness_exclusions(
+    setup: &LeannessSetup<'_>,
+    order: &[usize],
+    combine_exact: bool,
+) -> Result<(ComponentLeannessResult, bool)> {
+    let LeannessSetup {
+        layout,
+        data,
+        options,
+        starting,
+        protected,
+        remove,
+        keep_labels,
+        ..
+    } = *setup;
+    let rows = data.samples.nrows();
+    let mut membership = setup.membership.to_vec();
+    let mut current = starting.to_vec();
+    let mut accepted_cuts: Vec<Vec<RegionCut>> = vec![Vec::new(); current.len()];
+    let mut pending = vec![false; current.len()];
+    let mut result = setup.template.clone();
+    for &target in order {
         if !result.is_inside[target] {
             continue;
         }
@@ -1025,7 +1131,7 @@ pub fn make_components_lean_with_ordering(
                                 &options.geometry_work,
                             )
                             .and_then(|region| {
-                                let inside = region.classify(local_all.view())?.is_inside;
+                                let inside = region.inside_labels(local_all.view())?;
                                 Ok((inside, Some(region)))
                             })
                     }
@@ -1075,6 +1181,15 @@ pub fn make_components_lean_with_ordering(
             let retained = Array1::from_shape_fn(rows, |i| {
                 members[i] && safe.iter().all(|trial| trial.membership[i])
             });
+            if exact && combine_exact {
+                // The masks give the exact membership. The cuts apply once, after the last exclusion.
+                membership[component] = retained;
+                accepted_cuts[component].extend(safe.iter().map(|trial| trial.cut.clone()));
+                pending[component] = true;
+                result.is_inside = intersect_membership(&membership, rows);
+                result.cuts_applied += safe.len();
+                continue;
+            }
             let source = if exact {
                 &starting[component]
             } else {
@@ -1101,9 +1216,8 @@ pub fn make_components_lean_with_ordering(
             match combined {
                 Ok(value) => {
                     let actual = value
-                        .classify(local_all.view())
-                        .map_err(region_error)?
-                        .is_inside;
+                        .inside_labels(local_all.view())
+                        .map_err(region_error)?;
                     if !actual[target] && !(0..rows).any(|i| protected[i] && !actual[i]) {
                         accepted = Some((value, actual, safe.len(), combined_cuts));
                     }
@@ -1138,9 +1252,8 @@ pub fn make_components_lean_with_ordering(
                         Err(error) => return Err(region_error(error)),
                     };
                     let actual = region
-                        .classify(local_all.view())
-                        .map_err(region_error)?
-                        .is_inside;
+                        .inside_labels(local_all.view())
+                        .map_err(region_error)?;
                     if (&members & &actual) != first.membership {
                         return Err(DesignOptError::Numerical(
                             "an applied leanness cut must remove exactly the rows of its proposal"
@@ -1151,6 +1264,7 @@ pub fn make_components_lean_with_ordering(
                 }
             }
             let (region, actual, applied, cuts) = accepted.expect("a proposal was accepted");
+            result.per_removal_updates += 1;
             for i in 0..rows {
                 membership[component][i] &= actual[i];
             }
@@ -1189,6 +1303,32 @@ pub fn make_components_lean_with_ordering(
             }
         }
     }
+    // One combined update per exact-mask component, checked against the rows that its masks keep.
+    for component in 0..current.len() {
+        if !pending[component] {
+            continue;
+        }
+        let local_all = data.samples.select(Axis(1), &layout.indices[component]);
+        result.candidates_evaluated += 1;
+        result.combined_updates += 1;
+        let updated = match starting[component].apply_trimmings(
+            local_all.view(),
+            membership[component].view(),
+            &accepted_cuts[component],
+            &options.geometry_work,
+        ) {
+            Ok(region) => region,
+            Err(RegionError::GeometryUnavailable { .. }) => return Ok((result, false)),
+            Err(error) => return Err(region_error(error)),
+        };
+        let actual = updated
+            .inside_labels(local_all.view())
+            .map_err(region_error)?;
+        if (&setup.membership[component] & &actual) != membership[component] {
+            return Ok((result, false));
+        }
+        current[component] = updated;
+    }
     result.residual_removals = (0..remove.len())
         .filter(|&i| remove[i] && result.is_inside[i])
         .count();
@@ -1206,8 +1346,7 @@ pub fn make_components_lean_with_ordering(
         }
         Err(error) => return Err(region_error(error)),
     }
-    result.elapsed_seconds = start.elapsed().as_secs_f64();
-    Ok(result)
+    Ok((result, true))
 }
 
 /// A finite count schedule indexed by zero-based phase iteration. The last entry repeats.
@@ -1772,6 +1911,12 @@ pub struct ComponentIterationRecord {
     pub leanness_shortcut_trials: usize,
     /// Per-iteration leanness proposals rejected because their hull trial's inside rows cannot span a full-dimensional hull.
     pub leanness_rank_deficient_trials: usize,
+    /// Per-iteration combined leanness updates of planar and corner components. None when leanness did not run.
+    pub leanness_combined_updates: Option<usize>,
+    /// Per-iteration leanness updates applied right after one exclusion. None when leanness did not run.
+    pub leanness_per_removal_updates: Option<usize>,
+    /// Per-iteration fallbacks (0 or 1) from a failed combined leanness update. None when leanness did not run.
+    pub leanness_combined_update_fallbacks: Option<usize>,
     /// Optional complete per-iteration leanness result, controlled by retain_trimming.
     pub leanness: Option<ComponentLeannessResult>,
     /// One-based phase iteration number.
@@ -1860,6 +2005,12 @@ pub struct ComponentOptimizationResult {
     pub leanness_candidates: usize,
     /// Accepted leanness cut descriptions across iteration and final passes.
     pub leanness_cuts: usize,
+    /// Combined leanness updates across iteration and final passes. None when leanness never ran.
+    pub leanness_combined_updates: Option<usize>,
+    /// Leanness updates applied right after one exclusion, across iteration and final passes. None when leanness never ran.
+    pub leanness_per_removal_updates: Option<usize>,
+    /// Fallbacks from failed combined leanness updates, across iteration and final passes. None when leanness never ran.
+    pub leanness_combined_update_fallbacks: Option<usize>,
     /// Initial regions copied before growth.
     pub initial_regions: Vec<Region>,
     /// Outer full-design domain.
@@ -2337,6 +2488,9 @@ fn run_components(
                 geometry_linear_program_iterations: 0,
                 geometry_cells: 0,
                 leanness_cuts: 0,
+                leanness_combined_updates: None,
+                leanness_per_removal_updates: None,
+                leanness_combined_update_fallbacks: None,
                 initial_regions: initial_regions.to_vec(),
                 design_space: design_space.clone(),
                 component_layout: layout.clone(),
@@ -2388,6 +2542,7 @@ fn run_components(
     let mut geometry_cells = 0usize;
     let mut leanness_candidates = 0usize;
     let mut leanness_cuts = 0usize;
+    let mut leanness_updates = LeannessUpdateTotals::default();
     let (exploration_iterations, consolidation_iterations) = options.phase_iterations()?;
     facts.has_consolidation = consolidation_iterations > 0;
     'phases: for (phase, maximum) in [
@@ -2638,6 +2793,7 @@ fn run_components(
                     )?;
                     leanness_candidates += lean.candidates_evaluated;
                     leanness_cuts += lean.cuts_applied;
+                    leanness_updates.add(&lean);
                     if !lean.search_complete {
                         note_incomplete_trim(&mut facts, lean.status);
                     }
@@ -2742,6 +2898,7 @@ fn run_components(
                             )?;
                             leanness_candidates += lean.candidates_evaluated;
                             leanness_cuts += lean.cuts_applied;
+                            leanness_updates.add(&lean);
                             if !lean.search_complete {
                                 mark_trim_incomplete(&mut selected, lean.status);
                                 selected.geometry_status =
@@ -2895,6 +3052,13 @@ fn run_components(
                 leanness_rank_deficient_trials: lean_result
                     .as_ref()
                     .map_or(0, |value| value.rank_deficient_trials),
+                leanness_combined_updates: lean_result.as_ref().map(|value| value.combined_updates),
+                leanness_per_removal_updates: lean_result
+                    .as_ref()
+                    .map(|value| value.per_removal_updates),
+                leanness_combined_update_fallbacks: lean_result
+                    .as_ref()
+                    .map(|value| value.combined_update_fallbacks),
                 leanness: if options.retain_trimming {
                     lean_result
                 } else {
@@ -2981,6 +3145,7 @@ fn run_components(
         )?;
         leanness_candidates += lean.candidates_evaluated;
         leanness_cuts += lean.cuts_applied;
+        leanness_updates.add(&lean);
         if !lean.search_complete {
             termination = leanness_termination(termination, &lean);
         }
@@ -3034,6 +3199,9 @@ fn run_components(
         geometry_linear_program_iterations,
         geometry_cells,
         leanness_cuts,
+        leanness_combined_updates: leanness_updates.combined,
+        leanness_per_removal_updates: leanness_updates.per_removal,
+        leanness_combined_update_fallbacks: leanness_updates.fallbacks,
         initial_regions: initial_regions.to_vec(),
         design_space: design_space.clone(),
         component_layout: layout.clone(),
@@ -3491,7 +3659,7 @@ fn component_membership(
     let mut inside = Vec::new();
     for (component, region) in regions.iter().enumerate() {
         let local = samples.select(Axis(1), &layout.indices[component]);
-        let labels = region.classify(local.view())?.is_inside;
+        let labels = region.inside_labels(local.view())?;
         inside.push(labels);
     }
     Ok(inside)

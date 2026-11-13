@@ -111,6 +111,27 @@ Guidance never replaces hard membership verification.
 Results distinguish `Feasible`, `CertifiedInfeasible`, and `SearchMiss`.
 A search miss can retain a diagnostic proposal and score. It does not prove emptiness.
 
+### Linear-program intersection test
+
+When no retained sample and no score search gave a witness, `check_with_linear_program` (default true) runs one
+linear program as the last step, if every region is planar or a box (`CandidateRegion::membership_half_spaces`).
+Each planar cut gives one row; boxes are already part of the common bounds. `physical_linear_rows` adds caller rows,
+an outer linear description of the physical constraint such as catalogue hull facets. The callback stays authoritative.
+In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
+The program minimizes `s` subject to every normalized row residual `<= s` and every box-face distance `<= s`.
+Its point is the Chebyshev center, the center of the largest inscribed ball, so it lies far from every boundary.
+`s < 0` gives a point that is checked like every other witness; a passing point gives `LinearProgramWitness`.
+Otherwise the row multipliers are checked as a Farkas certificate in original units with rounding allowances that
+cover the planar membership allowance (`K = max(10, d + 2) * eps`), the rounding of the membership test, and the
+feasibility tolerance of the caller rows. A passing certificate gives `CertifiedInfeasible` with
+`CertifiedEmptyLinearProgram`. The certificate trusts no solver output: any multipliers that pass prove emptiness.
+Grouping caches the certified group and prunes its supersets, as for disjoint bounds.
+Anything else, including another region class (`NotApplicable`) or a set of zero measure such as two half-planes that
+share one line, keeps the earlier outcome. `CommonDesignResult::linear_program` holds the evidence, and
+`FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
+Result signal: a group that ended as a search miss can now be feasible or certified infeasible.
+`check_with_linear_program = false` keeps the sampled and numerical search alone.
+
 ## Independent start and proposal checks
 
 Every completed bounded solve checks its start and final solver proposal independently:

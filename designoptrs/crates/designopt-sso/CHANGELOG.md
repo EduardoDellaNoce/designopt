@@ -2,6 +2,59 @@
 
 ## Unreleased
 
+### Linear-program commonality test (result signal)
+
+- `find_common_design` runs a linear-program intersection test as the last step when no witness was found and every
+  region is planar or a box (`CommonDesignOptions::check_with_linear_program`, default true). It returns the Chebyshev center,
+  which is checked like every other witness (`CommonDesignReason::LinearProgramWitness`), or a Farkas certificate checked in
+  original units with rounding allowances, which gives `CertifiedInfeasible` (`CertifiedEmptyLinearProgram`).
+  Grouping and family searches treat that outcome as certified emptiness: they cache it and prune supersets.
+- Add `polyhedral_intersection`, `LinearInequalities`, `PolyhedralOutcome`, and `PolyhedralEvidence`, the option
+  `physical_linear_rows` (an outer linear description of the physical constraint), `CommonDesignResult::linear_program`,
+  and `FamilyDiagnostics::linear_program_tests`.
+- Theory: thin overlaps hold no retained sample and a local score search can stall on them; disjoint regions with
+  overlapping boxes were never proved empty, because only empty common bounds proved failure.
+- Result signal: groups that ended as a search miss can now be feasible or certified infeasible. Groups that the numerical
+  search already decided keep their witnesses. `check_with_linear_program = false` gives the earlier search.
+
+### Leanness applies exact-mask cuts in one combined update
+
+- Leanness takes the membership of planar components, and of corner components with zero detach tolerance, from their proposal
+  masks during the exclusions. After the last exclusion, one update applies all accepted cuts of such a component to its starting region.
+  A check requires that the update is available and that the starting members inside it are exactly the rows that the masks keep.
+  If a check fails, leanness repeats the exclusions with one update per exclusion and returns that result. Boxes, hulls,
+  and runs with retained cut diagnostics keep one update per exclusion.
+- Theory: the region of a cut set is the envelope intersected with the side that each cut keeps, so one combined update gives
+  the region of the last per-exclusion update. The proposals of these classes do not depend on the region's current cuts.
+- New diagnostics: `combined_updates`, `per_removal_updates`, and `combined_update_fallbacks` in `ComponentLeannessResult`;
+  `leanness_combined_updates`, `leanness_per_removal_updates`, and `leanness_combined_update_fallbacks` (None when leanness
+  did not run) in `ComponentIterationRecord` and, as run totals, in `ComponentOptimizationResult`.
+- Regions, labels, measures, and statuses do not change. `candidates_evaluated` and `leanness_candidates` count fewer
+  constructions, because each exact-mask component needs one update. No speed ratio was measured.
+
+### Exact-mask proposal store keeps only reusable entries
+
+- Component trimming stores an exact-mask proposal only during the unanchored pass of each order, so the store holds at most
+  one entry per order, target, and component. Every pass still looks entries up. Before, every pass stored every proposal.
+- Measurement (counters added only for the measurement): in the `designopt-sso` tests and the tutorial 09 lesson, 25 proposals
+  were reused, and each came from an entry of an unanchored pass. Most came from the second order's unanchored pass.
+  No anchored-pass entry was reused. Results do not change. `proposals_generated` changes only if an anchored-pass entry would have been reused.
+
+### Purity validation draws inside each region (breaking; result signal)
+
+- `estimate_solution_space_purity(evaluator, region, sample_count, rng)` draws every row inside the region and evaluates every draw.
+  A box draws directly. A component product draws inside each component region with `sample_region` and the default sampler
+  options, one component at a time, and assembles full designs through the layout. The `sampling_box` parameter is removed.
+- `SolutionSpacePurityEstimate` loses `in_region_count` and gains `proposal_count` and `sampling_termination`.
+  A component region that the sampler cannot fill gives `draw_count = 0`, no evaluation, and no purity or interval.
+  The interval comes from `designopt_regions::wilson_interval`, so a full acceptance has the upper bound exactly 1.
+- Theory: draws from a box around a planar or corner region put only a share of the rows inside, and that share falls with the
+  dimension and differs between methods. Draws inside the region give every method all its draws.
+  Limits: purity is a volume fraction, so a thin bad boundary layer gets few draws, and the interval assumes independent uniform draws.
+- Result signal: validation records, counts, and printed purities change.
+- Label-only membership calls (`inside_labels`) replace `classify(...).is_inside` in component trimming, leanness, and
+  membership. Labels do not change.
+
 ### Batch-table cells mean the same in DesignOptPy and DesignOptRs
 
 - `number_samples` accepts a schedule vector, such as `[2 4]` or `{2,4}`, with the DesignOptPy meaning. A phase without its
@@ -58,7 +111,7 @@
 - The counts count executed trial attempts, as `shortcut_trials` does. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts.
 - Five seeds of the `component_hull_4d` settings (release, median of four runs): the 7, 6, 3, 3, and 3 unavailable trials of
   seeds 0 to 4 are all rank-deficient. All trims are now complete. Seed 1 ends with `IterationLimit` instead of
-  `GeometryUnavailable`. Final measures and `trimming_candidates` are bit-identical. The five-seed time went from 4.45 s to 4.29 s, within noise.
+  `GeometryUnavailable`. Final measures and `trimming_candidates` are bit-identical. The five-seed time changed by a factor of 0.96, within noise.
 
 ### Hull trial shortcuts become one option
 
@@ -79,7 +132,7 @@
   The selected cuts, regions, and evaluated rows do not change. `candidates_evaluated`, `trimming_candidates`, and `trial_regions` count fewer trials, because fewer trials run.
   A custom cut ranker still ranks every proposal. On the `component_hull_4d` benchmark, about 60 percent of the hull trials were such repeats.
 - Sample counts of a proposal use one pass over the rows, and a proposal counts its rows once instead of twice.
-- With the planar proposal change of `designopt-regions`, the benchmark medians went from 2.21 s to 0.84 s (`component_hull_4d`), 2.26 s to 0.56 s (`component_planar_8d`), and 3.74 s to 0.70 s (`component_box_4d_large`). The seeded regions and evaluated rows are the same.
+- With the planar proposal change of `designopt-regions`, the benchmark medians fell to 0.38 times (`component_hull_4d`), 0.25 times (`component_planar_8d`), and 0.19 times (`component_box_4d_large`) their former values. The seeded regions and evaluated rows are the same.
 
 ### Agreement with DesignOptPy
 

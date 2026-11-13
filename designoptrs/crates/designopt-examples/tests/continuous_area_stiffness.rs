@@ -38,15 +38,27 @@ fn sampled_area_compliance_matches_constant_and_tapered_bar_references() {
     ));
 }
 
+/// Return a small study budget with every field explicit, so a larger study default never reaches the tests.
+fn small_study(
+    iterations_per_phase: usize,
+    validation_samples: usize,
+) -> ContinuousAreaStudyOptions {
+    ContinuousAreaStudyOptions {
+        divisions: 1,
+        number_samples: 16,
+        iterations_per_phase,
+        seed: 4,
+        integration_points: 50,
+        validation_samples,
+        keep_diagnostics: true,
+    }
+}
+
 /// The study records independent draws and preserves the unavailable state when validation is disabled.
+/// Regression: a method that lost validation draws, or a disabled validation that still drew designs.
 #[test]
 fn area_study_retains_independent_purity_evidence_for_every_method() {
-    let options = ContinuousAreaStudyOptions {
-        number_samples: 16,
-        iterations_per_phase: 1,
-        validation_samples: 20,
-        ..Default::default()
-    };
+    let options = small_study(1, 20);
     let searches = run_continuous_area_study(&options).unwrap();
     assert_eq!(
         searches
@@ -58,10 +70,7 @@ fn area_study_retains_independent_purity_evidence_for_every_method() {
     for search in &searches {
         let validation = search.validation.as_ref().unwrap();
         assert_eq!(validation.draw_count, 20);
-        assert_eq!(
-            validation.design_samples.dim(),
-            (validation.in_region_count, 2)
-        );
+        assert_eq!(validation.design_samples.dim(), (validation.draw_count, 2));
         if let Some(purity) = validation.empirical_purity {
             let interval = validation.purity_interval.unwrap();
             assert!(
@@ -72,12 +81,6 @@ fn area_study_retains_independent_purity_evidence_for_every_method() {
             );
         }
     }
-    assert_eq!(searches[0].validation.as_ref().unwrap().in_region_count, 20);
-    let disabled = run_continuous_area_study(&ContinuousAreaStudyOptions {
-        iterations_per_phase: 0,
-        validation_samples: 0,
-        ..Default::default()
-    })
-    .unwrap();
+    let disabled = run_continuous_area_study(&small_study(0, 0)).unwrap();
     assert!(disabled.iter().all(|search| search.validation.is_none()));
 }

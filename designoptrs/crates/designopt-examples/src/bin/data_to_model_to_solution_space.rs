@@ -128,20 +128,15 @@ fn main() -> Result<()> {
 
     // Check: new designs in the box, judged by the noise-free system instead of the surrogate.
     let mut truth = |samples: ArrayView2<'_, f64>| deficits(noise_free_system(samples).view());
-    let estimate = estimate_solution_space_purity(
-        &mut truth,
-        PurityRegion::Box(candidate),
-        candidate,
-        5000,
-        &mut rng,
-    )?;
+    let estimate =
+        estimate_solution_space_purity(&mut truth, PurityRegion::Box(candidate), 5000, &mut rng)?;
     match estimate {
         Some(estimate) => println!(
             "Independent noise-free purity: {:.4}; 95 percent Wilson interval: {:?}",
             estimate.empirical_purity.unwrap_or(f64::NAN),
             estimate.purity_interval
         ),
-        None => println!("Independent purity: unavailable, no draw fell inside the region"),
+        None => println!("Independent purity: unavailable, no draw was requested"),
     }
     Ok(())
 }

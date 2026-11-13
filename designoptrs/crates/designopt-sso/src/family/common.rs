@@ -222,6 +222,12 @@ pub struct CommonDesignOptions {
     pub feasibility_tolerance: f64,
     /// Explicit local or global solver method and optional history controls.
     pub search: ContinuousSearchOptions,
+    /// Run the linear-program intersection test as the last step when no witness was found and every
+    /// region is planar or a box. Default true. False keeps the sampled and numerical search alone.
+    pub check_with_linear_program: bool,
+    /// Optional outer linear description of the physical constraint, used only by the linear program.
+    /// Every physically feasible design must satisfy these rows within `feasibility_tolerance`.
+    pub physical_linear_rows: Option<LinearInequalities>,
 }
 
 impl Default for CommonDesignOptions {
@@ -240,6 +246,8 @@ impl Default for CommonDesignOptions {
                 method: ContinuousSearchMethod::SequentialQuadraticProgramming,
                 ..Default::default()
             },
+            check_with_linear_program: true,
+            physical_linear_rows: None,
         }
     }
 }
@@ -288,6 +296,8 @@ pub struct CommonDesignResult {
     pub evidence: Option<SubproblemEvidence>,
     /// Explicit search or preparation explanation.
     pub reason: CommonDesignReason,
+    /// Evidence of the linear-program intersection test. None when it did not run.
+    pub linear_program: Option<PolyhedralEvidence>,
 }
 
 /// Why a common-design search ended with its outcome. This explains the search and certifies nothing by itself.
@@ -318,6 +328,10 @@ pub enum CommonDesignReason {
     SampledWitness,
     /// A caller-supplied finder returned this answer.
     ConfiguredFinder,
+    /// The Chebyshev center of the linear-program test met the requirements of every region.
+    LinearProgramWitness,
+    /// A checked Farkas certificate of the linear-program test proves that the regions share no design.
+    CertifiedEmptyLinearProgram,
 }
 
 /// Construct unavailable common-design evidence without a fabricated witness.
@@ -337,6 +351,7 @@ pub(super) fn unavailable_common(
         adapter_output: None,
         evidence: None,
         reason,
+        linear_program: None,
     }
 }
 
@@ -666,7 +681,46 @@ pub fn find_common_design_with_execution<R: Rng>(
     } else if result.termination == FamilyTermination::EvaluationLimit {
         result.reason = CommonDesignReason::EvaluationBudget;
     }
-    if let Some((design, score)) = retained {
+    // Last step: thin overlaps hold no retained sample, and the score search can stall on them.
+    let mut certified_empty = false;
+    if retained.is_none()
+        && options.check_with_linear_program
+        && result.termination != FamilyTermination::Cancelled
+    {
+        let evidence = polyhedral_intersection(
+            regions,
+            &bounds,
+            options.physical_linear_rows.as_ref(),
+            options.feasibility_tolerance,
+        )?;
+        add_count(&mut context.diagnostics.linear_program_tests, 1)?;
+        match (evidence.outcome, &evidence.point) {
+            (PolyhedralOutcome::Interior, Some(point)) => {
+                // The program point is checked like every other witness.
+                let signed = context
+                    .scored_rows(point.view().insert_axis(ndarray::Axis(0)))?
+                    .0[0];
+                if signed <= 0.0
+                    && context
+                        .physical(point.view())?
+                        .iter()
+                        .all(|&value| value <= options.feasibility_tolerance)
+                {
+                    retained = Some((point.clone(), signed));
+                    result.reason = CommonDesignReason::LinearProgramWitness;
+                }
+            }
+            (PolyhedralOutcome::Empty, _) => certified_empty = true,
+            _ => {}
+        }
+        result.linear_program = Some(evidence);
+    }
+    if certified_empty {
+        result.outcome = SearchOutcome::CertifiedInfeasible;
+        result.reason = CommonDesignReason::CertifiedEmptyLinearProgram;
+        result.design = None;
+        result.score = Some(f64::INFINITY);
+    } else if let Some((design, score)) = retained {
         result.outcome = SearchOutcome::Feasible;
         result.design = Some(design);
         result.score = Some(score);

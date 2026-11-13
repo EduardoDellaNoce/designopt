@@ -186,11 +186,12 @@ Its pooled Mahalanobis metric uses the shared strict covariance preparation with
 
 ## Independent validation and family decisions
 
-`estimate_solution_space_purity` draws uniform designs from an explicit sampling box and evaluates only in-region rows.
-It returns attempted, inside, and accepted counts, retained designs/labels, empirical purity, and a 95% Wilson interval.
+`estimate_solution_space_purity` draws uniform designs inside the region and evaluates every draw.
+A box draws directly. A component product draws inside each component region with `sample_region`.
+It returns draw and accepted counts, retained designs/labels, empirical purity, and a 95% Wilson interval.
 Zero requested draws return `None` after configuration checks.
-No inside draws leave purity and its interval unavailable.
-The estimate describes the sampled region portion and assumes independent draws with fixed acceptance decisions.
+A component region that the sampler cannot fill gives zero draws and leaves purity and its interval unavailable.
+The estimate is a volume fraction of valid designs and assumes independent draws with fixed labels.
 It does not certify every design in the region.
 `box_measure_volume_with_reference` expresses a usefulness-weighted volume in reference-box coordinates.
 

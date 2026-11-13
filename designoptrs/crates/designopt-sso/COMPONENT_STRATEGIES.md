@@ -102,6 +102,13 @@ Retaining detailed cut diagnostics can also require selected-output measurements
 
 Regions with exact proposal masks can supply ranking counts without a trial refit.
 Other regions require an actual trial and reclassification before ranking.
+Within one trimming call, an exact-mask proposal depends only on its component, target, members, and keep labels,
+because such a region does not change during the search. The coordinator stores these proposals for reuse.
+Only the unanchored pass of each order stores entries, so the store holds at most one entry per order, target, and component.
+Later orders and anchored passes look the entries up. A single pass of one order stores nothing.
+An anchored pass leaves the unanchored path where it protects its anchor, so its own proposals were not reused:
+in the native test suite and the component lesson, every reused proposal came from an unanchored pass.
+A reused proposal does not add to `proposals_generated`. Results do not depend on the store.
 Selection always performs a fresh `trial=false` application.
 The coordinator then checks actual membership and whole-set containment.
 An available trial never substitutes for an unavailable final application.
