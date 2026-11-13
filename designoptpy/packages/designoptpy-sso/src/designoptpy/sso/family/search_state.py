@@ -23,6 +23,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_vector
 from designoptpy.sso.family.assignments import AssignmentScheme
+from designoptpy.sso.family.polyhedral import PolyhedralIntersection
 
 type FamilyCostFunction = Callable[[FloatArray, AssignmentScheme], float]
 type VariantConstraint = Callable[..., object]
@@ -228,6 +229,10 @@ class CommonDesignResult(ImmutableArrayRecord):
     evidence : SubproblemEvidence | None
         Verification evidence of the score search (its start and its solver proposal), or
         ``None`` when the score search did not run.
+    linear_program : PolyhedralIntersection | None
+        Evidence of the linear-program intersection test of
+        :func:`~designoptpy.sso.family.find_common_design` (step 5), or ``None`` when it did not
+        run.
 
     Raises
     ------
@@ -247,6 +252,7 @@ class CommonDesignResult(ImmutableArrayRecord):
     reason: str | None = None
     certificate: object | None = None
     evidence: SubproblemEvidence | None = None
+    linear_program: PolyhedralIntersection | None = None
 
     def __post_init__(self) -> None:
         """Check outcome consistency, then store read-only copies of the design and bounds.

@@ -383,10 +383,13 @@ Hull scores:
 Planar membership uses one rounding tolerance for each query row and each plane:
 
 - A cut has an anchor `a` on its plane and a direction `w = inward_normal / normalization`.
-- The deficit of a point `x` is `(a - x) @ w - 10*eps*(|a - x| @ |w|)`, where `eps` is the float64 machine epsilon.
+- The deficit of a point `x` is `(a - x) @ w - K*eps*(|a - x| @ |w|)`, where `eps` is the float64 machine epsilon and `K = max(10, d + 2)` for `d` coordinates.
 - A point is inside the cut when the deficit is zero or negative.
-- The second term covers the rounding error of that pair's differences, products, and sum for up to 19 coordinates.
+- The second term covers the rounding error of that pair's differences, products, and sum: at most `gamma_(d+1) * |a - x| @ |w|`, with `gamma_n = n*u/(1 - n*u)` and `u = eps/2`.
+  `(d + 2)*eps` exceeds this bound for every coordinate count, and the floor 10 keeps the earlier labels for `d <= 8`.
   Changing physical units or adding a distant query row therefore cannot relax another row's plane test.
+- The projection and the allowance add their coordinate terms in coordinate order, so a deficit depends only on its own row and cut.
+  A label is the same whether the row is classified alone, in a subset, or in the full batch. Exact proposal masks need this property.
 - The anchor itself has deficit zero, so it stays inside its own cut. The threshold form `a @ w - x @ w` rounds two separate dot products and can exclude the anchor.
 - An explicit `distance_to_plane_tolerance` replaces the second term and uses projected plane coordinates.
 
@@ -425,6 +428,9 @@ Corner pruning:
 - It removes, in input order, each cut whose removed representatives another retained cut also removes.
 - If the partition exceeds `redundancy_maximum_cells` representatives (default 100000), a local proof uses overlapping retained cuts.
   `redundancy_neighbor_count`, default 24, bounds that subset. Zero disables the local proof.
+- The proofs and the exact face search of the corner sampling box need only labels, so they compare coordinates (`x > a` or `x < a`) instead of forming directed differences.
+  They group the cuts by direction pattern and test each cut only on the rows that no earlier cut removed. The labels equal the scored labels of `classify` bit for bit.
+  Membership work grows with rows times cuts, and both grow during consolidation, so skipping removed rows saves the most on grids where most rows lie in removed orthants.
 - Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
 - The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
 
@@ -613,7 +619,7 @@ Fast hull trial membership (`ConvexHullRegion(..., fast_trial_membership=True)`)
   It skips both trial fits. It applies in at most three coordinates, with an automatic or zero `classification_tolerance` and no variant score.
 - The single-fit shortcut applies when the supplied labels override every prior inside coordinate. It fits the final inside coordinates once and skips the restriction fit.
   Its membership is exact in coordinates. Without prior evidence (an uninitialized region or a flat pending box), the full trial is one fit already, so the shortcut does not apply.
-- Gain: `component_hull_4d` (component SSO of two 2-D hulls) runs about 3.3 times as fast (median 11.1 s to 3.3 s), with the same regions on the benchmark seeds.
+- Gain: `component_hull_4d` (component SSO of two 2-D hulls) runs about 3.3 times as fast (ratio of the median run times), with the same regions on the benchmark seeds.
 - Limit: the guarded shortcut assumes that a fit moves each facet outward by at most `1024*eps*E`, with `E` the domain diameter. Hull fitting does not certify this bound.
 - Limit: a fit that a shortcut skips records no failure. The preliminary fit of a trial can fail in Qhull while the single fit works.
   For a proposal that is not selected, a search can then report complete when the full trials would report it incomplete.
@@ -885,6 +891,9 @@ Fixed-iteration runs do not claim an incomplete comparison merely because no con
 
 A default run has no cap and fixed iterations.
 It reports `consolidation-complete` when its last consolidation batch is pure and `iteration-limit` otherwise.
+With fixed iterations, the status therefore describes only the last batch.
+For a region whose true purity is `p`, a batch of `n` independent uniform samples is pure with the probability `p**n`.
+For example, `p = 0.995` and `n = 100` give about 0.61, so the status of a fixed-iteration run can depend on the seed.
 
 The `no-valid-sample` reason:
 
@@ -961,15 +970,26 @@ Measure estimates:
 
 ### Independent purity estimate
 
-`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None)` checks a returned region with fresh samples that the optimizer did not see.
-It draws `sample_count` uniform designs from `sampling_box`, keeps the draws inside the region, evaluates them once, and returns a `SolutionSpacePurityEstimate`.
+`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000)` checks a returned region with fresh samples that the optimizer did not see.
 `region` is a `Box`, or one candidate region per component with the `component_layout` that maps them to design columns.
-A draw is accepted when every performance and physical deficit is at most zero. Positive infinity marks an unavailable response and rejects; negative infinity is an inactive limit and accepts.
+
+- Box: the function draws `sample_count` uniform designs from `sampling_box` and keeps the draws inside the box.
+- Component regions: the function draws `sample_count` designs inside the region, one component at a time.
+  Each component draws batches of `sample_count` proposals from its own `sampling_box` (within the component columns of `sampling_box`) and keeps the first `sample_count` proposals inside its region.
+  Every evaluated design therefore lies inside the region, so every method gets all its draws.
+  A component that cannot be filled within `maximum_batches` batches leaves the purity unavailable (`None`) and the evaluator uncalled.
+
+The function evaluates the in-region designs once and returns a `SolutionSpacePurityEstimate`.
+A design is accepted when every performance and physical deficit is at most zero: it is a valid design. Positive infinity marks an unavailable response and rejects; negative infinity is an inactive limit and accepts.
 A NaN deficit is malformed data in the `DesignEvaluation` contract and raises `ValueError`, as in the optimizers.
-The estimate holds `draw_count`, `in_region_count`, `accepted_count`, the in-region `design_samples`, their acceptance `labels`, `empirical_purity`, and `purity_interval`.
-`sample_count=0` returns `None`. Without an in-region draw, the evaluator is not called, and `empirical_purity` and `purity_interval` are `None`.
+The estimate holds `draw_count`, `in_region_count`, `accepted_count`, the in-region `design_samples`, their acceptance `labels`, `empirical_purity`, `purity_interval`, and `proposal_count` (the membership tests of the sampling).
+`sample_count=0` returns `None`. Without an in-region design, the evaluator is not called, and `empirical_purity` and `purity_interval` are `None`.
 
 Drawing from a box and keeping only the in-region draws is rejection sampling: it gives uniform draws in the covered part of the region.
+Independent uniform draws of each component give a uniform draw of their Cartesian product, so the component designs are uniform in the region,
+provided that each component sampling box contains its region, as the component samplers of SSO assume.
+Drawing complete designs from the joint box instead keeps only the product of the per-component acceptance fractions, which falls quickly with more components and coordinates.
+Purity is a volume fraction, so a thin bad boundary layer gets few draws.
 The accepted count of `n` draws is binomial with the unknown purity, and `purity_interval` is its 95 percent Wilson score interval, clipped to [0, 1].
 Unlike the normal approximation, the Wilson interval keeps a positive width when every draw passes: its lower end is then `n / (n + z**2)`.
 The estimate does not prove that every point of the region meets the requirements, and a small region inside a large sampling box receives few draws and a wide interval.
@@ -1187,6 +1207,21 @@ Common-design search records a `SearchOutcome` on `CommonDesignResult`:
 
 Adding variants cannot create a witness for a certified infeasible group, so only a certificate supports pruning larger groups.
 Never cache a search miss as infeasible. The `feasible` property simplifies success checks; inspect `outcome` before you prune or stop.
+
+Certificates of `find_common_design`:
+
+- `disjoint-bounds`: the declared bounds and membership boxes do not intersect.
+- `linear-program-certificate`: when every region is a `PlanarRegion` or a `BoundingBoxRegion`, the common part is a polyhedron.
+  Without a witness from the earlier steps, `polyhedral_intersection` solves one linear program (LP) for it in unit-box coordinates,
+  with each row scaled by its largest coefficient and then by its norm: minimize `s` subject to every normalized row residual and every box-face distance at most `s`.
+  Its solution is the Chebyshev center, the center of the largest inscribed ball. `s < 0` gives a point far from every boundary, which is verified like any witness (reason `linear-program`).
+  Otherwise the LP multipliers `y >= 0` are checked as a Farkas certificate in design units: for the rows `P @ x <= q`, `M = sum(min(g * lower, g * upper))` with `g = y @ P` bounds `g @ x` from below over the box,
+  so `M > y @ q` proves that no design satisfies every row. Each plane row is relaxed by the largest rounding allowance of its membership test,
+  and the check adds a rounding allowance of `(n_rows + d + 3) * eps` times its term magnitudes. Any multipliers that pass prove emptiness, so the check trusts no LP output.
+- An intersection of zero volume, such as two regions that touch along one plane, is undecided and stays a search miss.
+- `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
+  `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
+  `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, and the certificate residual.
 
 The score search of `find_common_design` runs one local solve.
 

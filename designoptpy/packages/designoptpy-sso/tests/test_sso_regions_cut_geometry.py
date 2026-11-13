@@ -32,7 +32,7 @@ from designoptpy.sso import (
 )
 from designoptpy.sso.regions import GeometryUnavailableError, GeometryWorkPolicy, geometry_is_subset
 from designoptpy.sso.regions._planar_geometry import unit_directions
-from designoptpy.sso.regions.corner import _exact_corner_measure
+from designoptpy.sso.regions.corner import _corner_removed_rows, _exact_corner_measure
 from designoptpy.sso.regions.geometry import geometry_change_evidence
 
 
@@ -2164,3 +2164,112 @@ def test_planar_variant_score_policy_changes_the_score_but_not_the_labels() -> N
     assert default.classify(probes, include_bounding_box=False).score[0] == pytest.approx(
         np.sqrt(0.08), abs=1e-12
     )
+
+
+@pytest.mark.parametrize("dimension", [3, 40])
+def test_planar_labels_follow_the_exact_plane_side(dimension: int) -> None:
+    """Rows on the retained side of a plane in exact arithmetic are inside, in every batch.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of coordinates of the cuts and rows: 3, or 40 for a sum with many roundings.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Each row is moved onto the plane of the first cut by solving for its coordinate with the
+    largest direction entry. The rounded rows lie within rounding of the plane, on either side.
+    Exact rational arithmetic gives the true projection ``(a - x) @ w``. A row whose true
+    projection is at most zero is on the retained side, so the automatic allowance must keep it
+    inside. The deficits of all four cuts must also be equal whether a row is classified alone,
+    in a strided subset, or in the full batch, because each projection adds its terms in
+    coordinate order.
+
+    Regression: Prevent a rounding allowance that is too small for many coordinates, and a
+    summation order that depends on the other rows of a call.
+    """
+    from fractions import Fraction
+
+    rng = np.random.default_rng(dimension)
+    box = Box(np.full(dimension, -1e3), np.full(dimension, 1e3))
+    cuts = tuple(
+        PlanarCut(rng.uniform(-0.5, 0.5, dimension), rng.normal(size=dimension), np.ones(dimension))
+        for _ in range(4)
+    )
+    rows = rng.uniform(-1.0, 1.0, (300, dimension))
+    first = cuts[0]
+    pivot = int(np.argmax(np.abs(first.direction)))
+    others = np.arange(dimension) != pivot
+    rows[:, pivot] = (
+        first.anchor[pivot]
+        + ((first.anchor[others] - rows[:, others]) @ first.direction[others])
+        / first.direction[pivot]
+    )
+    exact = np.array(
+        [
+            float(
+                sum(
+                    (Fraction(float(a)) - Fraction(float(x))) * Fraction(float(w))
+                    for a, x, w in zip(first.anchor, row, first.direction, strict=True)
+                )
+            )
+            for row in rows
+        ]
+    )
+    retained = exact <= 0.0
+    assert 0 < np.count_nonzero(retained) < rows.shape[0]
+    single_cut = PlanarRegion(box, (first,)).classify(rows)
+    assert np.all(single_cut.is_inside[retained])
+    region = PlanarRegion(box, cuts)
+    full = region.classify(rows)
+    subset = region.classify(rows[1::3])
+    np.testing.assert_array_equal(subset.score, full.score[1::3])
+    np.testing.assert_array_equal(subset.is_inside, full.is_inside[1::3])
+    for index in (0, 7, 151, 299):
+        alone = region.classify(rows[index : index + 1])
+        assert alone.score[0] == full.score[index]
+
+
+def test_corner_comparison_labels_equal_scored_labels() -> None:
+    """Corner removal by coordinate comparisons gives the labels of the scored differences.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Corner membership of the region scores directed differences ``x - a`` or ``a - x``. The
+    label-only tests of the face search and the redundancy proofs compare coordinates instead,
+    grouped by direction pattern, and skip rows that an earlier cut removed. Rows on cut faces
+    (a coordinate equal to an anchor coordinate) stay inside, because the orthants are open.
+    Both forms must give the same labels for random rows, face rows, and repeated directions.
+
+    Regression: Prevent the comparison shortcut from changing a corner membership label.
+    """
+    rng = np.random.default_rng(12)
+    box = Box(np.zeros(3), np.ones(3))
+    cuts = tuple(
+        CornerCut(rng.uniform(0.2, 0.8, 3), rng.integers(0, 2, 3).astype(bool)) for _ in range(12)
+    )
+    region = CornerRemovalRegion(box, cuts)
+    rows = rng.uniform(0.0, 1.0, (500, 3))
+    faces = np.repeat(np.stack([cut.anchor for cut in cuts]), 3, axis=0)
+    faces[:, 1:] = rng.uniform(0.0, 1.0, (faces.shape[0], 2))
+    points = np.vstack((rows, faces))
+    removed = _corner_removed_rows(
+        points,
+        np.stack([cut.anchor for cut in cuts]),
+        np.stack([cut.corner_direction for cut in cuts]),
+    )
+    scored = region.classify(points, include_bounding_box=False)
+    np.testing.assert_array_equal(~removed, scored.is_inside)
+    assert 0 < np.count_nonzero(removed) < points.shape[0]

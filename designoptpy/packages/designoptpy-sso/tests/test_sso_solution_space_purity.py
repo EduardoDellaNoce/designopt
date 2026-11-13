@@ -21,6 +21,8 @@ from designoptpy.core.geometry import Box
 from designoptpy.sso import (
     BoundingBoxRegion,
     ComponentLayout,
+    PlanarCut,
+    PlanarRegion,
     estimate_solution_space_purity,
 )
 
@@ -132,8 +134,8 @@ def test_unavailable_deficits_reject_and_inactive_limits_accept() -> None:
     assert 0.0 <= lower <= estimate.empirical_purity <= upper <= 1.0
 
 
-def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
-    """A draw counts only when every component region contains its coordinates.
+def test_component_estimate_draws_every_design_inside_the_region() -> None:
+    """Component regions get every requested design inside the region, sampled per component.
 
     No call-time inputs.
 
@@ -146,23 +148,51 @@ def test_component_estimate_keeps_draws_inside_every_component_region() -> None:
 
     Notes
     -----
-    Regression: Prevents accepting draws outside any component or guessing their coordinate layout.
+    The first component keeps the planar half-plane ``x + y <= 1`` of the unit square (area
+    1/2); the second keeps ``z <= 0.25`` of the unit interval. Drawing complete designs from the
+    joint unit box would keep only about one eighth of them. Sampling each component inside its
+    region evaluates all 2000 designs, and every one lies inside both regions. The model accepts
+    a design when ``x <= 0.5``, which holds on the area 3/8 of the triangle of area 1/2, so the
+    true purity is 0.75 and must lie inside the Wilson interval of the estimate.
+
+    Regression: Prevents a component check that evaluates only the few joint-box draws inside the
+    region, accepts draws outside a component, or guesses the coordinate layout.
     """
-    unit = Box([0.0], [1.0])
-    regions = (
-        BoundingBoxRegion(unit, Box([0.0], [0.5])),
-        BoundingBoxRegion(unit, Box([0.5], [1.0])),
-    )
-    layout = ComponentLayout(([0], [1]), 2)
+
+    def left_half(samples: FloatArray) -> DesignEvaluation:
+        """Accept a design when its first coordinate is at most 0.5.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Design matrix of shape (n_samples, 3).
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance deficit ``x - 0.5``, one column, and no physical requirement.
+        """
+        return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    square = Box([0.0, 0.0], [1.0, 1.0])
+    triangle = PlanarRegion(square, (PlanarCut([1.0, 0.0], [-1.0, -1.0], [1.0, 1.0]),))
+    interval = BoundingBoxRegion(Box([0.0], [1.0]), Box([0.0], [0.25]))
+    layout = ComponentLayout(([0, 1], [2]), 3)
+    sampling_box = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
     estimate = estimate_solution_space_purity(
-        _all_accepted, regions, Box([0.0, 0.0], [1.0, 1.0]), 400, component_layout=layout, rng=2
+        left_half, (triangle, interval), sampling_box, 2000, component_layout=layout, rng=2
     )
     assert estimate is not None
-    assert estimate.in_region_count > 0
-    assert np.all(estimate.design_samples[:, 0] <= 0.5)
-    assert np.all(estimate.design_samples[:, 1] >= 0.5)
+    assert estimate.in_region_count == estimate.draw_count == 2000
+    assert estimate.proposal_count >= 2 * 2000
+    designs = estimate.design_samples
+    assert np.all(triangle.classify(designs[:, :2]).is_inside)
+    assert np.all(designs[:, 2] <= 0.25)
+    assert estimate.purity_interval is not None
+    lower, upper = estimate.purity_interval
+    assert lower <= 0.75 <= upper
     with pytest.raises(ValueError, match="component_layout"):
-        estimate_solution_space_purity(_all_accepted, regions, Box([0.0, 0.0], [1.0, 1.0]), 4)
+        estimate_solution_space_purity(left_half, (triangle, interval), sampling_box, 4)
 
 
 def test_no_draw_and_no_in_region_draw_report_unavailable_purity() -> None:

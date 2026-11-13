@@ -4,9 +4,10 @@
 """Estimate requirement acceptance in a solution space with independent validation draws.
 
 Solution space optimization (SSO) returns a region that finite samples support. This module
-checks a returned region with fresh uniform draws that the optimizer did not see. It reports
-the observed purity, the fraction of in-region draws that meet every requirement, together
-with a 95 percent Wilson score interval for the finite-sample uncertainty.
+checks a returned region with fresh uniform draws inside the region that the optimizer did not
+see. It reports the observed purity, the fraction of in-region draws that are valid designs
+(designs that meet every performance and physical feasibility requirement), together with a
+95 percent Wilson score interval for the finite-sample uncertainty.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import numpy as np
 from designoptpy.core import DesignEvaluator
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
+from designoptpy.core.validation import validate_integer
 
 from .box import sample_box
 from .evaluation import evaluate
@@ -36,22 +38,27 @@ class SolutionSpacePurityEstimate(ImmutableArrayRecord):
     Attributes
     ----------
     draw_count : int
-        Number of uniform draws from the sampling box.
+        Requested number of validation designs, ``sample_count``.
     in_region_count : int
-        Number of draws inside the region. Only these draws are evaluated.
+        Number of evaluated designs inside the region. For a box, the uniform draws from the
+        sampling box that lie inside the box. For component regions, ``draw_count`` when every
+        component region was filled, and 0 when one could not be filled within the batch limit.
     accepted_count : int
-        Number of in-region draws that meet every requirement.
+        Number of in-region designs that are valid designs (they meet every requirement).
     design_samples : FloatArray, shape (in_region_count, n_variables)
-        In-region draws, with one design per row.
+        In-region designs, with one design per row.
     labels : BoolArray, shape (in_region_count,)
-        Acceptance of each in-region draw: True when every performance and physical
+        Acceptance of each in-region design: True when every performance and physical
         deficit is at most zero. Positive infinity marks an unavailable response and rejects.
     empirical_purity : float or None
-        ``accepted_count / in_region_count`` in ``[0, 1]``, or ``None`` when no draw
+        ``accepted_count / in_region_count`` in ``[0, 1]``, or ``None`` when no design
         entered the region.
     purity_interval : tuple of float or None
         ``(lower, upper)`` 95 percent Wilson score interval of the purity. The interval is
-        clipped to ``[0, 1]``. It is ``None`` when no draw entered the region.
+        clipped to ``[0, 1]``. It is ``None`` when no design entered the region.
+    proposal_count : int
+        Number of membership tests of the sampling: ``draw_count`` for a box, and the sum of
+        the component proposals for component regions.
     """
 
     draw_count: int
@@ -61,6 +68,7 @@ class SolutionSpacePurityEstimate(ImmutableArrayRecord):
     labels: BoolArray
     empirical_purity: float | None
     purity_interval: tuple[float, float] | None
+    proposal_count: int
 
 
 def _wilson_interval(purity: float, count: int) -> tuple[float, float]:
@@ -105,15 +113,19 @@ def estimate_solution_space_purity(
     *,
     component_layout: ComponentLayout | None = None,
     rng: np.random.Generator | int | None = None,
+    maximum_batches: int = 1_000,
 ) -> SolutionSpacePurityEstimate | None:
     """Estimate requirement acceptance in a solution space with independent draws.
 
-    The function draws ``sample_count`` designs uniformly from ``sampling_box``. It keeps only
-    the draws inside the region: a box, or the Cartesian product of component regions. It
-    evaluates the kept draws once. It returns the draw counts, the designs, their acceptance
+    For a box region, the function draws ``sample_count`` designs uniformly from
+    ``sampling_box`` and keeps the draws inside the box. For component regions, the Cartesian
+    product of one candidate region per component, it draws ``sample_count`` designs uniformly
+    inside the region: each component is sampled on its own, inside its region. The function
+    evaluates the in-region designs once. It returns the counts, the designs, their acceptance
     labels, the observed purity, and a 95 percent Wilson score interval of the purity. Purity
-    is the fraction of in-region draws that meet every requirement. Use this function after
-    SSO to check a returned region with fresh samples that the optimizer did not see.
+    is the fraction of in-region designs that are valid designs: they meet every performance and
+    physical feasibility requirement. Use this function after SSO to check a returned region
+    with fresh samples that the optimizer did not see.
 
     Input domain: ``sampling_box`` is a finite box of the full design space, and
     ``sample_count`` is a nonnegative integer. The output purity and interval bounds lie in
@@ -139,22 +151,28 @@ def estimate_solution_space_purity(
         Random number generator (RNG) of the draws, converted by
         ``numpy.random.default_rng``. A separate generator keeps the validation draws apart
         from the optimizer draws. A Generator is used directly and advances.
+    maximum_batches : int, default=1000
+        Positive limit on the proposal batches of each component region. Each batch holds
+        ``sample_count`` proposals. A box region does not use it.
 
     Returns
     -------
     SolutionSpacePurityEstimate or None
         Independent sample evidence, or ``None`` when ``sample_count`` is zero.
-        ``empirical_purity`` and ``purity_interval`` are ``None`` when no draw enters the
-        region; then the evaluator is not called.
+        ``empirical_purity`` and ``purity_interval`` are ``None`` when no design enters the
+        region, or when a component region cannot be filled within ``maximum_batches``;
+        then the evaluator is not called.
 
     Raises
     ------
     ValueError
-        If ``sample_count`` is not a nonnegative integer. If ``region`` is a sequence without
-        a ``component_layout`` with one index group per region. If a dimension disagrees. If
-        the evaluator result is not a valid evaluation (for example a NaN deficit).
+        If ``sample_count`` is not a nonnegative integer or ``maximum_batches`` is below one.
+        If ``region`` is a sequence without a ``component_layout`` with one index group per
+        region. If a dimension disagrees. If the evaluator result is not a valid evaluation
+        (for example a NaN deficit).
     TypeError
-        If ``region`` is neither a ``Box`` nor a sequence of candidate regions.
+        If ``region`` is neither a ``Box`` nor a sequence of candidate regions, or
+        ``maximum_batches`` is not an integer.
 
     Notes
     -----
@@ -165,19 +183,35 @@ def estimate_solution_space_purity(
     evaluator result with a NaN deficit raises ``ValueError``, as in the SSO optimizers.
     Counting NaN as a rejection would hide an evaluator defect inside the purity estimate.
 
-    Drawing from the box and keeping only the draws inside the region is rejection
-    sampling. It gives uniform draws in the intersection of the sampling box and the region;
-    only this covered part supplies evidence. The accepted count of ``n`` in-region draws is
-    binomial with the unknown purity ``p``. The Wilson score interval (see
-    :func:`_wilson_interval`) describes the finite-sample uncertainty of the observed
-    fraction.
+    Drawing from a box and keeping only the draws inside the region is rejection sampling. It
+    gives uniform draws in the intersection of the sampling box and the region; only this
+    covered part supplies evidence. For component regions, the function applies rejection
+    sampling to each component separately: it draws batches from the component's own
+    ``sampling_box``, intersected with the component columns of ``sampling_box``, and keeps
+    the first ``sample_count`` proposals inside the component region. Independent uniform
+    draws of each component give a uniform draw of their Cartesian product, so the complete
+    designs are uniform in the region (within ``sampling_box``). Columns outside every
+    component are drawn uniformly from ``sampling_box``. Every evaluated design therefore lies
+    inside the region, and every method gets all its draws. Drawing complete designs from the
+    joint box instead keeps only the product of the per-component acceptance fractions, which
+    falls quickly with more components and coordinates, so a small region would get few
+    evaluated designs. The draws are uniform in the region when each component sampling box
+    contains its region, as the component samplers of SSO assume.
+
+    The accepted count of ``n`` in-region designs is binomial with the unknown purity ``p``.
+    The Wilson score interval (see :func:`_wilson_interval`) describes the finite-sample
+    uncertainty of the observed fraction.
 
     Limits: a purity estimate from finite draws does not prove that every point of the
-    region meets the requirements. The interval assumes independent uniform draws. A small
-    region inside a large sampling box receives few draws, so its interval is wide.
+    region meets the requirements. Purity is a volume fraction, so a thin bad boundary layer
+    gets few draws. The interval assumes independent uniform draws. A small box region inside a
+    large sampling box receives few draws, so its interval is wide. A component region whose
+    acceptance fraction in its sampling box is below about ``1 / maximum_batches`` cannot be
+    filled; the estimate then reports the purity as unavailable instead of a wide interval.
     """
     if isinstance(sample_count, bool) or not isinstance(sample_count, int) or sample_count < 0:
         raise ValueError("sample_count must be a nonnegative integer")
+    maximum_batches = validate_integer(maximum_batches, "maximum_batches", minimum=1)
     if isinstance(region, Box):
         if region.dimension != sampling_box.dimension:
             raise ValueError("region and sampling_box dimensions differ")
@@ -193,17 +227,18 @@ def estimate_solution_space_purity(
     if sample_count == 0:
         return None
 
-    # Rejection sampling: draw from the sampling box and keep the draws inside the region.
     generator = np.random.default_rng(rng)
-    draws = sample_box(sampling_box, sample_count, generator)
     if isinstance(region, Box):
-        in_region = region.contains(draws)
+        # Rejection sampling: draw from the sampling box and keep the draws inside the region.
+        draws = sample_box(sampling_box, sample_count, generator)
+        designs = draws[region.contains(draws)]
+        proposal_count = sample_count
     else:
         assert component_layout is not None
-        in_region = np.ones(sample_count, dtype=bool)
-        for candidate, indices in zip(regions, component_layout.indices, strict=True):
-            in_region &= candidate.classify(draws[:, indices]).is_inside
-    designs = draws[in_region]
+        filled, proposal_count = _component_region_draws(
+            regions, component_layout, sampling_box, sample_count, generator, maximum_batches
+        )
+        designs = np.empty((0, sampling_box.dimension)) if filled is None else filled
     in_region_count = designs.shape[0]
 
     # Label the in-region draws and estimate the purity with its Wilson interval.
@@ -227,4 +262,66 @@ def estimate_solution_space_purity(
         labels=labels,
         empirical_purity=purity,
         purity_interval=interval,
+        proposal_count=proposal_count,
     )
+
+
+def _component_region_draws(
+    regions: Sequence[CandidateRegion],
+    layout: ComponentLayout,
+    sampling_box: Box,
+    sample_count: int,
+    generator: np.random.Generator,
+    maximum_batches: int,
+) -> tuple[FloatArray | None, int]:
+    """Draw complete designs uniformly inside a Cartesian product of component regions.
+
+    Parameters
+    ----------
+    regions : sequence of CandidateRegion
+        One candidate region per component, in layout order.
+    layout : ComponentLayout
+        Design columns of each component.
+    sampling_box : Box
+        Full-design box that limits every draw.
+    sample_count : int
+        Positive number of complete designs.
+    generator : numpy.random.Generator
+        Generator of the draws. It advances.
+    maximum_batches : int
+        Positive limit on the proposal batches of each component, ``sample_count`` proposals
+        each.
+
+    Returns
+    -------
+    designs : FloatArray or None
+        Designs of shape ``(sample_count, n_variables)`` inside every component region, or
+        None when a component region could not be filled within ``maximum_batches``, or when
+        its sampling box does not meet ``sampling_box``.
+    proposals : int
+        Number of component membership tests made.
+    """
+    # Columns outside every component are uniform in the sampling box.
+    designs = sample_box(sampling_box, sample_count, generator)
+    proposals = 0
+    for candidate, indices in zip(regions, layout.indices, strict=True):
+        columns = np.asarray(indices, dtype=np.intp)
+        lower = np.maximum(candidate.sampling_box.lower, sampling_box.lower[columns])
+        upper = np.minimum(candidate.sampling_box.upper, sampling_box.upper[columns])
+        if np.any(lower > upper):
+            return None, proposals
+        proposal_box = Box(lower, upper)
+        accepted: list[FloatArray] = []
+        accepted_count = 0
+        for _ in range(maximum_batches):
+            batch = sample_box(proposal_box, sample_count, generator)
+            proposals += sample_count
+            inside = batch[candidate.classify(batch).is_inside]
+            accepted.append(inside)
+            accepted_count += inside.shape[0]
+            if accepted_count >= sample_count:
+                break
+        if accepted_count < sample_count:
+            return None, proposals
+        designs[:, columns] = np.vstack(accepted)[:sample_count]
+    return designs, proposals

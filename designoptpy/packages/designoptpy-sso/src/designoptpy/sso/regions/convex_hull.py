@@ -169,7 +169,8 @@ def _removed_rows_leave_kept_hull(
 
     Assumption: the membership of a hull fit of a row set ``Q`` lies within the exact facets of
     the hull of ``Q``, each moved outward by at most ``T = 1024 * eps * E``. ``T`` holds the
-    automatic classification tolerance (at most ``10 * eps * E``), the rounding of the
+    automatic classification tolerance (at most ``max(10, d + 2) * eps * E`` for ``d``
+    coordinates), the rounding of the
     coordinate differences, and the rounding of the facet normals over the distance ``E``.
     Hull fitting gives no certified bound, so this is a numerical allowance, not a proved
     bound.
@@ -1181,8 +1182,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
         shortcut therefore gives a membership to a trial that the full trial rejects.
 
         Speed: on the ``component_hull_4d`` benchmark (component SSO of two 2-D hulls), the
-        option makes the Python run about 3.3 times as fast (median 11.1 s to 3.3 s), with the
-        same regions.
+        option makes the Python run about 3.3 times as fast (ratio of the median run times),
+        with the same regions.
 
         Limits:
 

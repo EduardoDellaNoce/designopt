@@ -24,6 +24,7 @@ Modules, by concept:
 
 - :mod:`.assignments`: count, enumerate, restrict, and pack assignments.
 - :mod:`.common_design`: find a witness for a variant subset; common bounds.
+- :mod:`.polyhedral`: decide the intersection of planar and box regions with one linear program.
 - :mod:`.grouping`: cover all variants with witnessed groups.
 - :mod:`.component_optimization`: optimize assignments and their shared continuous designs.
 - :mod:`.assignment_genetic`: the integer genetic algorithm over assignments.
@@ -106,6 +107,7 @@ from designoptpy.sso.family.grouping import (
     uniform_grouping_sampler,
     validate_component_commonality,
 )
+from designoptpy.sso.family.polyhedral import PolyhedralIntersection, polyhedral_intersection
 from designoptpy.sso.family.search_adapters import BoundedOptimizer, scipy_bounded_optimizer
 from designoptpy.sso.family.search_state import (
     AssignmentResult,
@@ -151,6 +153,7 @@ __all__: list[str] = [
     "GroupingSampler",
     "IntervalGrouping",
     "MetaheuristicFamilyResult",
+    "PolyhedralIntersection",
     "RandomGroupingOptions",
     "RestrictedAssignmentEnumeration",
     "SearchDiagnostics",
@@ -184,6 +187,7 @@ __all__: list[str] = [
     "optimize_box_product_family_exhaustive",
     "optimize_component_product_family_exhaustive",
     "optimize_component_product_family_metaheuristic",
+    "polyhedral_intersection",
     "random_compatible_groups",
     "restricted_assignment_schemes",
     "scipy_bounded_optimizer",

@@ -44,6 +44,7 @@ from ._planar_geometry import (
     face_limited_steps,
     normalized_halfspaces,
     planar_deficits,
+    planar_rounding_factor,
     unit_directions,
 )
 from .base import (
@@ -310,9 +311,9 @@ def prune_planar_cuts(
     only for the new cut and for cuts whose witness the new cut excludes. A witness bounds the
     linear-program minimum from above, so in exact arithmetic it keeps exactly the cuts that
     the linear programs keep. The check accepts other cuts within the rounding allowance of the
-    projection, ``10 * eps`` times the magnitude of its terms, as planar membership does. A
-    decision can therefore differ from a new linear program only when the minimum lies within
-    rounding of the threshold plus the margin.
+    projection, ``max(10, d + 2) * eps`` times the magnitude of its terms for ``d`` active
+    coordinates, as planar membership does. A decision can therefore differ from a new linear
+    program only when the minimum lies within rounding of the threshold plus the margin.
     """
 
     if not np.isfinite(redundancy_margin) or redundancy_margin < 0:
@@ -364,7 +365,7 @@ def prune_planar_cuts(
     rows = np.stack([item[1] for item in retained])
     thresholds = np.asarray([item[2] for item in retained])
     # Rounding allowance per unit of term magnitude, as in planar membership.
-    allowance = 10.0 * np.finfo(float).eps
+    allowance = planar_rounding_factor(active.size) * np.finfo(float).eps
     keep = np.ones(len(retained), dtype=bool)
     proofs = [item[3] for item in retained]
     for index, (_, unit, threshold, witness) in enumerate(retained):
@@ -2022,7 +2023,9 @@ def planar_trimming_candidates(
         # Raw projection beyond the target plane: positive on the side to be removed.
         raw = distance @ coefficients.T
         allowance = (
-            10.0 * np.finfo(float).eps * (np.abs(distance) @ np.abs(coefficients).T)
+            planar_rounding_factor(points.shape[1])
+            * np.finfo(float).eps
+            * (np.abs(distance) @ np.abs(coefficients).T)
             if tolerance is None
             else float(tolerance)
         )
@@ -2106,11 +2109,14 @@ def _shifted_plane_masks(
     projection of its plane. Floating-point sums can round the two forms differently.
     Let ``E`` bound the sum of absolute coordinate terms before and after the move.
     A band of ``(2*dimension+10)*eps*E + tiny`` covers the forward errors of the
-    sums, differences, and final addition. ``tiny`` is the smallest normal float64 value
-    and covers product underflow. The automatic membership allowance lies between zero
-    and ``11*eps*E``. A value beyond this band has the same sign as direct evaluation.
-    A row with any uncertain plane is recomputed for every plane. Nonfinite bounds use
-    a full pass. The shortcut changes work only; it cannot declare an uncertain label.
+    sums, differences, and final addition, in any summation order. ``tiny`` is the smallest
+    normal float64 value and covers product underflow. The automatic membership allowance
+    ``K*eps*L``, with ``K = max(10, dimension + 2)`` and the term magnitude ``L <= E``, lies
+    between zero and ``(K+1)*eps*E`` after rounding. A value beyond this band has the same
+    sign as direct evaluation. A row with any uncertain plane is recomputed for every plane
+    with :func:`planar_deficits`, whose coordinate-order sums do not depend on the batch.
+    Nonfinite bounds use a full pass. The shortcut changes work only; it cannot declare an
+    uncertain label.
     """
     coefficients = np.stack([cut.direction for cut in cuts])
     anchors = np.stack([cut.anchor for cut in cuts])
@@ -2128,7 +2134,11 @@ def _shifted_plane_masks(
         epsilon = np.finfo(float).eps
         band = (2 * points.shape[1] + 10) * epsilon * magnitude + np.finfo(float).tiny
         lower = 0.0 if tolerance is None else tolerance
-        upper = 11.0 * epsilon * magnitude if tolerance is None else tolerance
+        upper = (
+            (planar_rounding_factor(points.shape[1]) + 1.0) * epsilon * magnitude
+            if tolerance is None
+            else tolerance
+        )
         removal = estimate > upper + band
         retained = estimate <= lower - band
         uncertain_rows = np.any(~removal & ~retained, axis=1)

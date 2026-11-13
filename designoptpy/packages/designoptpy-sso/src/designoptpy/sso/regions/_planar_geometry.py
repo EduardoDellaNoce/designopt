@@ -3,9 +3,11 @@
 
 """Evaluate planar projections, normalize bounded half-space geometry, and limit growth steps.
 
-Membership tolerances use the products for each point and each plane. Reconstruction
-uses unit-box coordinates and removes cuts satisfied throughout the box. Growth steps of hull,
-planar, and corner evidence stop at the first unit-box face along their rays.
+Membership tolerances use the products for each point and each plane. Each projection adds its
+coordinate products in coordinate order, so a label depends only on its own row and plane, in
+every batch. Reconstruction uses unit-box coordinates and removes cuts satisfied throughout the
+box. Growth steps of hull, planar, and corner evidence stop at the first unit-box face along their
+rays.
 
 Supported numeric domain: ordinary engineering magnitudes in double precision. The formulas use
 their plain form. A projection or normalized coefficient that is not finite raises
@@ -28,6 +30,40 @@ from ..geometry_policy import GeometryUnavailableError
 if TYPE_CHECKING:
     from .planar import PlanarCut
 
+# A block of query rows holds one projection per row and cut. The block size bounds the
+# temporary memory; it does not change any computed value.
+_DEFICIT_BLOCK_ENTRIES = 1 << 16
+
+
+def planar_rounding_factor(dimension: int) -> float:
+    """Return the factor ``K = max(10, dimension + 2)`` of the automatic planar allowance.
+
+    The automatic membership allowance of a point and a plane is ``K * eps`` times the magnitude
+    ``|a - x| @ |w|`` of the projection terms (see :func:`planar_deficits`).
+
+    Parameters
+    ----------
+    dimension : int
+        Nonnegative number of coordinates ``d`` of the projection.
+
+    Returns
+    -------
+    float
+        ``max(10, d + 2)``.
+
+    Notes
+    -----
+    The projection ``sum((a_i - x_i) * w_i)`` rounds each of its ``d`` terms once in the
+    difference and once in the product, and the sum adds ``d - 1`` roundings. The standard
+    forward error bound of such a sum is ``gamma_(d+1) * |a - x| @ |w|``, with
+    ``gamma_n = n * u / (1 - n * u)`` and the unit roundoff ``u = eps / 2`` (Higham, *Accuracy
+    and Stability of Numerical Algorithms*, section 3.1). ``(d + 2) * eps = 2 * (d + 2) * u``
+    exceeds ``gamma_(d+1)`` for every ``d`` below ``2**50``. So a point exactly on the plane, or
+    on its retained side, always gets a nonpositive deficit. The floor 10 keeps the earlier
+    allowance, and so the earlier labels, for ``d <= 8``.
+    """
+    return float(max(10, dimension + 2))
+
 
 def planar_deficits(
     cuts: Sequence[PlanarCut], points: FloatArray, tolerance: float | None
@@ -37,7 +73,8 @@ def planar_deficits(
     For a cut with anchor ``a`` and direction ``w``, the projection of a point ``x`` is
     ``(a - x) @ w``. It is positive on the excluded side of the plane. An explicit tolerance
     is subtracted from every projection. ``None`` subtracts the pair's own rounding allowance
-    ``10 * eps * (|a - x| @ |w|)``, where ``eps`` is the float64 machine epsilon.
+    ``K * eps * (|a - x| @ |w|)``, where ``eps`` is the float64 machine epsilon and
+    ``K = max(10, d + 2)`` for ``d`` coordinates (:func:`planar_rounding_factor`).
 
     Parameters
     ----------
@@ -60,26 +97,47 @@ def planar_deficits(
 
     Notes
     -----
-    The allowance covers the rounding error of the pair's differences, products, and sum.
-    For ``d`` coordinates, that error is at most about ``(d + 1) * eps / 2`` times
-    ``|a - x| @ |w|``. Ten epsilons therefore cover up to 19 coordinates.
-    An on-plane point, such as the cut anchor itself, then stays inside.
-    The equivalent threshold form ``a @ w - x @ w`` rounds two dot products separately.
-    Its error follows ``|a|`` and ``|x|`` instead of their difference, so it can exclude
-    the anchor. Other query rows and domain widths cannot change a pair's allowance.
+    The allowance covers the rounding error of the pair's differences, products, and sum, for
+    every coordinate count (see :func:`planar_rounding_factor`). An on-plane point, such as the
+    cut anchor itself, then stays inside. The equivalent threshold form ``a @ w - x @ w`` rounds
+    two dot products separately. Its error follows ``|a|`` and ``|x|`` instead of their
+    difference, so it can exclude the anchor. Other query rows and domain widths cannot change
+    a pair's allowance.
+
+    The projection and the allowance add their coordinate terms one coordinate at a time, in
+    coordinate order. A matrix product can choose its summation order from the array shape, so
+    one row could round differently in two calls with other rows and flip a sign near zero.
+    The fixed order makes each deficit a property of its own row and cut, so a label does not
+    depend on the batch. Exact proposal masks need this property: each mask of a proposed cut
+    must equal the membership of that cut later, in any batch. Each pass over a coordinate
+    updates every row and cut of a block at once (vectorization). The function processes rows
+    in blocks of about 65,536 row-cut pairs, so the temporary memory stays bounded.
     """
-    epsilon = np.finfo(float).eps
-    result = np.empty((points.shape[0], len(cuts)), dtype=float)
+    count, dimension = points.shape
+    result = np.empty((count, len(cuts)), dtype=float)
+    if not cuts or not count:
+        return result
+    anchors = np.stack([cut.anchor for cut in cuts])
+    directions = np.stack([cut.direction for cut in cuts])
+    absolute_directions = np.abs(directions)
+    factor = planar_rounding_factor(dimension) * np.finfo(float).eps
+    block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // len(cuts))
     with np.errstate(over="ignore", invalid="ignore"):
-        for column, cut in enumerate(cuts):
-            direction = cut.direction
-            difference = cut.anchor - points
-            allowance = (
-                10.0 * epsilon * (np.abs(difference) @ np.abs(direction))
-                if tolerance is None
-                else tolerance
-            )
-            result[:, column] = difference @ direction - allowance
+        for start in range(0, count, block_rows):
+            rows = points[start : start + block_rows]
+            projection = np.zeros((rows.shape[0], len(cuts)))
+            magnitude = None if tolerance is not None else np.zeros_like(projection)
+            # Add the coordinate terms in coordinate order, one coordinate at a time.
+            for coordinate in range(dimension):
+                difference = anchors[None, :, coordinate] - rows[:, coordinate, None]
+                projection += difference * directions[:, coordinate]
+                if magnitude is not None:
+                    magnitude += np.abs(difference) * absolute_directions[:, coordinate]
+            if magnitude is None:
+                assert tolerance is not None
+                result[start : start + rows.shape[0]] = projection - tolerance
+            else:
+                result[start : start + rows.shape[0]] = projection - factor * magnitude
     if not np.all(np.isfinite(result)):
         raise GeometryUnavailableError(
             "planar projection is outside the floating-point range",

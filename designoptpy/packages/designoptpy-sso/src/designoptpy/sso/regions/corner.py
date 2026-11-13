@@ -186,10 +186,11 @@ def _classify_corner_geometry(
     so the redundancy proof examines the declared bounded geometry.
     """
 
-    inside = bounds.contains(points)
-    for cut in cuts:
-        inside &= ~_corner_removal(cut, points)
-    return inside
+    if not cuts:
+        return bounds.contains(points)
+    anchors = np.stack([cut.anchor for cut in cuts])
+    directions = np.stack([cut.corner_direction for cut in cuts])
+    return bounds.contains(points) & ~_corner_removed_rows(points, anchors, directions)
 
 
 def _corner_removal(cut: CornerCut, points: FloatArray) -> BoolArray:
@@ -210,9 +211,63 @@ def _corner_removal(cut: CornerCut, points: FloatArray) -> BoolArray:
     -------
     BoolArray, shape (n_points,)
         True for a row strictly inside the removed orthant.
+
+    Notes
+    -----
+    The test compares coordinates (``x > a`` or ``x < a``) instead of forming the directed
+    differences. For finite values, a rounded difference ``x - a`` has the sign of the exact
+    difference, so the labels equal those of the differences bit for bit.
     """
-    directional = np.where(cut.corner_direction, points - cut.anchor, cut.anchor - points)
-    return np.all(directional > 0, axis=1)
+    return np.all(np.where(cut.corner_direction, points > cut.anchor, points < cut.anchor), axis=1)
+
+
+def _corner_removed_rows(
+    points: FloatArray, anchors: FloatArray, directions: BoolArray
+) -> BoolArray:
+    """Return the rows that at least one open corner orthant removes, with comparisons only.
+
+    Parameters
+    ----------
+    points : FloatArray, shape (n_points, n_variables)
+        Rows to test.
+    anchors : FloatArray, shape (n_cuts, n_variables)
+        Anchors of the removed orthants.
+    directions : BoolArray, shape (n_cuts, n_variables)
+        Orthant directions. True means that the orthant extends toward larger values of that
+        coordinate.
+
+    Returns
+    -------
+    BoolArray, shape (n_points,)
+        True for a row strictly inside at least one removed orthant.
+
+    Notes
+    -----
+    The labels equal those of the directed differences that :meth:`CornerRemovalRegion.classify`
+    scores, bit for bit, but the function computes no difference. It groups the cuts by their
+    direction pattern. Inside a group, it flips the sign of each coordinate where the orthant
+    extends toward smaller values, because ``x < a`` holds exactly when ``-x > -a``; a sign flip
+    is exact. Every cut of the group then removes the rows with all oriented coordinates above
+    its oriented anchor. Each cut tests only the rows that no earlier cut removed. Membership work
+    grows with rows times cuts, and both grow during consolidation, so skipping removed rows
+    saves the most where many rows lie in removed orthants, such as the grid of a face search.
+    """
+    removed = np.zeros(points.shape[0], dtype=bool)
+    if anchors.shape[0] == 0 or points.shape[0] == 0:
+        return removed
+    patterns, groups = np.unique(directions, axis=0, return_inverse=True)
+    groups = groups.reshape(-1)
+    for group, pattern in enumerate(patterns):
+        signs = np.where(pattern, 1.0, -1.0)
+        oriented_points = points * signs
+        remaining = np.flatnonzero(~removed)
+        for anchor in anchors[groups == group] * signs:
+            if remaining.size == 0:
+                return removed
+            hit = np.all(oriented_points[remaining] > anchor, axis=1)
+            removed[remaining[hit]] = True
+            remaining = remaining[~hit]
+    return removed
 
 
 def _corner_partition_axes(
@@ -489,9 +544,13 @@ def _neighbor_corner_prune(
             points = np.column_stack(
                 [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
             )
-            removed = np.zeros(points.shape[0], dtype=bool)
-            for neighbor in neighbors:
-                removed |= _corner_removal(neighbor, points)
+            removed = _corner_removed_rows(
+                points,
+                np.array([neighbor.anchor for neighbor in neighbors]).reshape(-1, bounds.dimension),
+                np.array([neighbor.corner_direction for neighbor in neighbors], dtype=bool).reshape(
+                    -1, bounds.dimension
+                ),
+            )
             if not np.all(removed):
                 covered = False
                 break
@@ -625,10 +684,7 @@ def _first_corner_member_slice(
             points = np.column_stack(
                 [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
             )
-            inside = np.ones(points.shape[0], dtype=bool)
-            for anchor, direction in zip(active_anchors, active_directions, strict=True):
-                inside &= ~np.all(np.where(direction, points > anchor, points < anchor), axis=1)
-            if np.any(inside):
+            if not np.all(_corner_removed_rows(points, active_anchors, active_directions)):
                 return float(value)
     return None
 

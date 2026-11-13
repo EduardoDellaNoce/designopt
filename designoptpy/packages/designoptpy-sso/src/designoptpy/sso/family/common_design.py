@@ -5,7 +5,7 @@
 
 A product family can use one component design for several variants only if that design lies in
 every variant's region. Such a design is a witness of the shared feasibility.
-:func:`find_common_design` searches for a witness in four steps:
+:func:`find_common_design` searches for a witness in five steps:
 
 1. The search intersects the declared design bounds and the membership boxes of the regions.
    An empty box certifies that the regions share no admissible design.
@@ -16,6 +16,9 @@ every variant's region. Such a design is a witness of the shared feasibility.
    subject to the user constraints and the same score as a membership inequality. The search
    then verifies the start and the proposal independently.
 4. It keeps the retained witness unless the verified refinement has a strictly lower score.
+5. Without a witness, when every region is a planar or a bounding-box region, one linear
+   program decides the polyhedral intersection (:mod:`.polyhedral`): its Chebyshev center is
+   verified like any witness, and a checked Farkas certificate proves emptiness.
 
 A product's solution space lies inside its declared design space, so a shared design must lie in
 every member's declared ``bounds``. A membership box is a box outside which a region's
@@ -49,6 +52,7 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 from designoptpy.core.evaluation import deficit_to_label_score
 from designoptpy.core.geometry import Box
 from designoptpy.sso._sample_contracts import _binary_labels
+from designoptpy.sso.family.polyhedral import polyhedral_intersection
 from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
@@ -611,6 +615,15 @@ class CommonDesignOptions(ImmutableArrayRecord):
         verified retained witness or returns a search miss. Its reason is ``"cancelled"``.
         :func:`~designoptpy.sso.family.clique_compatible_groups` then ends with a cancelled
         result, because the stop is not evidence about the subset.
+    check_with_linear_program : bool, default=True
+        Whether a search without a witness runs the linear-program intersection test of
+        :func:`~designoptpy.sso.family.polyhedral.polyhedral_intersection` when every region is
+        a planar or a bounding-box region. False keeps the numerical search alone.
+    physical_linear_inequalities : tuple[FloatArray, FloatArray] | None
+        Optional rows ``(A, b)`` of an outer linear description of the physical constraint:
+        every design whose physical residuals are at most ``feasibility_tolerance`` satisfies
+        ``A @ x <= b``. Component hull facets are an example. The linear program uses them;
+        the witness check still calls ``constraint_function``. Default ``None``.
 
     Raises
     ------
@@ -643,6 +656,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
     initial_design: FloatArray | None = None
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE
     cancellation: Callable[[], bool] | None = None
+    check_with_linear_program: bool = True
+    physical_linear_inequalities: tuple[FloatArray, FloatArray] | None = None
 
     def __post_init__(self) -> None:
         """Validate the search controls and store read-only copies of option data.
@@ -673,6 +688,16 @@ class CommonDesignOptions(ImmutableArrayRecord):
             start = as_float_array(self.initial_design, name="initial_design")
             if start.ndim != 1 or not np.all(np.isfinite(start)):
                 raise ValueError("initial_design must be a finite vector or None")
+        if not isinstance(self.check_with_linear_program, bool):
+            raise TypeError("check_with_linear_program must be a boolean")
+        if self.physical_linear_inequalities is not None:
+            matrix = as_float_array(self.physical_linear_inequalities[0], name="A")
+            vector = as_float_array(self.physical_linear_inequalities[1], name="b").reshape(-1)
+            if matrix.ndim != 2 or matrix.shape[0] != vector.size:
+                raise ValueError("physical_linear_inequalities must be (A, b) with one b per row")
+            if not (np.all(np.isfinite(matrix)) and np.all(np.isfinite(vector))):
+                raise ValueError("physical_linear_inequalities must be finite")
+            object.__setattr__(self, "physical_linear_inequalities", (matrix, vector))
         object.__setattr__(
             self,
             "feasibility_tolerance",
@@ -712,6 +737,13 @@ def find_common_design(
        ``feasibility_tolerance``.
     4. It keeps the retained witness unless the verified refinement has a strictly lower
        optimization score.
+    5. Without a witness, and with ``check_with_linear_program``, it runs the linear-program
+       intersection test when every region is a planar or a bounding-box region (see
+       :func:`~designoptpy.sso.family.polyhedral.polyhedral_intersection`). It verifies the
+       Chebyshev center like any other witness (reason ``"linear-program"``). A checked Farkas
+       certificate returns ``CERTIFIED_INFEASIBLE`` with reason
+       ``"linear-program-certificate"``. Otherwise the search miss stands. The test also runs
+       after a disabled score search. ``linear_program`` of the result keeps the evidence.
 
     Parameters
     ----------
@@ -728,7 +760,8 @@ def find_common_design(
         Reasons: ``"no-regions"``, ``"disjoint-bounds"``, ``"existing-design"`` (a known
         design or retained sample), ``"score-search-disabled"``, ``"score-search-proposal"``
         (the verified solver proposal), ``"score-search-start"`` (the verified start),
-        ``"score-search-miss"``, and ``"cancelled"``.
+        ``"score-search-miss"``, ``"linear-program"`` (the verified Chebyshev center),
+        ``"linear-program-certificate"`` (certified emptiness), and ``"cancelled"``.
 
     Raises
     ------
@@ -759,6 +792,10 @@ def find_common_design(
     but does not propose is not returned: the verification covers the retained rows, the start,
     and the proposal only. Which iterate a solver proposes, for example a best feasible iterate,
     belongs to the solver.
+
+    Thin overlaps hold no retained sample, and the score search, which is nonsmooth at region
+    boundaries, can stall on them. Disjoint regions with overlapping boxes are not proved
+    empty by the bounds. The linear-program step decides both cases for planar and box regions.
     """
     settings = CommonDesignOptions() if options is None else options
     if not isinstance(settings, CommonDesignOptions):
@@ -914,6 +951,64 @@ def find_common_design(
         """
         return bool(_memberships_and_scores(selected, design[None, :])[0][0])
 
+    def linear_program_step(miss: CommonDesignResult) -> CommonDesignResult:
+        """Decide a search miss with the linear-program intersection test (step 5).
+
+        Parameters
+        ----------
+        miss : CommonDesignResult
+            Search miss of the earlier steps.
+
+        Returns
+        -------
+        CommonDesignResult
+            A verified Chebyshev-center witness, a certified-infeasible result, or the miss
+            with the test evidence in ``linear_program``. A cancellation during the
+            verification returns the cancelled miss.
+        """
+        if not settings.check_with_linear_program:
+            return miss
+        test = polyhedral_intersection(
+            selected,
+            lower,
+            upper,
+            physical_inequalities=settings.physical_linear_inequalities,
+        )
+        if test.decision == "interior" and test.point is not None:
+            design = test.point
+            try:
+                signed = float(scored_rows(design[None, :])[0][0])
+            except _CommonDesignStopError as stop:
+                return replace(stopped(str(stop)), linear_program=test)
+            in_bounds = bool(np.all((design >= lower) & (design <= upper)))
+            if signed <= 0.0 and in_bounds and bool(np.all(physical(design) <= tolerance)):
+                return CommonDesignResult(
+                    True,
+                    design,
+                    signed,
+                    evaluations,
+                    lower,
+                    upper,
+                    reason="linear-program",
+                    evidence=miss.evidence,
+                    linear_program=test,
+                )
+        if test.decision == "empty":
+            return CommonDesignResult(
+                False,
+                None,
+                np.inf,
+                evaluations,
+                lower,
+                upper,
+                outcome=SearchOutcome.CERTIFIED_INFEASIBLE,
+                reason="linear-program-certificate",
+                certificate=test,
+                evidence=miss.evidence,
+                linear_program=test,
+            )
+        return replace(miss, evaluations=evaluations, linear_program=test)
+
     # Step 2: verify known designs and retained inside samples, then rank the verified rows.
     retained: FloatArray | None = None
     retained_score = np.inf
@@ -1005,15 +1100,17 @@ def find_common_design(
                 upper,
                 reason="existing-design",
             )
-        return CommonDesignResult(
-            False,
-            diagnostic,
-            diagnostic_score,
-            evaluations,
-            lower,
-            upper,
-            outcome=SearchOutcome.SEARCH_MISS,
-            reason="score-search-disabled",
+        return linear_program_step(
+            CommonDesignResult(
+                False,
+                diagnostic,
+                diagnostic_score,
+                evaluations,
+                lower,
+                upper,
+                outcome=SearchOutcome.SEARCH_MISS,
+                reason="score-search-disabled",
+            )
         )
 
     # Step 3: one solve of the score search, then independent verification of start and proposal.
@@ -1066,23 +1163,25 @@ def find_common_design(
             reason="existing-design",
             evidence=evidence,
         )
-    # No witness: keep the unverified proposal for diagnosis.
+    # No witness: keep the unverified proposal for diagnosis, then try the linear program.
     proposal = None if evidence is None or evidence.candidate is None else evidence.candidate.design
     proposal_score = (
         np.inf
         if proposal is None
         else float(scored_rows(proposal[None, :], check_cancellation=False)[0][0])
     )
-    return CommonDesignResult(
-        False,
-        proposal,
-        proposal_score,
-        evaluations,
-        lower,
-        upper,
-        outcome=SearchOutcome.SEARCH_MISS,
-        reason="score-search-miss",
-        evidence=evidence,
+    return linear_program_step(
+        CommonDesignResult(
+            False,
+            proposal,
+            proposal_score,
+            evaluations,
+            lower,
+            upper,
+            outcome=SearchOutcome.SEARCH_MISS,
+            reason="score-search-miss",
+            evidence=evidence,
+        )
     )
 
 

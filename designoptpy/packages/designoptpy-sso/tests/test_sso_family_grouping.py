@@ -20,7 +20,14 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.core.geometry import Box
-from designoptpy.sso import AnalyticalRegion, RegionDefinition
+from designoptpy.sso import (
+    AnalyticalRegion,
+    CornerCut,
+    CornerRemovalRegion,
+    PlanarCut,
+    PlanarRegion,
+    RegionDefinition,
+)
 from designoptpy.sso.family import (
     AssignmentScheme,
     BoxCommonality,
@@ -3430,3 +3437,178 @@ def test_non_finite_proposal_records_invalid_design_and_keeps_the_start() -> Non
     assert result.evidence.candidate is not None
     assert result.evidence.candidate.rejection_reason == "invalid-design"
     assert result.reason == "score-search-start"
+
+
+_UNIT_SQUARE = Box([0.0, 0.0], [1.0, 1.0])
+_NO_NUMERICAL_SEARCH = CommonDesignOptions(
+    check_existing_samples=False, check_score_optimization=False
+)
+
+
+def _half_plane(anchor: list[float], normal: list[float]) -> PlanarRegion:
+    """Return the unit square cut by one plane through ``anchor`` with an inward ``normal``.
+
+    Parameters
+    ----------
+    anchor : list[float]
+        Point on the plane, two coordinates.
+    normal : list[float]
+        Inward normal, two coordinates; the region keeps ``(x - anchor) @ normal >= 0``.
+
+    Returns
+    -------
+    PlanarRegion
+        Planar region with unit normalization.
+    """
+    return PlanarRegion(_UNIT_SQUARE, (PlanarCut(anchor, normal, [1.0, 1.0]),))
+
+
+def test_thin_common_region_is_found_feasible() -> None:
+    """The linear program finds a verified witness in a thin overlap without samples.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The regions keep ``x + y <= 1.001`` and ``x + y >= 0.999``: a band of width about 0.0014
+    with no retained sample. With the sample check and the score search off, only the linear
+    program can decide. Its Chebyshev center lies inside both regions; without the program the
+    search is a miss.
+
+    Regression: Prevent a thin overlap from staying unresolved when its regions are planar.
+    """
+    regions = (_half_plane([1.001, 0.0], [-1.0, -1.0]), _half_plane([0.999, 0.0], [1.0, 1.0]))
+    result = find_common_design(regions, _NO_NUMERICAL_SEARCH)
+    assert result.feasible and result.reason == "linear-program"
+    assert result.design is not None
+    assert all(region.classify(result.design[None, :]).is_inside[0] for region in regions)
+    assert result.linear_program is not None and result.linear_program.decision == "interior"
+    without = find_common_design(
+        regions,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            check_with_linear_program=False,
+        ),
+    )
+    assert without.outcome is SearchOutcome.SEARCH_MISS
+
+
+def test_only_disjoint_regions_are_certified_infeasible() -> None:
+    """A checked certificate proves disjoint planar regions empty, but never touching ones.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    ``x + y <= 0.4`` and ``x + y >= 0.6`` share the unit-square bounds, so the bounds prove
+    nothing, but the planes exclude each other with a gap: the certificate proves emptiness,
+    also with the default numerical search on. Caller rows ``x <= -0.5`` of the physical
+    constraint exclude the whole square, so they prove emptiness of overlapping regions too.
+    ``x + y <= 0.5`` and ``x + y >= 0.5`` share the line ``x + y = 0.5``, which has no volume:
+    the program cannot decide it, and the result must not be a certified emptiness.
+
+    Regression: Prevent a missing proof for separated regions and a false proof for touching
+    regions.
+    """
+    disjoint = (_half_plane([0.4, 0.0], [-1.0, -1.0]), _half_plane([0.6, 0.0], [1.0, 1.0]))
+    result = find_common_design(disjoint)
+    assert result.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
+    assert result.reason == "linear-program-certificate"
+    assert result.linear_program is not None
+    assert result.linear_program.certificate_residual is not None
+    assert result.linear_program.certificate_residual < 0.0
+    overlapping = (_half_plane([1.0, 0.0], [-1.0, -1.0]), _half_plane([0.0, 0.0], [1.0, 1.0]))
+    excluded = find_common_design(
+        overlapping,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            physical_linear_inequalities=(np.array([[1.0, 0.0]]), np.array([-0.5])),
+        ),
+    )
+    assert excluded.outcome is SearchOutcome.CERTIFIED_INFEASIBLE
+    touching = (_half_plane([0.5, 0.0], [-1.0, -1.0]), _half_plane([0.5, 0.0], [1.0, 1.0]))
+    undecided = find_common_design(touching, _NO_NUMERICAL_SEARCH)
+    assert undecided.outcome is SearchOutcome.SEARCH_MISS
+    assert undecided.linear_program is not None
+    assert undecided.linear_program.decision == "undecided"
+
+
+def test_extreme_row_coefficients_give_no_false_decision() -> None:
+    """Rows with extreme coefficients give a verified witness, not a false emptiness.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A normalization of ``1e-150`` makes the cut direction ``1e150`` times its normal, and a
+    normalization of ``1e150`` makes it ``1e-150`` times. The regions keep ``x >= 0.3`` and
+    ``x <= 0.7``, which overlap. Each row is scaled by its largest coefficient before its norm,
+    so no square overflows or underflows, and the decision is a verified witness. A caller row
+    ``1e-320 * x <= 1`` has a normalized right-hand side beyond float64, so the program has no
+    float64 form: the decision is undecided, and the search does not raise.
+
+    Regression: Prevent overflow or underflow in the row normalization from deciding a group or
+    from raising an error.
+    """
+    regions = (
+        PlanarRegion(_UNIT_SQUARE, (PlanarCut([0.3, 0.0], [1.0, 0.0], [1e-150, 1e-150]),)),
+        PlanarRegion(_UNIT_SQUARE, (PlanarCut([0.7, 0.0], [-1.0, 0.0], [1e150, 1e150]),)),
+    )
+    result = find_common_design(regions, _NO_NUMERICAL_SEARCH)
+    assert result.outcome is SearchOutcome.FEASIBLE
+    assert result.design is not None
+    assert 0.3 <= result.design[0] <= 0.7
+    tiny_row = find_common_design(
+        regions,
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_score_optimization=False,
+            physical_linear_inequalities=(np.array([[1e-320, 0.0]]), np.array([1.0])),
+        ),
+    )
+    assert tiny_row.outcome is not SearchOutcome.CERTIFIED_INFEASIBLE
+    assert tiny_row.linear_program is not None
+    assert tiny_row.linear_program.decision == "undecided"
+
+
+def test_unsupported_region_class_skips_the_linear_program() -> None:
+    """A region without a linear membership description makes the program not applicable.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A corner-removal region removes an open orthant, a nonconvex membership that one linear
+    program cannot describe. The search then stays a miss with the decision
+    ``"not-applicable"``.
+
+    Regression: Prevent the program from deciding a group from an incomplete description.
+    """
+    corner = CornerRemovalRegion(_UNIT_SQUARE, (CornerCut([0.5, 0.5], [True, True]),))
+    planar = _half_plane([0.4, 0.0], [-1.0, -1.0])
+    result = find_common_design((corner, planar), _NO_NUMERICAL_SEARCH)
+    assert result.outcome is SearchOutcome.SEARCH_MISS
+    assert result.linear_program is not None
+    assert result.linear_program.decision == "not-applicable"
