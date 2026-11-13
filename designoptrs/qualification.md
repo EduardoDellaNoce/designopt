@@ -46,7 +46,8 @@ An existing result directory is an error. Earlier evidence remains intact.
 
 `all` runs behavior tests, static checks, and package qualification in separate groups.
 The behavior group runs current native Cargo binary targets with a headless runtime policy, each with its metadata-declared required features.
-It passes no program arguments. A manual runtime policy requires an explicit runtime invocation.
+It passes no program arguments, except the arguments that `binary_arguments` declares for a binary (see the package metadata below).
+A manual runtime policy requires an explicit runtime invocation.
 Cargo metadata supplies binary targets. No tutorial or application list requires maintenance.
 Use it after the current workspace reaches a coherent checkpoint.
 Select a package during parallel implementation to avoid unrelated builds.
@@ -131,6 +132,17 @@ Such binaries run automatically in the native behavior group, even when the pack
 The inventory records the selected `binary_runtime` policy.
 Without explicit metadata, known GUI-capable packages use manual execution. Other native packages use headless execution.
 Use an explicit headless policy for lessons whose optional GUI requires a separate command-line flag.
+
+A study whose default run is very long can declare the arguments of its documented fast run:
+
+```toml
+[package.metadata.qualification]
+binary_arguments = { application_continuous_area_stiffness = ["--fast-first-run"] }
+```
+
+The behavior group then runs `cargo run --bin NAME -- ARGUMENTS` for that binary.
+The entry is a list of strings. Binaries without an entry run without arguments.
+The default run of such a binary is not executed by the behavior group. Run it explicitly when its full result matters.
 
 Native selection rejects nonoptional workspace dependency paths into another lane.
 It also rejects optional paths enabled by default package features.

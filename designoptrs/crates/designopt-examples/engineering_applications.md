@@ -112,13 +112,16 @@ The reciprocal compliance gives one bar's stiffness. Parallel stiffnesses add.
 The numerical grid is part of the approximation. Increase its point count to assess convergence.
 Unrepresentable compliance or total stiffness raises a named numerical error.
 
-`run_continuous_area_study` compares box, planar, and corner solution spaces.
-`ContinuousAreaStudyOptions::default()` is the study configuration: two area values per bar, 100 samples per
-iteration, 20 fixed iterations per phase, and 50 integration points.
-Two values per bar make each component two-dimensional, so planar trimming can cut with oblique planes and corner
+`run_continuous_area_study` compares box, planar, and corner solution spaces over a batch of runs: one run for each
+division count (area values per bar), sample count, and seed. `ContinuousAreaStudyOptions::default()` is the full study:
+division counts 1 to 4, sample counts 100 to 500 in steps of 100, seed 4, 50 fixed iterations per phase, 1000 to 10000
+padding rows, and 1000 integration points. It holds 20 runs and is a long run (very long in the debug build).
+`ContinuousAreaStudyOptions::fast_first_run()` gives small budgets for a first look. Tests pass their own budgets.
+Two or more values per bar make each component multidimensional, so planar trimming can cut with oblique planes and corner
 removal with axis-aligned corners. With one value per bar, every component is an interval and all three methods return boxes.
-The growth rate is 0.02. The study disables leanness and retains complete geometry-search defaults.
-Tests and quick runs pass every budget field explicitly.
+The growth rate is 0.02. The study disables leanness and uses selected trimming policies: adaptive growth with a target
+accepted fraction of 0.8, one trimming pass in ascending score order, the advanced shape construction in both phases,
+measure estimates from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update.
 Every area lies between 0.001 and 1 square metre.
 Both unit-length bars have Young's modulus 45 GPa.
 Acceptable stiffness lies within ten percent of the midpoint design.
@@ -131,9 +134,10 @@ Search generators restart from the same seed for method comparisons.
 Native random generators do not reproduce NumPy sequences.
 Zero validation draws disable validation. A region that the sampler cannot fill leaves purity and interval unavailable.
 No sample-based estimate certifies every design in a continuous region.
-Use `run_continuous_area_study_with_progress` to observe method and validation messages as work occurs.
-After each search, a message gives its termination, normalized measure, model rows, and search time.
-After each validation, a message gives the valid draws, the purity, and its 95 percent Wilson interval.
+Use `run_continuous_area_study_with_progress` to observe the iteration records and each completed run as work occurs.
+`run_summary_lines` gives one line per method of a run: the normalized measure, the termination reason, and the valid
+draws with the purity and its 95 percent Wilson interval. `normalized_measure_plots`, `area_distribution_plot`, and
+`case_comparison_plots` return the SVG figures; `summary_table` returns the comma-separated table of all runs.
 
 With fixed iteration counts, every search runs all its iterations, so a termination reason describes only the
 last consolidation batch. `ConsolidationComplete` means that every design of that batch was good (the default
@@ -175,26 +179,80 @@ Infinite deficits become signed unit values only in solver residuals.
 Independent qualification always uses original deficits.
 The start budget limits local work. An incomplete search does not prove global infeasibility.
 
-## UAV product family: boxes and shared components
+## UAV product family: the product-family design study
 
-`application_uav_product_family` qualifies one seed per product, searches one box per product, and compares the boxes.
-A box starts at the qualified seed, as a box of zero volume. Growth and trimming can move the box away from the seed.
+`application_uav_product_family` runs the product-family design (PFD) study of the five products. The steps are
+functions of the `uav_product_family` module, and the binary calls them in order and prints the evidence of each step.
 
-The comparison works one catalogue component at a time: motor, frame, electronic speed controller, battery, and propeller.
-`box_commonality` receives the component columns, so each overlap pattern is decided by the exact intersection of the
-product boxes in those columns. For each largest group of products whose boxes overlap, `find_common_design` searches one
-shared component design inside every box of the group. Each candidate must also lie inside the component catalogue hull.
-The search receives the hull facets as linear rows `-n dot x <= -n dot p` (facet point `p`, inward normal `n`).
-These rows describe the hull exactly, so the linear-program test sees the physical feasibility constraint.
+1. Seeds (`qualify_seeds`). Each stored start is checked and repaired only when it fails. A product without a qualified
+   seed stops the study with an error before any search runs.
+2. Solution spaces (`box_solution_space`, `component_solution_space`). Box SSO and component SSO grow a region around
+   each seed. Both use the Omega2 requirement space, fixed iteration counts, adaptive growth, leanness after every trim,
+   and one trimming pass per score order. The component regions are planar, and padding rows enter their trimming.
+3. Product-family design (`box_family_design`, `component_family_design`). Inside the box spaces, interval intersections
+   decide each group. Inside the component spaces, `validate_component_commonality` decides each commonality pattern with
+   the retained samples, a local score search, and the linear-program test with the hull facet rows (`hull_rows`).
+   The feasible patterns give the feasible assignments (`restricted_assignment_schemes`), and the cost of each
+   assignment is minimized inside its region, subject to the catalogue hull.
+4. Solution-compensation spaces (`compensation_study`, only with `use_compensation`, default false; `--compensation`).
+   The A-space holds the shared motor, frame, controller, and battery coordinates (early decisions); the B-space holds
+   the propeller coordinates (late decisions). For each product, a seed search from Latin hypercube starts collects
+   qualified full designs, and component SSO grows A-space regions in which a native SQP propeller search (allowance
+   `compensation_maximum_evaluations`, 3000 rows) evaluates each sample. The shared family is searched, the cheapest
+   shared design of each product is fixed, and a propeller seed search (or a full-design recovery that keeps the shared
+   coordinates, allowance `recovery_maximum_evaluations`, 1000) gives the start of a propeller region. Each propeller
+   search starts from a fresh stream with the study seed. A recovery that only works with changed shared coordinates
+   stops the study with an error, because such a change would need a new family search.
+5. Commonality heuristic (`commonality_heuristic`). A clique cover estimates the smallest number of designs per component.
+6. Metaheuristic (`metaheuristic_study`). A genetic algorithm repeats the family search of each component, and the study
+   ranks the runs, counts the best-cost hits, and compares them with the exhaustive cost of step 3.
+7. Independent designs (`independent_designs`). Constrained pattern search minimizes the production cost of each product
+   alone, from the seed, the stored start, and the product designs of the box, component, and metaheuristic families.
+   Each search keeps its start unless its result is valid and no more expensive, so the reference never costs more
+   than any valid start.
 
-A box is a product of intervals. A product design that takes the shared component and keeps its other coordinates
-inside its box therefore stays inside its box. The boxes are sampled evidence, so the example checks each witness:
-it evaluates the center of each product box, and the same center with the shared component, with that product's model.
+The cost of one component design with demand `n` and unit cost `c(x)` is `n*c(x)*n^e`, with `e = -0.01`. Each distinct
+design adds the complexity cost 3.5e6. Motors and propellers have four times the product demand. `cost_summary` compares
+the cheapest family of each search with the independent designs. A component without a finite cost leaves the family
+total unavailable, because a number would claim a cost that no search found.
 
-The default run uses the box SSO defaults (100 samples per iteration, 40 iterations in total), every overlap pattern of
-every component, and the shared-design search defaults. With the DesignOptPy quadrotor catalogue, the default run finds
-that Indoor and Surveyor can share a controller design, and both product checks pass.
-`--samples 100 --iterations 6 --pattern-limit 20 --shared-evaluations 200` gives the former small budget.
+`UavStudyOptions::default()` is the full study: 300 exploration and 300 consolidation iterations with 300 samples, initial
+growth rate 0.01, target accepted fraction 0.8, 1000 to 10000 padding rows, redundancy cadence 5, no shape rows, cost
+searches without an allowance, 3000 evaluations per commonality check, 100000 callback rows per independent search,
+constraint tolerance 0, refinement back-off 1e-4, random seed 4, and five GA runs with 5 assignments and 20 generations.
+`UavStudyOptions::fast_first_run()` (`--fast-first-run`) uses 15 iterations per phase with 100 samples and smaller allowances.
+
+Why the box budget matters. Each box search starts from the zero-volume box at the seed. With the generic box defaults
+(initial growth rate 0.1, 100 samples, 40 iterations), the first grown racer box held almost no valid design. Each such
+batch rolled back and cut the rate by the smallest growth factor 0.2, so the rate fell by orders of magnitude. The
+trimmed box kept a valid fraction of a few percent, and a consolidation batch of 100 samples without a valid design ended
+the search with `NoValidSample`. This signal is correct for that run. The racer seed, the model, and the speed cap were
+not the cause: with the study settings, the same seed gives a large valid racer box. The study therefore starts with the
+growth rate 0.01 and samples 300 designs per iteration.
+
+Each assignment cost search (`AssignmentCostSearch`) runs constrained pattern search, then sequential quadratic programming
+(SQP) on a tightened problem: the region scores and hull deficits move inward by the back-off `d`, and each bound moves
+inward by `d` times its width. SQP accepts the tightened inequalities up to `d/10`, so its designs meet the original
+problem with a margin. The search returns the cheapest design that passed the exact check, of all designs that it
+evaluated. The family search then checks that design and the start again and keeps the cheaper one. The box searches
+refine without back-off. With a finite allowance, the cost search keeps two evaluations for those two checks.
+
+Solver differences. The native pattern search polls coordinate directions and prefers feasible designs; it uses no
+augmented Lagrangian, and its allowance counts objective and constraint callback rows together. The native SQP uses damped
+BFGS curvature and Armijo backtracking. The genetic algorithm uses canonical assignment labels, tournament selection,
+uniform crossover, and one elite. The commonality checks of step 6 use the study tolerance and the family allowance, and
+those of steps 3 and 5 use the library tolerance 1e-6 and the commonality allowance, so the two searches can judge one
+pattern differently. In step 4, the propeller searches use the native SQP with the objective tolerance 1e-2, and the
+full-design recovery uses constrained pattern search alone, without a refinement phase. Equal settings therefore do not
+imply equal regions, costs, or work counts.
+
+Run time. The component searches of step 2 take most of the run time: in one full default run (release build), they
+took about 99 percent of it, and the whole run took about 210 times as long as `--fast-first-run`. Component trimming
+and leanness take almost all of the component search time, and the cost of one iteration stays steady over the run.
+Step 4 (`--compensation`) adds a propeller search for every A-space sample; in the fast first run it took about twice
+as long as all other steps together, and its full-budget cost was not measured. `--max-iterations` gives an
+intermediate budget; fewer iterations give smaller regions and other costs. Every search is local and bounded, and the
+regions come from finite samples, so a result proves no global optimum and no infeasibility.
 
 ## Native entry points
 
@@ -208,7 +266,10 @@ Supply a folder with the five component facet files to the UAV example explicitl
 
 ```text
 cargo run -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER
+cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER --fast-first-run
 ```
 
-The commands are interactive learning entry points. They write no file.
-The continuous-area study is long in the debug build, so add `--release`, or pass its fast first run options.
+Omit `--fast-first-run` for the full study.
+
+The commands are interactive learning entry points. They write no file without `--output DIRECTORY`.
+The default continuous-area study is a long run and very long in the debug build, so add `--release`, or pass `--fast-first-run`.

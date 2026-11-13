@@ -18,6 +18,7 @@ pub mod beam_point;
 pub mod continuous_area_stiffness;
 pub mod crash_xray;
 pub mod global_compensation;
+pub mod uav_product_family;
 pub mod uav_seed_search;
 
 /// Optional diagnostic retention and file output for one command invocation.

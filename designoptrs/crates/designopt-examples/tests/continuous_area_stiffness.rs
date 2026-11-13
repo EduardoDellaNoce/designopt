@@ -1,16 +1,21 @@
-//! Protect physical compliance, numerical range errors, and independent validation counts of the new area study.
+//! Protect physical compliance, numerical range errors, the batch structure, and the independent
+//! validation counts of the continuous-area study.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::DesignOptError;
 use designopt_examples::continuous_area_stiffness::{
-    ContinuousAreaConfig, ContinuousAreaStudyOptions, run_continuous_area_study,
+    ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaStudyOptions,
+    IterationLogLevel, area_distribution_plot, format_significant, normalized_measure_plots,
+    run_continuous_area_study, run_continuous_area_study_with_progress,
     two_bar_continuous_area_stiffness,
 };
 use ndarray::{Array2, array};
 
 /// Constant sections recover E*A/L and a linear taper converges as the trapezoidal grid is refined.
+/// Regression: area interpolation or integration that no longer matches the parallel-bar references,
+/// or a range failure that returns a number instead of a numerical error.
 #[test]
 fn sampled_area_compliance_matches_constant_and_tapered_bar_references() {
     let constant = ContinuousAreaConfig::new([1.0, 2.0], [5.0, 7.0], 100).unwrap();
@@ -38,49 +43,127 @@ fn sampled_area_compliance_matches_constant_and_tapered_bar_references() {
     ));
 }
 
-/// Return a small study budget with every field explicit, so a larger study default never reaches the tests.
-fn small_study(
-    iterations_per_phase: usize,
-    validation_samples: usize,
-) -> ContinuousAreaStudyOptions {
+/// Return a small study budget with every budget field explicit, so the long study default never reaches the tests.
+fn small_study(validation_samples: usize) -> ContinuousAreaStudyOptions {
     ContinuousAreaStudyOptions {
-        divisions: 1,
-        number_samples: 16,
-        iterations_per_phase,
-        seed: 4,
+        seeds: vec![4],
+        divisions: vec![1, 2],
+        sample_counts: vec![16, 24],
+        iterations_per_phase: 1,
         integration_points: 50,
+        minimum_padding: 16,
+        maximum_padding: 32,
         validation_samples,
-        keep_diagnostics: true,
+        random_truss_count: 5,
+        iteration_log: IterationLogLevel::Off,
+        ..ContinuousAreaStudyOptions::default()
     }
 }
 
-/// The study records independent draws and preserves the unavailable state when validation is disabled.
-/// Regression: a method that lost validation draws, or a disabled validation that still drew designs.
+/// The batch holds one run per division count and sample count, in that order, and every method of every run
+/// receives all its independent validation draws inside its region. Disabled validation draws nothing.
+/// Regression: a lost or reordered run, a method that lost validation draws, or a disabled validation that drew.
 #[test]
-fn area_study_retains_independent_purity_evidence_for_every_method() {
-    let options = small_study(1, 20);
-    let searches = run_continuous_area_study(&options).unwrap();
-    assert_eq!(
-        searches
-            .iter()
-            .map(|search| search.method)
-            .collect::<Vec<_>>(),
-        ["box", "planar", "corner"]
-    );
-    for search in &searches {
-        let validation = search.validation.as_ref().unwrap();
-        assert_eq!(validation.draw_count, 20);
-        assert_eq!(validation.design_samples.dim(), (validation.draw_count, 2));
-        if let Some(purity) = validation.empirical_purity {
-            let interval = validation.purity_interval.unwrap();
-            assert!(
-                0.0 <= interval.0
-                    && interval.0 <= purity
-                    && purity <= interval.1
-                    && interval.1 <= 1.0
-            );
+fn area_study_runs_every_case_and_validates_every_region() {
+    let study = run_continuous_area_study(&small_study(20)).unwrap();
+    let cases: Vec<(usize, usize)> = study
+        .runs
+        .iter()
+        .map(|run| (run.divisions, run.samples))
+        .collect();
+    assert_eq!(cases, [(1, 16), (1, 24), (2, 16), (2, 24)]);
+    for run in &study.runs {
+        let methods: Vec<_> = run.methods.iter().map(|search| search.method).collect();
+        assert_eq!(methods, ContinuousAreaMethod::ALL);
+        for search in &run.methods {
+            let validation = search.validation.as_ref().unwrap();
+            assert_eq!(validation.draw_count, 20);
+            assert_eq!(validation.design_samples.dim(), (20, 2 * run.divisions));
+            let purity = validation.empirical_purity.unwrap();
+            let (lower, upper) = validation.purity_interval.unwrap();
+            assert!(0.0 <= lower && lower <= purity && purity <= upper && upper <= 1.0);
         }
     }
-    let disabled = run_continuous_area_study(&small_study(0, 0)).unwrap();
-    assert!(disabled.iter().all(|search| search.validation.is_none()));
+    let disabled = run_continuous_area_study(&ContinuousAreaStudyOptions {
+        divisions: vec![1],
+        sample_counts: vec![16],
+        ..small_study(0)
+    })
+    .unwrap();
+    assert!(
+        disabled.runs[0]
+            .methods
+            .iter()
+            .all(|search| search.validation.is_none())
+    );
+}
+
+/// The progress callback receives each completed run in order, with the run count, and the iteration lines
+/// of the selected log level. An error from the callback stops the study and is returned.
+/// Regression: missing or reordered progress lines, or a callback failure that the study ignores.
+#[test]
+fn area_study_reports_progress_and_stops_on_callback_errors() {
+    let options = ContinuousAreaStudyOptions {
+        iteration_log: IterationLogLevel::Info,
+        ..small_study(4)
+    };
+    let mut runs = Vec::new();
+    let mut iteration_lines = 0;
+    run_continuous_area_study_with_progress(&options, &mut |event| {
+        match event {
+            ContinuousAreaProgress::Iteration(line) => {
+                assert!(line.contains("iteration") && line.contains("purity="));
+                iteration_lines += 1;
+            }
+            ContinuousAreaProgress::Run { index, count, .. } => runs.push((index, count)),
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(runs, [(1, 4), (2, 4), (3, 4), (4, 4)]);
+    // Four runs, three methods, and two iterations (one per phase) give 24 information lines.
+    assert_eq!(iteration_lines, 24);
+    let stopped = run_continuous_area_study_with_progress(&options, &mut |_| {
+        Err(DesignOptError::Io("stop".into()))
+    });
+    assert!(matches!(stopped, Err(DesignOptError::Io(_))));
+}
+
+/// The summary and area figures exist for a two-division-count study, and an invalid setting is rejected.
+/// Regression: a missing tendency figure, an area figure that cannot sample a returned region, or an
+/// accepted method list with repeated methods.
+#[test]
+fn area_study_figures_and_settings_follow_their_contracts() {
+    let study = run_continuous_area_study(&small_study(0)).unwrap();
+    let figures = normalized_measure_plots(&study.runs).unwrap();
+    assert_eq!(
+        figures
+            .measures
+            .iter()
+            .map(|(divisions, _)| *divisions)
+            .collect::<Vec<_>>(),
+        [1, 2]
+    );
+    assert!(figures.tendency.is_some());
+    let area = area_distribution_plot(&study.runs[3], [0.001, 1.0], 5).unwrap();
+    assert!(area.unwrap().svg.contains("<svg"));
+    let repeated = ContinuousAreaStudyOptions {
+        methods: vec![ContinuousAreaMethod::Box, ContinuousAreaMethod::Box],
+        ..small_study(0)
+    };
+    assert!(matches!(
+        run_continuous_area_study(&repeated),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+}
+
+/// Significant-digit formatting follows the C `%g` rules that the progress lines use.
+/// Regression: progress values printed with another precision or notation.
+#[test]
+fn significant_digits_follow_the_general_format() {
+    assert_eq!(format_significant(0.0064, 4), "0.0064");
+    assert_eq!(format_significant(4.096e-5, 4), "4.096e-05");
+    assert_eq!(format_significant(123_456.0, 4), "1.235e+05");
+    assert_eq!(format_significant(1.0, 6), "1");
+    assert_eq!(format_significant(0.999_999_9, 6), "1");
 }

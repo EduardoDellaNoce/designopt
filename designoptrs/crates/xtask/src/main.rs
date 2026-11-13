@@ -41,7 +41,8 @@ Options:
 Native selection excludes optional runtime and development packages.
 Python and GUI lanes activate matching python or gui features when present.
 Foreign checks cover Rust only. C++ and Julia require separate compiler and runtime tests.
-Native binaries with a headless runtime policy run without arguments.
+Native binaries with a headless runtime policy run without arguments,
+or with the fast-run arguments that package metadata declares.
 Unknown GUI-capable binary runtimes require explicit invocation.
 Examples are compiled, never executed.
 No toolchain is installed.
@@ -356,7 +357,7 @@ fn run(mut options: Options) -> Result<bool, String> {
             "Results describe these commands and this source state. They do not establish feature or language parity.".to_owned(),
             "Metadata records declared workspace dependencies, including optional and target-specific edges. It is not a resolved external dependency audit.".to_owned(),
             "Native selection uses explicit package metadata or known Python/GUI dependency and feature markers. Default features remain enabled.".to_owned(),
-            "Binaries with required features take caller-owned input, so this group only compiles them. Native binaries with a headless runtime policy run without arguments. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
+            "Binaries with required features take caller-owned input, so this group only compiles them. Native binaries with a headless runtime policy run without arguments, or with the fast-run arguments that package metadata declares. Manual binary runtime policies require explicit invocation. Cargo example targets are compiled, never executed. Python import, wheel installation, and graphical interaction require separate qualification.".to_owned(),
             "Cargo commands use live sources. Run at a coherent checkpoint; concurrent edits can invalidate results.".to_owned(),
         ],
         error: None,
@@ -831,7 +832,8 @@ impl Runner {
     }
 
     /// Run one check group for a selected package, including an explicit runtime feature.
-    /// Native behavior checks execute binary entry points without arguments when the runtime policy is headless.
+    /// Native behavior checks execute binary entry points when the runtime policy is headless, without arguments
+    /// or with the arguments of `package.metadata.qualification.binary_arguments`.
     /// Package archives with workspace path dependencies receive listing evidence only.
     fn package_checks(&mut self, group: &str, package: &Package) -> Result<(), String> {
         let mut commands: Vec<(&str, Vec<&str>, &[String])> = match group {
@@ -947,6 +949,14 @@ impl Runner {
                         "-D".to_owned(),
                         "clippy::missing_safety_doc".to_owned(),
                     ]);
+                }
+            }
+            // A long study can declare the program arguments of its documented fast run in metadata.
+            if command[0] == "run" {
+                let program = binary_arguments(package, label)?;
+                if !program.is_empty() {
+                    arguments.push("--".to_owned());
+                    arguments.extend(program);
                 }
             }
             let label = if command[0] == "run" {
@@ -1213,6 +1223,34 @@ fn binary_runtime(package: &Package) -> Result<String, String> {
         "headless"
     }
     .to_owned())
+}
+
+/// Read the program arguments that the behavior group passes to one headless binary.
+/// `package.metadata.qualification.binary_arguments.<binary>` holds a list of strings. A binary without an
+/// entry receives no arguments. Return an error for an entry that is not a list of strings.
+fn binary_arguments(package: &Package, binary: &str) -> Result<Vec<String>, String> {
+    let Some(entry) = package
+        .metadata
+        .get("qualification")
+        .and_then(|metadata| metadata.get("binary_arguments"))
+        .and_then(|arguments| arguments.get(binary))
+    else {
+        return Ok(Vec::new());
+    };
+    entry
+        .as_array()
+        .and_then(|values| {
+            values
+                .iter()
+                .map(|value| value.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| {
+            format!(
+                "{}: package.metadata.qualification.binary_arguments.{binary} must be a list of strings",
+                package.name
+            )
+        })
 }
 
 /// Match a path dependency to a workspace package after resolving relative path segments.

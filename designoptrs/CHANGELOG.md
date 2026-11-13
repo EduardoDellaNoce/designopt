@@ -52,15 +52,39 @@
 - Component trimming stores exact-mask proposals only during unanchored passes. Every measured reuse came from those entries.
   See the `designopt-sso` changelog.
 
+### Planar redundancy proofs, family allowances, and the UAV compensation step
+
+- Planar redundancy proofs use constraint generation (`designopt-regions`): equal decisions in exact arithmetic, and component
+  searches whose cost per iteration no longer grows with the cut count. Result signal: a cut that a failed full program kept
+  without proof can now be proved redundant, so later regions can differ (one of four measured searches: measure +0.34 percent,
+  sampled purity unchanged).
+- Result signal: a family subproblem at its evaluation allowance keeps two evaluations for the checks of its start and its
+  proposal, so it returns a checked design when it found one (`designopt-sso`). This reaches the bindings unchanged.
+- The UAV product-family example runs the solution-compensation step 4 as an option. See the `designopt-examples` changelog.
+
+### UAV product family: seven-step study and new requirements (result signal)
+
+- The UAV examples require racer speed of at least 60 m/s (formerly 75) and surveyor hover time of at least 50 min
+  (formerly 90), as DesignOptPy does. `application_uav_product_family` runs the product-family design study: seeds, box and
+  component solution spaces, box and component family cost searches, a clique heuristic, a repeated genetic algorithm
+  search, and independent designs from several starts, with a cost summary. The step-4 solution-compensation study is
+  available with `--compensation` and is off by default.
+- The racer box search had ended with `NoValidSample` because the example used the generic box budget (initial growth
+  rate 0.1); the study budget (growth rate 0.01, 300 samples, 300 + 300 iterations) gives a valid racer box.
+  See the `designopt-examples` changelog.
+
 ### Examples: default runs use the study configuration (result signal)
 
 - A native example command without options runs the configuration of its lesson or study. Tests pass their own small budgets.
-  The continuous-area study (two area values per bar, 100 samples, 20 iterations per phase, 1000 validation draws), the UAV
-  product family (box SSO defaults, every overlap pattern, shared-design search defaults), and tutorial 09 (100 samples, five
+  The continuous-area study (a batch over division counts 1 to 4 and sample counts 100 to 500, 50 iterations per phase,
+  1000 to 10000 padding rows, 1000 integration points, 1000 validation draws, with measure, tendency, and area figures), the UAV
+  product family (the full seven-step study, see the next section), and tutorial 09 (100 samples, five
   and three iterations, library measure settings) change their default runs: counts, measures, and termination reasons change,
   and the runs cost more. Each study prints its budgets and accepts options that replace them; the README gives a fast first run
   and a relative run-time table. A default run still writes no file, because the qualification behavior group runs every
-  featureless binary without arguments. The continuous-area study lengthens that group in the debug build.
+  featureless binary without arguments. The default continuous-area study is very long in the debug build, so the group runs that
+  binary with `--fast-first-run`: the xtask runner reads program arguments from the new package metadata
+  `binary_arguments` (see `qualification.md`).
 - The UAV product family compares boxes one catalogue component at a time, searches one shared component design per largest
   overlapping group with the catalogue hull as physical constraint and its facets as linear-program rows, and checks each
   witness with every product model. Before, it read the overlap result of the first design coordinate only.

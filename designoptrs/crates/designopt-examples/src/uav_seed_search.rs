@@ -37,6 +37,12 @@ pub struct UavProblem {
     pub variant_names: [&'static str; 5],
     /// Stored start rows. These values are candidates, not qualified seeds.
     pub initial_designs: Array2<f64>,
+    /// Production volume of each product, in aircraft, for the family and fleet costs.
+    pub number_units: [usize; 5],
+    /// Exponent `e` of the demand scaling `n*c(x)*n^e`. A negative value lowers the unit cost as demand grows.
+    pub economies_of_scale_factor: f64,
+    /// Cost of each distinct component design in a family, in the source monetary units.
+    pub complexity_cost: f64,
     battery_voltage: f64,
 }
 
@@ -55,9 +61,21 @@ impl UavProblem {
     }
 }
 
-/// Return the five product definitions from the target Python UAV seed example at 24 V.
+/// Return the five product definitions of the UAV examples at 24 V. They equal the DesignOptPy table.
 /// The definition includes no catalogue data and performs no model evaluations or searches.
 /// Source units are rpm/V, amperes, grams, inches, and milliampere-hours in quadrotor column order.
+///
+/// | Product | Payload (g) | Thrust/weight | Hover (min) | Speed (m/s) | Package size (inch) | Units |
+/// | --- | --- | --- | --- | --- | --- | --- |
+/// | Indoor | 100 | >= 1.5 | >= 30 | >= 10 | <= 10 | 60000 |
+/// | Cinematic | 500 | >= 3 | >= 45 | >= 20 | | 90000 |
+/// | Racer | 100 | >= 5 | >= 15 | >= 60 | | 30000 |
+/// | Surveyor | 300 | >= 2 | >= 50 | >= 25 | | 20000 |
+/// | Spot-sprayer | 3000 | >= 1.5 | >= 15 | >= 10 | | 15000 |
+///
+/// Every product also needs a nonnegative propeller clearance. The racer stays the fastest product,
+/// and the surveyor stays the longest-flying product. The family costs use the economies-of-scale
+/// exponent -0.01 and the complexity cost 3.5e6 per distinct component design.
 pub fn uav_problem() -> Result<UavProblem> {
     let inf = f64::INFINITY;
     Ok(UavProblem {
@@ -73,8 +91,8 @@ pub fn uav_problem() -> Result<UavProblem> {
         performance_lower: array![
             [1.5, 30.0, 10.0, 0.0, 0.0],
             [3.0, 45.0, 20.0, 0.0, 0.0],
-            [5.0, 15.0, 75.0, 0.0, 0.0],
-            [2.0, 90.0, 25.0, 0.0, 0.0],
+            [5.0, 15.0, 60.0, 0.0, 0.0],
+            [2.0, 50.0, 25.0, 0.0, 0.0],
             [1.5, 15.0, 10.0, 0.0, 0.0],
         ],
         performance_upper: array![
@@ -103,6 +121,9 @@ pub fn uav_problem() -> Result<UavProblem> {
                 500.0, 69.0, 300.0, 9.0, 440.0, 60.0, 27.0, 5500.0, 300.0, 500.0, 9.0, 5.0, 100.0
             ],
         ],
+        number_units: [60_000, 90_000, 30_000, 20_000, 15_000],
+        economies_of_scale_factor: -0.01,
+        complexity_cost: 3.5e6,
         battery_voltage: 24.0,
     })
 }

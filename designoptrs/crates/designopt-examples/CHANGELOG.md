@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+### UAV product family: compensation step, faster component searches (result signal, breaking)
+
+- Step 4 is available as an option (`UavStudyOptions::use_compensation`, default false; `--compensation`), with
+  `compensation_seed_maximum_attempts` (default ten per searched coordinate), `compensation_maximum_evaluations` (3000), and
+  `recovery_maximum_evaluations` (1000). `compensation_study` grows A-space regions of the shared motor, frame, controller,
+  and battery, in which a propeller (B-space) search evaluates each sample, searches their family, fixes the cheapest shared
+  design of each product, finds a qualified propeller start (or a recovery that keeps the shared coordinates), grows the
+  propeller regions, and searches their family. The cost summary and the independent-design starts gain the compensation family.
+- `component_solution_space` takes the component layout, and `component_family_design` takes the list of components (breaking).
+- `AssignmentCostSearch` no longer keeps its own allowance reserve; the family search of `designopt-sso` now reserves the checks.
+- The planar redundancy proofs of `designopt-regions` now use constraint generation, so the component searches of the study
+  no longer slow down with the iteration count. Three of four measured searches kept bit-identical regions; see the
+  `designopt-regions` changelog for the fourth.
+
+### UAV product family: the seven-step study and two new requirements (result signal, breaking)
+
+- `uav_problem` changes two requirements: racer speed at least 60 m/s (formerly 75) and surveyor hover time at least
+  50 min (formerly 90). The table equals the DesignOptPy table. `UavProblem` gains `number_units`,
+  `economies_of_scale_factor` (-0.01), and `complexity_cost` (3.5e6). Seeds, regions, and all costs change.
+- New module `uav_product_family`: `qualify_seeds` (step 1), `box_solution_space` and `component_solution_space` (step 2),
+  `box_family_design` and `component_family_design` (step 3), `commonality_heuristic` (step 5), `metaheuristic_study`
+  (step 6), `independent_designs` (step 7), and `cost_summary`. `UavStudyOptions::default()` is the full study (300 + 300
+  iterations, 300 samples, growth rate 0.01, target 0.8, padding 1000 to 10000, five GA runs, 100000 rows per independent
+  search); `fast_first_run()` gives small budgets. `AssignmentCostSearch` runs constrained pattern search and an SQP
+  refinement with an inward back-off. `hull_rows` adds a small outward move to the facet rows, so every design that passes
+  the hull check meets them and the emptiness certificate of the linear-program test stays valid.
+- `application_uav_product_family` runs steps 1, 2, 3, 5, 6, and 7 and the cost summary, prints the evidence of each step,
+  and with `--output DIRECTORY` writes SVG figures per component. The step-4 solution-compensation study runs with
+  `--compensation` (off by default).
+  The former options `--iterations`, `--pattern-limit`, and `--shared-evaluations` are removed (breaking).
+- Root cause of the racer `NoValidSample`: the example ran the generic box budget (initial growth rate 0.1, 100 samples,
+  40 iterations). From the zero-volume seed box, the first growth steps rolled back, the rate collapsed, and a consolidation
+  batch without a valid design stopped the search. The seed, the model, and the speed cap were not the cause.
+- A cost search with a finite allowance keeps two evaluations for the final checks of the family search. Without them,
+  a search that used the whole allowance left the assignment without a checked design.
+
 ### Default runs use the study configuration (result signal)
 
 - A command without options now runs the configuration of its lesson or study, so the default run shows the method working.
@@ -9,17 +45,28 @@
   reasons of the default run, and it costs more. The README gives a relative run-time table and a fast first run.
 - A default run still writes no file. The qualification behavior group runs every featureless binary without arguments
   and requires that it writes no file. `--output DIRECTORY` stays the opt-in record of a lesson with plots.
-- `ContinuousAreaStudyOptions::default()` becomes the study configuration: two area values per bar (formerly one),
-  100 samples per iteration (32), 20 fixed iterations per phase (2), and 1000 validation draws (64).
-  With one value per bar every component is an interval, so the three methods returned the same box.
-  The default run now gives a planar product about 29 times and a corner product about 64 times the box measure.
-  It is long in the debug build: about 130 times `tutorial_02_box_solution_space`, which lengthens the qualification behavior group.
-  `application_continuous_area_stiffness` accepts `--divisions`, `--samples`, `--iterations`, `--integration-points`,
-  `--validation-samples`, and `--seed`, and prints each method's termination, normalized measure, rows, and search time as it finishes,
-  then the measures relative to the box. `--divisions 1 --samples 32 --iterations 2 --validation-samples 64` gives the former run.
-- `application_uav_product_family` uses the box SSO defaults (100 samples per iteration, 40 iterations in total; formerly 6),
-  every overlap pattern (formerly at most 20), and the shared-design search defaults (formerly at most 200 rows).
-  `--samples`, `--iterations`, `--pattern-limit`, and `--shared-evaluations` replace them, and the start line prints the budgets.
+- The continuous-area study is a batch (breaking). `run_continuous_area_study` returns a `ContinuousAreaStudy` with one
+  `ContinuousAreaRun` per division count, sample count, and seed; `ContinuousAreaSearch.method` is a `ContinuousAreaMethod`,
+  and `elapsed_seconds` covers the search and its validation. `ContinuousAreaStudyOptions::default()` is the full study:
+  division counts 1 to 4 (formerly one count, 1), sample counts 100 to 500 in steps of 100 (32), seed 4, 50 fixed
+  iterations per phase (2), 1000 to 10000 padding rows, 1000 integration points (50), 1000 validation draws (64), and
+  1000 drawn trusses per area figure. New fields: `seeds`, `divisions`, `sample_counts`, `bar_lengths`, `young_moduli`,
+  `area_bounds`, `stiffness_lower_factor`, `stiffness_upper_factor`, `methods`, `growth_rate`, `minimum_padding`,
+  `maximum_padding`, `random_truss_count`, and `iteration_log`. `ContinuousAreaStudyOptions::fast_first_run()` gives small
+  budgets. The searches use selected policies: adaptive growth with a target accepted fraction of 0.8 (library default
+  0.7), one trimming pass (full or reduced) in ascending score order (both orders), the advanced shape construction in
+  both phases, measure estimates from twice the definition rows (10), and a corner redundancy proof at every 20th
+  cut-adding update (10). Tradeoff: the single pass and the cadence 20 do less work and can return other regions, and the
+  factor 2 gives noisier measure estimates. The 50 iterations per phase are a time choice: with 4 divisions and 500
+  samples, 200 iterations took about 3 times as long and gave smaller regions with higher validation purity (corner
+  removal 0.995 against 0.990). `run_continuous_area_study_with_progress` reports the iteration records and
+  each completed run; `run_summary_lines`, `summary_table`, `normalized_measure_plots`, `area_distribution_plot`, and
+  `case_comparison_plots` are new. `application_continuous_area_stiffness` prints each run with one line per method
+  (normalized measure, termination reason, validation purity), accepts `--fast-first-run` and list options, and with
+  `--output DIRECTORY` writes the SVG figures and `Summary.csv`. The default study is very long in the debug build, so the
+  qualification behavior group runs this binary with `--fast-first-run` (package metadata `binary_arguments`).
+- `application_uav_product_family` runs the full product-family design study (see the next section). Its earlier default,
+  the generic box SSO budget, ended the racer box search with `NoValidSample` under the new requirements.
 - Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 100 model rows per iteration (formerly 24),
   five growth and three consolidation iterations (eight and two), and the library measure settings (formerly 256 ranking rows).
   The returned product measure moves closer to the analytic value 2.

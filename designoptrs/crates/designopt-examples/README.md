@@ -58,6 +58,8 @@ Its file header and its start line give a fast first run with small budgets.
 
 A default run writes no file.
 The behavior group of the local qualification runs every featureless binary without arguments.
+The continuous-area study is the exception: its default run is very long in the debug build, so the group runs it with `--fast-first-run`,
+as `binary_arguments` in this package's metadata declares.
 That group requires that such a run writes no file and needs no interaction.
 `--output DIRECTORY` is the opt-in record of a lesson with plots.
 
@@ -80,11 +82,16 @@ The two UAV binaries need a catalogue folder, so the qualification only builds t
 | tutorial_03_surrogate_model | about 2 | about 1.5 |
 | application_xray_stored_data | about 3 | about 3 |
 | bayesian_point_optimization | about 25 | about 10 |
-| application_continuous_area_stiffness | about 130 | about 35 |
+| application_continuous_area_stiffness `--fast-first-run` | about 50 | about 12 |
+| application_continuous_area_stiffness (default study, estimated) | about 60000 | about 14000 |
 | application_uav_seed_search (catalogue folder) | not timed | about 2 |
-| application_uav_product_family (catalogue folder) | not timed | about 7 |
+| application_uav_product_family `--fast-first-run` (catalogue folder) | not timed | about 350 |
 
-The continuous-area study is long in the debug build. Run it with `--release`, or pass its fast first run options.
+The default continuous-area study is too long for routine timing, so its row is an estimate. In the release build, the four cases with
+500 samples (division counts 1 to 4) and the case with 4 divisions and 100 samples were each timed once with the default
+budgets. The growth of the time with the sample count at 4 divisions gives the other cases, and the sum over the 20 cases
+gives the estimate. The debug value scales the release estimate by the debug-to-release ratio of the fast first run (about 45).
+Run the default study with `--release`, or pass `--fast-first-run`.
 
 ## Follow the tutorials
 
@@ -307,17 +314,30 @@ Changing to cubic interpolation requires a separate refinement study for its smo
 `ContinuousAreaConfig` requires positive finite lengths/moduli and at least two integration points.
 One area value per bar gives a constant section; multiple values use shape-preserving cubic Hermite interpolation.
 The model integrates compliance `1/(E*A(x))` by the trapezoidal rule, takes each reciprocal, then adds parallel stiffnesses.
-The default study is the study configuration: two area values per bar, 100 search samples per iteration,
-20 fixed iterations per phase, seed four, 50 integration points, and 1000 independent validation draws.
-Two values per bar make each component two-dimensional, so planar and corner regions can differ from the box.
-In the default run the planar product is about 29 times and the corner product about 64 times the box measure.
-`--divisions`, `--samples`, `--iterations`, `--integration-points`, `--validation-samples`, and `--seed` replace single settings.
-The fast first run `-- --divisions 1 --samples 32 --iterations 2 --validation-samples 64` gives the former small budget.
-With one value per bar, all three methods return boxes.
-Box, planar, and corner studies retain full geometry-search defaults and disable leanness for this comparison.
+The study is a batch: each combination of a division count (area values per bar), a sample count, and a seed is one run.
+`ContinuousAreaStudyOptions::default()` is the full study: division counts 1 to 4, sample counts 100 to 500 in steps of 100,
+seed 4, 50 fixed iterations per phase, 1000 to 10000 padding rows, 1000 integration points, a stiffness within ten percent
+of the midpoint design, 1000 independent validation draws per region, and 1000 drawn trusses per area figure. It holds 20 runs
+and is a long run in the release build and a very long run in the debug build (see the run-time table). `-- --fast-first-run` starts from `ContinuousAreaStudyOptions::fast_first_run()`:
+one and two area values per bar, 100 samples, 10 iterations per phase, 100 to 1000 padding rows, 200 validation draws, and
+100 drawn trusses. With two area values per bar, the methods already return different regions.
+The 50 iterations per phase are a time choice: with 4 divisions and 500 samples, 200 iterations took about 3 times as long
+and gave smaller regions with higher validation purity.
+Other options replace single settings; `--help` lists them. Lists are comma-separated, such as `--divisions 1,4`.
+Each search sends its iteration records to the progress callback (`--iteration-log off|info|all`, default `all`).
+After each run, the binary prints the run time and one line per method: the normalized measure, the termination reason,
+and the validation purity with its 95 percent Wilson interval.
+`--output DIRECTORY` writes one measure figure per division count (base-10 logarithm of the normalized measure against
+the sample count), the tendency figure (largest component measure divided by the largest box measure), one area figure per
+division count, the comparison figures of each run (measure, purity, and growth rate per iteration; `--no-case-figures`
+skips them), and `Summary.csv` with one row per method and run.
+The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8, one
+trimming pass in ascending score order, no leanness, the advanced shape construction in both phases, measure estimates
+from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update. The single pass and the
+cadence 20 do less work than the library defaults and can return other regions.
 Validation draws every row inside the returned region. Missing measure remains unavailable.
 With fixed iteration counts, a termination reason describes only the last consolidation batch.
-`ConsolidationComplete` means that every design of that batch was good, so the reason can change with the seed.
+`consolidation-complete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
 
 `car_crash_good_geometry` derives a closed triangle or quadrilateral in force space.
@@ -335,15 +355,14 @@ The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
 The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
 This example implements seed qualification and repair only.
-`application_uav_product_family` adds box search for each product and a search for shared component designs. It needs the same catalogue arguments.
-A box starts at the qualified seed. Growth and trimming can move the box away from the seed.
-The commonality step compares the boxes one catalogue component at a time (motor, frame, controller, battery, propeller).
-For each largest group of products whose boxes overlap in a component's coordinates, it searches one shared component design.
-Each candidate is checked against the component catalogue hull, and the linear-program test receives the hull facets as rows.
-Each witness is then checked independently with the model of every product in its group.
-The default run uses the box SSO defaults (100 samples per iteration, 40 iterations in total), every overlap pattern,
-and the shared-design search defaults. `--samples`, `--iterations`, `--pattern-limit`, and `--shared-evaluations` replace them.
-`--samples 100 --iterations 6 --pattern-limit 20 --shared-evaluations 200` gives the former small budget.
+`application_uav_product_family` runs the product-family design study of the five products. It needs the same catalogue arguments.
+Its steps are in the `uav_product_family` module: seeds, box and component solution spaces, box and component family
+cost searches over the feasible assignments, the optional solution-compensation step (`--compensation`, off by default),
+a clique commonality heuristic, a repeated genetic algorithm family search, and independent designs from several valid
+starts. The cost summary compares each family with the independent designs.
+A call with only the folder runs the full study (`UavStudyOptions::default()`), a long run.
+`--fast-first-run` runs every step with small budgets; its regions are much smaller, so fewer products share a design.
+Other options replace single settings, and `--output DIRECTORY` writes SVG figures. The qualification only builds this binary.
 With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 
