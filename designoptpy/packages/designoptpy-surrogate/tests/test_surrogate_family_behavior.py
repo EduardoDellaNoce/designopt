@@ -2549,3 +2549,76 @@ def test_network_factory_base_standardizes_inputs_and_outputs() -> None:
     assert np.sqrt(np.mean(error**2)) < 0.05 * np.std(y)
     # Observation weights reach the network through the target wrapper.
     neural_network_surrogate(parameter_space=None).fit(x, y, sample_weight=np.ones(x.shape[0]))
+
+
+def test_polynomial_sample_weights_give_the_weighted_fit() -> None:
+    """Polynomial observation weights give the hand-solved weighted least-squares line.
+
+    No inputs. The test returns None after a weighted fit and a weighted update.
+
+    Notes
+    -----
+    For x = (0, 1, 2), y = (0, 1, 3), and weights (1, 1, 4), the normal equations
+    ``[[6, 9], [9, 17]] @ (a, b) = (13, 25)`` give a = -4/21 and b = 11/7. A fourth row with a
+    NaN design is removed, so its weight 7 is ignored. Fitting the first two rows and then
+    updating with the third row and its weight 4 gives the same weighted fit.
+
+    Regression: Prevent ignored weights, a weight attached to the wrong row, or an update that
+    drops the stored weights.
+    """
+    x = np.array([[0.0], [1.0], [2.0], [np.nan]])
+    y = np.array([0.0, 1.0, 3.0, 5.0])
+    weights = np.array([1.0, 1.0, 4.0, 7.0])
+    expected = np.array([[-4.0 / 21.0], [-4.0 / 21.0 + 11.0 / 7.0]])
+    model = PolynomialSurrogate(degree=1).fit(x, y, sample_weight=weights)
+    assert_allclose(model.predict(np.array([[0.0], [1.0]])).mean, expected, rtol=1e-12)
+    assert model.sample_weight is not None
+    assert_allclose(model.sample_weight, [1.0, 1.0, 4.0], atol=0.0)
+    updated = PolynomialSurrogate(degree=1).fit(x[:2], y[:2], sample_weight=weights[:2])
+    updated.update(x[2:3], y[2:3], sample_weight=weights[2:3])
+    assert_allclose(updated.predict(np.array([[0.0], [1.0]])).mean, expected, rtol=1e-12)
+    with pytest.raises(ValueError, match="nonnegative"):
+        PolynomialSurrogate(degree=1).fit(x[:3], y[:3], sample_weight=np.array([1.0, -1.0, 1.0]))
+    with pytest.raises(ValueError, match="positive weight"):
+        PolynomialSurrogate(degree=1).fit(x[:3], y[:3], sample_weight=np.zeros(3))
+
+
+def test_polynomial_equal_large_weights_give_the_unweighted_fit() -> None:
+    """Equal weights reproduce the unweighted fit, and large weights cannot overflow.
+
+    No inputs. The test returns None after two comparisons.
+
+    Notes
+    -----
+    The row scale is ``sqrt(w) / max(sqrt(w))``, exactly 1 for equal weights, so equal weights
+    of 1e300 give the unweighted coefficients bit for bit. For a constant model of the responses
+    1e200 and 2e200 with weights 1e300, unscaled root weights would multiply the rows to 1e350,
+    beyond the float64 range; the scaled fit returns the mean 1.5e200.
+
+    Regression: Prevent weight normalization from changing an unweighted fit or overflowing.
+    """
+    x = np.array([[0.0], [0.5], [1.0], [2.0]])
+    y = np.array([1.0, 0.2, 0.7, 3.0])
+    plain = PolynomialSurrogate(degree=2).fit(x, y)
+    weighted = PolynomialSurrogate(degree=2).fit(x, y, sample_weight=np.full(4, 1e300))
+    np.testing.assert_array_equal(weighted.coefficients, plain.coefficients)
+    constant = PolynomialSurrogate(degree=0).fit(
+        np.zeros((2, 1)), np.array([1e200, 2e200]), sample_weight=np.array([1e300, 1e300])
+    )
+    assert constant.predict(np.zeros((1, 1))).mean[0, 0] == pytest.approx(1.5e200, rel=1e-15)
+
+
+def test_polynomial_fit_overflow_raises_nonfinite_coefficients() -> None:
+    """A fit whose coefficients overflow raises at training instead of at prediction.
+
+    No inputs. The test returns None after the expected error.
+
+    Notes
+    -----
+    The line through the responses -1.7e308 and 1.7e308 at the designs 0 and 1 has the slope
+    3.4e308, above the largest float64 value.
+
+    Regression: Prevent a nonfinite coefficient from hiding in a fitted model until prediction.
+    """
+    with pytest.raises(ValueError, match="coefficients are not finite"):
+        PolynomialSurrogate(degree=1).fit(np.array([[0.0], [1.0]]), np.array([-1.7e308, 1.7e308]))

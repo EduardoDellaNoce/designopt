@@ -40,6 +40,9 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   `ModelSelectionPolicy` names custom scorer keyword options `score_options` instead of `scoring_options`.
 
 - Regression models: `LinearSurrogate`, `PolynomialSurrogate`, `NonlinearSurrogate`, `GaussianProcessSurrogate`, and `CascadeForwardSurrogate`.
+  `PolynomialSurrogate.fit` and `update` accept `sample_weight` (weighted least squares with rows scaled by `sqrt(w) / max(sqrt(w))`),
+  so cross-validation can pass vector training weights to it. Equal weights reproduce the unweighted fit bit for bit.
+  Result-signal change: a polynomial fit whose coefficients overflow now raises `ValueError` at training instead of at prediction.
   `SklearnRegressorSurrogate` and its factories (`kernel_surrogate`, `regression_tree_surrogate`, `ensemble_tree_surrogate`,
   `svm_regression_surrogate`, and `neural_network_surrogate`) adapt scikit-learn estimators.
   The factories tune their estimators by default; `parameter_space=None` fits once without a search.

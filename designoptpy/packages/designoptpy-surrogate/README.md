@@ -260,10 +260,20 @@ A total-degree polynomial basis in `d` dimensions has `comb(d + p, p)` terms for
   A quadratic in six variables (28 terms) is an example.
   Split a larger prediction query into row batches, or raise the budget explicitly.
 
+Weighted fits: `fit(..., sample_weight=w)` minimizes `sum_i w_i * r_i**2` for each output residual `r`.
+The fit scales each feature row and response row by `sqrt(w_i) / max_j sqrt(w_j)` and solves the ordinary minimum-norm problem.
+Only weight ratios change the minimizer, so the scaling keeps the coefficients and prevents overflow: weights `1e300` give the fit of weights 1.
+Equal weights reproduce the unweighted fit bit for bit. Weights of rows removed for NaN or infinite data are ignored;
+at least one retained weight must be positive. `sample_weight` keeps the weights of the retained rows,
+and `update(..., sample_weight=...)` adds weights for the new rows (weight 1 when omitted from a weighted model).
+Weights that are large near a response limit give a fit that is accurate near that limit, where the labels of a classification by regression change.
+
 ### Overflow checks
 
 - A monomial feature that overflows float64 in a fit or a prediction raises `ValueError` ("polynomial features overflow float64; ...").
   The public `polynomial_features` still returns the infinite feature.
+- A polynomial fit whose coefficients overflow raises `ValueError` ("polynomial coefficients are not finite; ...") at training.
+  For example, the line through the responses -1.7e308 and 1.7e308 at the designs 0 and 1 has the slope 3.4e308.
 - A prediction mean that overflows raises `ValueError` ("prediction mean is not finite: ...").
   Every surrogate builds its `Prediction` through one check, so the linear, polynomial, and Gaussian-process models give the same message.
   NumPy overflow warnings are suppressed, so the owned error is the only signal.
@@ -654,9 +664,10 @@ Classification errors need not increase or decrease consistently with the predic
 
 Estimator fitting accepts observation weights and `FitMetadataPolicy`.
 Every weighted interface names its observation weights `sample_weight`, as scikit-learn does:
-the `fit` and `update` methods of `LinearSurrogate`, `SklearnRegressorSurrogate`, and `train_svm_classifier`,
+the `fit` and `update` methods of `LinearSurrogate`, `PolynomialSurrogate`, `SklearnRegressorSurrogate`, and `train_svm_classifier`,
 `regression_metrics`, and the `ModelSelectionPolicy` field.
-`LinearSurrogate` also accepts a weight matrix under that name.
+`LinearSurrogate` also accepts a weight matrix under that name. `PolynomialSurrogate` accepts one weight vector per input row,
+so cross-validation can pass vector `training_weights` to it.
 Metadata is additional fitting data or controls, such as weights and row-specific offsets.
 The policy separates fixed fit options from metadata associated with individual rows.
 Filtering, appending, and cross-validation preserve the association between each observation and its metadata.

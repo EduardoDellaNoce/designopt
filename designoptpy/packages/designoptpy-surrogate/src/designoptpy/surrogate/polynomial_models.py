@@ -28,7 +28,6 @@ from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     Prediction,
-    _appended_training_matrices,
     _matrix,
     _real_numeric_array,
     _training_matrices,
@@ -338,6 +337,9 @@ class PolynomialSurrogate:
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
+    sample_weight : ndarray of shape (n_samples,) or None
+        Observation weights of the accepted training rows, as supplied. None for an
+        unweighted fit.
     exponents : ndarray of int or None
         Exponent rows of the fitted basis, from :func:`polynomial_exponents`.
     coefficients : ndarray of shape (n_terms, n_measures) or None
@@ -385,6 +387,7 @@ class PolynomialSurrogate:
     maximum_feature_bytes: int = _DEFAULT_MAXIMUM_FEATURE_BYTES
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    sample_weight: FloatArray | None = field(default=None, init=False)
     exponents: IntArray | None = field(default=None, init=False)
     coefficients: FloatArray | None = field(default=None, init=False)
 
@@ -410,8 +413,14 @@ class PolynomialSurrogate:
             self.maximum_feature_bytes, "maximum_feature_bytes", minimum=1
         )
 
-    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
-        """Fit total-degree polynomial coefficients by least squares.
+    def fit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weight: FloatArray | None = None,
+    ) -> Self:
+        """Fit total-degree polynomial coefficients by ordinary or weighted least squares.
 
         Parameters
         ----------
@@ -419,6 +428,11 @@ class PolynomialSurrogate:
             Sample-major (one row per sample) training designs.
         measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
             Training responses.
+        sample_weight : ndarray of shape (n_samples,), optional
+            Nonnegative observation weights, one per input row. The weights of rows
+            removed for NaN or infinite data are ignored. The retained weights must be
+            finite and hold at least one positive entry. None (default) gives every row
+            the same weight.
 
         Returns
         -------
@@ -428,10 +442,13 @@ class PolynomialSurrogate:
         Raises
         ------
         ValueError
-            If no training row is finite. If the basis exceeds ``maximum_terms``. If the
+            If no training row is finite. If ``sample_weight`` is not a vector with one
+            entry per input row, or a retained weight is negative or not finite, or no
+            retained weight is positive. If the basis exceeds ``maximum_terms``. If the
             estimated feature arrays of the finite training rows exceed
             ``maximum_feature_bytes``. If a monomial feature overflows float64
-            (``"polynomial features overflow float64; ..."``).
+            (``"polynomial features overflow float64; ..."``). If a fitted coefficient is
+            not finite (``"polynomial coefficients are not finite; ..."``).
 
         Notes
         -----
@@ -440,22 +457,57 @@ class PolynomialSurrogate:
         budget second, both before the exponent enumeration and the feature allocation.
         It rejects an overflowing feature before the least-squares solve.
 
+        Weighted least squares minimizes ``sum_i w_i * r_i**2`` for each output residual
+        ``r``. The method multiplies each feature row and response row by
+        ``s_i = sqrt(w_i) / max_j sqrt(w_j)`` and solves the ordinary minimum-norm problem
+        of the scaled rows. Only the weight ratios change the minimizer, so the division
+        by the largest root weight changes no coefficient. It keeps the scaled rows at
+        most the size of the unscaled rows, so large weights cannot overflow: weights
+        ``1e300`` give the same fit as weights 1. Equal weights give ``s_i = 1`` exactly,
+        so they reproduce the unweighted fit bit for bit. Weights large near a response
+        limit give a fit that is accurate near that limit, where the labels of a
+        classification by regression change.
+
+        A fit whose coefficients overflow raises at once. For example, a line through the
+        responses -1.7e308 and 1.7e308 at the designs 0 and 1 has the slope 3.4e308, above
+        the largest float64 value. Without this check, the nonfinite coefficient would
+        appear only at prediction.
+
         A monomial multiplies coordinates raised to integer powers. Total degree is the
         sum of those powers.
         Least squares chooses coefficients that minimize squared prediction errors.
         """
-        x, y = _training_matrices(design_samples, measures)
+        x, y, weights = _weighted_training_rows(design_samples, measures, sample_weight)
         n_terms = _checked_term_count(x.shape[1], self.degree, self.maximum_terms)
         _require_feature_byte_budget(x.shape[0], x.shape[1], n_terms, self.maximum_feature_bytes)
         exponents = polynomial_exponents(x.shape[1], self.degree, maximum_terms=self.maximum_terms)
         features = _finite_polynomial_features(x, exponents)
-        self.coefficients = np.linalg.lstsq(features, y, rcond=None)[0]
+        target = y
+        if weights is not None:
+            root_weights = np.sqrt(weights)
+            row_scale = (root_weights / np.max(root_weights))[:, None]
+            features = features * row_scale
+            target = y * row_scale
+        with np.errstate(over="ignore", invalid="ignore"):
+            coefficients = np.linalg.lstsq(features, target, rcond=None)[0]
+        if not np.all(np.isfinite(coefficients)):
+            raise ValueError(
+                "polynomial coefficients are not finite; rescale the measures or the designs"
+            )
+        self.coefficients = coefficients
         self.exponents = exponents
         self.design_samples = x.copy()
         self.measures = y.copy()
+        self.sample_weight = None if weights is None else weights.copy()
         return self
 
-    def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
+    def update(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        sample_weight: FloatArray | None = None,
+    ) -> Self:
         """Append compatible observations and refit polynomial coefficients.
 
         Parameters
@@ -464,6 +516,10 @@ class PolynomialSurrogate:
             New training designs.
         measures : ndarray of shape (n_new_samples, n_measures) or (n_new_samples,)
             New training responses.
+        sample_weight : ndarray of shape (n_new_samples,), optional
+            Weights of the new rows, with the rules of :meth:`fit`. The retained rows keep
+            their stored weights. None gives each new row the weight 1 when the model holds
+            weights, and keeps an unweighted model unweighted.
 
         Returns
         -------
@@ -474,13 +530,29 @@ class PolynomialSurrogate:
         ------
         ValueError
             If no new row is finite. If the new data widths differ from the fitted
-            widths. If the basis exceeds ``maximum_terms``. If the estimated feature
-            arrays of all retained rows exceed ``maximum_feature_bytes``.
+            widths. If the new weights are invalid. If the basis exceeds
+            ``maximum_terms``. If the estimated feature arrays of all retained rows exceed
+            ``maximum_feature_bytes``. If a fitted coefficient is not finite.
         """
-        x, y = _appended_training_matrices(
-            design_samples, measures, self.design_samples, self.measures
+        x, y, weights = _weighted_training_rows(design_samples, measures, sample_weight)
+        if self.design_samples is None or self.measures is None:
+            return self.fit(x, y, sample_weight=weights)
+        if x.shape[1] != self.design_samples.shape[1] or y.shape[1] != self.measures.shape[1]:
+            raise ValueError("new data dimensions must match the fitted data")
+        combined_weights = None
+        if weights is not None or self.sample_weight is not None:
+            previous = (
+                np.ones(self.design_samples.shape[0])
+                if self.sample_weight is None
+                else self.sample_weight
+            )
+            new = np.ones(x.shape[0]) if weights is None else weights
+            combined_weights = np.concatenate((previous, new))
+        return self.fit(
+            np.vstack((self.design_samples, x)),
+            np.vstack((self.measures, y)),
+            sample_weight=combined_weights,
         )
-        return self.fit(x, y)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Evaluate the fitted polynomial at query designs.
@@ -522,6 +594,56 @@ class PolynomialSurrogate:
         with np.errstate(over="ignore", invalid="ignore"):
             mean = features @ self.coefficients
         return Prediction(mean)
+
+
+def _weighted_training_rows(
+    design_samples: FloatArray,
+    measures: FloatArray,
+    sample_weight: FloatArray | None,
+) -> tuple[FloatArray, FloatArray, FloatArray | None]:
+    """Keep the finite training rows and their observation weights.
+
+    Parameters
+    ----------
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Real training designs.
+    measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+        Real responses paired with the designs.
+    sample_weight : ndarray of shape (n_samples,) or None
+        Observation weights, one per input row, or None.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_finite, n_dimensions)
+        Rows whose design and response values are all finite.
+    responses : ndarray of shape (n_finite, n_measures)
+        The paired responses.
+    weights : ndarray of shape (n_finite,) or None
+        Weights of the retained rows, or None without weights.
+
+    Raises
+    ------
+    ValueError
+        If no row is finite, the weights are not a vector with one entry per input row,
+        or a retained weight is negative or not finite, or no retained weight is positive.
+    """
+    x, y = _training_matrices(design_samples, measures)
+    if sample_weight is None:
+        return x, y, None
+    raw_x = _real_numeric_array(design_samples, "design_samples")
+    raw_y = _real_numeric_array(measures, "measures")
+    if raw_y.ndim == 1:
+        raw_y = raw_y[:, None]
+    weights = _real_numeric_array(sample_weight, "sample_weight")
+    if weights.ndim != 1 or weights.shape[0] != raw_x.shape[0]:
+        raise ValueError("sample_weight must be a vector with one weight per input row")
+    valid = np.all(np.isfinite(raw_x), axis=1) & np.all(np.isfinite(raw_y), axis=1)
+    retained = weights[valid]
+    if not np.all(np.isfinite(retained)) or np.any(retained < 0.0):
+        raise ValueError("sample_weight must be finite and nonnegative for every retained row")
+    if not np.any(retained > 0.0):
+        raise ValueError("sample_weight must hold a positive weight for a retained row")
+    return x, y, retained.astype(np.float64, copy=True)
 
 
 __all__ = ["PolynomialSurrogate", "polynomial_exponents", "polynomial_features"]
