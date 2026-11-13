@@ -35,6 +35,7 @@ from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import DerivativePolicy
 from designoptpy.point.methods._gradient import (
     GradientFunction,
+    _budget_message,
     _gradient,
     _projected_gradient,
 )
@@ -262,7 +263,12 @@ def scipy_minimize(
     OptimizationResult
         Final design and objective, translated SciPy termination status, evaluation counts, and
         callback iteration history. ``success`` is True only for CONVERGED; a SciPy success
-        whose stationarity check fails reports STALLED with ``success`` False.
+        whose stationarity check fails reports STALLED with ``success`` False. When
+        ``problem.evaluation_budget`` denies a callback batch, the status is MAX_EVALUATIONS and
+        the result keeps the last iterate that SciPy reported with its value, or the start design.
+        Only a rich iterate (``x`` and ``fun``) or a retained history record has a value; with
+        ``history_limit=0``, TNC iterates therefore do not count. A denial before SciPy starts
+        gives the start design with a NaN objective, and ``feasible`` is then None.
 
     Raises
     ------
@@ -329,8 +335,14 @@ def scipy_minimize(
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy local minimization requires one initial point.")
     initial = problem.initial_design[0].copy()
-    initial_objective_value = _single_objective(problem, initial)
-    scipy_constraints = _scipy_constraints(problem, initial)
+    initial_objective_value = float("nan")
+    try:
+        initial_objective_value = _single_objective(problem, initial)
+        scipy_constraints = _scipy_constraints(problem, initial)
+    except EvaluationBudgetExceededError as error:
+        return _budget_stop_result(
+            problem, error, None, initial, initial_objective_value, 0, [], EvaluationCounts()
+        )
     if method.casefold() == "cobyla" and "equality" in scipy_constraints:
         raise ValueError("method COBYLA does not support equality constraints.")
     derivative_calls = {"gradient": 0, "hessian": 0}
@@ -395,14 +407,17 @@ def scipy_minimize(
 
     history: list[IterationRecord] = []
     iterations = 0
+    # Last accepted iterate with its value: the design of a budget stop.
+    accepted: tuple[FloatArray, float] | None = None
 
     def record_iteration(intermediate_result: OptimizeResult | FloatArray) -> None:
         """Record one completed SciPy iteration.
 
         SciPy passes the current iterate in one of two forms. It selects the rich form because
         this parameter is named ``intermediate_result``: an ``OptimizeResult`` with the design
-        ``x`` and its objective value ``fun``. The array form is the design alone. With
-        ``history_limit=0``, the function counts the iteration and records nothing, so retention
+        ``x`` and its objective value ``fun``. The array form is the design alone. The function
+        keeps the iterate and its value as the design of a later budget stop. With
+        ``history_limit=0``, it retains no record and keeps only a rich iterate, so retention
         costs no objective call.
 
         Parameters
@@ -413,28 +428,47 @@ def scipy_minimize(
         Returns
         -------
         None
-            The function counts the completed iteration and retains its record when configured. It
-            does not request SciPy termination.
+            The function counts the completed iteration, keeps the accepted iterate, and retains
+            its record when configured. It does not request SciPy termination.
         """
-        nonlocal iterations
+        nonlocal iterations, accepted
         iterations += 1
-        if controls.history_limit == 0:
+        if controls.history_limit == 0 and getattr(intermediate_result, "fun", None) is None:
+            # A design without its value would need an objective call.
             return
         point, value = _backend_observation(problem, intermediate_result)
+        accepted = (point, value)
+        if controls.history_limit == 0:
+            return
         history.append(IterationRecord(iteration=iterations, point=point, objective_value=value))
         _limit_history(history, controls.history_limit)
 
-    result = minimize(
-        lambda point: _single_objective(problem, point),
-        initial,
-        method=method,
-        bounds=ScipyBounds(problem.bounds.lower, problem.bounds.upper) if bounded else None,
-        constraints=tuple(scipy_constraints.values()),
-        callback=record_iteration,
-        options=dict(controls.scipy_options),
-        jac=derivative(controls.gradient, "gradient"),
-        hess=derivative(controls.hessian, "hessian"),
-    )
+    try:
+        result = minimize(
+            lambda point: _single_objective(problem, point),
+            initial,
+            method=method,
+            bounds=ScipyBounds(problem.bounds.lower, problem.bounds.upper) if bounded else None,
+            constraints=tuple(scipy_constraints.values()),
+            callback=record_iteration,
+            options=dict(controls.scipy_options),
+            jac=derivative(controls.gradient, "gradient"),
+            hess=derivative(controls.hessian, "hessian"),
+        )
+    except EvaluationBudgetExceededError as error:
+        return _budget_stop_result(
+            problem,
+            error,
+            accepted,
+            initial,
+            initial_objective_value,
+            iterations,
+            history,
+            EvaluationCounts(
+                gradient=derivative_calls["gradient"] if controls.gradient is not None else None,
+                hessian=derivative_calls["hessian"] if controls.hessian is not None else None,
+            ),
+        )
     status = _scipy_status(method, result, controls.scipy_options, problem.bounds.dimension)
     point = np.asarray(result.x, dtype=np.float64)
     message = str(result.message)
@@ -523,8 +557,16 @@ def scipy_differential_evolution(
     -------
     OptimizationResult
         Best population design and objective, translated SciPy termination status, evaluation
-        counts, and generation history. The status is ``CONVERGED`` when SciPy reports success,
-        ``MAX_ITERATIONS`` when the generation limit ended the run, and ``STOPPED`` otherwise.
+        counts, and generation history. The status names the reason why the run stopped:
+
+        - ``CONVERGED``, the only success: the population-spread test ended the generations,
+          and the final check of the accounting boundary found the returned design feasible.
+          A returned design that fails that check gives ``INFEASIBLE``.
+        - ``MAX_ITERATIONS``: the ``maxiter`` generation limit ran out first.
+        - ``MAX_EVALUATIONS``: ``problem.evaluation_budget`` denied a callback batch. The result
+          keeps the best member of the last completed generation, or the start design when no
+          generation completed. A denial before SciPy starts gives the start design with a NaN
+          objective, and ``feasible`` is then None.
 
     Raises
     ------
@@ -532,6 +574,35 @@ def scipy_differential_evolution(
         ``options`` is not a ScipyDifferentialEvolutionOptions record.
     ValueError
         The problem has several initial designs.
+
+    Notes
+    -----
+    SciPy ends the generations in one of three ways. The population-spread test passes when the
+    standard deviation of the population objectives is at most ``atol + tol * |mean|``; a member
+    that violates a constraint has an infinite objective, so the test then fails. The ``maxiter``
+    limit can run out. The generation callback can request a stop, but the callback of this
+    adapter never does. SciPy reports success after the spread test only when its own final
+    check finds every constraint violation equal to zero.
+
+    The spread test is the convergence test of SciPy differential evolution, so the adapter
+    reports it as ``CONVERGED``. The test checks only that the population objectives agree. It
+    proves neither a global minimum nor first-order stationarity. The status also stays
+    ``CONVERGED`` when SciPy's exact check rejects the returned design: the final check of the
+    accounting boundary then decides feasibility with the tolerances of the problem. Optional
+    polishing (``scipy_options["polish"]``, SciPy default True) runs a local SciPy method after
+    the generations. It can move the returned design, but the status still names the spread
+    test.
+
+    SciPy reports no status code for differential evolution, and its public function has no
+    ``maxfun`` limit. The adapter therefore separates the two stop reasons by the generation
+    count: a failure after ``maxiter`` completed generations is the limit, and any other
+    outcome follows the spread test. When the spread test passes in the last permitted
+    generation and SciPy's own final check fails, the run reports ``MAX_ITERATIONS``; both
+    reasons then hold.
+
+    A denied batch raises inside SciPy, so SciPy returns no result. The adapter catches the
+    denial and keeps the best member that the last completed generation reported, with its
+    value, at no extra callback cost.
     """
 
     controls = ScipyDifferentialEvolutionOptions() if options is None else options
@@ -540,18 +611,26 @@ def scipy_differential_evolution(
     if problem.initial_design.shape[0] != 1:
         raise ValueError("SciPy differential evolution requires one initial point.")
     initial = problem.project(problem.initial_design[0])[0]
-    initial_objective_value = _single_objective(problem, initial)
-    scipy_constraints = _scipy_constraints(problem, initial)
+    initial_objective_value = float("nan")
+    try:
+        initial_objective_value = _single_objective(problem, initial)
+        scipy_constraints = _scipy_constraints(problem, initial)
+    except EvaluationBudgetExceededError as error:
+        return _budget_stop_result(
+            problem, error, None, initial, initial_objective_value, 0, [], EvaluationCounts()
+        )
     history: list[IterationRecord] = []
     generations = 0
+    # Best member of the last completed generation with its value: the design of a budget stop.
+    accepted: tuple[FloatArray, float] | None = None
 
     def record_generation(intermediate_result: OptimizeResult | FloatArray) -> None:
         """Record the best member after one completed generation.
 
         SciPy passes an ``OptimizeResult`` with the best design ``x`` and its objective value
-        ``fun``, because this parameter is named ``intermediate_result``. With
-        ``history_limit=0``, the function counts the generation and records nothing. Returning
-        None lets SciPy continue the run.
+        ``fun``, because this parameter is named ``intermediate_result``. The function keeps
+        that member as the design of a later budget stop. With ``history_limit=0``, it retains
+        no history record. Returning None lets SciPy continue the run.
 
         Parameters
         ----------
@@ -561,14 +640,18 @@ def scipy_differential_evolution(
         Returns
         -------
         None
-            The function counts the completed generation and retains its record when configured. It
-            does not request SciPy termination.
+            The function counts the completed generation, keeps its best member, and retains its
+            record when configured. It does not request SciPy termination.
         """
-        nonlocal generations
+        nonlocal generations, accepted
         generations += 1
-        if controls.history_limit == 0:
+        if controls.history_limit == 0 and getattr(intermediate_result, "fun", None) is None:
+            # A design without its value would need an objective call.
             return
         point, value = _backend_observation(problem, intermediate_result)
+        accepted = (point, value)
+        if controls.history_limit == 0:
+            return
         history.append(IterationRecord(iteration=generations, point=point, objective_value=value))
         _limit_history(history, controls.history_limit)
 
@@ -578,30 +661,52 @@ def scipy_differential_evolution(
     # 1.12 names this keyword seed; a Generator passed as seed is used directly.
     generator = np.random.default_rng(controls.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
-    result = scipy_de(
-        lambda point: _single_objective(problem, point),
-        list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
-        x0=initial,
-        seed=generator,
-        callback=record_generation,
-        constraints=tuple(scipy_constraints.values()),
-        integrality=integrality,
-        **dict(controls.scipy_options),
-    )
+    try:
+        result = scipy_de(
+            lambda point: _single_objective(problem, point),
+            list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
+            x0=initial,
+            seed=generator,
+            callback=record_generation,
+            constraints=tuple(scipy_constraints.values()),
+            integrality=integrality,
+            **dict(controls.scipy_options),
+        )
+    except EvaluationBudgetExceededError as error:
+        return _budget_stop_result(
+            problem,
+            error,
+            accepted,
+            initial,
+            initial_objective_value,
+            generations,
+            history,
+            # SciPy reports its polishing gradients only in a returned result.
+            EvaluationCounts(gradient=None, hessian=None),
+            initial_rng_state,
+        )
     n_generations = int(getattr(result, "nit", generations))
-    if result.success:
-        status = OptimizationStatus.CONVERGED
-    elif n_generations >= _work_limit(controls.scipy_options, "maxiter", 1000):
+    # SciPy ends the generations by the spread test or by the maxiter limit; the callback of
+    # this adapter never requests a stop. A SciPy failure before the limit therefore follows the
+    # spread test: only SciPy's exact final constraint check can withdraw the success of that
+    # test, and the final check of the accounting boundary decides feasibility instead.
+    message = str(result.message)
+    if not result.success and n_generations >= _work_limit(controls.scipy_options, "maxiter", 1000):
         status = OptimizationStatus.MAX_ITERATIONS
     else:
-        status = OptimizationStatus.STOPPED
+        status = OptimizationStatus.CONVERGED
+        if not result.success:
+            message += (
+                " The population-spread test ended the generations; the final check decides"
+                " feasibility with the problem tolerances."
+            )
     return OptimizationResult(
         problem=problem,
         point=np.asarray(result.x, dtype=np.float64),
         objective_value=float(result.fun),
         status=status,
-        success=bool(result.success),
-        message=str(result.message),
+        success=status is OptimizationStatus.CONVERGED,
+        message=message,
         n_iterations=n_generations,
         counts=EvaluationCounts(
             gradient=_backend_count(result, "njev"), hessian=_backend_count(result, "nhev")
@@ -717,6 +822,71 @@ def _backend_observation(
         design = np.asarray(intermediate_result, dtype=np.float64).reshape(-1).copy()
         return design, _single_objective(problem, design)
     return np.asarray(point, dtype=np.float64).reshape(-1).copy(), float(value)
+
+
+def _budget_stop_result(
+    problem: OptimizationProblem,
+    error: EvaluationBudgetExceededError,
+    accepted: tuple[FloatArray, float] | None,
+    initial: FloatArray,
+    initial_objective_value: float,
+    n_iterations: int,
+    history: list[IterationRecord],
+    counts: EvaluationCounts,
+    initial_rng_state: Mapping[str, object] | None = None,
+) -> OptimizationResult:
+    """Return the result of a SciPy run that the evaluation budget stopped.
+
+    A denied callback batch raises inside SciPy, so SciPy returns no result. The function keeps
+    the last design that SciPy accepted with a known value, as the native methods keep their last
+    accepted design. Without such a design, it keeps the start design. The status is
+    MAX_EVALUATIONS and ``success`` is False. The accounting boundary then runs the final check;
+    when the budget denies that check too, ``feasible`` is None. A NaN start value marks a denial
+    before the start was evaluated, so the boundary runs no check and ``feasible`` is None.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Counted problem of the run.
+    error : EvaluationBudgetExceededError
+        Denied callback batch.
+    accepted : tuple[FloatArray, float] | None
+        Last accepted design, shape (n_variables,), with its objective value, or None when SciPy
+        reported no iterate with a value.
+    initial : FloatArray
+        Start design, shape (n_variables,).
+    initial_objective_value : float
+        Objective at the start design, or NaN when the budget denied that evaluation.
+    n_iterations : int
+        Completed SciPy iterations or generations.
+    history : list[IterationRecord]
+        Retained iteration records.
+    counts : EvaluationCounts
+        Derivative counts that are known without a SciPy result. The accounting boundary
+        replaces the objective and constraint counts.
+    initial_rng_state : Mapping[str, object] | None
+        Bit-generator state before the first random draw, or None for a deterministic method.
+
+    Returns
+    -------
+    OptimizationResult
+        Budget-stop result without ``backend_result``.
+    """
+    point, value = (initial, initial_objective_value) if accepted is None else accepted
+    return OptimizationResult(
+        problem=problem,
+        point=point.copy(),
+        objective_value=value,
+        status=OptimizationStatus.MAX_EVALUATIONS,
+        success=False,
+        message=_budget_message(error),
+        n_iterations=n_iterations,
+        counts=counts,
+        initial_point=initial,
+        initial_objective_value=initial_objective_value,
+        history=tuple(history),
+        initial_rng_state=initial_rng_state,
+    )
 
 
 def _real_derivative(callback: DerivativeFunction, point: FloatArray, *, name: str) -> FloatArray:

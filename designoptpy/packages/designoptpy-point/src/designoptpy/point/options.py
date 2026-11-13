@@ -189,7 +189,9 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         integer recovery (SciPy differential evolution) draws random values.
     evaluation_budget : EvaluationBudget | None
         Independent total recovery callback row cap. The enclosing problem's cap
-        also applies to the entire workflow, including recovery and final checks.
+        also applies to the entire workflow, including recovery and final checks. When a cap
+        denies a recovery batch, recovery stops with MAX_EVALUATIONS in ``feasibility_result``,
+        and the solver starts from the design that recovery kept.
     """
 
     continuous_max_iterations: int = 200
@@ -401,8 +403,8 @@ class PopulationOptions(ImmutableArrayRecord):
     ``evaluation``. A problem without constraints gives the same run in both modes.
 
     Tradeoff of the default: results on a directly constrained problem differ from a scalar
-    comparison, and a run can use more evaluations, because the default convergence test cannot
-    stop a population that holds an infeasible member.
+    comparison, and a run can use more evaluations, because no convergence test, the default one
+    or a supplied ``convergence_function``, can stop a population that holds an infeasible member.
 
     The random number generator (RNG) stores the random state used for sampling and variation.
     The solver converts ``rng`` with ``numpy.random.default_rng`` and records the state of the
@@ -424,7 +426,8 @@ class PopulationOptions(ImmutableArrayRecord):
         Number of candidate solutions maintained in the population. A positive integer.
     population_tolerance : float
         Convergence tolerance on the spread of objective values across the population.
-        Only the default criterion uses it; a supplied convergence_function does not.
+        Only the default criterion uses it; a supplied convergence_function does not. Objective
+        agreement within this tolerance proves neither a global minimum nor stationarity.
         ``convergence_options={"tolerance": value}`` of the method replaces it.
         A one-member population has a spread of zero in every generation, so its default
         criterion is the best-objective change instead: convergence when two successive best

@@ -11,6 +11,9 @@ History records reuse the SciPy observation, so objective rows equal SciPy work 
 Here, feasible means that the configured optimization constraints are satisfied.
 """
 
+from collections.abc import Callable
+from dataclasses import replace
+
 import numpy as np
 import pytest
 from numpy.random import default_rng
@@ -25,8 +28,13 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.methods.constrained import StationarityOptions
-from designoptpy.point.problem import Bounds, NonlinearConstraints, OptimizationProblem
-from designoptpy.point.results import OptimizationStatus
+from designoptpy.point.problem import (
+    Bounds,
+    EvaluationBudget,
+    NonlinearConstraints,
+    OptimizationProblem,
+)
+from designoptpy.point.results import OptimizationResult, OptimizationStatus
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
@@ -673,6 +681,97 @@ def test_scipy_de_polish_is_explicit_and_generation_budget_remains_honest() -> N
     assert polished.counts.objective >= plain.counts.objective
     assert polished.budget_exhausted
     assert not polished.converged
+
+
+def test_scipy_de_population_spread_stop_reports_convergence() -> None:
+    """The population-spread stop, the convergence test of SciPy DE, reports CONVERGED.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    On the bowl with its minimum at (0.25, -0.5), SciPy ends the generations by its
+    population-spread test well before the default limit of 1000 generations. That test is the
+    convergence test of the solver, and the returned design is feasible, so the run converged.
+
+    Regression: The adapter reported the spread stop as a stall without success.
+    """
+    result = scipy_differential_evolution(
+        _shifted_bowl(),
+        options=ScipyDifferentialEvolutionOptions(
+            rng=default_rng(3), scipy_options={"popsize": 5, "polish": False}
+        ),
+    )
+    assert result.n_iterations < 1000
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.success and result.converged
+    assert not result.budget_exhausted
+    assert result.feasible is True
+    assert_allclose(result.point, [0.25, -0.5], atol=0.05)
+
+
+@pytest.mark.parametrize(
+    ("adapter", "options", "budget"),
+    [
+        (scipy_minimize, ScipyMinimizeOptions(), 8),
+        (
+            scipy_differential_evolution,
+            ScipyDifferentialEvolutionOptions(rng=4, scipy_options={"popsize": 5}),
+            30,
+        ),
+    ],
+)
+def test_scipy_adapters_return_a_budget_stop_instead_of_raising(
+    adapter: Callable[..., OptimizationResult],
+    options: ScipyMinimizeOptions | ScipyDifferentialEvolutionOptions,
+    budget: int,
+) -> None:
+    """A denied callback batch ends a SciPy run with MAX_EVALUATIONS and a kept design.
+
+    Parameters
+    ----------
+    adapter : Callable[..., OptimizationResult]
+        SciPy adapter under test.
+    options : ScipyMinimizeOptions | ScipyDifferentialEvolutionOptions
+        Options of ``adapter``.
+    budget : int
+        Positive row budget that SciPy exhausts before its own stop.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A budget of zero rows denies the start evaluation, so no design has a value: the start
+    design comes back with a NaN objective and unavailable feasibility. The positive budget
+    denies a batch inside SciPy: 8 rows stop SLSQP after its first iteration, and 30 rows stop
+    differential evolution in its second generation. The result then keeps a design with its
+    own objective value. That value is no worse than the start, because SLSQP accepts no worse
+    iterate on this bowl and the best population member is no worse than the start member.
+
+    Regression: A budget denial escaped as EvaluationBudgetExceededError instead of a budget-stop
+    result.
+    """
+    for total in (0, budget):
+        problem = replace(_shifted_bowl(), evaluation_budget=EvaluationBudget(total=total))
+        result = adapter(problem, options=options)
+        assert result.status is OptimizationStatus.MAX_EVALUATIONS
+        assert not result.success and result.budget_exhausted
+        assert result.counts.objective + result.counts.constraints <= total
+        if total == 0:
+            assert np.isnan(result.objective_value) and result.feasible is None
+            assert_allclose(result.point, [-1.5, 1.5], atol=0.0)
+        else:
+            expected = float(np.sum((result.point - [0.25, -0.5]) ** 2))
+            assert result.objective_value == pytest.approx(expected, abs=1e-14)
+            assert result.objective_value <= result.initial_objective_value
 
 
 def test_scipy_success_without_stationarity_reports_a_stall() -> None:

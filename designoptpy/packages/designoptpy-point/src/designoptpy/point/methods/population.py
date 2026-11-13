@@ -19,16 +19,40 @@ Constraint selection. Under the default ``constraint_selection="feasible-first"`
 two designs lexicographically by the pair (largest tolerance-adjusted constraint excess, objective).
 A feasible design has excess zero, so it ranks before every infeasible design. Feasible pairs
 compare the objective. Infeasible pairs compare the excess and then the objective. A comparison of
-two values in order needs no penalty factor, which would mix constraint and objective units. The
-default convergence test stops only a population without an infeasible member, because objective
-agreement among infeasible designs says nothing about the constrained problem. Under
-``"scalar-merit"`` every excess is zero, so the same comparison reads only the scalar merit. The
-methods evaluate the constraints with every objective batch in both modes, so the mode does not
-change the callback cost of a batch.
+two values in order needs no penalty factor, which would mix constraint and objective units. A
+convergence test, the default one or a supplied ``convergence_function``, stops only a population
+without an infeasible member, because agreement among infeasible designs says nothing about the
+constrained problem. Under ``"scalar-merit"`` every excess is zero, so the same comparison reads
+only the scalar merit, and a test can stop any population. The methods evaluate the constraints
+with every objective batch in both modes, so the mode does not change the callback cost of a batch.
 
 Fixed domain. When every coordinate is fixed, no generation can change a design. The methods then
 stop after the initial evaluation with zero generations. The status is CONVERGED, or
 NO_FINITE_CANDIDATE when the only design has no finite objective.
+
+Result signals. ``status`` names only the reason why the run stopped; ``feasible`` reports whether
+the returned design satisfies the constraints. Differential evolution, the genetic algorithm, and
+particle swarm optimization use these statuses:
+
+- CONVERGED: the convergence test passed (or the domain is fixed), and the final check of the
+  accounting boundary found the returned design feasible. Only CONVERGED gives ``success`` True.
+- INFEASIBLE: the convergence test passed (or the domain is fixed), but the final check found the
+  returned design infeasible. Under ``"feasible-first"`` this needs a fixed domain or a constraint
+  callback that returns another value on the fresh query, because the test then requires a
+  population without an infeasible member.
+- MAX_ITERATIONS: ``max_iterations`` ended the run. An infeasible design keeps this status, with
+  ``feasible`` False.
+- MAX_EVALUATIONS: the evaluation budget denied a batch, also the final check. After a denied final
+  check, ``feasible`` is None and ``solver_status`` keeps the status of the loop.
+- STOPPED: ``stop_callback`` returned true. It runs before the convergence test of the same
+  generation, so a stop request takes priority over that test.
+- NO_FINITE_CANDIDATE: no member, or no incumbent, has a finite objective (genetic algorithm, or a
+  fixed domain).
+
+The convergence test and feasibility are independent conditions, and CONVERGED requires both.
+Objective agreement among the members can pass the default test. Agreement shows that the members
+found similar values. It proves neither a global minimum nor first-order stationarity (no feasible
+direction of first-order objective decrease at the returned design).
 
 When the evaluation budget of the problem denies a callback batch, a population method stops and
 returns its best evaluated design with status MAX_EVALUATIONS. A denied initial population leaves
@@ -462,7 +486,9 @@ def _population_has_converged(
     constrained problem. With a supplied criterion, the function builds one read-only
     PopulationState and calls
     ``convergence_function(state, **convergence_options)``. It builds the state only for a
-    supplied criterion, so the default route copies no arrays.
+    supplied criterion, so the default route copies no arrays. A true value of a supplied criterion
+    also counts only while no member has a positive ``constraint_excess``. Under
+    ``"scalar-merit"`` every excess is zero, so this rule has no effect there.
 
     The default criterion also receives ``convergence_options``. Both default rules accept only
     ``tolerance``. It replaces ``tolerance`` (the ``population_tolerance`` option) for two or more
@@ -490,14 +516,16 @@ def _population_has_converged(
     objective_value_population_previous : FloatArray | None
         Objective values of the previous population, or None.
     constraint_excess : FloatArray
-        Selection excess of the current population, shape (n_population,). A supplied criterion
-        does not read it: its decision stays subject to the final feasibility check.
+        Selection excess of the current population, shape (n_population,). A positive entry
+        blocks convergence for the default and for a supplied criterion. The supplied criterion
+        still runs in every generation, so a stateful criterion sees each generation.
 
     Returns
     -------
     bool
-        True when the selected criterion reports convergence. The default rule measures
-        population agreement, or best-objective stagnation for one member, not optimality.
+        True when the selected criterion reports convergence and no member has a positive
+        excess. The default rule measures population agreement, or best-objective stagnation for
+        one member, not optimality.
 
     Raises
     ------
@@ -542,7 +570,9 @@ def _population_has_converged(
         objective_value_population=values,
         objective_value_population_previous=objective_value_population_previous,
     )
-    return bool(convergence_function(state, **convergence_options))
+    # A criterion decision about infeasible members says nothing about the constrained problem.
+    criterion_passed = bool(convergence_function(state, **convergence_options))
+    return criterion_passed and not bool(np.any(constraint_excess > 0.0))
 
 
 def _population_result(
@@ -579,7 +609,9 @@ def _population_result(
     status : OptimizationStatus
         CONVERGED (a satisfied criterion, or a fixed domain), STOPPED, MAX_ITERATIONS,
         MAX_EVALUATIONS (the evaluation budget denied a batch), or NO_FINITE_CANDIDATE (no member
-        has a finite objective). Only CONVERGED gives ``success`` True.
+        has a finite objective). Only CONVERGED gives ``success`` True. The accounting decorator
+        replaces CONVERGED with INFEASIBLE when the final check fails; the module docstring
+        lists the statuses.
     evaluator : ObjectiveEvaluator
         Evaluator whose objective and constraint row counts the result reports; the accounting
         decorator later replaces them with the counts at the callback boundary.

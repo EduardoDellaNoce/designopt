@@ -540,14 +540,12 @@ def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() ->
     problem = OptimizationProblem(
         objective, [[0.5]], Bounds([-1.0], [1.0]), evaluation_budget=EvaluationBudget(total=1)
     )
-    with pytest.raises(EvaluationBudgetExceededError) as caught:
-        scipy_minimize(problem)
-    outcome = caught.value
-    assert outcome.callback_kind == "objective"
-    assert len(observed) == outcome.rows["objective"] == 1
+    outcome = scipy_minimize(problem)
+    assert len(observed) == outcome.counts.objective == 1
     assert outcome.status.value == "max_evaluations"
-    np.testing.assert_allclose(outcome.incumbent_point, [0.5], atol=1e-12)
-    assert outcome.incumbent_objective == pytest.approx(0.25)
+    assert not outcome.success
+    np.testing.assert_allclose(outcome.point, [0.5], atol=1e-12)
+    assert outcome.objective_value == pytest.approx(0.25)
 
 
 def test_native_budget_includes_derivative_and_line_search_rows() -> None:

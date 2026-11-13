@@ -7,14 +7,15 @@ The function accepts finite bounds and an objective callback returning at least 
 design row. It returns feasible archive designs and objectives, final population data, counts,
 stopping evidence, and archive history. It minimizes the objective columns directly without
 scalarization. It projects initial designs and offspring through the problem's design-domain
-rules. Success requires an optional hypervolume target: the run stops with OBJECTIVE_THRESHOLD
-when the hypervolume of its archive reaches the target, and the checked archive must still reach
-it. Without a target, no stop is a success. The archive-stall stop reports STALLED with success
-False, because a stalled archive shows only that random variation found no material change; it
-tests no optimality condition of the Pareto front. An iteration-budget stop reports
-MAX_ITERATIONS with success False. After a stall or a budget stop, a nonempty archive
-(``feasible`` True) still marks usable tradeoffs. Success does not certify that the complete
-Pareto front has been found.
+rules. The convergence test is the archive stall: the archive changed by at most
+``front_tolerance`` for ``max_stall_iterations`` generations. This stop reports CONVERGED, and
+success requires a nonempty archive after the final check. The stall test checks only that random
+variation found no material archive change. It proves neither a complete front nor Pareto
+stationarity (no feasible direction that improves every objective to first order). An optional
+hypervolume target adds a second success: the run stops with OBJECTIVE_THRESHOLD when the
+hypervolume of its archive reaches the target, and the checked archive must still reach it. An
+iteration-budget stop reports MAX_ITERATIONS with success False; a nonempty archive
+(``feasible`` True) then still marks usable tradeoffs.
 
 The hypervolume of an archive is the measure of the objective-space region that the archive
 dominates up to a reference point. It grows when the archive moves toward smaller objectives or
@@ -100,7 +101,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     and mutation_scale=0.1 of the bound width. The search stops after ten successive archive
     changes no larger than front_tolerance=1e-6. history_limit and archive_size_limit are absent
     by default. Archive caps select representative points through crowding distance rather than
-    certifying a complete front. No hypervolume target is set by default, so no stop is a success.
+    certifying a complete front. No hypervolume target is set by default.
 
     Attributes
     ----------
@@ -245,15 +246,16 @@ def pareto_search(
     evolves bounded offspring. It returns the feasible nondominated archive, final population,
     residuals, counts, and generation history. It rechecks the returned archive against bounds,
     integer restrictions, and original residual constraints, and removes rows failing this
-    independent final check. Success requires a hypervolume target
-    (``options.hypervolume_target``): the archive hypervolume reached it during the run, and the
-    archive after the final check still reaches it. Without a target, no stop is a success. The
-    archive-stall stop reports STALLED, because an unchanged archive tests no optimality
-    condition of the front. An iteration-budget stop reports MAX_ITERATIONS. After either stop, a
-    nonempty archive (``feasible`` True) marks usable tradeoffs without convergence. Success does
-    not prove completeness of the front. A batch that the problem ``evaluation_budget`` denies
-    ends the run with MAX_EVALUATIONS (see the module docstring); this budget stop is never a
-    success either.
+    independent final check. Two stops are a success when the checked archive is nonempty: the
+    archive stall, the convergence test of this search (CONVERGED), and an optional hypervolume
+    target (``options.hypervolume_target``) that the checked archive still reaches
+    (OBJECTIVE_THRESHOLD). The stall test checks only that the archive stopped changing. It
+    proves neither a complete front nor Pareto stationarity. With a target, a stall before the
+    target still reports CONVERGED; a caller that requires the target reads OBJECTIVE_THRESHOLD.
+    An iteration-budget stop reports MAX_ITERATIONS; a nonempty archive (``feasible`` True) then
+    marks usable tradeoffs without convergence. A batch that the problem ``evaluation_budget``
+    denies ends the run with MAX_EVALUATIONS (see the module docstring); this budget stop is
+    never a success either.
 
     A design dominates another when it is no worse in every objective and better in at least one.
     The archive stores feasible tradeoffs found so far.
@@ -273,14 +275,16 @@ def pareto_search(
     MultiobjectiveOptimizationResult
         Nondominated feasible designs/objectives, final population data,
         termination status, evaluation counts, and generation archive history.
-        ``success`` is True only for OBJECTIVE_THRESHOLD with a nonempty checked archive. Status:
+        ``success`` is True only for CONVERGED or OBJECTIVE_THRESHOLD with a nonempty checked
+        archive. Status:
 
+        - CONVERGED: the archive changed by at most ``front_tolerance`` for
+          ``max_stall_iterations`` generations (the archive stall), and rows passed the final
+          check.
         - OBJECTIVE_THRESHOLD: the archive hypervolume reached the target, and the checked
           archive still reaches it.
         - FINAL_OBJECTIVE_THRESHOLD_FAILED: the target was reached, but the final check removed
           rows and the hypervolume of the remaining archive is below the target.
-        - STALLED: the archive changed by at most ``front_tolerance`` for
-          ``max_stall_iterations`` generations.
         - INFEASIBLE: the run stalled or reached the target, but the final check removed every
           row.
         - STOPPED, MAX_ITERATIONS, or MAX_EVALUATIONS (the evaluation budget denied a batch).
@@ -494,9 +498,9 @@ def pareto_search(
                 message = "The archive hypervolume reached the target."
                 break
             if stall_iterations >= options.max_stall_iterations and archive_designs.shape[0]:
-                # An unchanged archive shows only that random variation made no material
-                # progress. It tests no optimality condition of the front, so it is a stall.
-                status = OptimizationStatus.STALLED
+                # The archive stall is the convergence test of this search. It shows only that
+                # random variation made no material progress, not that the front is complete.
+                status = OptimizationStatus.CONVERGED
                 message = "The nondominated archive remained within tolerance (archive stall)."
                 break
     except EvaluationBudgetExceededError as error:
@@ -526,11 +530,11 @@ def pareto_search(
             archive_designs = archive_designs[qualified].copy()
             archive_objectives = archive_objectives[qualified].copy()
 
-    # Only a hypervolume target that the checked archive still reaches is a success. A stall,
-    # budget, or callback stop is never a success. A nonempty archive after such a stop remains
-    # usable evidence through the feasible property, not through success.
+    # The archive stall and a hypervolume target that the checked archive still reaches are a
+    # success. A budget or callback stop is never a success. A nonempty archive after such a stop
+    # remains usable evidence through the feasible property, not through success.
     final_hypervolume = archive_hypervolume(archive_objectives) if qualification_available else None
-    if status in (OptimizationStatus.OBJECTIVE_THRESHOLD, OptimizationStatus.STALLED):
+    if status in (OptimizationStatus.OBJECTIVE_THRESHOLD, OptimizationStatus.CONVERGED):
         if archive_designs.shape[0] == 0:
             status = OptimizationStatus.INFEASIBLE
             message = "No feasible point was found; the Pareto archive is empty."
@@ -542,7 +546,10 @@ def pareto_search(
                 "The final archive check removed rows, and the hypervolume of the remaining "
                 "archive is below the target."
             )
-    success = archive_designs.shape[0] > 0 and status is OptimizationStatus.OBJECTIVE_THRESHOLD
+    success = archive_designs.shape[0] > 0 and status in (
+        OptimizationStatus.CONVERGED,
+        OptimizationStatus.OBJECTIVE_THRESHOLD,
+    )
     return MultiobjectiveOptimizationResult(
         problem=problem,
         pareto_designs=archive_designs,

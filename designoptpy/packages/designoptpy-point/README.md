@@ -480,7 +480,8 @@ Constraint selection:
 - `differential_evolution`, `particle_swarm`, `genetic_algorithm`, and `covariance_matrix_adaptation` have `constraint_selection`, default `"feasible-first"`.
 - A feasible design ranks before an infeasible one. Feasible pairs compare the objective. Infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
 - The result is the best feasible design when one was observed, and `feasible` stays the final verdict of the accounting boundary.
-- The default convergence test cannot stop a population with an infeasible member.
+- No convergence test, the default one or a supplied `convergence_function`, can stop a population with an infeasible member.
+  Agreement among infeasible designs says nothing about the constrained problem.
 - `"scalar-merit"` compares the scalar merit of `options.evaluation` only. A penalty, barrier, multiplier, or merit weight has an effect only in this mode, and setting one with `"feasible-first"` raises `ValueError`.
 - A problem without constraints gives the same run in both modes. This includes the subproblems of `penalty_barrier`.
 - Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
@@ -523,6 +524,16 @@ Shared behavior:
 - Every population batch also evaluates the constraints. Under a finite budget, the final check therefore reuses the constraint rows observed with the returned design and needs no new row.
 - The population methods keep no witness of their own, so the accounting boundary compares every recorded observation of the returned design.
   Their verdicts must agree. Otherwise the final check queries the constraints again. See [callback accounting](#callback-accounting-and-budgets).
+
+Result signals of the four population methods:
+
+- `status` names only the reason why the run stopped. `feasible` reports whether the returned design satisfies the constraints.
+- `CONVERGED`, the only success, requires both the convergence test and a feasible returned design.
+  A passed test at an infeasible design gives `INFEASIBLE`.
+- An infeasible design at the iteration limit keeps `MAX_ITERATIONS`, with `feasible=False`.
+- A `stop_callback` request gives `STOPPED`. The callback runs before the convergence test of the same generation.
+- Objective agreement among the members can pass the default test. It proves neither a global minimum nor first-order stationarity.
+- The module docstring of [`methods/population.py`](src/designoptpy/point/methods/population.py) lists every status. The `covariance_matrix_adaptation` docstring lists its statuses, including `NUMERICAL_ERROR`.
 
 ### Direct sampling
 
@@ -1081,6 +1092,7 @@ A previous state is `None` when it is unavailable.
 `population_objective_range` compares the largest and smallest current objectives.
 `best_objective_change` compares the best objectives of successive generations.
 A supplied criterion replaces the default objective-range test, so `population_tolerance` is not used.
+Under `constraint_selection="feasible-first"`, a true value of the criterion counts only when every member is feasible.
 
 A custom line search must return a finite step within the admissible segment, with a 32-epsilon roundoff allowance; the segment can be an infinite ray.
 `converged=True` accepts the step. `converged=False` rejects it: the four line-search methods keep the current design and stop with `NO_FEASIBLE_STEP`.
@@ -1229,9 +1241,10 @@ The final archive check then recomputes the hypervolume:
 | Rows removed, hypervolume below the target | `FINAL_OBJECTIVE_THRESHOLD_FAILED` | False |
 | Empty | `INFEASIBLE` | False |
 
-Without a target, no Pareto stop is a success.
-The archive-stall stop (the archive changed by at most `front_tolerance` for `max_stall_iterations` generations) reports `STALLED`.
-An unchanged archive shows only that random variation found no material change; it tests no optimality condition of the front.
+The archive-stall stop (the archive changed by at most `front_tolerance` for `max_stall_iterations` generations) is the convergence test of the search.
+It reports `CONVERGED`, and `success` is True when rows pass the final archive check; an empty checked archive gives `INFEASIBLE`.
+The test checks only that random variation found no material archive change. It proves neither a complete front nor Pareto stationarity.
+With a target, a stall before the target also reports `CONVERGED`. A caller that requires the target reads `OBJECTIVE_THRESHOLD`.
 `final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
 
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
@@ -1346,6 +1359,10 @@ A deterministic method records `None`. A nested result, such as `inner_result`, 
 - Steepest descent, conjugate gradient, quasi-Newton, and modified Newton met their stop rule (the objective-change rule or a supplied `convergence_function`), but the projected gradient exceeded `gradient_tolerance * max(1, ||pg_0||_inf)`.
 - `gauss_newton` and `levenberg_marquardt` report it when a step met `step_tolerance` but the residual gradient failed the stationarity test.
 - SLP, SQP, MMA, and `penalty_barrier` report it when the stop rule fired at a feasible design, but the final first-order check found a linearized feasible descent direction.
+- `scipy_minimize` reports it when a SciPy success fails the stationarity check (see below).
+
+In each of these cases, a progress stop rule is separate from the first-order stationarity test that certifies convergence.
+A method whose own convergence test is a stall test reports that test as `CONVERGED`, for example the archive stall of `pareto_search` and the population-spread test of the population methods and `scipy_differential_evolution`.
 
 `NO_FEASIBLE_STEP` has these uses. In each case the method could not continue, and the design is not certified.
 
@@ -1385,7 +1402,13 @@ The check costs one constraint row, two objective gradients (at the start and at
 The bound-aware finite differences evaluate two probe rows per coordinate for each of them; an analytic `gradient` replaces the objective probes.
 `StationarityOptions(verify=False)` turns it off: faster, but a stall can then pass as convergence.
 Nelder-Mead, COBYLA, and COBYQA stop on the size of their simplex or trust region, the analog of a mesh-size test, so their success stays `CONVERGED` without the check.
-`scipy_differential_evolution` keeps `CONVERGED` for a SciPy success, the population-spread test, as the native population methods do.
+SciPy differential evolution ends its generations by the population-spread test (the standard deviation of the population objectives is at most `atol + tol * |mean|`) or by the `maxiter` limit.
+The spread test is its convergence test, so `scipy_differential_evolution` reports it as `CONVERGED`. The test checks only that the population objectives agree. It proves neither a global minimum nor stationarity.
+The status stays `CONVERGED` when the exact SciPy check then finds a constraint violation above zero: the final check decides feasibility with the problem tolerances, and an infeasible design gives `INFEASIBLE`.
+
+Both SciPy adapters follow the budget-stop rule of the native methods. When `problem.evaluation_budget` denies a callback batch, the status is `MAX_EVALUATIONS` and `success` is `False`.
+The result keeps the last iterate (`scipy_minimize`) or the best member of the last completed generation (`scipy_differential_evolution`) that SciPy reported with its value, or else the start design.
+A denial before SciPy starts gives the start design with a `NaN` objective and `feasible=None`.
 
 `solver_status` keeps the termination of the solver run after the final feasibility check.
 It equals `status` unless best-feasible selection returned an earlier design, or the evaluation budget denied the final feasibility check; then `status` is `MAX_EVALUATIONS`, `feasible` is `None`, and `solver_status` keeps the nominal termination.
@@ -1405,8 +1428,9 @@ After a small objective change they report success only when that test also pass
 Trust-region Newton and projected L-BFGS converge on the same test, at the initial design and after each accepted step; they have no objective-change stop rule.
 Nelder-Mead and CMA-ES use point-spread and objective-spread criteria, the population methods use objective spread, and pattern search uses its mesh size.
 All of these also require final feasibility.
+Under `constraint_selection="feasible-first"`, the population tests also require a population without an infeasible member.
 An iteration or evaluation budget stop is never a success.
-Sampling and Pareto search report `success` only for `OBJECTIVE_THRESHOLD`. For Pareto search, this is a reached hypervolume target, and an archive stall reports `STALLED`.
+Sampling reports `success` only for `OBJECTIVE_THRESHOLD`. Pareto search reports it for the archive-stall `CONVERGED` and for a reached hypervolume target (`OBJECTIVE_THRESHOLD`), each with a nonempty checked archive.
 After a budget stop, `feasible` tells whether the returned design or archive is usable.
 Bayesian `success` and `converged` require a feasible design that meets `objective_threshold`.
 `useful_completion` separately marks a finite feasible incumbent after threshold, iteration-limit, or no-new-design termination.
@@ -1449,12 +1473,14 @@ Methods that catch the error and return a result with `MAX_EVALUATIONS` and `suc
 - `nelder_mead` and `covariance_matrix_adaptation`;
 - `differential_evolution`, `genetic_algorithm`, and `particle_swarm`;
 - `bayesian_optimization`, `sampling_optimization`, and `pareto_search`;
-- the constrained methods.
+- the constrained methods;
+- the SciPy adapters `scipy_minimize` and `scipy_differential_evolution`.
 
 Returned design after a denial:
 
 - A denied first batch returns the initial design with NaN objective values.
 - A later denial returns the last accepted design, the best retained simplex vertex, the CMA-ES incumbent, or the best evaluated population member or observation.
+  A SciPy adapter returns the last iterate or generation best that SciPy reported with its value, or else the start design.
   The denied generation or acquisition iteration has no record.
 - A NaN objective means that no design was evaluated, so the accounting boundary runs no constraint query and reports `feasible=None`.
 - A denied initial Bayesian batch also leaves no observation, so `selected_observation_index` is `None`.

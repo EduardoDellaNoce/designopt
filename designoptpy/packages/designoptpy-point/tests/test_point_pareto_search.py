@@ -973,8 +973,8 @@ def test_invalid_hypervolume_inputs_raise_errors() -> None:
         )
 
 
-def test_unchanged_archive_stalls_after_the_stall_count() -> None:
-    """An archive that stops changing ends the run as a stall, not as a success.
+def test_unchanged_archive_converges_after_the_stall_count() -> None:
+    """An archive that stops changing ends the run with the convergence status of the search.
 
     No explicit inputs. The test returns None after one seeded run.
 
@@ -982,10 +982,11 @@ def test_unchanged_archive_stalls_after_the_stall_count() -> None:
     -----
     Both objectives equal x on [0, 1], and the start x = 0 is the unique best design. The archive
     keeps one row, so every generation changes it by zero. After three generations the stall
-    rule fires. An unchanged archive tests no optimality condition, so the status is STALLED with
-    success False, and the archive stays a usable feasible result.
+    rule fires. The archive stall is the convergence test of the search, so the status is
+    CONVERGED, and the nonempty checked archive makes the run a success.
 
-    Regression: Prevent an archive stall from reporting convergence or success.
+    Regression: Prevent the archive stall, the convergence test of the search, from reporting a
+    stall status or no success at a feasible archive.
     """
     problem = OptimizationProblem.from_bounds(
         lambda points: np.column_stack((points[:, 0], points[:, 0])), [[0.0]], [0.0], [1.0]
@@ -1000,8 +1001,8 @@ def test_unchanged_archive_stalls_after_the_stall_count() -> None:
             rng=5,
         ),
     )
-    assert result.status is OptimizationStatus.STALLED
-    assert not result.success and not result.converged
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.success and result.converged
     assert result.feasible
     assert result.n_iterations == 3
     assert_allclose(result.pareto_objectives, [[0.0, 0.0]], atol=0.0)

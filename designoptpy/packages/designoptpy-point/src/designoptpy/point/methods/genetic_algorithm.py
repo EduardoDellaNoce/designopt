@@ -563,8 +563,10 @@ def genetic_algorithm(
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
         read-only :class:`PopulationState` with the generation index, the current and
         previous best designs and scalars, and the current and previous populations and
-        their scalars. A true return value requests convergence. A convergence decision remains
-        subject to final feasibility. If omitted, the function compares the objective range of
+        their scalars. A true return value requests convergence. Under
+        ``constraint_selection="feasible-first"``, a true value counts only when every member is
+        feasible. A convergence decision remains subject to final feasibility. If omitted, the
+        function compares the objective range of
         the current population with ``options.population_tolerance``. A one-member population
         has no range, so the default then compares successive best objectives with tolerance
         1e-6 (the rule of :func:`best_objective_change`).
@@ -580,7 +582,10 @@ def genetic_algorithm(
     PopulationOptimizationResult
         Best design and objective, initial and final populations, and their objectives.
         The result includes termination status, evaluation counts, and retained generation
-        records. When no member has a finite objective, the run stops with status
+        records. ``status`` follows the result signals of
+        :mod:`designoptpy.point.methods.population`: CONVERGED, the only success, requires the
+        convergence test and a feasible returned design. When no member has a finite objective,
+        the run stops with status
         NO_FINITE_CANDIDATE. The result keeps the incumbent, which is finite when an earlier
         generation found a finite value. When
         ``problem.evaluation_budget`` denies a proposal batch, the run stops with status

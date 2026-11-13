@@ -291,8 +291,10 @@ def particle_swarm(
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
         read-only :class:`PopulationState` with the generation index, the current and
         previous best designs and scalars, and the current and previous populations and
-        their scalars. The criterion returns true to request convergence. A convergence decision
-        remains subject to final feasibility. If omitted, the solver compares the objective
+        their scalars. The criterion returns true to request convergence. Under
+        ``constraint_selection="feasible-first"``, a true value counts only when every particle
+        is feasible. A convergence decision remains subject to final feasibility. If omitted,
+        the solver compares the objective
         range of the current population with ``options.population_tolerance``. A one-particle swarm
         has no range, so the default then compares successive best objectives with tolerance
         1e-6 (the rule of :func:`best_objective_change`).
@@ -307,7 +309,9 @@ def particle_swarm(
     -------
     PopulationOptimizationResult
         Global-best design/objective, initial and final swarm states,
-        termination status, evaluation counts, and particle-best history. When
+        termination status, evaluation counts, and particle-best history. ``status`` follows the
+        result signals of :mod:`designoptpy.point.methods.population`: CONVERGED, the only
+        success, requires the convergence test and a feasible returned design. When
         ``problem.evaluation_budget`` denies a position batch, the run stops with status
         MAX_EVALUATIONS and keeps the last evaluated swarm; the denied update has no record. A
         denied initial population returns the first planned row with a NaN objective.

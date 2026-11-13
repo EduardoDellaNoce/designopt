@@ -1261,14 +1261,18 @@ def test_population_infeasibility_diagnostic_reports_the_termination_cause() -> 
     Notes
     -----
     An always-positive constraint violates every candidate even when a supplied convergence
-    callback returns true.
+    callback returns true. Under ``"scalar-merit"`` every selection excess is zero, so the
+    callback stops the run, and the final check then finds the returned design infeasible.
     """
     result = genetic_algorithm(
         _bounded_problem(
             constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0]))
         ),
         options=GeneticAlgorithmOptions(
-            population_size=4, max_iterations=1, rng=np.random.default_rng(2)
+            population_size=4,
+            max_iterations=1,
+            rng=np.random.default_rng(2),
+            constraint_selection="scalar-merit",
         ),
         convergence_function=lambda *args: True,
     )
@@ -2368,6 +2372,59 @@ def test_infeasible_population_does_not_converge_on_objective_agreement() -> Non
     assert result.status is OptimizationStatus.MAX_ITERATIONS
     assert result.n_iterations == 3
     assert result.feasible is False
+
+
+@pytest.mark.parametrize(
+    ("method", "controls"),
+    [
+        (differential_evolution, DifferentialEvolutionOptions),
+        (particle_swarm, ParticleSwarmOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+    ],
+)
+def test_supplied_criterion_cannot_stop_an_infeasible_population(
+    method: Callable[..., OptimizationResult], controls: Callable[..., object]
+) -> None:
+    """Under feasible-first, a criterion that always passes does not stop an infeasible run.
+
+    Parameters
+    ----------
+    method : Callable[..., OptimizationResult]
+        Population method under test.
+    controls : Callable[..., object]
+        Options constructor of ``method``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constraint ``1 <= 0`` fails for every design, so every member stays infeasible. The
+    supplied criterion returns true in every generation, but its decision cannot count while a
+    member is infeasible. The iteration limit therefore ends the run, and the status names that
+    limit.
+
+    Regression: A supplied criterion stopped an infeasible population, and the run reported
+    INFEASIBLE instead of the iteration limit that the default criterion gives.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.zeros(points.shape[0]),
+        [[0.0]],
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
+    )
+    result = method(
+        problem,
+        options=controls(population_size=4, max_iterations=3, rng=1),
+        convergence_function=lambda state: True,
+    )
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.n_iterations == 3
+    assert result.feasible is False
+    assert not result.success
 
 
 def test_feasible_first_rejects_a_merit_term_that_it_would_not_read() -> None:

@@ -26,7 +26,6 @@ from designoptpy.point import (
     AugmentedLagrangianOptions,
     BayesianOptions,
     CovarianceMatrixAdaptationOptions,
-    EvaluationBudgetExceededError,
     FeasibleStartOptions,
     GaussNewtonOptions,
     GeneticAlgorithmOptions,
@@ -952,7 +951,7 @@ def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None
 
 
 def test_recovery_has_an_independent_hard_callback_budget() -> None:
-    """Preparation terminates within its own cap before the main solver begins.
+    """Preparation stops within its own cap, and the main solver then begins.
 
     This test takes no arguments.
 
@@ -964,7 +963,8 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
     Notes
     -----
     Feasible-start preparation owns a separate total-row cap. Once its single
-    admitted objective row is spent, another callback batch must be denied.
+    admitted objective row is spent, another callback batch must be denied. The
+    recovery then reports a budget stop, and the main solver runs without that cap.
 
     Regression: Prevent feasibility preparation from exceeding its independent hard callback budget.
     """
@@ -974,13 +974,16 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
         Bounds([-2.0], [2.0]),
         NonlinearConstraints(inequality=lambda points: 1.0 - points[:, 0]),
     )
-    with pytest.raises(EvaluationBudgetExceededError) as caught:
-        solve(
-            problem,
-            "scipy-minimize",
-            feasible_start=FeasibleStartOptions(evaluation_budget=EvaluationBudget(total=1)),
-        )
-    assert caught.value.rows["objective"] == 1
+    result = solve(
+        problem,
+        "scipy-minimize",
+        feasible_start=FeasibleStartOptions(evaluation_budget=EvaluationBudget(total=1)),
+    )
+    recovery = result.feasibility_result
+    assert recovery is not None
+    assert recovery.status is OptimizationStatus.MAX_EVALUATIONS
+    assert recovery.counts.objective + recovery.counts.constraints == 1
+    assert result.counts.objective > 1
 
 
 def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:

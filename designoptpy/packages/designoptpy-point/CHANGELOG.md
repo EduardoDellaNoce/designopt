@@ -25,8 +25,20 @@ This distribution provides point optimization: the search for one best design. I
   `constraint_selection="scalar-merit"` keeps the scalar comparison. A merit term in `EvaluationOptions` has an effect only there, and setting one with `"feasible-first"` raises `ValueError`.
   Tradeoff: directly constrained population results move, and a run can use more evaluations. Problems without constraints do not change.
 - Population iteration records keep `population_constraint_excess`, the excess that selection used.
-- Result-signal change: the archive-stall stop of `pareto_search` reports `STALLED` with `success` False instead of `CONVERGED` with `success` True.
-  An unchanged archive tests no optimality condition of the Pareto front. The archive, `feasible`, and the counts do not change.
+- Result-signal change, superseding the earlier `STALLED` entry of this release: the archive-stall stop of `pareto_search` is its convergence test again.
+  It reports `CONVERGED` with `success` True when rows pass the final archive check, and `INFEASIBLE` when none does. A stall before a hypervolume target also reports `CONVERGED`.
+  Rule: each solver reports its own convergence test as `CONVERGED`, also a stall-type test, and its documentation states what the test checks.
+  The archive stall checks only that the archive stopped changing; it proves neither a complete front nor Pareto stationarity.
+- Result-signal change: a SciPy failure after the population-spread test of `scipy_differential_evolution`, because the exact SciPy check finds a constraint violation above zero, reports `CONVERGED` instead of `STOPPED`.
+  The final check then decides feasibility with the problem tolerances, so an infeasible design reports `INFEASIBLE`. A SciPy success keeps `CONVERGED`.
+  The spread test checks only that the population objectives agree; it proves neither a global minimum nor stationarity.
+- Result-signal change: `scipy_minimize` and `scipy_differential_evolution` return a `MAX_EVALUATIONS` result with `success` False when `problem.evaluation_budget` denies a callback batch.
+  Before, the `EvaluationBudgetExceededError` escaped. The result keeps the last iterate or generation best that SciPy reported with its value, or else the start design.
+  A denial before SciPy starts gives the start design with a `NaN` objective and `feasible=None`.
+  A feasible-start recovery that exhausts its budget therefore reports `MAX_EVALUATIONS` in `feasibility_result`, and `solve` continues from the kept design instead of raising.
+- Result-signal change: under `constraint_selection="feasible-first"`, a supplied `convergence_function` of differential evolution, the genetic algorithm, or particle swarm counts only when every member is feasible, as the default test already did.
+  Before, a supplied criterion could stop a population with an infeasible member, and the run then reported `INFEASIBLE`. Such a run now continues, and it can end with `MAX_ITERATIONS` and `feasible` False.
+  `"scalar-merit"` and problems without constraints do not change.
 - `pareto_hypervolume` computes the exact hypervolume of objective rows up to a reference point:
   a rectangle sweep for two objectives and hypervolume by slicing objectives (HSO) for more.
   Exact power-of-two scaling prevents intermediate underflow and overflow. A measure beyond the float64 range is unavailable (`None`),
@@ -74,6 +86,7 @@ This distribution provides point optimization: the search for one best design. I
   SciPy success also covers stops on a small objective or step change, which test no optimality condition.
   The check adds one constraint row, two objective gradients, and one constraint Jacobian, so evaluation counts change.
   Nelder-Mead, COBYLA, COBYQA, and differential evolution keep `CONVERGED` for a SciPy success.
+  The check stays: SciPy reports a small-change stop and an optimality stop with the same success flag, so the adapter separates them, as the native gradient methods do.
 - Linear and quadratic programs: HiGHS and two-phase simplex LP solvers, an active-set convex QP solver,
   callback LP and QP wrappers, and coefficient recovery from callbacks.
 - Workflow options of `solve`: evaluation logging, feasible-start recovery, best-feasible selection, and a refinement phase.

@@ -245,9 +245,11 @@ def differential_evolution(
         ``convergence_function(state, **convergence_options) -> bool``. ``state`` is a
         read-only :class:`PopulationState` with the generation index, the current and
         previous best designs and scalars, and the current and previous populations and
-        their scalars. The criterion returns true to request convergence. A convergence
-        decision remains subject to final feasibility. If omitted, the solver compares the
-        objective range of the current population with ``options.population_tolerance``.
+        their scalars. The criterion returns true to request convergence. Under
+        ``constraint_selection="feasible-first"``, a true value counts only when every member is
+        feasible. A convergence decision remains subject to final feasibility. If omitted, the
+        solver compares the objective range of the current population with
+        ``options.population_tolerance``.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
         keywords. The criterion does not receive the method's option record. Without
@@ -260,7 +262,10 @@ def differential_evolution(
     PopulationOptimizationResult
         Best design/objective, initial and final populations/objectives,
         termination status, evaluation counts, and differential-evolution
-        generation history. When ``problem.evaluation_budget`` denies a trial batch, the run
+        generation history. ``status`` follows the result signals of
+        :mod:`designoptpy.point.methods.population`: CONVERGED, the only success, requires the
+        convergence test and a feasible returned design. When ``problem.evaluation_budget``
+        denies a trial batch, the run
         stops with status MAX_EVALUATIONS and keeps the last evaluated population; the denied
         generation has no record. A denied initial population returns the first planned row
         with a NaN objective.

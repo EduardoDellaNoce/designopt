@@ -268,6 +268,21 @@ def covariance_matrix_adaptation(
         with MAX_EVALUATIONS; the final population stays the last evaluated
         batch. ``feasible`` is the final verdict of the accounting boundary; a
         converged infeasible design reports INFEASIBLE.
+
+        ``status`` names only the reason why the run stopped:
+
+        - CONVERGED, the only success: the two-part spread test passed in a population
+          without an infeasible member (or every coordinate is fixed), and the returned
+          design is feasible.
+        - INFEASIBLE: the test passed, but the final check found the design infeasible.
+        - MAX_ITERATIONS: ``max_iterations`` ended the run. An infeasible design keeps this
+          status, with ``feasible`` False.
+        - MAX_EVALUATIONS: ``max_evaluations`` or the problem budget ended the run.
+        - STOPPED: ``stop_callback`` returned true, before the spread test of that generation.
+        - NUMERICAL_ERROR: the sampled offspring or the step size left the floating-point
+          range.
+
+        A small sampling spread proves neither a global minimum nor first-order stationarity.
     """
     options = CovarianceMatrixAdaptationOptions() if options is None else options
     capped = with_row_cap(problem, options.max_evaluations)

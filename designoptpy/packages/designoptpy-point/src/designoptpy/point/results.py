@@ -108,7 +108,8 @@ class OptimizationStatus(StrEnum):
     result states.
 
     - STALLED states that a progress stop rule fired, for example a small objective change, but
-      the stationarity check at the returned design failed. A stalled design is not certified.
+      the stationarity check at the returned design failed. The method separates this stop rule
+      from its convergence test. A stalled design is not certified.
     - BEST_FEASIBLE_SELECTED states that best-feasible selection returned an earlier design
       instead of the final solver design. That earlier design is not a convergence certificate.
       The result field ``solver_status`` then keeps the termination of the solver run.
@@ -178,7 +179,8 @@ class EvaluationBudgetExceededError(RuntimeError):
     particle swarm optimization, Bayesian optimization, direct sampling, and Pareto search. The
     constrained methods also catch it: sequential linear programming (SLP), sequential quadratic
     programming (SQP), the method of moving asymptotes (MMA), penalty/barrier, and the augmented
-    Lagrangian method. The accounting boundary catches it when it denies the final feasibility
+    Lagrangian method. The SciPy adapters ``scipy_minimize`` and ``scipy_differential_evolution``
+    catch it as well. The accounting boundary catches it when it denies the final feasibility
     check.
 
     Attributes
@@ -1477,9 +1479,10 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
 
         The property is True for CONVERGED termination, and for a successful OBJECTIVE_THRESHOLD
         termination: the checked archive reaches its hypervolume target. The native Pareto
-        search never reports CONVERGED; its archive-stall stop is STALLED, because an unchanged
-        archive tests no optimality condition. An archive can contain useful feasible designs
-        after a stall or a budget stop without convergence.
+        search reports CONVERGED for its archive-stall stop, its convergence test. That test
+        checks only that the archive stopped changing; it proves neither a complete front nor
+        Pareto stationarity. An archive can contain useful feasible designs after a budget stop
+        without convergence.
 
         No explicit inputs. The property reads ``status`` and ``success`` from this
         MultiobjectiveOptimizationResult instance.
