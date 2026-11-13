@@ -299,3 +299,45 @@ fn benchmark_validation_is_explicit() {
     assert!(sphere(Array2::<f64>::zeros((1, 0)).view()).is_err());
     assert!(michalewicz(array![[1.0, 1.0]].view(), 0).is_err());
 }
+
+/// The log10-voltage actuator entry keeps the good designs of the volt entry.
+///
+/// It protects against a regression where the log entry changes the limit, the domain, or the
+/// displacement column, so that the two entries no longer describe the same requirement problem.
+#[test]
+fn log10_voltage_actuator_keeps_the_good_designs() {
+    use rand::{Rng, SeedableRng};
+    let volt = get_benchmark("MicroActuator3D").unwrap();
+    let log = get_benchmark("MicroActuator3D-Log10Voltage").unwrap();
+    log.validate().unwrap();
+    assert_eq!(log.design_space_lower_bound, volt.design_space_lower_bound);
+    assert_eq!(log.design_space_upper_bound, volt.design_space_upper_bound);
+    assert_eq!(log.compensation_is_a_space, volt.compensation_is_a_space);
+    assert_eq!(log.output_units, vec!["micrometer", "log10(V)"]);
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(2000);
+    let lower = &volt.design_space_lower_bound;
+    let upper = &volt.design_space_upper_bound;
+    let designs = Array2::from_shape_fn((2000, 3), |(_, j)| {
+        lower[j] + (upper[j] - lower[j]) * rng.random::<f64>()
+    });
+    let volt_outputs = volt.function.evaluate(designs.view()).unwrap();
+    let log_outputs = log.function.evaluate(designs.view()).unwrap();
+    assert_eq!(log_outputs.column(0), volt_outputs.column(0));
+    let label = |definition: &BenchmarkDefinition, outputs: &Array2<f64>, row: usize| {
+        (0..2).all(|column| {
+            definition.desired_output_lower_limit[column] <= outputs[[row, column]]
+                && outputs[[row, column]] <= definition.desired_output_upper_limit[column]
+        })
+    };
+    let mut good = 0;
+    for row in 0..designs.nrows() {
+        assert_eq!(log_outputs[[row, 1]], volt_outputs[[row, 1]].log10());
+        let volt_label = label(volt, &volt_outputs, row);
+        assert_eq!(label(log, &log_outputs, row), volt_label);
+        good += usize::from(volt_label);
+    }
+    assert!(
+        good > 0 && good < designs.nrows(),
+        "both classes must be present"
+    );
+}

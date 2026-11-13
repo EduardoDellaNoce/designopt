@@ -23,6 +23,7 @@ pub use differentiation::{
 };
 mod evaluation;
 pub mod gradient_methods;
+pub mod hypervolume;
 mod limited_memory_bfgs;
 pub mod line_search;
 pub mod nelder_mead;

@@ -843,8 +843,8 @@ impl ConstrainedInnerResult {
                 PopulationStop::PopulationSpread
                 | PopulationStop::BestObjectiveChange
                 | PopulationStop::SamplingSpread
-                | PopulationStop::FixedBounds
-                | PopulationStop::ArchiveStall => OptimizationStatus::Converged,
+                | PopulationStop::FixedBounds => OptimizationStatus::Converged,
+                PopulationStop::ArchiveStall => OptimizationStatus::Stalled,
                 PopulationStop::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
                 PopulationStop::MaxIterations => OptimizationStatus::MaxIterations,
                 PopulationStop::MaxEvaluations => OptimizationStatus::MaxEvaluations,

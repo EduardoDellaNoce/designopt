@@ -862,6 +862,7 @@ fn pareto_iteration_to_python<'py>(
     item.set_item("invalid_objectives", record.invalid_objectives)?;
     item.set_item("front_change", record.front_change)?;
     item.set_item("stall_iterations", record.stall_iterations)?;
+    item.set_item("hypervolume", record.hypervolume)?;
     item.set_item(
         "archive",
         record
@@ -1107,6 +1108,14 @@ fn pareto_search_domain<'py>(
     item.set_item("success", result.success)?;
     item.set_item("status", result.public_status().as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
+    item.set_item("final_hypervolume", result.final_hypervolume)?;
+    item.set_item(
+        "hypervolume_target",
+        super::population_extra::hypervolume_target_to_python(
+            py,
+            result.hypervolume_target.as_ref(),
+        )?,
+    )?;
     item.set_item("objective_count", result.objective_count)?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("invalid_objectives", result.invalid_objectives)?;

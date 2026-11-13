@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Result signal: the Pareto archive stall is a stall, not convergence. `PopulationStop::ArchiveStall` and
+  `FeasiblePopulationStop::ArchiveStall` report `OptimizationStatus::Stalled`, `is_convergence` is false, and `success` is false.
+  The stall tests no optimality condition of the front. `solver_status`, the archive, `feasible`, the budget flags, and the counts do not change.
+  A constrained archive that stalls and loses every row in the final check still reports `Infeasible`.
+- Add `hypervolume::pareto_hypervolume`: the hypervolume of minimized objective rows up to a reference point, without sampling.
+  Two objectives use a staircase sum, and more objectives use hypervolume by slicing objectives (HSO).
+  An exact power-of-two scale per objective keeps thin boxes from underflowing. An overflowed value is `None` (unavailable), and so is
+  a value whose scaled distances or slice products fall below the normal range, where measure can be lost.
+- Add `ParetoSearchOptions::hypervolume_target` (default `None`, no change). A reached target stops the search with `ObjectiveThreshold` and success.
+  It is checked after every archive update, including the initial archive. Records hold `hypervolume`; results hold `final_hypervolume` and `hypervolume_target`.
+  `pareto_search_with_domain` recomputes the hypervolume on the checked archive. When removed rows lower it below the target,
+  `success` is false and `public_status` is `FinalObjectiveThresholdFailed`.
+- Add the benchmark entry `MicroActuator3D-Log10Voltage` and its model `electrostatic_parallel_plate_micro_actuator_log10_voltage_model`.
+  Output two is `log10` of the pull-in voltage in volts, with the upper limit `2 = log10(100)`. The domain, the A-space mask, and the displacement limit are those of `MicroActuator3D`.
+  The logarithm is strictly increasing, so the good designs are the same in exact arithmetic. It gives a regression surrogate a well-scaled output. Existing entries do not change.
 - Give `solve_linear_program` the tableau of DesignOptPy `simplex`.
   It scales each coordinate by its finite positive bound width, shifts it by its lower bound, and splits only a coordinate with lower bound negative infinity.
   A finite lower bound needs no row, and each row scale excludes the right-hand side.

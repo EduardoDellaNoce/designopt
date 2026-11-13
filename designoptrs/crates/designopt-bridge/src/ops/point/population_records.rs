@@ -51,6 +51,7 @@ value_record!(ParetoIteration {
     invalid_evaluations,
     front_change,
     stall_iterations,
+    hypervolume,
     pareto_designs,
     pareto_objectives,
     population,
@@ -74,7 +75,9 @@ population_result_record!(ParetoResult {
     elapsed_seconds,
     initial_population,
     final_population,
-    history
+    history,
+    final_hypervolume,
+    hypervolume_target
 });
 value_record!(FeasiblePopulationCandidate {
     point,
@@ -141,6 +144,7 @@ value_record!(FeasibleParetoIteration {
     invalid_objectives,
     front_change,
     stall_iterations,
+    hypervolume,
     archive,
     population,
     selection_ranks,
@@ -171,7 +175,9 @@ population_result_record!(FeasibleParetoResult {
     initial_population,
     final_population,
     history,
-    elapsed_seconds
+    elapsed_seconds,
+    final_hypervolume,
+    hypervolume_target
 });
 value_name!(PopulationStop, FeasiblePopulationStop);
 

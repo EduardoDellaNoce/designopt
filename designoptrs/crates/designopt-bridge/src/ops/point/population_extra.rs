@@ -23,7 +23,34 @@ option_alias_record!(ParetoSearchOptions, "Pareto" {
     "max_evaluations" => max_evaluations, "crossover_rate" => crossover_rate, "mutation_rate" => mutation_rate,
     "mutation_scale" => mutation_scale, "max_stall_iterations" => max_stall_iterations, "front_tolerance" => front_tolerance,
     "archive_size_limit" => archive_size_limit, "history" => history, "sampling" => sampling,
-    "invalid_objective" => invalid_objective, "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger });
+    "invalid_objective" => invalid_objective, "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger,
+    "hypervolume_target" => hypervolume_target });
+
+impl FromValue for HypervolumeTarget {
+    /// Read a record with exactly `reference_point` and `target`. Both are required, and the native
+    /// search validates their domains.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let record = value.as_record()?;
+        if record.len() != 2 {
+            return Err(BridgeError::invalid(
+                "hypervolume_target needs exactly reference_point and target",
+            ));
+        }
+        let field = |name: &str| {
+            value
+                .field(name)?
+                .ok_or_else(|| BridgeError::invalid(format!("hypervolume_target needs {name}")))
+        };
+        Ok(Self {
+            reference_point: Array1::read(field("reference_point")?)?,
+            target: field("target")?.as_real()?,
+        })
+    }
+}
+value_record!(HypervolumeTarget {
+    reference_point,
+    target
+});
 
 /// Adapt native covariance sampling without changing its distribution or repair defaults.
 fn covariance(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

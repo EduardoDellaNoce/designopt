@@ -873,6 +873,31 @@ pub fn electrostatic_parallel_plate_micro_actuator_model(
     Ok(output)
 }
 
+/// Evaluate pull-in displacement and the base-10 logarithm of the pull-in voltage.
+///
+/// Inputs and their domain are those of `electrostatic_parallel_plate_micro_actuator_model`:
+/// three or four strictly positive finite coordinates per row (gap in micrometers, area in square
+/// micrometers, stiffness in newtons per meter, optional permittivity in picofarads per meter).
+/// Column one is the pull-in displacement in micrometers, unchanged. Column two is `log10(v)`, where
+/// `v` is the pull-in voltage in volts that the volt model computes for the same row. The function
+/// returns the errors of the volt model. A finite positive voltage always has a finite logarithm.
+///
+/// Output scaling: over the micro-actuator study domain, the voltage spans several orders of
+/// magnitude. A regression surrogate that fits such an output directly is dominated by the largest
+/// values, and each refit of its hyperparameters can change the fit near the requirement limit a lot.
+/// The logarithm gives a well-scaled output. It is strictly increasing, so `v <= 100` holds exactly
+/// when `log10(v) <= 2` in exact arithmetic: both outputs have the same good designs and the same
+/// classification boundary. A label-only classifier sees the same labels, so the scale does not
+/// change it. Limit: the floating-point logarithm rounds, so a voltage within a few units in the last
+/// place of the limit can get the other label.
+pub fn electrostatic_parallel_plate_micro_actuator_log10_voltage_model(
+    points: ArrayView2<'_, f64>,
+) -> Result<Array2<f64>> {
+    let mut output = electrostatic_parallel_plate_micro_actuator_model(points)?;
+    output.column_mut(1).mapv_inplace(f64::log10);
+    Ok(output)
+}
+
 /// Evaluate Trid and Zakharov together for finite two-coordinate rows.
 /// Return two minimization columns, in that order. Individual minima are -2 at (2,2) and zero at (0,0).
 /// These different minimizers create competing objectives; no single joint minimum is asserted.
@@ -1792,6 +1817,25 @@ pub static BENCHMARK_REGISTRY: LazyLock<Vec<BenchmarkDefinition>> = LazyLock::ne
             regime: BenchmarkRegime::RequirementClassification,
             output_names: vec!["Pull-in displacement".into(), "Pull-in voltage".into()],
             output_units: vec!["micrometer".into(), "V".into()],
+        },
+        BenchmarkDefinition {
+            key: "MicroActuator3D-Log10Voltage".into(),
+            display_name: "Electrostatic Parallel-Plate Micro Actuator, log10 voltage (3D)".into(),
+            function: BenchmarkFunction::Vector(
+                electrostatic_parallel_plate_micro_actuator_log10_voltage_model,
+            ),
+            design_space_lower_bound: Array1::from_vec(vec![0.5, 400.0, 0.1]),
+            design_space_upper_bound: Array1::from_vec(vec![10.0, 250000.0, 100.0]),
+            desired_output_lower_limit: Array1::from_vec(vec![1.0, f64::NEG_INFINITY]),
+            // log10(100 V) = 2, so the limit keeps the good designs of the volt entry.
+            desired_output_upper_limit: Array1::from_vec(vec![f64::INFINITY, 2.0]),
+            compensation_is_a_space: vec![true, true, false],
+            regime: BenchmarkRegime::RequirementClassification,
+            output_names: vec![
+                "Pull-in displacement".into(),
+                "Log10 of pull-in voltage".into(),
+            ],
+            output_units: vec!["micrometer".into(), "log10(V)".into()],
         },
         BenchmarkDefinition {
             key: "MicroActuator4D".into(),

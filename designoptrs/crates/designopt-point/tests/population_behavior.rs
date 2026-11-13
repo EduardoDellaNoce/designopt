@@ -7,6 +7,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_point::OptimizationStatus;
 use designopt_point::population::*;
 use ndarray::{Array1, Array2, ArrayView1, array};
 use rand::SeedableRng;
@@ -696,7 +697,9 @@ fn nondominance_uses_exact_weak_comparisons_and_significant_improvement() {
 }
 
 #[test]
-/// A stable archive converges only after its requested stall window and stable callback dimensions.
+/// A stable archive stops after its requested stall window and reports a stall, not success.
+/// It protects against a return to a convergence claim for the archive stall, which tests no optimality
+/// condition of the front, and against callbacks that change their vector length.
 fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let initial = array![[0.0], [1.0]];
@@ -720,7 +723,10 @@ fn pareto_stall_and_dimension_validation_provide_truthful_signals() {
     )
     .unwrap();
     assert_eq!(result.status, PopulationStop::ArchiveStall);
-    assert!(result.success);
+    assert_eq!(result.solver_status.as_str(), "archive_stall");
+    assert_eq!(result.public_status(), OptimizationStatus::Stalled);
+    assert!(!result.success);
+    assert!(result.feasible && result.pareto_designs.nrows() > 0);
     assert_eq!(result.n_iterations, 2);
     let mut calls = 0;
     let mut changing = |_x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {

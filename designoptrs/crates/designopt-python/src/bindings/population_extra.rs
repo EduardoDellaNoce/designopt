@@ -136,6 +136,47 @@ pub(super) fn brute_options(
     Ok(options)
 }
 
+/// Read `None` or a dictionary with exactly `reference_point` (one finite value per objective) and a
+/// positive finite `target`. The native search validates both values before its first evaluation.
+fn hypervolume_target(value: &Bound<'_, PyAny>) -> PyResult<Option<HypervolumeTarget>> {
+    if value.is_none() {
+        return Ok(None);
+    }
+    let dictionary = value.cast::<PyDict>()?;
+    if dictionary.len() != 2 {
+        return Err(PyValueError::new_err(
+            "hypervolume_target needs exactly reference_point and target",
+        ));
+    }
+    let field = |name: &str| {
+        dictionary
+            .get_item(name)?
+            .ok_or_else(|| PyValueError::new_err(format!("hypervolume_target needs {name}")))
+    };
+    Ok(Some(HypervolumeTarget {
+        reference_point: field("reference_point")?.extract::<RealArray1>()?.0,
+        target: super::scalars::checked_extract(&field("target")?)?,
+    }))
+}
+
+/// Copy a hypervolume target to a dictionary, or `None` without a target.
+pub(super) fn hypervolume_target_to_python<'py>(
+    py: Python<'py>,
+    target: Option<&HypervolumeTarget>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    target
+        .map(|target| {
+            let item = PyDict::new(py);
+            item.set_item(
+                "reference_point",
+                target.reference_point.to_owned().into_pyarray(py),
+            )?;
+            item.set_item("target", target.target)?;
+            Ok(item)
+        })
+        .transpose()
+}
+
 /// Read native Pareto selection, variation, archive, budget, sampling, and retention controls.
 pub(super) fn pareto_options(
     py: Python<'_>,
@@ -181,6 +222,7 @@ pub(super) fn pareto_options(
                 "archive_size_limit" => {
                     options.archive_size_limit = super::scalars::checked_extract(&value)?
                 }
+                "hypervolume_target" => options.hypervolume_target = hypervolume_target(&value)?,
                 "history" | "sampling" | "invalid_objective" | "retain_populations"
                 | "evaluation_budget" => shared_option(py, &name, &value, &mut shared)?,
                 _ => {
@@ -362,6 +404,7 @@ fn pareto_iteration_to_python<'py>(
     item.set_item("invalid_evaluations", record.invalid_evaluations)?;
     item.set_item("front_change", record.front_change)?;
     item.set_item("stall_iterations", record.stall_iterations)?;
+    item.set_item("hypervolume", record.hypervolume)?;
     item.set_item(
         "pareto_designs",
         record
@@ -452,6 +495,8 @@ fn py_pareto_search<'py>(
         return Err(error);
     }
     let result = result.map_err(native_error)?;
+    // Read the public status before the archive arrays move into Python.
+    let status = result.public_status();
     let item = PyDict::new(py);
     item.set_item("method", "pareto-search")?;
     item.set_item("seed", seed)?;
@@ -462,8 +507,13 @@ fn py_pareto_search<'py>(
         result.pareto_objectives.into_pyarray(py),
     )?;
     item.set_item("objective_count", result.objective_count)?;
-    item.set_item("status", result.status.status().as_str())?;
+    item.set_item("status", status.as_str())?;
     item.set_item("solver_status", result.solver_status.as_str())?;
+    item.set_item("final_hypervolume", result.final_hypervolume)?;
+    item.set_item(
+        "hypervolume_target",
+        hypervolume_target_to_python(py, result.hypervolume_target.as_ref())?,
+    )?;
     item.set_item("success", result.success)?;
     item.set_item("qualification_available", result.qualification_available)?;
     item.set_item(

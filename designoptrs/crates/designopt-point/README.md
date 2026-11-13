@@ -17,6 +17,8 @@ dense quasi-Newton, modified Newton, bounded derivatives, and native or custom l
 See [TRUST_REGION.md](TRUST_REGION.md) for truncated-Newton trust-region models and acceptance evidence.
 See [NELDER_MEAD.md](NELDER_MEAD.md) for distinct derivative-free mirrored geometric simplex updates.
 See [population.md](population.md) for stochastic population methods, explicit generators, and Pareto results.
+`hypervolume::pareto_hypervolume` measures the objective region that a Pareto archive dominates up to a reference point.
+Pareto search uses it for its optional hypervolume target, its only success criterion besides fixed bounds.
 See [programming.md](programming.md) for linear/quadratic programs, least squares, and numerical certificates.
 See [constrained.md](constrained.md) for physical constraint recovery, penalty/barrier, augmented Lagrangian,
 sequential programming, and moving asymptotes.
@@ -355,6 +357,12 @@ Entries with unbounded response limits use the all-good regime.
 `output_names` and `output_units` contain one string per response column, in callback order.
 Ordinary entries use `Output 1`, `Output 2`, and so on, with `dimensionless` units.
 Both micro-actuator entries name `Pull-in displacement` in `micrometer` and `Pull-in voltage` in `V`.
+`MicroActuator3D-Log10Voltage` is the three-coordinate actuator with output two replaced by `log10` of the voltage in volts.
+Its upper limit is `2 = log10(100)`, and it has the same domain, A-space mask, and displacement limit.
+It names `Log10 of pull-in voltage` in `log10(V)`.
+Output scaling: in volts, the output spans about five orders of magnitude over the domain (about 0.04 V to 2900 V), so a regression surrogate fitted in volts is dominated by values far above the limit.
+The logarithm is strictly increasing, so in exact arithmetic both entries have the same good designs and the same classification boundary.
+A label-only classifier is not affected by the scale. A voltage within rounding of the limit can get the other label.
 Clone a definition to edit a local copy. Its `validate` method checks aligned bounds, roles, and output metadata widths.
 The native benchmark catalogue is not currently exposed through the Python, C++, or Julia bindings.
 Their existing individual benchmark functions keep their current contracts.

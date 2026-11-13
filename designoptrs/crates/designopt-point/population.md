@@ -251,6 +251,28 @@ Default population size is 100, with 100 generations and matching offspring coun
 Default crossover rate is 0.8; per-coordinate mutation rate is 0.2.
 Default Gaussian mutation scale is 0.1 of each coordinate width.
 
+### Archive stall and hypervolume target
+
+The search stops after the archive changed by at most `front_tolerance` for `max_stall_iterations` generations.
+This archive stall reports `solver_status` `archive_stall`, the public status `stalled`, and `success` false.
+The stall shows only that random variation found no material archive change. It tests no optimality condition of the front.
+The archive, `feasible`, the budget flags, and the counts keep their meaning.
+
+`hypervolume_target` gives the search a checkable success criterion. Its default `None` changes nothing.
+`HypervolumeTarget` holds a finite `reference_point`, one value per objective, and a positive finite `target`.
+The hypervolume of an archive is the measure of the objective region that the archive dominates up to the reference point.
+`hypervolume::pareto_hypervolume` computes it without sampling: a staircase sum for two objectives,
+and hypervolume by slicing objectives (HSO) for more, with work that grows at most like `n^(m-1)`.
+Each objective is scaled by an exact power of two first, so a thin box keeps its measure.
+A value beyond the floating-point range is unavailable (`None`) and never reaches a target.
+
+After each archive update, including the initial archive, a hypervolume at or above the target stops the run with `ObjectiveThreshold` and success.
+A reached target takes precedence over a progress-callback stop of the same generation.
+Every generation record holds `hypervolume`, and the result holds `final_hypervolume` and the `hypervolume_target`.
+The constrained form recomputes the hypervolume on the independently checked archive.
+It keeps the success only when the checked archive still reaches the target.
+Otherwise the public status is `final_objective_threshold_failed`, or `infeasible` when no row remains.
+
 A design dominates another when every objective is no worse and one improves beyond `front_tolerance`.
 Exact weak comparisons preserve an acyclic dominance relation.
 The default tolerance is 1e-6 in raw objective units.
@@ -623,7 +645,9 @@ It describes a contracted search distribution, not a first-order stationarity te
 `FixedBounds` requires a finite observation in a box with no free coordinate.
 `BestObjectiveChange` records the singleton criterion. `ObjectiveThreshold` records a finite feasible threshold hit.
 `ArchiveStall` means a nonempty finite Pareto archive remained within its requested change tolerance.
-These are the only successful scalar/Pareto stopping reasons for their respective methods.
+It reports the public status `stalled` and is not success, because it tests no optimality condition of the front.
+The other reasons in this paragraph are the only successful scalar stopping reasons.
+Pareto search succeeds only with fixed bounds or a reached hypervolume target (`ObjectiveThreshold`).
 
 `MaxIterations`, `MaxEvaluations`, `SamplesExhausted`, and `Stopped` are unsuccessful termination.
 They can still return useful finite designs or tradeoffs through `feasible`.

@@ -19,6 +19,8 @@ use rand::{Rng, RngCore};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
+pub use crate::hypervolume::HypervolumeTarget;
+use crate::hypervolume::pareto_hypervolume;
 use crate::{EvaluationCounts, Objective, OptimizationStatus};
 
 /// Decide how a scalar or vector callback's nonfinite observations affect the search.
@@ -126,7 +128,8 @@ pub enum PopulationStop {
     FixedBounds,
     /// Sampling found a finite objective at or below the requested finite threshold.
     ObjectiveThreshold,
-    /// The finite nondominated archive stalled for the requested number of generations.
+    /// The finite nondominated archive changed by at most `front_tolerance` for the requested number of
+    /// generations. This is a stall, not convergence: it tests no optimality condition of the front.
     ArchiveStall,
     /// The configured generation count ended.
     MaxIterations,
@@ -149,14 +152,15 @@ pub enum PopulationStop {
 impl PopulationStop {
     /// Return the public status of this stopping reason, with the names of DesignOptPy.
     /// A convergence test reports `Converged`, and a finished sweep reports `EvaluationsCompleted`.
+    /// The Pareto archive stall reports `Stalled`, because it tests no optimality condition.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
     pub fn status(self) -> OptimizationStatus {
         match self {
             Self::PopulationSpread
             | Self::BestObjectiveChange
             | Self::SamplingSpread
-            | Self::FixedBounds
-            | Self::ArchiveStall => OptimizationStatus::Converged,
+            | Self::FixedBounds => OptimizationStatus::Converged,
+            Self::ArchiveStall => OptimizationStatus::Stalled,
             Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
             Self::MaxIterations => OptimizationStatus::MaxIterations,
             Self::MaxEvaluations => OptimizationStatus::MaxEvaluations,
@@ -191,6 +195,7 @@ impl PopulationStop {
 
     /// Return whether this reason represents the method's stated convergence or threshold test.
     /// The result additionally requires a finite incumbent or a nonempty Pareto archive.
+    /// The Pareto archive stall is not a convergence test, so it returns false.
     pub fn is_convergence(self) -> bool {
         matches!(
             self,
@@ -199,7 +204,6 @@ impl PopulationStop {
                 | Self::SamplingSpread
                 | Self::FixedBounds
                 | Self::ObjectiveThreshold
-                | Self::ArchiveStall
         )
     }
 }
@@ -2068,7 +2072,7 @@ pub enum FeasiblePopulationStop {
     SamplingSpread,
     /// A caller's convergence criterion passed. Physical qualification remains separate.
     CustomConvergence,
-    /// The physically feasible finite Pareto archive passed its stall criterion.
+    /// The physically feasible finite Pareto archive passed its stall criterion. This is a stall, not convergence.
     ArchiveStall,
     /// Every coordinate has only one admissible represented value, and that value was evaluated.
     FixedDomain,
@@ -2100,10 +2104,23 @@ impl ParetoResult {
 }
 
 impl FeasibleParetoResult {
-    /// Return the public status: a nominal `Converged` becomes `Infeasible` without a feasible design.
+    /// Return the public status: a nominal `Converged`, `Stalled`, or `ObjectiveThreshold` becomes
+    /// `Infeasible` without a feasible design. A hypervolume target that stopped the search but that
+    /// the checked archive no longer reaches gives `FinalObjectiveThresholdFailed`.
     pub fn public_status(&self) -> OptimizationStatus {
         match self.status.status() {
-            OptimizationStatus::Converged if !self.feasible => OptimizationStatus::Infeasible,
+            OptimizationStatus::Converged
+            | OptimizationStatus::Stalled
+            | OptimizationStatus::ObjectiveThreshold
+                if !self.feasible =>
+            {
+                OptimizationStatus::Infeasible
+            }
+            OptimizationStatus::ObjectiveThreshold
+                if !reaches_target(self.hypervolume_target.as_ref(), self.final_hypervolume) =>
+            {
+                OptimizationStatus::FinalObjectiveThresholdFailed
+            }
             status => status,
         }
     }
@@ -2130,14 +2147,15 @@ impl FeasiblePopulationResult {
 impl FeasiblePopulationStop {
     /// Return the public status of this termination reason, with the names of DesignOptPy.
     /// `as_str` keeps the detail of which test stopped the run, for the `solver_status` field.
+    /// The Pareto archive stall reports `Stalled`, because it tests no optimality condition.
     pub fn status(self) -> OptimizationStatus {
         match self {
             Self::PopulationSpread
             | Self::BestObjectiveChange
             | Self::SamplingSpread
             | Self::CustomConvergence
-            | Self::ArchiveStall
             | Self::FixedDomain => OptimizationStatus::Converged,
+            Self::ArchiveStall => OptimizationStatus::Stalled,
             Self::ObjectiveThreshold => OptimizationStatus::ObjectiveThreshold,
             Self::MaxIterations => OptimizationStatus::MaxIterations,
             Self::MaxConstraintEvaluations | Self::MaxTotalEvaluations => {
@@ -4210,6 +4228,11 @@ pub struct ParetoSearchOptions {
     pub retain_populations: bool,
     /// Retain generation records, optional population snapshots, and optional selection evidence.
     pub history: PopulationHistoryOptions,
+    /// Optional hypervolume target. None, the default, runs without a target and changes nothing.
+    /// With a target, the search stops with `ObjectiveThreshold` after the first archive update,
+    /// including the initial archive, whose hypervolume reaches the target. This is the success
+    /// criterion of the search: the archive stall alone is not success.
+    pub hypervolume_target: Option<HypervolumeTarget>,
 }
 
 impl Default for ParetoSearchOptions {
@@ -4230,6 +4253,7 @@ impl Default for ParetoSearchOptions {
             invalid_objective: InvalidObjectivePolicy::Error,
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
+            hypervolume_target: None,
         }
     }
 }
@@ -4248,6 +4272,8 @@ pub struct ParetoIteration {
     pub front_change: f64,
     /// Number of successive archive changes no greater than front_tolerance.
     pub stall_iterations: usize,
+    /// Archive hypervolume after this generation. None without a target, or when it overflows.
+    pub hypervolume: Option<f64>,
     /// Optional finite nondominated design rows. Present when history.populations is true.
     pub pareto_designs: Option<Array2<f64>>,
     /// Optional aligned archive objective rows, in raw objective units.
@@ -4286,7 +4312,8 @@ pub struct ParetoResult {
     pub objective_count: Option<usize>,
     /// Exact stopping reason. A populated archive does not turn a budget stop into success.
     pub status: PopulationStop,
-    /// True only for archive stall or fixed-bound convergence with a nonempty finite archive.
+    /// True only for fixed-bound convergence or a reached hypervolume target with a nonempty finite archive.
+    /// An archive stall is not success: it shows only that variation found no material archive change.
     pub success: bool,
     /// True when at least one finite box-feasible archive design exists.
     pub feasible: bool,
@@ -4304,6 +4331,10 @@ pub struct ParetoResult {
     pub final_population: Option<MultiobjectivePopulation>,
     /// Optional retained completed-generation records.
     pub history: Vec<ParetoIteration>,
+    /// Hypervolume of the returned archive. None without a target, or when it overflows.
+    pub final_hypervolume: Option<f64>,
+    /// The requested hypervolume target: reference point and target value. None without a target.
+    pub hypervolume_target: Option<HypervolumeTarget>,
 }
 
 /// Approximate a finite-box Pareto front through dominance ranks and crowding selection.
@@ -4344,6 +4375,8 @@ pub fn pareto_search(
     probability(options.mutation_rate, "mutation_rate")?;
     nonnegative(options.mutation_scale, "mutation_scale")?;
     nonnegative(options.front_tolerance, "front_tolerance")?;
+    let target = options.hypervolume_target.as_ref();
+    target.map(HypervolumeTarget::validate).transpose()?;
     let offspring_count = options.offspring_size.unwrap_or(options.population_size);
     let d = bounds.dimension();
     validate_matrix_size(options.population_size, d)?;
@@ -4405,8 +4438,14 @@ pub fn pareto_search(
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
+    let mut hypervolume = target_hypervolume(
+        &archive_arrays(&archive, d, calls.expected.unwrap_or(0)).1,
+        target,
+    )?;
     let mut status = if initial_count < options.population_size {
         PopulationStop::MaxEvaluations
+    } else if reaches_target(target, hypervolume) {
+        PopulationStop::ObjectiveThreshold
     } else if bounds.lower() == bounds.upper() && !archive.is_empty() {
         PopulationStop::FixedBounds
     } else {
@@ -4468,6 +4507,10 @@ pub fn pareto_search(
             } else {
                 0
             };
+            hypervolume = target_hypervolume(
+                &archive_arrays(&archive, d, calls.expected.unwrap_or(0)).1,
+                target,
+            )?;
             let mut combined = Array2::zeros((combined_count, d));
             combined
                 .slice_axis_mut(Axis(0), Slice::from(..options.population_size))
@@ -4508,6 +4551,7 @@ pub fn pareto_search(
                     invalid_evaluations: calls.invalid,
                     front_change: change,
                     stall_iterations: stall,
+                    hypervolume,
                     pareto_designs: designs,
                     pareto_objectives: objectives,
                     population: snapshots.then(|| state.clone()),
@@ -4525,6 +4569,11 @@ pub fn pareto_search(
                 if options.history.retain {
                     retain_record(&mut history, record, &options.history, |x| x.iteration);
                 }
+            }
+            // A reached target is success, so it takes precedence over a requested stop.
+            if reaches_target(target, hypervolume) {
+                status = PopulationStop::ObjectiveThreshold;
+                break;
             }
             if stopped {
                 status = PopulationStop::Stopped;
@@ -4555,7 +4604,7 @@ pub fn pareto_search(
         success: feasible
             && matches!(
                 status,
-                PopulationStop::ArchiveStall | PopulationStop::FixedBounds
+                PopulationStop::FixedBounds | PopulationStop::ObjectiveThreshold
             ),
         feasible,
         n_iterations: completed,
@@ -4565,7 +4614,43 @@ pub fn pareto_search(
         initial_population: options.retain_populations.then_some(initial_state),
         final_population: options.retain_populations.then_some(state),
         history,
+        final_hypervolume: hypervolume,
+        hypervolume_target: options.hypervolume_target.clone(),
     })
+}
+
+/// Return the hypervolume of archive objective rows for an optional target.
+/// Return None without a target or when the value overflows. An empty archive gives zero.
+/// Errors: the reference point width differs from the objective count.
+fn target_hypervolume(
+    objectives: &Array2<f64>,
+    target: Option<&HypervolumeTarget>,
+) -> Result<Option<f64>> {
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    if objectives.nrows() == 0 {
+        return Ok(Some(0.0));
+    }
+    if target.reference_point.len() != objectives.ncols() {
+        return input_error("hypervolume reference point needs one value per objective");
+    }
+    pareto_hypervolume(objectives.view(), target.reference_point.view())
+}
+
+/// Return whether an available hypervolume reaches the target. An unavailable value never does.
+fn reaches_target(target: Option<&HypervolumeTarget>, hypervolume: Option<f64>) -> bool {
+    target.is_some_and(|target| hypervolume.is_some_and(|value| value >= target.target))
+}
+
+/// Return the objective rows of a physical archive, one row per candidate with a finite vector.
+fn physical_archive_objectives(archive: &[FeasibleParetoCandidate]) -> Array2<f64> {
+    let rows: Vec<&Array1<f64>> = archive
+        .iter()
+        .filter_map(|candidate| candidate.objectives.as_ref())
+        .collect();
+    let width = rows.first().map_or(0, |row| row.len());
+    Array2::from_shape_fn((rows.len(), width), |(i, j)| rows[i][j])
 }
 
 /// Return one nondominance flag per finite objective row for minimization.
@@ -4911,6 +4996,8 @@ pub struct FeasibleParetoIteration {
     pub front_change: f64,
     /// Successive archive changes within front_tolerance.
     pub stall_iterations: usize,
+    /// Observed archive hypervolume after this generation. None without a target, or when it overflows.
+    pub hypervolume: Option<f64>,
     /// Optional observed feasible archive. Final independent verification occurs after search.
     pub archive: Option<Vec<FeasibleParetoCandidate>>,
     /// Optional fully evaluated survivor population.
@@ -4943,7 +5030,8 @@ pub struct FeasibleParetoResult {
     pub verification_rejections: Vec<FeasibleParetoCandidate>,
     /// True when independently qualified archive rows remain.
     pub feasible: bool,
-    /// Archive-stall or fixed-domain stop with a nonempty independently qualified finite archive.
+    /// Fixed-domain stop, or a hypervolume target that the checked archive still reaches,
+    /// with a nonempty independently qualified finite archive. An archive stall is not success.
     pub success: bool,
     /// Stop reason. Final residual-budget exhaustion overrides search termination.
     pub status: FeasiblePopulationStop,
@@ -4979,6 +5067,11 @@ pub struct FeasibleParetoResult {
     pub history: Vec<FeasibleParetoIteration>,
     /// Total elapsed wall-clock seconds.
     pub elapsed_seconds: f64,
+    /// Hypervolume of the independently checked archive. None without a target, or when it overflows.
+    /// A final check that removes rows can lower it below the hypervolume that stopped the search.
+    pub final_hypervolume: Option<f64>,
+    /// The requested hypervolume target: reference point and target value. None without a target.
+    pub hypervolume_target: Option<HypervolumeTarget>,
 }
 
 /// Approximate constrained mixed-domain tradeoffs using feasible-first ranks and objective crowding.
@@ -5048,6 +5141,8 @@ pub fn pareto_search_with_callbacks(
     probability(options.mutation_rate, "mutation_rate")?;
     nonnegative(options.mutation_scale, "mutation_scale")?;
     nonnegative(options.front_tolerance, "front_tolerance")?;
+    let target = options.hypervolume_target.as_ref();
+    target.map(HypervolumeTarget::validate).transpose()?;
     let domain = IntegerDomain::from_parts(
         bounds,
         &problem.integer_variables,
@@ -5106,8 +5201,11 @@ pub fn pareto_search_with_callbacks(
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
+    let mut hypervolume = target_hypervolume(&physical_archive_objectives(&archive), target)?;
     if state.len() == n {
-        if domain.is_fixed(bounds) {
+        if reaches_target(target, hypervolume) {
+            status = FeasiblePopulationStop::ObjectiveThreshold;
+        } else if domain.is_fixed(bounds) {
             status = FeasiblePopulationStop::FixedDomain;
         } else {
             for iteration in 1..=options.max_iterations {
@@ -5175,6 +5273,7 @@ pub fn pareto_search_with_callbacks(
                 } else {
                     0
                 };
+                hypervolume = target_hypervolume(&physical_archive_objectives(&archive), target)?;
                 state.extend(offspring);
                 let (ranks, crowding) = physical_pareto_ranking(
                     &state,
@@ -5198,6 +5297,7 @@ pub fn pareto_search_with_callbacks(
                     .then(|| order.iter().map(|&i| crowding[i]).collect());
                 state = order.into_iter().map(|i| state[i].clone()).collect();
                 completed = iteration;
+                let mut stopped = false;
                 if options.history.retain || progress.is_some() {
                     let record = FeasibleParetoIteration {
                         iteration,
@@ -5205,20 +5305,26 @@ pub fn pareto_search_with_callbacks(
                         invalid_objectives: run.invalid,
                         front_change: change,
                         stall_iterations: stall,
+                        hypervolume,
                         archive: options.history.populations.then(|| archive.clone()),
                         population: options.history.populations.then(|| state.clone()),
                         selection_ranks: selected_ranks,
                         selection_crowding: selected_crowding,
                         elapsed_seconds: run.started.elapsed().as_secs_f64(),
                     };
-                    let stop = progress.as_mut().is_some_and(|callback| callback(&record));
+                    stopped = progress.as_mut().is_some_and(|callback| callback(&record));
                     if options.history.retain {
                         retain_record(&mut history, record, &options.history, |x| x.iteration);
                     }
-                    if stop {
-                        status = FeasiblePopulationStop::Stopped;
-                        break;
-                    }
+                }
+                // A reached target is the success criterion, so it takes precedence over a requested stop.
+                if reaches_target(target, hypervolume) {
+                    status = FeasiblePopulationStop::ObjectiveThreshold;
+                    break;
+                }
+                if stopped {
+                    status = FeasiblePopulationStop::Stopped;
+                    break;
                 }
                 if stall >= options.max_stall_iterations && !archive.is_empty() {
                     status = FeasiblePopulationStop::ArchiveStall;
@@ -5281,15 +5387,24 @@ pub fn pareto_search_with_callbacks(
         status = FeasiblePopulationStop::MaxTotalEvaluations;
     }
     let feasible = !archive.is_empty();
+    // Recompute the target measure on the checked archive. Removed rows can lower it.
+    let final_hypervolume = if verified {
+        target_hypervolume(&physical_archive_objectives(&archive), target)?
+    } else {
+        None
+    };
+    let target_holds = status != FeasiblePopulationStop::ObjectiveThreshold
+        || reaches_target(target, final_hypervolume);
     Ok(FeasibleParetoResult {
         qualification_available: verified && !state.is_empty(),
         planned_initial_population: options.retain_populations.then_some(initial_plan),
         feasible,
         success: feasible
             && verified
+            && target_holds
             && matches!(
                 status,
-                FeasiblePopulationStop::ArchiveStall | FeasiblePopulationStop::FixedDomain
+                FeasiblePopulationStop::FixedDomain | FeasiblePopulationStop::ObjectiveThreshold
             ),
         status,
         solver_status,
@@ -5312,6 +5427,8 @@ pub fn pareto_search_with_callbacks(
         final_population: options.retain_populations.then_some(state),
         history,
         elapsed_seconds: run.started.elapsed().as_secs_f64(),
+        final_hypervolume,
+        hypervolume_target: options.hypervolume_target.clone(),
     })
 }
 
