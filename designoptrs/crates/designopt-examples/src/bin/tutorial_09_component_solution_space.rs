@@ -45,24 +45,19 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         &GeometryWorkPolicy::default(),
     )?;
     let mut options = ComponentSsoOptions {
-        number_samples: 24,
-        maximum_exploration_iterations: Some(8),
-        maximum_consolidation_iterations: Some(2),
+        number_samples: 100,
+        maximum_exploration_iterations: Some(5),
+        maximum_consolidation_iterations: Some(3),
         retain_iterations: command.diagnostics,
         retain_samples: command.diagnostics,
         retain_evaluations: command.diagnostics,
         retain_regions: command.diagnostics,
         ..Default::default()
     };
-    // This short lesson keeps the full cut-direction and anchor search.
-    // Fewer measure samples reduce cost but make geometric ranking noisier and can change the retained region.
-    options.trimming.measure.number_samples = Some(256);
+    // The lesson keeps the full cut-direction and anchor search and the library measure settings.
     options.trimming.retain_diagnostics = command.diagnostics;
     println!(
-        "Lesson workload: 24 model rows per iteration, 8 growth iterations, 2 consolidation iterations"
-    );
-    println!(
-        "Planar measure ranking uses 256 Monte Carlo rows; this explicit speed choice can change solution quality"
+        "Lesson workload: 100 model rows per iteration, 5 growth iterations, 3 consolidation iterations"
     );
     let result = optimize_components_seeded(
         &mut rectangular_requirements,

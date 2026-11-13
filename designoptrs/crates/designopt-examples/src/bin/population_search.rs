@@ -9,14 +9,44 @@
 //! A search can end near a different minimum from another search, and a work limit is not convergence.
 //! The printed `success` flag is true only when the method's own convergence test passed.
 //! The best observed design describes tested designs. It does not prove a global minimum.
+//!
+//! # Particle swarm settings
+//!
+//! Each particle has a position `x`, a velocity `v`, its own best design `p` (personal memory),
+//! and the best design of the swarm `g` (global memory). One generation updates every coordinate as
+//! `v = w*v + r1*c1*(p - x) + r2*c2*(g - x)` and then `x = x + v`.
+//! Here `w` is the inertia, `c1` the cognitive weight, and `c2` the social weight.
+//! The factors `r1` and `r2` are new uniform draws on `[0, 1)` for each particle and coordinate.
+//! The library clips each velocity coordinate to the velocity bound, a fraction of the box width,
+//! and clips each position to the box.
+//!
+//! The options change these settings for the swarm only:
+//! `--inertia W`, `--cognitive C1`, `--social C2`, and `--velocity-bound FRACTION`.
+//! The defaults are the library defaults: `w = 0.7298`, `c1 = c2 = 1.49618`, and the bound 0.2.
+//! Here the bound 0.2 of the width 8 limits each step to 1.6 design units.
+//!
+//! Theory: hold `p` and `g` fixed, as near the end of a search (the stagnation assumption), and
+//! ignore the clipping. The position is then a linear recurrence with random coefficients.
+//! Its mean converges when `|w| < 1` and `0 < c1 + c2 < 4*(1 + w)` (order-1 stability; the mean of each random factor is 1/2).
+//! Its variance also converges when `c1 + c2 < 24*(1 - w^2)/(7 - 5*w)` for `-1 < w < 1`
+//! (order-2, or mean-square, stability; Poli's stability region). Only then do the particles
+//! contract around their memories. The defaults are the Clerc-Kennedy constriction values:
+//! `c1 + c2 = 2.99` is below the order-2 limit 3.35 at `w = 0.7298`, so the swarm contracts.
+//!
+//! Exercise: run `-- --inertia 0.95 --cognitive 0.9 --social 1.9`. Then `c1 + c2 = 2.8` is far
+//! above the order-2 limit 1.04 at `w = 0.95`. The variance grows, so the particles keep wide
+//! oscillations, and only the velocity bound and the box keep them finite. Over seeds 1 to 30 at
+//! the lesson budget, this setting gave a median objective error of 8.6e-3, against 1.2e-4 for the
+//! defaults. A smaller velocity bound, such as 0.125 (one design unit), gave a lower median error
+//! (8.9e-5) but a lower error on only 15 of the 30 seeds, so the lesson keeps the library bound.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_point::population::{
     DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationOptions,
-    PopulationResult, differential_evolution, genetic_algorithm, particle_swarm,
+    PopulationResult, VelocityBounds, differential_evolution, genetic_algorithm, particle_swarm,
 };
 use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
@@ -41,8 +71,41 @@ fn report(name: &str, result: &PopulationResult) {
     );
 }
 
+/// Read the swarm options `--inertia`, `--cognitive`, `--social`, and `--velocity-bound`.
+/// Start from the library defaults. Each option needs a number. `particle_swarm` checks the domains:
+/// finite nonnegative weights and a finite nonnegative velocity bound, as a fraction of the box width.
+/// Return an input error for an unknown option, a missing value, or a value that is not a number.
+fn swarm_settings() -> Result<ParticleSwarmOptions> {
+    let mut swarm = ParticleSwarmOptions::default();
+    let mut inputs = std::env::args().skip(1);
+    while let Some(flag) = inputs.next() {
+        let value = inputs
+            .next()
+            .ok_or_else(|| DesignOptError::InvalidInput(format!("{flag} requires a value")))
+            .and_then(|text| {
+                text.parse::<f64>().map_err(|_| {
+                    DesignOptError::InvalidInput(format!("{flag} requires a number, not {text}"))
+                })
+            });
+        match flag.as_str() {
+            "--inertia" => swarm.inertia = value?,
+            "--cognitive" => swarm.cognitive = value?,
+            "--social" => swarm.social = value?,
+            "--velocity-bound" => swarm.velocity_bounds = VelocityBounds::Magnitude(value?),
+            _ => {
+                return Err(DesignOptError::InvalidInput(format!(
+                    "unknown option {flag}; use --inertia, --cognitive, --social, or --velocity-bound"
+                )));
+            }
+        }
+    }
+    Ok(swarm)
+}
+
 /// Run the three searches from the same box, start design, population size, and generation limit.
+/// Print the swarm settings with their order-2 stability limit before the swarm runs.
 fn main() -> Result<()> {
+    let swarm_options = swarm_settings()?;
     let bounds = DesignBox::new(array![-4.0, -4.0], array![4.0, 4.0])?;
     // The first population contains this design. The sampler fills the other members uniformly.
     let initial = array![[-3.0, 0.0]];
@@ -83,6 +146,27 @@ fn main() -> Result<()> {
     report("Differential evolution", &evolution);
 
     // Particle swarm: each particle blends its inertia, its own best design, and the swarm's best design.
+    let (w, c1, c2) = (
+        swarm_options.inertia,
+        swarm_options.cognitive,
+        swarm_options.social,
+    );
+    if w.abs() < 1.0 {
+        let limit = 24.0 * (1.0 - w * w) / (7.0 - 5.0 * w);
+        println!(
+            "Swarm settings: inertia {w}, cognitive {c1}, social {c2}; c1 + c2 = {:.4}, order-2 limit {limit:.4} ({})",
+            c1 + c2,
+            if c1 + c2 < limit {
+                "the swarm contracts"
+            } else {
+                "outside the order-2 region; the variance grows"
+            }
+        );
+    } else {
+        println!(
+            "Swarm settings: inertia {w}, cognitive {c1}, social {c2}; |inertia| >= 1 is outside every stability region"
+        );
+    }
     let mut rng = ChaCha8Rng::seed_from_u64(4);
     let swarm = particle_swarm(
         &mut himmelblau,
@@ -91,7 +175,7 @@ fn main() -> Result<()> {
         &mut rng,
         &ParticleSwarmOptions {
             population,
-            ..Default::default()
+            ..swarm_options
         },
         None,
     )?;

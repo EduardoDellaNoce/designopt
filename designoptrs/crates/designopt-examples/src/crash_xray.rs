@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_xray::{EvaluatorRegistry, MeasureResponse, MeasuresEvaluator};
+use designopt_xray::{
+    EvaluatorRegistry, MeasureResponse, MeasuresEvaluator, XRayConfig, XRayError,
+};
 use ndarray::{Array2, ArrayView2, array};
 
 use crate::crash_measures;
@@ -48,6 +50,31 @@ pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
         }),
     )?;
     Ok(registry)
+}
+
+/// Replace the workbook's display monitor with an explicit one, or keep the workbook value.
+///
+/// Inputs: a configuration read from a workbook, and an optional one-based monitor ordinal.
+/// `None` keeps the workbook value. `Some(n)` replaces it before a session or window starts.
+/// Output: the monitor ordinal that the configuration now holds, which is the requested value.
+/// Errors: an input error for `Some(0)`, because monitor ordinals start at one.
+///
+/// The monitor is a display control only. It changes no numerical evidence.
+/// When a window opens, an ordinal above the number of connected monitors selects the last
+/// monitor (see the `designopt-xray` monitor placement). The configuration keeps the requested value.
+pub fn apply_monitor_override(
+    config: &mut XRayConfig,
+    monitor: Option<usize>,
+) -> designopt_xray::Result<usize> {
+    if let Some(ordinal) = monitor {
+        if ordinal == 0 {
+            return Err(XRayError::InvalidInput(
+                "monitor must be a positive one-based ordinal".into(),
+            ));
+        }
+        config.monitor = ordinal;
+    }
+    Ok(config.monitor)
 }
 
 /// Analytic good-force polygon and largest axis-aligned box for the two-force crash model.
@@ -146,4 +173,97 @@ pub fn car_crash_good_geometry(
         array![split_force, maximum_force],
     )?;
     Ok(CrashGoodGeometry { polygon, bounds })
+}
+
+/// Return the exact share of a two-force box that holds good designs, or `None` for a box without area.
+///
+/// Inputs: the analytic geometry of `car_crash_good_geometry` and a box with two coordinates, F1 and F2 in newtons.
+/// Output: `area(box ∩ good polygon) / area(box)`, a value in `[0, 1]`. `None` means unavailable:
+/// a box with a zero-width side has no area, so the share is undefined.
+/// Errors: an input error for a box that does not have two coordinates, and a numerical error when
+/// the areas are not finite.
+///
+/// Behavior: the share is the purity of the box, the fraction of its area where every performance
+/// requirement holds. It has no sampling error, unlike a share of random draws.
+///
+/// Theory: the good region is an intersection of half-planes, so its polygon is convex. The method
+/// clips the polygon with the four half-planes of the box, one after another (Sutherland-Hodgman
+/// clipping). Clipping a convex polygon by a half-plane gives the convex intersection, so the result
+/// is the exact intersection polygon. The shoelace formula then gives its area. The result is exact
+/// up to floating-point rounding, and it is clamped to `[0, 1]` against rounding.
+pub fn good_area_fraction(
+    geometry: &CrashGoodGeometry,
+    candidate: &DesignBox,
+) -> Result<Option<f64>> {
+    if candidate.dimension() != 2 {
+        return Err(DesignOptError::InvalidInput(
+            "the good share of a crash box requires two force coordinates".into(),
+        ));
+    }
+    let (lower, upper) = (candidate.lower(), candidate.upper());
+    let box_area = (upper[0] - lower[0]) * (upper[1] - lower[1]);
+    if box_area == 0.0 {
+        return Ok(None);
+    }
+    // The stored polygon is closed: its last vertex repeats the first. Clip the open vertex list.
+    let mut vertices: Vec<[f64; 2]> = geometry
+        .polygon
+        .rows()
+        .into_iter()
+        .take(geometry.polygon.nrows().saturating_sub(1))
+        .map(|row| [row[0], row[1]])
+        .collect();
+    // Each half-plane keeps one side of `coordinate = bound`: lower bounds keep larger values.
+    for (coordinate, bound, keep_larger) in [
+        (0, lower[0], true),
+        (0, upper[0], false),
+        (1, lower[1], true),
+        (1, upper[1], false),
+    ] {
+        let inside = |vertex: &[f64; 2]| {
+            if keep_larger {
+                vertex[coordinate] >= bound
+            } else {
+                vertex[coordinate] <= bound
+            }
+        };
+        let mut clipped = Vec::with_capacity(vertices.len() + 1);
+        for index in 0..vertices.len() {
+            let current = vertices[index];
+            let next = vertices[(index + 1) % vertices.len()];
+            if inside(&current) {
+                clipped.push(current);
+            }
+            if inside(&current) != inside(&next) {
+                // The edge crosses the bound line, so its two coordinate values differ.
+                let fraction =
+                    (bound - current[coordinate]) / (next[coordinate] - current[coordinate]);
+                let mut crossing = [0.0; 2];
+                crossing[coordinate] = bound;
+                let other = 1 - coordinate;
+                crossing[other] = current[other] + fraction * (next[other] - current[other]);
+                clipped.push(crossing);
+            }
+        }
+        vertices = clipped;
+        if vertices.is_empty() {
+            return Ok(Some(0.0));
+        }
+    }
+    // Shoelace formula, with coordinates relative to the lower box corner to limit cancellation.
+    let twice_area: f64 = (0..vertices.len())
+        .map(|index| {
+            let (current, next) = (vertices[index], vertices[(index + 1) % vertices.len()]);
+            let (x0, y0) = (current[0] - lower[0], current[1] - lower[1]);
+            let (x1, y1) = (next[0] - lower[0], next[1] - lower[1]);
+            x0 * y1 - x1 * y0
+        })
+        .sum();
+    let share = (twice_area.abs() / 2.0) / box_area;
+    if !share.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "the good share of the crash box is outside the finite arithmetic range".into(),
+        ));
+    }
+    Ok(Some(share.clamp(0.0, 1.0)))
 }

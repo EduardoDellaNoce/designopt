@@ -49,6 +49,43 @@ Unknown command arguments return an error.
 The point tutorial, constrained recipe, and truss application also fail if their known analytic reference check fails.
 The point tutorial deliberately prints a budget-limited pattern-search result after its converged quadratic solve.
 
+## Default runs
+
+A command without options runs the configuration of its lesson or study, so the default run shows the method working.
+Tests call the library functions with their own small budgets. They never inherit a study default.
+A study with larger budgets prints its budgets at the start and accepts options that replace them.
+Its file header and its start line give a fast first run with small budgets.
+
+A default run writes no file.
+The behavior group of the local qualification runs every featureless binary without arguments.
+That group requires that such a run writes no file and needs no interaction.
+`--output DIRECTORY` is the opt-in record of a lesson with plots.
+
+### Relative run time
+
+A run time depends on the computer and its load.
+The table gives each binary as a rough multiple of `tutorial_02_box_solution_space` in the same build.
+Each value comes from one series of runs on one computer, so it is an estimate.
+The debug build is the build of `cargo run` and of the qualification behavior group.
+In the release build (`cargo run --release`), process start dominates the short lessons, so their multiples are near one.
+The two UAV binaries need a catalogue folder, so the qualification only builds them; their debug cost is not timed.
+
+| Binary | Debug build | Release build |
+| --- | --- | --- |
+| tutorial_01_system_mapping, tutorial_07_batch_analysis, tutorial_08_requirement_spaces | about 0.1 to 0.2 | about 1 |
+| tutorial_04_multi_fidelity, tutorial_06_point_optimization, population_search, application_beam_point, inspect_optimization_decisions | about 0.2 to 0.3 | about 1 |
+| application_bead_descent, application_product_family, application_xray, global_compensation, learning_response_boundary, starting_recipes | about 0.3 to 0.5 | about 1 |
+| application_crash, application_crash_workbook, tutorial_05_compensation, application_truss, tutorial_09_component_solution_space | about 0.5 to 0.8 | about 1 |
+| tutorial_02_box_solution_space (reference), data_to_model_to_solution_space, truss_movable_nodes | about 1 | about 1 |
+| tutorial_03_surrogate_model | about 2 | about 1.5 |
+| application_xray_stored_data | about 3 | about 3 |
+| bayesian_point_optimization | about 25 | about 10 |
+| application_continuous_area_stiffness | about 130 | about 35 |
+| application_uav_seed_search (catalogue folder) | not timed | about 2 |
+| application_uav_product_family (catalogue folder) | not timed | about 7 |
+
+The continuous-area study is long in the debug build. Run it with `--release`, or pass its fast first run options.
+
 ## Follow the tutorials
 
 Read each file's module description and `main` documentation before changing its inputs.
@@ -71,13 +108,14 @@ These native lessons use current Rust interfaces and explicit native algorithm c
 Tutorial 07 uses uniform samples rather than normal samples, with its corresponding analytic standard error.
 These choices preserve the learning objective. They do not claim numerical or feature parity.
 
-Tutorial 09 uses fewer model and measure samples to keep the first component study small.
+Tutorial 09 uses the lesson budget of the DesignOptPy component tutorial: 100 model rows per iteration,
+five growth iterations, and three consolidation iterations. It keeps the library measure settings.
 Its printed workload states these choices.
 It prints the product measure as unavailable if the initial geometry work limit prevents measurement.
 An unavailable measure is distinct from a measured zero. The typed termination remains visible.
 The complete cut-direction and anchor search remains enabled.
 Noisy Monte Carlo measure rankings can select different geometry.
-Increase `options.trimming.measure.number_samples` to study that tradeoff.
+`options.trimming.measure.number_samples` sets the ranking sample count. Fewer samples cost less and can change the retained region.
 
 ## Continue with a bounded workflow
 
@@ -87,7 +125,7 @@ These short lessons cover the same topics as the DesignOptPy examples.
 | --- | --- | --- |
 | [data_to_model_to_solution_space](src/bin/data_to_model_to_solution_space.rs) | Fit a cross-validated linear surrogate to noisy data, grow a box with the surrogate, and check the box on the noise-free system. | Purity is a Monte Carlo estimate with a Wilson interval, not a proof. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read retained records of limited-memory BFGS, Nelder-Mead, and box search. | The quadratic minimum `[0.25, -0.5]` is known. |
-| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. | A work limit is not convergence. The best design is evidence, not a global proof. |
+| [population_search](src/bin/population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. Options set the swarm inertia, cognitive and social weights, and velocity bound; the file explains the order-2 stability condition of the swarm and gives an unstable setting as an exercise. | A work limit is not convergence. The best design is evidence, not a global proof. |
 | [truss_movable_nodes](src/bin/truss_movable_nodes.rs) | Optimize the position of a free truss node for displacement, mass, and a combined score. | In this topology all three searches end on the lower coordinate bound. |
 | [application_xray_stored_data](src/bin/application_xray_stored_data.rs) | Evaluate the crash model once, bind the rows to X-Ray, and explore and trim them without a model. | Default 50000 rows, as in the Python example. Rows are tested designs only. |
 
@@ -166,10 +204,10 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin glo
 | --- | --- | --- |
 | [application_beam_point](src/bin/application_beam_point.rs) | Fix beam width and minimize mass through native sequential quadratic programming. Reuse `BeamParameters::map` for objective and explicit deflection/stress inequalities. | Compare height against the analytic maximum of lower, deflection, and stress bounds. Count actual physical rows separately from solver callbacks. |
 | [application_truss](src/bin/application_truss.rs) | Two pin-jointed steel bars under a 1000 N downward force. Native sparse equilibrium and optional deformed SVG. | Compare signed axial forces with hand statics. Equilibrium checks numerical consistency. Linear elasticity and small displacement remain assumptions. |
-| [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The model has no crash time history. |
+| [application_crash](src/bin/application_crash.rs) | Two constant collapse forces, mass in kg, strokes in m, and speed in m/s. Fix three inputs and search force ranges with box SSO, starting from the bad tip design `[4.05e5, 4.05e5] N` of the good triangle. | Nonpositive energy balance means sufficient available absorption work. Peak acceleration uses the larger force. The box is compared with the largest analytic good box, and its exact good share (`good_area_fraction`) is its purity without sampling error. The model has no crash time history. |
 | [application_xray](src/bin/application_xray.rs) | Five-variable crash model with native force/force and force/mass sections. Optional SVG, CSV, and portable JSON exports. | Hidden coordinates vary within the chosen solution box. A plot location does not certify every unobserved hidden-coordinate combination. |
 | [application_product_family](src/bin/application_product_family.rs) | Share beam-height choices between three variant intervals, in metres. Use exact intersections, verified region witnesses, and exhaustive assignment traversal with native continuous cost search. | The analytic cost reference is 2.0058. Complete discrete traversal does not certify arbitrary continuous subproblems. Numerical search misses remain unresolved. |
-| [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Run every declared projection headlessly by default. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls. Only `--gui` opens a window. |
+| [application_crash_workbook](src/bin/application_crash_workbook.rs) | Read the packaged shipped workbook and create its actual registered compiled crash evaluator. Run every declared projection headlessly by default. | Workbook configuration stays separate from model code. `Monitor` and plot-row layout values remain explicit display controls; `--monitor N` replaces the workbook monitor for one run. Only `--gui` opens a window. |
 | [application_bead_descent](src/bin/application_bead_descent.rs) | Optimize linear functional nodal heights for a frictionless bead under 9.80 m/s² gravity. Compare with exact segment kinematics and a refined cycloid. | The segment time is exact for the stated polyline. Nodal design, smooth-curve refinement, and optimizer termination are separate approximations. |
 
 The beam and crash equations live in [src/lib.rs](src/lib.rs).
@@ -232,6 +270,9 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --bin app
 
 The workbook launcher has its own `--help` flags.
 `--samples N` explicitly overrides the workbook projection sample count.
+`--monitor N` replaces the workbook display monitor (2 in the packaged workbook) before the session or window starts.
+When a window opens, an ordinal above the number of connected monitors selects the last monitor, without a warning.
+The printed display settings give the requested monitor and the workbook value it replaced.
 `--output NEW_DIRECTORY` saves its headless native export bundle and cannot be combined with `--gui`.
 Desktop use requires both `--features gui` and the explicit `--gui` flag.
 Example binaries remain headless by default. The UAV seed application requires explicit catalogue arguments.
@@ -266,10 +307,17 @@ Changing to cubic interpolation requires a separate refinement study for its smo
 `ContinuousAreaConfig` requires positive finite lengths/moduli and at least two integration points.
 One area value per bar gives a constant section; multiple values use shape-preserving cubic Hermite interpolation.
 The model integrates compliance `1/(E*A(x))` by the trapezoidal rule, takes each reciprocal, then adds parallel stiffnesses.
-Default study settings use one area value per bar, 32 search samples, two iterations per phase, seed four,
-50 integration points, and 64 independent validation draws.
+The default study is the study configuration: two area values per bar, 100 search samples per iteration,
+20 fixed iterations per phase, seed four, 50 integration points, and 1000 independent validation draws.
+Two values per bar make each component two-dimensional, so planar and corner regions can differ from the box.
+In the default run the planar product is about 29 times and the corner product about 64 times the box measure.
+`--divisions`, `--samples`, `--iterations`, `--integration-points`, `--validation-samples`, and `--seed` replace single settings.
+The fast first run `-- --divisions 1 --samples 32 --iterations 2 --validation-samples 64` gives the former small budget.
+With one value per bar, all three methods return boxes.
 Box, planar, and corner studies retain full geometry-search defaults and disable leanness for this comparison.
-Validation uses the shared conditional purity estimator. Missing measure remains unavailable.
+Validation draws every row inside the returned region. Missing measure remains unavailable.
+With fixed iteration counts, a termination reason describes only the last consolidation batch.
+`ConsolidationComplete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
 
 `car_crash_good_geometry` derives a closed triangle or quadrilateral in force space.
@@ -287,7 +335,15 @@ The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
 The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
 This example implements seed qualification and repair only.
-`application_uav_product_family` adds box search for each product and a search for shared designs. It needs the same catalogue arguments.
+`application_uav_product_family` adds box search for each product and a search for shared component designs. It needs the same catalogue arguments.
+A box starts at the qualified seed. Growth and trimming can move the box away from the seed.
+The commonality step compares the boxes one catalogue component at a time (motor, frame, controller, battery, propeller).
+For each largest group of products whose boxes overlap in a component's coordinates, it searches one shared component design.
+Each candidate is checked against the component catalogue hull, and the linear-program test receives the hull facets as rows.
+Each witness is then checked independently with the model of every product in its group.
+The default run uses the box SSO defaults (100 samples per iteration, 40 iterations in total), every overlap pattern,
+and the shared-design search defaults. `--samples`, `--iterations`, `--pattern-limit`, and `--shared-evaluations` replace them.
+`--samples 100 --iterations 6 --pattern-limit 20 --shared-evaluations 200` gives the former small budget.
 With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 

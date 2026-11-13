@@ -1,5 +1,13 @@
 //! Convert a constant-force crash model to a sampled two-force solution space.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash -- --diagnostics --output YOUR_DIRECTORY`.
+//!
+//! The good designs form a triangle in the plane of the two collapse forces F1 and F2.
+//! Its tip on the line `F1 = F2` is the good design with the lowest peak acceleration:
+//! there the two structures together just absorb the energy.
+//! The box search starts at that tip, rounded down to `[4.05e5, 4.05e5] N`.
+//! This start absorbs 360 J too little, so it is a bad design, and the box grows from that corner.
+//! The example then compares the box with the analytic geometry: its area relative to the largest
+//! good box, and the exact share of its area that holds good designs (the purity of the box).
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -8,7 +16,7 @@ use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluator, FixedVariableMapping,
     MappedDesignEvaluator, Result, sample_box, score_deficits,
 };
-use designopt_examples::crash_xray::car_crash_good_geometry;
+use designopt_examples::crash_xray::{car_crash_good_geometry, good_area_fraction};
 use designopt_examples::{LessonOptions, crash_measures};
 use designopt_plotting::{PlotOptions, scatter_svg};
 use designopt_sso::{BoxSsoOptions, optimize_box_seeded};
@@ -18,6 +26,8 @@ use rand_chacha::ChaCha8Rng;
 
 /// Search collapse forces in `[1e5, 1e6] N` at mass 2000 kg, two 0.3 m strokes, and speed 15.6 m/s.
 /// Require sufficient absorption, peak acceleration at most 320 m/s^2, and first-force no greater than second-force.
+/// Start at the bad tip design `[4.05e5, 4.05e5] N` and print the box, its area relative to the
+/// largest analytic good box, its exact good share, and an independent sampled purity.
 /// A sampled candidate supports design exploration. It does not establish time-resolved occupant or structural safety.
 fn main() -> Result<()> {
     let command = LessonOptions::from_env()?;
@@ -27,12 +37,15 @@ fn main() -> Result<()> {
         geometry.bounds.lower(),
         geometry.bounds.upper()
     );
-    let known = array![[350e3, 500e3, 2000.0, 0.3, 0.3]];
+    // The tip of the good triangle is F1 = F2 = E/(d1+d2) = 405600 N. Round it down to a bad start.
+    let start = array![[4.05e5, 4.05e5, 2000.0, 0.3, 0.3]];
     println!(
-        "Reference response [energy J, acceleration m/s^2, order N]: {}",
-        crash_measures(known.view(), 15.6)?.performance_measure()
+        "Start response [energy J, acceleration m/s^2, order N]: {}",
+        crash_measures(start.view(), 15.6)?.performance_measure()
     );
-    println!("Analytic reference: [-11640, 250, -150000]");
+    println!(
+        "Analytic start response: [360, 202.5, 0]; the positive energy balance makes the start a bad design"
+    );
     let fixed = FixedVariableMapping::new(
         |samples: ArrayView2<'_, f64>| crash_measures(samples, 15.6),
         vec![None, None, Some(2000.0), Some(0.3), Some(0.3)],
@@ -48,7 +61,7 @@ fn main() -> Result<()> {
     )?;
     evaluator.set_diagnostics(command.diagnostics);
     let domain = DesignBox::new(array![1e5, 1e5], array![1e6, 1e6])?;
-    let initial = DesignBox::new(array![350e3, 500e3], array![350e3, 500e3])?;
+    let initial = DesignBox::new(array![4.05e5, 4.05e5], array![4.05e5, 4.05e5])?;
     let result = optimize_box_seeded(
         &mut evaluator,
         &initial,
@@ -68,6 +81,20 @@ fn main() -> Result<()> {
         result.candidate_box.lower(),
         result.candidate_box.upper()
     );
+    let reference_area = geometry.bounds.volume();
+    println!(
+        "Box area relative to the largest analytic good box: {:.1} percent",
+        100.0 * result.candidate_box.volume() / reference_area
+    );
+    match good_area_fraction(&geometry, &result.candidate_box)? {
+        Some(share) => println!(
+            "Exact good share of the box area (box purity): {:.2} percent",
+            100.0 * share
+        ),
+        None => {
+            println!("Exact good share of the box area: unavailable, because the box has no area")
+        }
+    }
     let validation = sample_box(
         &result.candidate_box,
         2000,

@@ -1,13 +1,16 @@
 //! Run the packaged crash workbook with its actual compiled native evaluator.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin application_crash_workbook -- --headless`.
 //! Optional desktop use: add `--features gui` before `--bin`, then pass `--gui` after `--`.
+//! The workbook selects the display monitor. `--monitor N` replaces that value for one run.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::path::PathBuf;
 
-use designopt_examples::crash_xray::{CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, crash_registry};
+use designopt_examples::crash_xray::{
+    CRASH_EVALUATOR_ID, CRASH_EVALUATOR_VERSION, apply_monitor_override, crash_registry,
+};
 use designopt_xray::{JobControl, XRayDomain, XRayError, XRaySession, compute_projections};
 
 /// Explicit launcher inputs. Headless execution is the default and creates no window.
@@ -15,17 +18,19 @@ struct Arguments {
     workbook: PathBuf,
     output: Option<PathBuf>,
     samples: Option<usize>,
+    monitor: Option<usize>,
     seed: u64,
     gui: bool,
 }
 
 /// Read native flags and return `None` after displaying help.
-/// Reject unknown controls. Optional sample counts must be positive; seeds are unsigned integers.
+/// Reject unknown controls. Optional sample counts and monitor ordinals must be positive; seeds are unsigned integers.
 fn arguments() -> designopt_xray::Result<Option<Arguments>> {
     let mut arguments = Arguments {
         workbook: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("data/XRayInputCarCrash.xlsx"),
         output: None,
         samples: None,
+        monitor: None,
         seed: 31,
         gui: false,
     };
@@ -35,13 +40,13 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
         match text.as_ref() {
             "--help" | "-h" => {
                 println!(
-                    "Native crash workbook\n\n--workbook FILE  Override the packaged workbook\n--headless       Compute without a window (default)\n--gui            Open the optional native GUI; requires --features gui\n--samples N      Explicit positive projection sample override\n--seed N         Native random seed (default 31)\n--output NEW_DIR Export headless CSV, JSON, and SVG evidence to a new directory"
+                    "Native crash workbook\n\n--workbook FILE  Override the packaged workbook\n--headless       Compute without a window (default)\n--gui            Open the optional native GUI; requires --features gui\n--samples N      Explicit positive projection sample override\n--monitor N      One-based display monitor; replaces the workbook value (the last monitor when N exceeds the count)\n--seed N         Native random seed (default 31)\n--output NEW_DIR Export headless CSV, JSON, and SVG evidence to a new directory"
                 );
                 return Ok(None);
             }
             "--headless" => arguments.gui = false,
             "--gui" => arguments.gui = true,
-            "--workbook" | "--output" | "--samples" | "--seed" => {
+            "--workbook" | "--output" | "--samples" | "--monitor" | "--seed" => {
                 let value = inputs
                     .next()
                     .ok_or_else(|| XRayError::InvalidInput(format!("{text} requires a value")))?;
@@ -56,6 +61,15 @@ fn arguments() -> designopt_xray::Result<Option<Arguments>> {
                             return Err(XRayError::InvalidInput("samples must be positive".into()));
                         }
                         arguments.samples = Some(count);
+                    }
+                    "--monitor" => {
+                        let ordinal = value.to_string_lossy().parse::<usize>().map_err(|_| {
+                            XRayError::InvalidInput("monitor must be a positive integer".into())
+                        })?;
+                        if ordinal == 0 {
+                            return Err(XRayError::InvalidInput("monitor must be positive".into()));
+                        }
+                        arguments.monitor = Some(ordinal);
                     }
                     _ => {
                         arguments.seed = value.to_string_lossy().parse().map_err(|_| {
@@ -111,9 +125,16 @@ fn main() -> designopt_xray::Result<()> {
         config.evaluator_version
     );
     println!("Work plan: {:?}", config.plan_workload()?);
+    let workbook_monitor = config.monitor;
+    let monitor = apply_monitor_override(&mut config, arguments.monitor)?;
     println!(
-        "Display settings: monitor {}; maximum plot columns {}",
-        config.monitor, config.maximum_number_of_plots_per_row
+        "Display settings: monitor {monitor} ({}); maximum plot columns {}",
+        if arguments.monitor.is_some() {
+            format!("--monitor replaces the workbook value {workbook_monitor}")
+        } else {
+            "workbook value".to_string()
+        },
+        config.maximum_number_of_plots_per_row
     );
     let domain = XRayDomain::new(config)?;
     let mut session = XRaySession::new(domain);
