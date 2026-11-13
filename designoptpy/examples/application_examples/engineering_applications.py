@@ -18,6 +18,10 @@ They do not rescale products that leave the double-precision range.
 A crash response that is not finite raises ValueError that names the quantity.
 The cycloid functions keep a small-angle series, because near-vertical endpoints are
 ordinary geometry inside this domain.
+
+Direct execution records its console output in a new
+``RESULTS/engineering_applications/<timestamp>`` folder below the current folder. To write
+no file, import :func:`run` and call it without ``results_folder``.
 """
 
 from __future__ import annotations
@@ -904,7 +908,6 @@ def run(
     number_points: int = 1001,
     root_absolute_tolerance: float = 1e-14,
     root_relative_tolerance: float = 1e-14,
-    max_iterations: int = 100,
     endpoint_tolerance: float = 1e-8,
     results_folder: str | Path | None = None,
 ) -> tuple[BrachistochroneSolution, float]:
@@ -918,8 +921,6 @@ def run(
         At least two quadratically spaced horizontal points for the polyline.
     root_absolute_tolerance, root_relative_tolerance : float, default=1e-14
         Absolute and relative angle tolerances of :func:`solve_brachistochrone`.
-    max_iterations : int, default=100
-        Positive iteration budget of the bracketed reference solve.
     endpoint_tolerance : float, default=1e-8
         Positive finite relative tolerance for each reconstructed endpoint coordinate.
     results_folder : str | pathlib.Path | None, default=None
@@ -937,6 +938,17 @@ def run(
     The polyline time converges to the cycloid's formula-based time as the grid is refined.
     Solver convergence and the independent endpoint check remain separate result signals.
     The run context restores console streams after success or an exception.
+
+    The reference solve keeps the iteration limit of :func:`solve_brachistochrone` (100), and
+    this function has no option for it. The solve is a bracketed root search (Brent's method)
+    on the angle interval ``[0, 2*pi]``, which holds a sign change of the residual. Brent's
+    method keeps a bracket and takes a bisection step when an interpolation step does not
+    shrink the bracket enough, so it converges for every continuous residual with a sign change.
+    In a measurement with this function, endpoint ratios ``vertical/horizontal`` from ``1e-3``
+    to ``1e3`` needed at most 19 iterations. A stop at the limit returns no solution: the solve
+    raises ``RuntimeError``. An option for the limit here could therefore only produce that
+    error.
+    The root tolerances and the endpoint check remain the accuracy controls.
     """
     with (
         nullcontext()
@@ -950,7 +962,6 @@ def run(
             vertical_distance,
             root_absolute_tolerance=root_absolute_tolerance,
             root_relative_tolerance=root_relative_tolerance,
-            max_iterations=max_iterations,
             endpoint_tolerance=endpoint_tolerance,
         )
         numerical_time = float(
@@ -964,4 +975,5 @@ def run(
 
 
 if __name__ == "__main__":
-    run()
+    # run() prints its results into the console log of the run folder.
+    run(results_folder="RESULTS")

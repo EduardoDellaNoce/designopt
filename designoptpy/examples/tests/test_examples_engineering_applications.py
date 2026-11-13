@@ -749,6 +749,11 @@ def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) 
     None
         No return value. Assertions protect inspectable results and isolated run output.
 
+    Notes
+    -----
+    A negative horizontal distance fails the endpoint check of the reference solve inside the
+    run folder, so the failure path also restores the console streams.
+
     Regression: example archives copying executable source or leaving console capture active.
     """
     stdout, stderr = sys.stdout, sys.stderr
@@ -761,7 +766,7 @@ def test_engineering_run_records_outputs_without_copying_source(tmp_path: Path) 
     assert "brachistochrone" in log
     assert "sampled-polyline time" in log
     assert not list(run_folder.rglob("*.py"))
-    with pytest.raises(RuntimeError, match="converge"):
-        run_engineering_study(max_iterations=1, results_folder=tmp_path)
+    with pytest.raises(ValueError, match="endpoint distances"):
+        run_engineering_study(horizontal_distance=-1.0, results_folder=tmp_path)
     assert sys.stdout is stdout
     assert sys.stderr is stderr
