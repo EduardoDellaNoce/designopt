@@ -124,8 +124,8 @@ fn ellipsoid_deficits(samples: ArrayView2<'_, f64>) -> designopt_core::Result<De
 
 /// Run the settings of the `component_hull_4d` benchmark case for one seed and a number of iterations per phase.
 ///
-/// The case has two 2D hulls, 64 samples, and 4 iterations per phase. A debug build takes about 24 seconds per run
-/// of the full case, so the test runs fewer iterations. The release probe of the benchmark compares all of them.
+/// The case has two 2D hulls, 64 samples, and 4 iterations per phase. A debug run of the full case is long,
+/// so the test runs fewer iterations. The release probe of the benchmark compares all of them.
 fn hull_benchmark_run(seed: u64, iterations: usize, fast: bool) -> ComponentOptimizationResult {
     let domain = DesignBox::new(Array1::from_elem(4, -1.0), Array1::from_elem(4, 1.0)).unwrap();
     let initial = DesignBox::new(Array1::from_elem(4, -0.5), Array1::from_elem(4, 0.5)).unwrap();

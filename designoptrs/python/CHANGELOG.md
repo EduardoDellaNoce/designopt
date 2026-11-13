@@ -11,6 +11,18 @@
 
 ## Unreleased
 
+- Common-design options accept `check_with_linear_program` (default true) and `physical_linear_rows`
+  (`{"matrix": ..., "rhs": ...}`). Results report `linear_program`, and family diagnostics report `linear_program_tests`.
+  Result signal: a common-design search miss over planar and box regions can now be feasible or certified infeasible.
+- Leanness results report `combined_updates`, `per_removal_updates`, and `combined_update_fallbacks`; iteration records
+  and component results report the matching `leanness_*` counts.
+- Planar region options accept `redundancy_rule`: `"exact"` (default, no change) or `"witness"`, an opt-in rule that
+  removes older cuts without a witness with no proof. It can remove a cut that still bounds the region.
+- Result signal: `pareto_search` and `pareto_search_domain` report an archive stall as `status` `stalled` with `success` false.
+  `solver_status` stays `archive_stall`. Before, the stall reported `converged` and success.
+- `pareto_search` and `pareto_search_domain` accept `options["hypervolume_target"] = {"reference_point": ..., "target": ...}`.
+  A reached target reports `objective_threshold` and success. Records hold `hypervolume`; results hold `final_hypervolume` and `hypervolume_target`.
+  `pareto_search` now reports `status` from the same public status rule as `pareto_search_domain`.
 - **Breaking.** The distribution and the import package are `designoptrs`, and the native module is `designoptrs._native`.
   No alias keeps the earlier names. Install the `designoptrs` wheel and write `import designoptrs`.
 - **Breaking.** `read_box_batch_cases`, `read_component_batch_cases`, and `write_batch_cases` use the batch-table schema of

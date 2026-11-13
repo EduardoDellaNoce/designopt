@@ -277,7 +277,7 @@ A stored configuration holds every observation, so this keeps a stamp cheap. The
 A stamp of another revision cannot match, so the check then needs no texts. The freshness checks of `XRaySession` use it.
 Clones of `XRaySampleData` share their observations. A configuration edit therefore copies no stored row, and the
 revision check serializes the other numerical fields only. A bound edit with stored observations therefore copies and
-serializes no stored row. It still validates every row. With 50,000 stored rows, a bound edit takes about 0.2 ms.
+serializes no stored row. It still validates every row. With 50,000 stored rows, a bound edit takes less than a hundredth of the time of a version that serialized every row.
 Do not compare full display JSON to decide numerical freshness.
 Native ChaCha8 seeds replay native draws for fixed versions and inputs.
 They do not reproduce NumPy random draws.
@@ -501,7 +501,7 @@ A text field that has the focus receives letter keys first, so typing never star
 Hovering and dragging stay fast with many samples, because the window converts the sample markers to triangles once.
 It repeats this only when the evidence, the plot size, a color, the markers, or the hidden classes change.
 The emphasized class has its own kept triangles, so the first frame of an emphasis builds them and later frames reuse them.
-A tab change that changes the panel width moves the kept triangles of every plot once. With 10 projections of 20,000 samples, such a frame takes about 4 ms longer.
+A tab change that changes the panel width moves the kept triangles of every plot once, so that one frame takes longer. Later frames reuse the moved triangles.
 
 `monitor` is a one-based native monitor ordinal.
 The interactive launcher orders monitors by primary status, desktop position, and native identifier.

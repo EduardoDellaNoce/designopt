@@ -1656,8 +1656,20 @@ class BruteForceOptions(TypedDict, total=False):
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
 
+class HypervolumeTarget(TypedDict):
+    """Stop Pareto search when its archive hypervolume up to reference_point reaches target.
+
+    reference_point holds one finite value per minimized objective. target is positive and finite.
+    """
+    reference_point: ArrayLike
+    target: float
+
 class ParetoSearchOptions(TypedDict, total=False):
-    """Describe checked native fields for ParetoSearchOptions."""
+    """Describe checked native fields for ParetoSearchOptions.
+
+    hypervolume_target=None (default) runs without a target. A reached target ends the search with
+    status objective_threshold and success. An archive stall reports status stalled and no success.
+    """
     population_size: int
     offspring_size: int | None
     max_iterations: int
@@ -1673,6 +1685,12 @@ class ParetoSearchOptions(TypedDict, total=False):
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
+    hypervolume_target: HypervolumeTarget | None
+
+class HypervolumeTargetRecord(TypedDict):
+    """Describe the hypervolume target that a Pareto result returns."""
+    reference_point: FloatArray
+    target: float
 
 class MultiobjectivePopulation(TypedDict):
     """Describe checked native fields for MultiobjectivePopulation."""
@@ -1686,6 +1704,7 @@ class ParetoIteration(TypedDict):
     invalid_evaluations: int
     front_change: float
     stall_iterations: int
+    hypervolume: float | None
     pareto_designs: FloatArray | None
     pareto_objectives: FloatArray | None
     population: MultiobjectivePopulation | None
@@ -1715,6 +1734,8 @@ class ParetoResult(TypedDict):
     qualification_available: bool
     counts: EvaluationCounts
     planned_initial_population: FloatArray | None
+    final_hypervolume: float | None
+    hypervolume_target: HypervolumeTargetRecord | None
 
 ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling']
 DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
@@ -1831,6 +1852,7 @@ class FeasibleParetoIteration(TypedDict):
     invalid_objectives: int
     front_change: float
     stall_iterations: int
+    hypervolume: float | None
     archive: list[FeasibleParetoCandidate] | None
     population: list[FeasibleParetoCandidate] | None
     selection_ranks: list[int] | None
@@ -1851,6 +1873,8 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     initial_population: list[FeasibleParetoCandidate] | None
     final_population: list[FeasibleParetoCandidate] | None
     history: list[FeasibleParetoIteration]
+    final_hypervolume: float | None
+    hypervolume_target: HypervolumeTargetRecord | None
 
 class ProgramBoundsInput(TypedDict):
     """Describe checked native fields for ProgramBoundsInput."""
@@ -2484,6 +2508,9 @@ class ComponentLeannessResult(TypedDict):
     unavailable_trials: int
     shortcut_trials: int
     rank_deficient_trials: int
+    combined_updates: int
+    per_removal_updates: int
+    combined_update_fallbacks: int
 
 class ComponentGeometryEvidence(TypedDict):
     """Describe checked native fields for ComponentGeometryEvidence."""
@@ -2535,6 +2562,9 @@ class ComponentIterationRecord(TypedDict):
     leanness_cuts: int
     leanness_shortcut_trials: int
     leanness_rank_deficient_trials: int
+    leanness_combined_updates: int | None
+    leanness_per_removal_updates: int | None
+    leanness_combined_update_fallbacks: int | None
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal['exploration', 'consolidation']
@@ -2575,6 +2605,9 @@ class ComponentOptimizationResult(TypedDict):
     geometry_cells: int
     leanness_candidates: int
     leanness_cuts: int
+    leanness_combined_updates: int | None
+    leanness_per_removal_updates: int | None
+    leanness_combined_update_fallbacks: int | None
     initial_regions: list[CandidateRegion]
     design_space: DesignBox
     component_layout: ComponentLayout
@@ -2871,6 +2904,21 @@ FamilyConstraintOptionT = TypeVar('FamilyConstraintOptionT')
 FamilyOptimizerOptionT = TypeVar('FamilyOptimizerOptionT')
 _KeywordOptionT_contra = TypeVar('_KeywordOptionT_contra', contravariant=True)
 
+class LinearInequalities(TypedDict):
+    """Rows matrix @ x <= rhs: an outer linear description of physical feasibility for the linear-program test."""
+    matrix: ArrayLike
+    rhs: ArrayLike
+
+class PolyhedralEvidence(TypedDict):
+    """Linear-program intersection evidence: a Chebyshev-center witness or a checked Farkas certificate."""
+    outcome: Literal['interior', 'empty', 'undecided', 'not-applicable']
+    point: FloatArray | None
+    is_applicable: bool
+    number_rows: int
+    program_status: str | None
+    largest_normalized_residual: float | None
+    certificate_residual: float | None
+
 class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     """Describe checked native fields for CommonDesignOptions."""
     known_designs: Sequence[ArrayLike]
@@ -2887,6 +2935,8 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     membership_residual_function: Callable[[FloatArray, list[CandidateRegion]], ArrayLike] | FamilyMembershipResidual[MembershipOptionT] | None
     membership_residual_options: dict[str, MembershipOptionT] | None
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
+    check_with_linear_program: bool
+    physical_linear_rows: LinearInequalities | None
 
 class GroupingOptions(TypedDict, total=False):
     """Describe checked native fields for GroupingOptions."""
@@ -2939,6 +2989,7 @@ class FamilyDiagnostics(TypedDict):
     backtracking_steps: int
     singleton_fallbacks: int
     cache_entries: int
+    linear_program_tests: int
     requested_method: CliqueMethod | None
     selected_method: CliqueMethod | None
     number_product_variants: int | None
@@ -2980,6 +3031,7 @@ class CommonDesignResult(TypedDict):
     adapter_output: ContinuousOptimizerOutput | None
     evidence: SubproblemEvidence | None
     reason: CommonDesignReason
+    linear_program: PolyhedralEvidence | None
 
 class BoxGrouping(TypedDict):
     """Describe checked native fields for BoxGrouping."""
@@ -5270,7 +5322,12 @@ class RegionScoringOptions(TypedDict, total=False):
     score_bad: Literal['euclidean-norm', 'worst-case']
 
 class PlanarRegionOptions(TypedDict, total=False):
-    """Control plane movement, evidence sizing, and optional duplicate or redundant-cut removal."""
+    """Control plane movement, evidence sizing, and optional duplicate or redundant-cut removal.
+
+    redundancy_rule='exact' (default) removes a cut without a witness only with a linear-program proof.
+    'witness' removes older cuts without a witness with no proof and solves no linear program, but it can remove a cut that
+    still bounds the region, so the region can accept bad designs.
+    """
     tolerance: float | None
     shape_definition: Literal['none', 'extremes', 'extremes-and-anchors']
     measure_samples: int | None
@@ -5283,6 +5340,7 @@ class PlanarRegionOptions(TypedDict, total=False):
     check_redundancy_cadence: int
     perform_detailed_redundancy_check: bool
     redundancy_margin: float
+    redundancy_rule: Literal['exact', 'witness']
     growth_direction_type: Literal['plane-direction', 'away-from-center']
 
 class CornerRegionOptions(TypedDict, total=False):
@@ -5345,6 +5403,6 @@ class FamilyOptimizerWithOptions(Protocol[_KeywordOptionT_contra]):
         """Return a candidate report, or exchange finite in-bound query batches for actual native trial evidence."""
         ...
 
-CommonDesignReason: TypeAlias = Literal['no-regions', 'empty-bound-intersection', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'contains-certified-infeasible-subset', 'sampled-witness', 'configured-finder']
+CommonDesignReason: TypeAlias = Literal['no-regions', 'empty-bound-intersection', 'score-search-disabled', 'cancelled', 'existing-design', 'score-search-proposal', 'score-search-start', 'score-search-miss', 'evaluation-budget', 'contains-certified-infeasible-subset', 'sampled-witness', 'configured-finder', 'linear-program-witness', 'certified-empty-linear-program']
 CliqueMethod: TypeAlias = Literal['auto', 'repeat-search', 'depth-level', 'pure-backtracking']
 SubproblemStopReason: TypeAlias = Literal['cancelled', 'evaluation-budget', 'certified-infeasible-group', 'search-miss-group']

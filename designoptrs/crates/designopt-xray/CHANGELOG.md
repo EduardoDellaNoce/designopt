@@ -48,8 +48,9 @@
 - Add `XRayDomain::stamp_matches`. It gives the result of `stamp()? == *stamp` and copies no text. A stamp of another
   revision cannot match, so the check then builds no text. `XRaySession::projections_current`,
   `XRaySession::optimization_current`, and `XRayDomain::configuration_status` use this check.
-- A bound edit with 50,000 stored rows took about 29 ms, and one with 200,000 rows about 114 ms, because each edit
-  serialized every row twice. A drag of a box line therefore ran at about 25 and 6 frames per second.
+- Before, the time of a bound edit grew with the number of stored rows, because each edit serialized every row twice.
+  With 200,000 rows, an edit took about four times as long as with 50,000 rows, so a drag of a box line updated about
+  four times less often.
   The current, historical, and stale results are the same.
 
 ### Workbook cell values mean the same in DesignOptPy and DesignOptRs (breaking)
@@ -108,7 +109,7 @@
 - A stored projection request validates the stored arrays once and selects the rows of each pair once. Before, it validated the arrays and selected the rows twice per pair: once for the work plan and once for the panel.
 - `XRayDomain` serializes an installed configuration at most once, at its first stamp, and later stamps copy the text. Before, each stamp serialized the complete configuration twice, with every stored observation, and a request takes two stamps. The domain now keeps both texts in memory.
 - Panel matrices copy their rows directly instead of through `ndarray::select`, which builds one view per row.
-- The results are the same. On the 50,000-row, 28-pair benchmark, the median of one recomputation went from 432 ms to 112 ms.
+- The results are the same. On the 50,000-row, 28-pair benchmark, the median of one recomputation fell to about a quarter of its former time (ratio 0.26).
 
 ### Native window
 
@@ -120,7 +121,7 @@
 - Black lines show the box of the shown samples, and blue lines show the current box.
 - Optimize now also updates the projections of its new box.
 - Save writes to a new timestamped folder below the save path, which defaults to `RESULTS/XRay`.
-- The sample markers are converted to triangles once, so a frame takes about 3 ms with 10 projections of 1000 samples while hovering or dragging.
+- The sample markers are converted to triangles once, so hovering and dragging no longer convert them in every frame.
 - The valid category uses a darker green in the GUI and the SVG export, because the light background needs more contrast.
 - Add `SelectedSample::response_states`.
 

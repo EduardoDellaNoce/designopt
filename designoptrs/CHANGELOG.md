@@ -11,6 +11,73 @@
 
 ## Unreleased
 
+### Pareto search: archive stall is a stall, and a hypervolume target gives success (result signal)
+
+- The Pareto archive stall reports `Stalled` (public status `stalled`) and `success = false`, in `designopt-point`, the bridge,
+  and Python. `solver_status` stays `archive_stall`. The stall tests no optimality condition of the front. Before, it reported
+  `converged` and success.
+- New `hypervolume::pareto_hypervolume` (staircase sum for two objectives, hypervolume by slicing objectives for more, exact
+  power-of-two scaling against underflow, `None` on overflow and when a scaled distance or a slice product falls below the normal
+  range, where measure can be lost) and `ParetoSearchOptions::hypervolume_target` (default `None`).
+  A reached target stops the search with `ObjectiveThreshold` and success. The constrained form recomputes the hypervolume on the
+  checked archive and reports `final_objective_threshold_failed` when removed rows lower it below the target.
+  See the `designopt-point` changelog.
+
+### Region geometry (result signal for 9 or more coordinates)
+
+- The automatic rounding allowance of planar membership, the planar proposal slack, the planar witness check, hull membership,
+  and catalogue membership uses the factor `max(10, d + 2)` instead of 10, for `d` coordinates. It exceeds the forward
+  rounding bound `gamma_(d+1)` of a `d`-term projection in every dimension, so a point exactly on a plane is retained.
+  Labels with at most 8 coordinates do not change.
+- Add `CandidateRegion::inside_labels`. Corner box removal answers it with coordinate comparisons and no score matrix.
+  Labels are bit-identical. Sampling, measures, purity, and component trimming use it.
+- Add the opt-in planar `redundancy_rule = witness` (default `exact`, no change): it removes older cuts without a witness with
+  no proof. Tradeoff: it can remove a cut that still bounds the region, so the region can accept bad designs.
+- Add `CandidateRegion::membership_half_spaces` for planar and box regions. See the `designopt-regions` changelog.
+
+### Solution spaces (result signal)
+
+- `estimate_solution_space_purity` draws every validation row inside the region: a box directly, a component product one
+  component at a time with `sample_region`. Every method gets all its draws. The `sampling_box` argument and `in_region_count`
+  are removed (breaking), and `proposal_count` and `sampling_termination` are added. Validation records and printed purities change.
+- The common-design search runs a linear-program intersection test last, when no witness was found and every region is planar
+  or a box (`check_with_linear_program`, default true). A checked Chebyshev center is a witness, and a checked Farkas
+  certificate proves emptiness (`CertifiedEmptyLinearProgram`). Search misses can become feasible or certified infeasible.
+  `physical_linear_rows` adds an outer linear description of the physical constraint.
+- Leanness applies the accepted cuts of planar and zero-detach corner components in one combined update after the last
+  exclusion, with a containment check and a counted fallback to one update per exclusion. Regions do not change; new counters
+  `combined_updates`, `per_removal_updates`, and `combined_update_fallbacks` reach the iteration records, results, and bindings.
+- Component trimming stores exact-mask proposals only during unanchored passes. Every measured reuse came from those entries.
+  See the `designopt-sso` changelog.
+
+### Examples: default runs use the study configuration (result signal)
+
+- A native example command without options runs the configuration of its lesson or study. Tests pass their own small budgets.
+  The continuous-area study (two area values per bar, 100 samples, 20 iterations per phase, 1000 validation draws), the UAV
+  product family (box SSO defaults, every overlap pattern, shared-design search defaults), and tutorial 09 (100 samples, five
+  and three iterations, library measure settings) change their default runs: counts, measures, and termination reasons change,
+  and the runs cost more. Each study prints its budgets and accepts options that replace them; the README gives a fast first run
+  and a relative run-time table. A default run still writes no file, because the qualification behavior group runs every
+  featureless binary without arguments. The continuous-area study lengthens that group in the debug build.
+- The UAV product family compares boxes one catalogue component at a time, searches one shared component design per largest
+  overlapping group with the catalogue hull as physical constraint and its facets as linear-program rows, and checks each
+  witness with every product model. Before, it read the overlap result of the first design coordinate only.
+- The crash box starts at the bad tip design `[4.05e5, 4.05e5] N` and reports the exact good share of the box
+  (`crash_xray::good_area_fraction`). The crash workbook accepts `--monitor N`. The population search exposes the swarm
+  weights and velocity bound and explains order-2 stability. See the `designopt-examples` changelog.
+
+### Documentation states no absolute run times
+
+- Unreleased changelog entries, READMEs, and test documentation give measured run times as ratios against the former code or
+  as qualitative words, because an absolute time depends on the computer and its load. Configuration values with time units,
+  such as the default X-Ray deadline, stay unchanged.
+
+### Benchmarks and examples
+
+- Add the benchmark `MicroActuator3D-Log10Voltage`: output two is `log10` of the pull-in voltage, with the limit `2`.
+  The good designs are those of `MicroActuator3D`. See the `designopt-point` changelog.
+- The continuous-area study and the data-to-model binary use the new purity estimator. Their validation output changes.
+
 ### DesignOptRs product and interface names (breaking)
 
 - The product is DesignOptRs, and its interfaces carry new names. The Python distribution and its import package are
@@ -84,7 +151,7 @@
 ### Surrogate speed and network start
 
 - Support-vector regression uses LIBSVM's second-order SMO with a gap tolerance (`tolerance`, default 1e-6), not an exhaustive pair search.
-  `svr_fit_500` fell from about a minute to milliseconds. The option and diagnostic names change. See the `designopt-surrogate` changelog.
+  The release benchmark `svr_fit_500` became about 2000 to 4000 times faster. The option and diagnostic names change. See the `designopt-surrogate` changelog.
 - Support-vector regression and both SVM classifier solvers certify convergence soundly: an exact equality residual,
   a compensated gradient with a stated rounding allowance, and a feasibility repair when only a bounded coefficient
   can absorb the residual. Five extreme inputs, one with underflowing kernel products, no longer report false

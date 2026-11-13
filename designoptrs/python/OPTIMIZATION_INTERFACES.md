@@ -561,6 +561,15 @@ class ParetoSearchOptions(TypedDict, total=False):
     retain_populations: bool
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
+    hypervolume_target: HypervolumeTarget | None
+
+class HypervolumeTarget(TypedDict):
+    reference_point: ArrayLike
+    target: float
+
+class HypervolumeTargetRecord(TypedDict):
+    reference_point: FloatArray
+    target: float
 
 class MultiobjectivePopulation(TypedDict):
     points: FloatArray
@@ -572,6 +581,7 @@ class ParetoIteration(TypedDict):
     invalid_evaluations: int
     front_change: float
     stall_iterations: int
+    hypervolume: float | None
     pareto_designs: FloatArray | None
     pareto_objectives: FloatArray | None
     population: MultiobjectivePopulation | None
@@ -600,6 +610,8 @@ class ParetoResult(TypedDict):
     qualification_available: bool
     counts: EvaluationCounts
     planned_initial_population: FloatArray | None
+    final_hypervolume: float | None
+    hypervolume_target: HypervolumeTargetRecord | None
 
 def covariance_matrix_adaptation(objective: Callable[[FloatArray], float], initial_mean: ArrayLike, bounds: DesignBox, *, seed: int=0, options: CovarianceMatrixAdaptationOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None) -> PopulationResult:
     ...
@@ -625,6 +637,10 @@ Sample exhaustion is unsuccessful completion. A finite threshold hit can report 
 Pareto callbacks return at least two minimized objective values with fixed width.
 Native nondominance ranks and crowding distances select survivors.
 Archive tolerance and archive change use raw objective units. Archive stall does not prove a complete front.
+An archive stall reports `status` `stalled` and `success` false. `solver_status` stays `archive_stall`.
+`hypervolume_target` (default `None`) stops the search when the archive hypervolume up to `reference_point` reaches `target`.
+That stop reports `objective_threshold` and success. `pareto_search_domain` keeps it only when the checked archive still reaches the target,
+and otherwise reports `final_objective_threshold_failed`. Records hold `hypervolume`, and results hold `final_hypervolume`.
 Rejected vector observations remain None. Unknown objective width remains None when no callback ran.
 All methods preserve original callback failures and native counts.
 Seeds record ChaCha8Rng provenance and do not reproduce NumPy random streams.
@@ -740,6 +756,7 @@ class FeasibleParetoIteration(TypedDict):
     invalid_objectives: int
     front_change: float
     stall_iterations: int
+    hypervolume: float | None
     archive: list[FeasibleParetoCandidate] | None
     population: list[FeasibleParetoCandidate] | None
     selection_ranks: list[int] | None
@@ -759,6 +776,8 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     initial_population: list[FeasibleParetoCandidate] | None
     final_population: list[FeasibleParetoCandidate] | None
     history: list[FeasibleParetoIteration]
+    final_hypervolume: float | None
+    hypervolume_target: HypervolumeTargetRecord | None
 
 def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
     ...

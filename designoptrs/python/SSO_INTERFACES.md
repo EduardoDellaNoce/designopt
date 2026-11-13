@@ -312,6 +312,9 @@ class ComponentLeannessResult(TypedDict):
     unavailable_trials: int
     shortcut_trials: int
     rank_deficient_trials: int
+    combined_updates: int
+    per_removal_updates: int
+    combined_update_fallbacks: int
 
 class ComponentGeometryEvidence(TypedDict):
     change: float | None
@@ -372,6 +375,9 @@ class ComponentIterationRecord(TypedDict):
     leanness_cuts: int
     leanness_shortcut_trials: int
     leanness_rank_deficient_trials: int
+    leanness_combined_updates: int | None
+    leanness_per_removal_updates: int | None
+    leanness_combined_update_fallbacks: int | None
     leanness: ComponentLeannessResult | None
     iteration: int
     phase: Literal["exploration", "consolidation"]
@@ -411,6 +417,9 @@ class ComponentOptimizationResult(TypedDict):
     geometry_cells: int
     leanness_candidates: int
     leanness_cuts: int
+    leanness_combined_updates: int | None
+    leanness_per_removal_updates: int | None
+    leanness_combined_update_fallbacks: int | None
     initial_regions: list[CandidateRegion]
     design_space: DesignBox
     component_layout: ComponentLayout
@@ -915,6 +924,19 @@ class ContinuousSearchOptions(TypedDict, total=False):
     stop_when_feasible: bool
     retain_history: bool
 
+class LinearInequalities(TypedDict):
+    matrix: ArrayLike
+    rhs: ArrayLike
+
+class PolyhedralEvidence(TypedDict):
+    outcome: Literal["interior", "empty", "undecided", "not-applicable"]
+    point: FloatArray | None
+    is_applicable: bool
+    number_rows: int
+    program_status: str | None
+    largest_normalized_residual: float | None
+    certificate_residual: float | None
+
 class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     known_designs: Sequence[ArrayLike]
     check_existing_samples: bool
@@ -930,6 +952,8 @@ class CommonDesignOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerO
     membership_residual_function: Callable[[FloatArray, list[CandidateRegion]], ArrayLike] | FamilyMembershipResidual[MembershipOptionT] | None
     membership_residual_options: dict[str, MembershipOptionT] | None
     score_optimizer_options: dict[str, CommonOptimizerOptionT] | None
+    check_with_linear_program: bool
+    physical_linear_rows: LinearInequalities | None
 
 class GroupingOptions(TypedDict, total=False):
     retain_history: bool
@@ -977,6 +1001,7 @@ class FamilyDiagnostics(TypedDict):
     backtracking_steps: int
     singleton_fallbacks: int
     cache_entries: int
+    linear_program_tests: int
     requested_method: str | None
     selected_method: str | None
     number_product_variants: int | None
@@ -1014,6 +1039,7 @@ class CommonDesignResult(TypedDict):
     adapter_output: ContinuousOptimizerOutput | None
     evidence: SubproblemEvidence | None
     reason: str
+    linear_program: PolyhedralEvidence | None
 
 class BoxGrouping(TypedDict):
     assignment: AssignmentScheme
@@ -1920,6 +1946,9 @@ Planar detailed redundancy checks default to every fifth cut-adding update.
 Corner checks default to every tenth cut-adding update. Growth and evidence-only refreshes consume no cadence slot.
 Keeping redundant cuts longer saves proof work but can change later growth and search quality.
 Setting the cadence to one requests a detailed check at every eligible update.
+Planar `redundancy_rule` is `"exact"` by default: a cut without a witness is removed only with a linear-program proof.
+`"witness"` removes older cuts without a projected-evidence witness with no proof. It solves no linear program, but it can remove a cut
+that still bounds the region, so the region can accept bad designs and run statuses can change.
 
 Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor proof.
 `sampling_box_maximum_points` defaults to 100000 and must be positive.

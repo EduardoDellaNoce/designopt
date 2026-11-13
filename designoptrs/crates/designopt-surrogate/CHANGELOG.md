@@ -38,7 +38,7 @@
   On 54 random problems, the 1e-6 default never left a larger dual objective than the old rule.
   The old solver hit its limit on 6 of 60 problems (C = 100), which the default made an error. The new solver converged on all.
   Fitted coefficients change within the stopping tolerances. On `svr_fit_500`, test RMSE moved from 0.15173497 to 0.15173469.
-  The release benchmark took 32 to 64 seconds and now takes 16 ms.
+  The release benchmark became about 2000 to 4000 times faster.
   The gradient update uses the stored coefficient changes, as LIBSVM does, not the requested step.
   Before it stops, the solver recomputes the gradient from the stored coefficients and selects again.
   `converged` then requires the certificate of the next entry.
@@ -88,12 +88,12 @@
   scores changed, and the test accuracy changed on 4 problems (0.56 to 0.035, 0.985 to 0.015, 0.15 to 0.85, 0.065 to
   0.935); the mean moved from 0.696 to 0.698. The strict free set, the underflow term, and the correct rounding left
   all 120 sweep fits bit-identical.
-  `svr_fit_500` keeps 2247 updates and converged status, its RMSE moved by 1e-16, and its release median time went from
-  18.4 to 18.7 ms (120 interleaved runs each), within noise. The compensated gradient runs only at candidate stops.
+  `svr_fit_500` keeps 2247 updates and converged status, its RMSE moved by 1e-16, and its release median time changed by
+  a factor of 1.02 (120 interleaved runs each), within noise. The compensated gradient runs only at candidate stops.
 
 - Compute the radial-basis distance of `kernel_matrix` as a direct sum of squared differences when every square is a
   normal float. Subnormal or huge differences keep the scaled `hypot` norm. Kernel values change by rounding only.
-  The 500-row kernel took 30 ms and now takes 7 ms.
+  The 500-row kernel now takes about a quarter of its former time (ratio 0.23).
 
 - Condition Gaussian-process queries one row at a time with one forward substitution: `prior - ||L^-1 k||^2`.
   Built-in kernels sum squared scaled differences directly when every square is a normal float.
@@ -101,7 +101,7 @@
   against a budget of 4.4e-11), and when it was admitted it was not faster than this loop.
   A query now gets the same bits alone or in a batch, so acquisition ties need no runtime ordering check.
   Predictions change by rounding only: on `gp_predict_4096`, the RMSE moved by 1e-16 and the mean deviation by 4e-16.
-  The release benchmark `gp_predict_4096` took 223 ms and now takes 76 ms.
+  The release benchmark `gp_predict_4096` now takes about a third of its former time (ratio 0.34).
   The removed bound limited only the roundoff of the blocked sums against `k'alpha` with the stored `alpha`.
   The error of the fitted `alpha` dominates on ill-conditioned fits, and both predictors share it.
   Against a 50-digit reference on 30 rows with noise deviations 1e-2 to 1e-8, the largest mean errors of both
@@ -111,7 +111,7 @@
   On `gp_predict_4096`, it moved the mean latent deviation by 3e-16 and did not change the release time measurably.
 
 - Skip the rational-quadratic logarithm terms of the likelihood gradient for other kernels. They were computed and not used.
-  Results are bit-identical. The release benchmark `gp_fit_optimized` took 191 ms and now takes 148 ms.
+  Results are bit-identical. The release benchmark `gp_fit_optimized` now takes 0.77 times its former time.
 
 - Raise the `NeuralNetworkOptions` default iteration limit to 1000. The base stays 10 hidden hyperbolic-tangent units, zero L2,
   L-BFGS, and standardized inputs and outputs, now in DesignOptPy and DesignOptRs, because a comparison on smooth responses favored it.
