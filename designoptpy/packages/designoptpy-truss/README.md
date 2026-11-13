@@ -235,7 +235,7 @@ Two free coordinates share a block when one bar extension depends on both, direc
 A connected truss usually forms one large block, but bars with axis-aligned directions can split it.
 The factorization of a block with `m` bars and `n` free coordinates costs `O(m n**2)` operations and `O(m n)` memory.
 This cost dominates the analysis of trusses with many hundreds of nodes.
-As one measured example on one development computer, the check of a braced lattice with 800 nodes took about 0.4 seconds.
+When the bar count of a block grows in proportion to its free coordinates, doubling the block multiplies the cost of the check by about eight.
 
 ### Reuse
 
