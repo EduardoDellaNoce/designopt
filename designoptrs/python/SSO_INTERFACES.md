@@ -1523,8 +1523,8 @@ RegionSnapshotCallback = Callable[[DynamicRegionProvider], DynamicRegionProvider
 AnalyticalScore = Callable[[FloatArray], ArrayLike]
 AnalyticalSnapshotCallback = Callable[[AnalyticalScore], AnalyticalScore]
 
-def dynamic_region(provider: DynamicRegionProvider, *, snapshot: RegionSnapshotCallback | None = None) -> CandidateRegion: ...
-def analytical_region(domain: DesignBox, *, score: AnalyticalScore | None = None, sampling_bounds: DesignBox | None = None, consider_sampling_box: bool = True, descriptor: RegionDescriptor | None = None, snapshot: AnalyticalSnapshotCallback | None = None) -> CandidateRegion: ...
+def dynamic_region(provider: DynamicRegionProvider, *, snapshot: RegionSnapshotCallback | None = None, immutable: bool = False) -> CandidateRegion: ...
+def analytical_region(domain: DesignBox, *, score: AnalyticalScore | None = None, sampling_bounds: DesignBox | None = None, consider_sampling_box: bool = True, descriptor: RegionDescriptor | None = None, snapshot: AnalyticalSnapshotCallback | None = None, immutable: bool = False) -> CandidateRegion: ...
 
 class RegionMetadataData(TypedDict):
     format_version: int
@@ -1542,7 +1542,7 @@ class RegionMetadata:
 
 class RegionRegistry:
     def __init__(self) -> None: ...
-    def register(self, key: str, version: int, restore: Callable[[DynamicRegionSnapshot], DynamicRegionProvider], *, snapshot: RegionSnapshotCallback | None = None) -> None: ...
+    def register(self, key: str, version: int, restore: Callable[[DynamicRegionSnapshot], DynamicRegionProvider], *, snapshot: RegionSnapshotCallback | None = None, immutable: bool = False) -> None: ...
     def restore(self, metadata: RegionMetadata) -> CandidateRegion: ...
 
 class DynamicRegionCut:
@@ -1572,6 +1572,15 @@ Provider authors own that explicit contract. The binding never substitutes gener
 Native construction compares original and detached configuration snapshots.
 Every later operation starts from another detached working copy.
 The retained provider never executes geometry operations or changes its logical rule.
+
+`immutable=True` is an opt-in declaration for providers and analytical scores that never change their own state.
+Every provider that such a provider returns must also be immutable.
+The working copy then is the same Python object, so no `clone_region_snapshot` or `snapshot` call runs.
+A query then makes one Python call instead of two. This helps most when the snapshot copy costs more than the query.
+The default is `False`. It keeps one detached working copy per operation.
+The declaration removes the protection of detached copies. A provider that declares itself immutable but changes its state
+can change frozen geometry and later results. The binding cannot check the declaration.
+`immutable=True` together with a `snapshot` callback raises `ValueError`, because the declaration replaces every snapshot.
 Provider outputs from growth, initialization, and trimming are frozen through the same protocol.
 Returned rules keep their declared domain and pass native consistency validation.
 
@@ -1624,6 +1633,8 @@ The option dictionaries below preserve separate types for membership guidance, c
 variant constraints, complete-family constraints, and outer optimization.
 Each `dict[str, T]` is expanded only into its matching callback's `**options: T`.
 Membership guidance supplies finite solver residuals. It never replaces authoritative membership.
+Consecutive `cost` and `family_constraint` calls with the same assignment receive the same immutable `AssignmentScheme` object.
+A different assignment receives a new object. Each membership-guidance call receives a new list of regions.
 
 ```python
 class FamilyMembershipResidual(Protocol[_KeywordOptionT_contra]):

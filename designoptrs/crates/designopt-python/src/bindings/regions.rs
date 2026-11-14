@@ -898,13 +898,30 @@ pub(super) fn to_python<T: serde::Serialize + ?Sized>(
     value: &T,
 ) -> PyResult<Py<PyAny>> {
     value
-        .serialize(evidence::Serializer { py })
+        .serialize(evidence::Serializer { py, skip: &[] })
+        .map_err(|error| error.0)
+}
+
+/// Serialize one native record like `to_python`, but write None for the named top-level fields.
+///
+/// The caller replaces each named field with a typed conversion afterwards.
+/// The placeholder keeps the key order of `to_python`, because a Python dictionary
+/// keeps the position of a key when its value is replaced. This avoids a serde
+/// conversion whose result the caller discards. Nested records serialize completely.
+pub(super) fn to_python_except<T: serde::Serialize + ?Sized>(
+    py: Python<'_>,
+    value: &T,
+    replaced: &'static [&'static str],
+) -> PyResult<Py<PyAny>> {
+    value
+        .serialize(evidence::Serializer { py, skip: replaced })
         .map_err(|error| error.0)
 }
 
 /// Direct Python serialization keeps numerical evidence out of JSON's restricted real-number domain.
 mod evidence {
     use super::*;
+    use numpy::PyArrayMethods;
     use pyo3::IntoPyObjectExt;
     use serde::ser::{
         self, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
@@ -934,8 +951,13 @@ mod evidence {
         }
     }
 
+    /// Convert one native value into Python objects.
+    ///
+    /// `skip` names the fields of the top-level record that become None placeholders.
+    /// Nested values always use an empty list, so they serialize completely.
     pub(super) struct Serializer<'py> {
         pub(super) py: Python<'py>,
+        pub(super) skip: &'static [&'static str],
     }
     pub(super) struct Sequence<'py> {
         py: Python<'py>,
@@ -948,7 +970,224 @@ mod evidence {
         key: Option<Py<PyAny>>,
         name: &'static str,
         dtype: Option<&'static str>,
+        /// Flat float64 or Boolean ndarray elements, collected without one Python object per element.
+        typed: Option<TypedData>,
+        skip: &'static [&'static str],
         tag: Option<String>,
+    }
+
+    /// The flat elements of one ndarray record in a typed Rust buffer.
+    ///
+    /// ndarray serializes an array as a record named `Array` with the fields `v`, `dim`, and `data`.
+    /// `data` lists the elements in logical (row-major) order. For float64 and Boolean
+    /// elements, the serializer copies them here and builds the NumPy array with one
+    /// buffer copy. Other element types keep the general list conversion.
+    enum TypedData {
+        Float(Vec<f64>),
+        Boolean(Vec<bool>),
+    }
+
+    impl TypedData {
+        /// Collect the `data` sequence when the detected dtype has a typed buffer; otherwise return None.
+        fn collect<T: Serialize + ?Sized>(dtype: &str, value: &T) -> Result<Option<Self>, Error> {
+            let mut data = match dtype {
+                "float64" => Self::Float(Vec::new()),
+                "bool" => Self::Boolean(Vec::new()),
+                _ => return Ok(None),
+            };
+            value.serialize(Elements(&mut data))?;
+            Ok(Some(data))
+        }
+
+        /// Copy the elements into a new NumPy-owned C-order array with the recorded shape.
+        ///
+        /// NumPy allocates and owns the array, as `numpy.array(..., copy=True).copy()` does.
+        /// The dtype is NumPy float64 or bool, and an empty shape gives a zero-dimensional array.
+        fn into_numpy(self, py: Python<'_>, shape: &[usize]) -> Result<Py<PyAny>, Error> {
+            match self {
+                Self::Float(values) => filled_array(py, shape, &values),
+                Self::Boolean(values) => filled_array(py, shape, &values),
+            }
+        }
+    }
+
+    /// Allocate a zero-filled NumPy array of the given shape and copy the flat row-major values into it.
+    fn filled_array<T: numpy::Element + Copy>(
+        py: Python<'_>,
+        shape: &[usize],
+        values: &[T],
+    ) -> Result<Py<PyAny>, Error> {
+        if shape.iter().product::<usize>() != values.len() {
+            return Err(Error(PyValueError::new_err(
+                "ndarray data does not match its recorded shape",
+            )));
+        }
+        let array = numpy::PyArrayDyn::<T>::zeros(py, shape.to_vec(), false);
+        array
+            .readwrite()
+            .as_slice_mut()
+            .map_err(|error| Error(PyRuntimeError::new_err(error.to_string())))?
+            .copy_from_slice(values);
+        Ok(array.into_any().unbind())
+    }
+
+    /// Report a `data` element whose type differs from the dtype detected from the native type name.
+    fn element_mismatch() -> Error {
+        Error(PyRuntimeError::new_err(
+            "ndarray data element does not match its detected dtype",
+        ))
+    }
+
+    /// A serde serializer that appends the scalar elements of one ndarray `data` sequence to a typed buffer.
+    struct Elements<'a>(&'a mut TypedData);
+
+    macro_rules! reject_scalars {
+        ($($method:ident : $kind:ty),+ $(,)?) => {$ (
+            #[doc = "Reject a scalar that is not an element of the detected ndarray dtype."]
+            fn $method(self, _value: $kind) -> Result<(), Error> { Err(element_mismatch()) }
+        )+};
+    }
+    impl ser::Serializer for Elements<'_> {
+        type Ok = ();
+        type Error = Error;
+        type SerializeSeq = Self;
+        type SerializeTuple = ser::Impossible<(), Error>;
+        type SerializeTupleStruct = ser::Impossible<(), Error>;
+        type SerializeTupleVariant = ser::Impossible<(), Error>;
+        type SerializeMap = ser::Impossible<(), Error>;
+        type SerializeStruct = ser::Impossible<(), Error>;
+        type SerializeStructVariant = ser::Impossible<(), Error>;
+        reject_scalars!(serialize_i8: i8, serialize_i16: i16, serialize_i32: i32,
+            serialize_i64: i64, serialize_u8: u8, serialize_u16: u16, serialize_u32: u32,
+            serialize_u64: u64, serialize_f32: f32, serialize_char: char,
+            serialize_str: &str, serialize_bytes: &[u8]);
+        /// Append one float64 element.
+        fn serialize_f64(self, value: f64) -> Result<(), Error> {
+            match self.0 {
+                TypedData::Float(values) => {
+                    values.push(value);
+                    Ok(())
+                }
+                TypedData::Boolean(_) => Err(element_mismatch()),
+            }
+        }
+        /// Append one Boolean element.
+        fn serialize_bool(self, value: bool) -> Result<(), Error> {
+            match self.0 {
+                TypedData::Boolean(values) => {
+                    values.push(value);
+                    Ok(())
+                }
+                TypedData::Float(_) => Err(element_mismatch()),
+            }
+        }
+        /// Reserve the announced element count and collect the following elements.
+        fn serialize_seq(self, len: Option<usize>) -> Result<Self, Error> {
+            match &mut *self.0 {
+                TypedData::Float(values) => values.reserve(len.unwrap_or(0)),
+                TypedData::Boolean(values) => values.reserve(len.unwrap_or(0)),
+            }
+            Ok(self)
+        }
+        /// Reject an absent element; ndarray elements of this dtype are never optional.
+        fn serialize_none(self) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject an optional element.
+        fn serialize_some<T: Serialize + ?Sized>(self, _value: &T) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a unit element.
+        fn serialize_unit(self) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a unit-struct element.
+        fn serialize_unit_struct(self, _name: &'static str) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject an enum element.
+        fn serialize_unit_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+        ) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a wrapped element.
+        fn serialize_newtype_struct<T: Serialize + ?Sized>(
+            self,
+            _name: &'static str,
+            _value: &T,
+        ) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a tagged element.
+        fn serialize_newtype_variant<T: Serialize + ?Sized>(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _value: &T,
+        ) -> Result<(), Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a tuple element.
+        fn serialize_tuple(self, _len: usize) -> Result<Self::SerializeTuple, Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a tuple-struct element.
+        fn serialize_tuple_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleStruct, Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a tuple-variant element.
+        fn serialize_tuple_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeTupleVariant, Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a mapping element.
+        fn serialize_map(self, _len: Option<usize>) -> Result<Self::SerializeMap, Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a record element.
+        fn serialize_struct(
+            self,
+            _name: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStruct, Error> {
+            Err(element_mismatch())
+        }
+        /// Reject a struct-variant element.
+        fn serialize_struct_variant(
+            self,
+            _name: &'static str,
+            _index: u32,
+            _variant: &'static str,
+            _len: usize,
+        ) -> Result<Self::SerializeStructVariant, Error> {
+            Err(element_mismatch())
+        }
+    }
+    impl SerializeSeq for Elements<'_> {
+        type Ok = ();
+        type Error = Error;
+        /// Append the next scalar element in logical order.
+        fn serialize_element<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
+            value.serialize(Elements(&mut *self.0))
+        }
+        /// Finish the typed buffer.
+        fn end(self) -> Result<(), Error> {
+            Ok(())
+        }
     }
 
     macro_rules! primitive {
@@ -1013,7 +1252,13 @@ mod evidence {
             value: &T,
         ) -> Result<Self::Ok, Self::Error> {
             let output = PyDict::new(self.py);
-            output.set_item(variant, value.serialize(Serializer { py: self.py })?)?;
+            output.set_item(
+                variant,
+                value.serialize(Serializer {
+                    py: self.py,
+                    skip: &[],
+                })?,
+            )?;
             Ok(output.into_any().unbind())
         }
         /// Build a copied Python sequence from native elements.
@@ -1064,6 +1309,8 @@ mod evidence {
                 key: None,
                 name,
                 dtype: None,
+                typed: None,
+                skip: self.skip,
                 tag: None,
             })
         }
@@ -1083,8 +1330,10 @@ mod evidence {
     impl Sequence<'_> {
         /// Copy one serialized sequence entry into the output list.
         fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-            self.values
-                .append(value.serialize(Serializer { py: self.py })?)?;
+            self.values.append(value.serialize(Serializer {
+                py: self.py,
+                skip: &[],
+            })?)?;
             Ok(())
         }
         /// Finish a plain or tagged sequence without retaining native references.
@@ -1120,11 +1369,18 @@ mod evidence {
     sequence_trait!(SerializeTupleVariant, serialize_field);
     impl Mapping<'_> {
         /// Retain field names and identify ndarray element types even when a zero axis produces no elements.
+        ///
+        /// A field named in `skip` becomes a None placeholder. The `data` field of a float64 or
+        /// Boolean ndarray goes into a typed buffer; other fields become Python values.
         fn field<T: Serialize + ?Sized>(
             &mut self,
             key: &'static str,
             value: &T,
         ) -> Result<(), Error> {
+            if self.skip.contains(&key) {
+                self.values.set_item(key, self.py.None())?;
+                return Ok(());
+            }
             if self.name == "Array" && key == "data" {
                 let native_type = std::any::type_name::<T>();
                 let scalar = native_type.split("Sequence<").nth(1).and_then(|part| {
@@ -1150,13 +1406,38 @@ mod evidence {
                         ))));
                     }
                 });
+                if let Some(dtype) = self.dtype
+                    && let Some(typed) = TypedData::collect(dtype, value)?
+                {
+                    self.typed = Some(typed);
+                    return Ok(());
+                }
             }
-            self.values
-                .set_item(key, value.serialize(Serializer { py: self.py })?)?;
+            self.values.set_item(
+                key,
+                value.serialize(Serializer {
+                    py: self.py,
+                    skip: &[],
+                })?,
+            )?;
             Ok(())
         }
         /// Restore ndarray dtype and exact shape with an owned NumPy copy; otherwise finish the native record.
+        ///
+        /// A typed float64 or Boolean buffer fills a new NumPy array directly. Other element
+        /// types pass their Python list through `numpy.array(..., dtype=..., copy=True)`,
+        /// `reshape`, and `copy`. Both paths give a NumPy-owned C-order array of the recorded shape.
         fn finish(self) -> Result<Py<PyAny>, Error> {
+            if self.name == "Array"
+                && let Some(typed) = self.typed
+            {
+                let shape: Vec<usize> = self
+                    .values
+                    .get_item("dim")?
+                    .ok_or_else(|| Error(PyRuntimeError::new_err("missing ndarray shape")))?
+                    .extract()?;
+                return typed.into_numpy(self.py, &shape);
+            }
             if self.name == "Array" {
                 let numpy = PyModule::import(self.py, "numpy")?;
                 let keywords = PyDict::new(self.py);
@@ -1227,7 +1508,10 @@ mod evidence {
         type Error = Error;
         /// Retain the current native key until its value arrives.
         fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
-            self.key = Some(key.serialize(Serializer { py: self.py })?);
+            self.key = Some(key.serialize(Serializer {
+                py: self.py,
+                skip: &[],
+            })?);
             Ok(())
         }
         /// Pair a native value with its preceding independent Python key.
@@ -1236,8 +1520,13 @@ mod evidence {
                 .key
                 .take()
                 .ok_or_else(|| Error(PyRuntimeError::new_err("mapping value has no key")))?;
-            self.values
-                .set_item(key, value.serialize(Serializer { py: self.py })?)?;
+            self.values.set_item(
+                key,
+                value.serialize(Serializer {
+                    py: self.py,
+                    skip: &[],
+                })?,
+            )?;
             Ok(())
         }
         /// Finish the copied native mapping.

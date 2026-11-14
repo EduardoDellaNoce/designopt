@@ -71,11 +71,12 @@ impl CallbackSurrogateModel {
         })?;
         let prediction = Python::attach(|py| {
             let result = (|| {
+                // Interned names avoid one string allocation per call; the method lookup still runs each call.
                 let kwargs = PyDict::new(py);
-                kwargs.set_item("latent", latent)?;
+                kwargs.set_item(pyo3::intern!(py, "latent"), latent)?;
                 let value = fitted.call_method(
                     py,
-                    "predict",
+                    pyo3::intern!(py, "predict"),
                     (samples.to_owned().into_pyarray(py),),
                     Some(&kwargs),
                 )?;
@@ -311,12 +312,11 @@ impl PyCallbackSurrogate {
             &self.inner.errors,
             self.inner.prediction(samples.as_array(), latent),
         )?;
-        let prediction = outputs
-            .map_or_else(
-                || Ok(prediction.clone()),
-                |outputs| prediction.select(&outputs),
-            )
-            .map_err(native_error)?;
+        // Without an output selection, the owned prediction moves into the result without a copy.
+        let prediction = match outputs {
+            None => prediction,
+            Some(outputs) => prediction.select(&outputs).map_err(native_error)?,
+        };
         Ok(PyPrediction { inner: prediction })
     }
 

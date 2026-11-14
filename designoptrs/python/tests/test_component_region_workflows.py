@@ -345,6 +345,35 @@ class DetachedTrimmingProvider(DetachedBoxProvider):
 class DynamicRegionBehavior(unittest.TestCase):
     """Check frozen snapshots, truthful certificates, original callback failures, and explicit native restoration."""
 
+    def test_immutable_providers_classify_alike_without_snapshot_calls(self) -> None:
+        """A declared immutable provider skips snapshot calls; the default keeps one detached copy per query.
+
+        Regression: the opt-in declaration must not change membership or scores, and must not become the default.
+        """
+        calls: list[str] = []
+
+        class CountingProvider(DetachedBoxProvider):
+            """Record each snapshot request of an otherwise unchanged interval provider."""
+
+            def clone_region_snapshot(self) -> CountingProvider:
+                """Record the request and return a separate holder."""
+                calls.append("snapshot")
+                return CountingProvider(self.upper)
+
+        queries = np.array([[0.1], [0.5], [0.9]])
+        detached = dynamic_region(CountingProvider(0.6))
+        shared = dynamic_region(CountingProvider(0.6), immutable=True)
+        calls.clear()
+        expected = detached.classify(queries)
+        self.assertEqual(calls, ["snapshot"])
+        calls.clear()
+        result = shared.classify(queries)
+        self.assertEqual(calls, [])
+        np.testing.assert_array_equal(result["is_inside"], expected["is_inside"])
+        np.testing.assert_array_equal(result["score"], expected["score"])
+        with self.assertRaises(ValueError):
+            dynamic_region(CountingProvider(0.6), snapshot=lambda provider: provider, immutable=True)
+
     def test_explicit_snapshots_detach_mutable_provider_state_and_owned_arrays(self) -> None:
         """Changing the source provider or returned evidence cannot change frozen native geometry."""
         source = DetachedBoxProvider(0.6)

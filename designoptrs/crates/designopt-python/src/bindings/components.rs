@@ -4,6 +4,7 @@ use super::component_strategies::{PythonWholeTrimmer, cut_rank, pass_rank};
 use super::dynamic_regions::{finish_native, take_region_error};
 use super::regions::{
     PyCandidateRegion, geometry_options, measure_options, sampling_options, to_python,
+    to_python_except,
 };
 use super::scalars::checked_extract;
 use super::{
@@ -475,11 +476,15 @@ impl DesignEvaluator for PythonEvaluator<'_, '_> {
 }
 
 /// Copy a result's native fields and replace reusable geometry with checked immutable wrappers.
+///
+/// Each converter below serializes the native record once. The fields that receive a typed
+/// Python wrapper are None placeholders in that serialization (`to_python_except`), so their
+/// keys keep the native field order and their evidence is converted only once.
 pub(super) fn trim_to_python<'py>(
     py: Python<'py>,
     result: &ComponentTrimResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let record = to_python(py, result)?
+    let record = to_python_except(py, result, &["candidate_regions"])?
         .into_bound(py)
         .cast_into::<PyDict>()?;
     record.set_item(
@@ -494,7 +499,7 @@ fn lean_to_python<'py>(
     py: Python<'py>,
     result: &ComponentLeannessResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let record = to_python(py, result)?
+    let record = to_python_except(py, result, &["candidate_regions"])?
         .into_bound(py)
         .cast_into::<PyDict>()?;
     record.set_item(
@@ -509,9 +514,19 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     result: &ComponentIterationRecord,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let record = to_python(py, result)?
-        .into_bound(py)
-        .cast_into::<PyDict>()?;
+    let record = to_python_except(
+        py,
+        result,
+        &[
+            "regions_before",
+            "regions_after",
+            "evaluation",
+            "trimming",
+            "leanness",
+        ],
+    )?
+    .into_bound(py)
+    .cast_into::<PyDict>()?;
     record.set_item(
         "regions_before",
         result
@@ -558,9 +573,20 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &ComponentOptimizationResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let record = to_python(py, result)?
-        .into_bound(py)
-        .cast_into::<PyDict>()?;
+    let record = to_python_except(
+        py,
+        result,
+        &[
+            "candidate_regions",
+            "initial_regions",
+            "design_space",
+            "component_layout",
+            "final_leanness",
+            "iterations",
+        ],
+    )?
+    .into_bound(py)
+    .cast_into::<PyDict>()?;
     record.set_item(
         "candidate_regions",
         regions_to_python(py, &result.candidate_regions)?,

@@ -264,6 +264,7 @@ fn py_fixed_material<'py>(
 /// Designs contain one finite column per movable coordinate. Areas/moduli and optional properties are positive scalar/element vectors.
 /// Return load-direction displacement, optional mass, absolute stresses, optional buckling ratios, and structural rejection deficits.
 /// Collapsed/nonrigid rows reject independently. Euler ratios assume straight elastic bars with pinned ends.
+/// The batch takes no callback, so the structural analysis runs without the GIL and other Python threads can run.
 #[pyfunction(name = "evaluate_movable_node_truss", signature = (designs, definition, cross_section_areas, young_moduli, *, density=None, moments_of_inertia=None, keep_diagnostics=false))]
 #[allow(
     clippy::too_many_arguments,
@@ -289,16 +290,15 @@ fn py_movable<'py>(
     properties.moments_of_inertia = moments_of_inertia
         .map(|value| fixed_elements(value, "moments_of_inertia"))
         .transpose()?;
-    mapping_to_python(
-        py,
+    let result = py.detach(|| {
         evaluate_movable_node_truss_with_options(
             designs.as_array(),
             &definition.inner,
             &properties,
             &TrussEvaluationOptions { keep_diagnostics },
         )
-        .map_err(truss_error)?,
-    )
+    });
+    mapping_to_python(py, result.map_err(truss_error)?)
 }
 
 /// Register checked application definitions and complete native tube/movable-node batch interfaces.

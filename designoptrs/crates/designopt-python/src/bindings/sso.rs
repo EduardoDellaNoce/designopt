@@ -12,7 +12,7 @@ use designopt_core::{
 };
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSampler, BoxSsoCallbacks, BoxSsoOptions,
-    BoxTrimmer, GrowthAdaptation, LabelScorers, LeannessPolicy, OptimizationPhase,
+    BoxTrimmer, DesignLabels, GrowthAdaptation, LabelScorers, LeannessPolicy, OptimizationPhase,
     RandomProvenance, RequirementSpace, TrimOptions, TrimResult, TrimmingOrderMode, TrimmingPasses,
     optimize_box_with, trim_box,
 };
@@ -473,24 +473,7 @@ fn iteration_to_python<'py>(
     let labels = record
         .labels
         .as_ref()
-        .map(|labels| -> PyResult<_> {
-            let dictionary = PyDict::new(py);
-            dictionary.set_item("score", labels.score.to_owned().into_pyarray(py))?;
-            dictionary.set_item(
-                "is_good_performance",
-                labels.is_good_performance.to_owned().into_pyarray(py),
-            )?;
-            dictionary.set_item(
-                "is_physically_feasible",
-                labels.is_physically_feasible.to_owned().into_pyarray(py),
-            )?;
-            dictionary.set_item(
-                "is_acceptable",
-                labels.is_acceptable.to_owned().into_pyarray(py),
-            )?;
-            dictionary.set_item("is_useful", labels.is_useful.to_owned().into_pyarray(py))?;
-            Ok(dictionary)
-        })
+        .map(|labels| labels_into_python(py, labels.clone()))
         .transpose()?;
     item.set_item("labels", labels)?;
     item.set_item(
@@ -501,6 +484,69 @@ fn iteration_to_python<'py>(
             .map(|result| trim_to_python(py, result))
             .transpose()?,
     )?;
+    Ok(item)
+}
+
+/// Move one row-aligned label record into a dictionary of five NumPy arrays without copying them.
+fn labels_into_python<'py>(py: Python<'py>, labels: DesignLabels) -> PyResult<Bound<'py, PyDict>> {
+    let dictionary = PyDict::new(py);
+    dictionary.set_item("score", labels.score.into_pyarray(py))?;
+    dictionary.set_item(
+        "is_good_performance",
+        labels.is_good_performance.into_pyarray(py),
+    )?;
+    dictionary.set_item(
+        "is_physically_feasible",
+        labels.is_physically_feasible.into_pyarray(py),
+    )?;
+    dictionary.set_item("is_acceptable", labels.is_acceptable.into_pyarray(py))?;
+    dictionary.set_item("is_useful", labels.is_useful.into_pyarray(py))?;
+    Ok(dictionary)
+}
+
+/// Convert one finished iteration record and move its retained sample arrays into Python.
+///
+/// The output equals `iteration_to_python`, including the key order. The record is consumed,
+/// so the samples, evaluation, and label arrays move into Python instead of being copied.
+/// A progress callback observes a record that the solver still owns, so it uses `iteration_to_python`.
+fn iteration_into_python<'py>(
+    py: Python<'py>,
+    mut record: BoxIterationRecord,
+) -> PyResult<Bound<'py, PyDict>> {
+    let samples = record.samples.take();
+    let evaluation = record.evaluation.take();
+    let labels = record.labels.take();
+    // The taken fields are None here; the copy below sets their keys in the usual order.
+    let item = iteration_to_python(py, &record)?;
+    item.set_item("samples", samples.map(|array| array.into_pyarray(py)))?;
+    item.set_item(
+        "evaluation",
+        evaluation.map(|inner| PyDesignEvaluation { inner }),
+    )?;
+    item.set_item(
+        "labels",
+        labels
+            .map(|labels| labels_into_python(py, labels))
+            .transpose()?,
+    )?;
+    Ok(item)
+}
+
+/// Convert a finished run result and move its retained iteration arrays into Python.
+///
+/// The output equals `result_to_python`, including the key order. Use it when the caller
+/// drops the native result after the conversion, which halves the peak memory of a retained history.
+fn result_into_python<'py>(
+    py: Python<'py>,
+    mut result: BoxOptimizationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let records = std::mem::take(&mut result.iterations);
+    let item = result_to_python(py, &result)?;
+    let iterations = PyList::empty(py);
+    for record in records {
+        iterations.append(iteration_into_python(py, record)?)?;
+    }
+    item.set_item("iterations", iterations)?;
     Ok(item)
 }
 
@@ -928,7 +974,7 @@ fn py_optimize_box<'py>(
         algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
         seed,
     });
-    result_to_python(py, &result)
+    result_into_python(py, result)
 }
 
 /// Greedily trim a finite sample matrix with explicit zero-based exclusion orders.
@@ -937,6 +983,7 @@ fn py_optimize_box<'py>(
 /// Return candidate_box, measure, passes_completed, search_complete, and
 /// residual_exclusions. Full trimming remains greedy and does not certify
 /// unsampled feasibility. Pass caps and inclusive-boundary conflicts remain visible.
+/// The trimming runs without the GIL, so other Python threads can run meanwhile.
 #[pyfunction(name = "trim_box", signature = (samples, viable, orders, candidate, *, options=None))]
 fn py_trim_box<'py>(
     py: Python<'py>,
@@ -946,14 +993,18 @@ fn py_trim_box<'py>(
     candidate: &PyDesignBox,
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let result = trim_box(
-        samples.as_array(),
-        viable.0.view(),
-        &orders,
-        &candidate.inner,
-        &trim_options(options)?,
-    )
-    .map_err(native_error)?;
+    let options = trim_options(options)?;
+    let result = py
+        .detach(|| {
+            trim_box(
+                samples.as_array(),
+                viable.0.view(),
+                &orders,
+                &candidate.inner,
+                &options,
+            )
+        })
+        .map_err(native_error)?;
     trim_to_python(py, &result)
 }
 

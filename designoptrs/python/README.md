@@ -10,7 +10,15 @@ Use the existing Rust compiler described in `../PORTING.md`.
 Create an isolated Python environment. Install `maturin` and `numpy` there.
 Run `maturin develop --manifest-path crates/designopt-python/Cargo.toml --features python`
 from `designoptrs`. Use `maturin build` to create an installable wheel.
-Add `--release` for an optimized wheel.
+Both commands build the optimized release profile by default, because `pyproject.toml` sets `profile = "release"`.
+Every native computation that Python calls runs in this extension, so the optimized build is the one to use for real work.
+Add `--profile dev` for a faster, unoptimized build while you change the bindings.
+Numerical calls in that build run many times slower.
+
+For a build that runs only on the computer that builds it, set `RUSTFLAGS` to `-C target-cpu=native` before the build.
+The compiler can then use every vector instruction of that processor, which can speed up element-wise loops.
+The wheel does not run on processors without those instructions, so do not distribute it.
+Floating-point results can differ in rounding from the portable build, so seeded results can differ in the last digits.
 
 The extension requires PyO3 0.30 and rust-numpy 0.30.
 The guides describe current source interfaces. Changed source remains under coordinated qualification.
@@ -565,6 +573,10 @@ Finite projection samples do not certify the full continuous solution box.
 
 Every callback receives owned data. Array edits cannot change the native algorithm's stored inputs.
 Callback adapters run while attached to Python. They require no universal thread-safety contract.
+Some native calls take no callback and use only copied inputs: `sample_box`, `score_deficits`, `measure_to_deficit`,
+`relax_lloyd_unit`, `trim_box`, and `evaluate_movable_node_truss`.
+They release the global interpreter lock (GIL) while they compute, so other Python threads can run at the same time.
+Their results do not change.
 The original Python exception propagates with its identity and traceback.
 Native invalid inputs raise `ValueError`. Native arithmetic and evaluation failures raise `RuntimeError`.
 Native file failures raise `OSError`. Ordinary budget exhaustion returns a structured result.

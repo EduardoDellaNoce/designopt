@@ -4,8 +4,8 @@ use super::regions::{PyCandidateRegion, geometry_options, region_error, to_pytho
 use super::scalars::checked_extract;
 use super::{BooleanArray1, PyDesignBox, RealArray1, RealArray2, native_error};
 use designopt_regions::*;
-use ndarray::{Array1, ArrayView1, ArrayView2};
-use numpy::IntoPyArray;
+use ndarray::{Array1, ArrayView1, ArrayView2, Ix1};
+use numpy::{AllowTypeChange, IntoPyArray, PyArrayLike};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -258,13 +258,17 @@ fn detached(
 }
 
 /// Frozen Python provider identity. Native queries invoke detached copies and share only observational error storage.
+///
+/// `immutable` records the caller's declaration that the provider never changes its own state.
+/// Then a working copy shares the same Python object, and no snapshot call runs.
 struct PythonRegionProvider {
     provider: Py<PyAny>,
     clone: Option<Py<PyAny>>,
+    immutable: bool,
     errors: ErrorSlot,
 }
 impl PythonRegionProvider {
-    /// Wrap a returned provider under the same explicit detachment operation and observational error sink.
+    /// Wrap a returned provider under the same explicit detachment operation, immutability declaration, and error sink.
     fn returned(
         &self,
         py: Python<'_>,
@@ -273,6 +277,7 @@ impl PythonRegionProvider {
         Box::new(Self {
             provider: provider.unbind(),
             clone: self.clone.as_ref().map(|value| value.clone_ref(py)),
+            immutable: self.immutable,
             errors: Rc::clone(&self.errors),
         })
     }
@@ -440,8 +445,12 @@ impl DynamicCutPayload for DataCut {
 
 impl DynamicRegionProvider for PythonRegionProvider {
     /// Detach every mutable semantic capture through the required explicit Python snapshot operation.
+    /// A provider declared immutable shares its Python object instead, without a Python call.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-        self.invoke("clone_region_snapshot", |py, _| {
+        self.invoke("clone_region_snapshot", |py, provider| {
+            if self.immutable {
+                return Ok(self.returned(py, provider.clone()));
+            }
             Ok(self.returned(
                 py,
                 detached(py, &self.provider, self.clone.as_ref())?.into_bound(py),
@@ -670,22 +679,31 @@ impl DynamicRegionProvider for PythonRegionProvider {
 }
 
 /// Analytical score callback whose explicit snapshot operation detaches mutable models and closure captures.
+/// A score declared immutable shares its Python object between working copies.
 struct PythonAnalyticalScore {
     callback: Py<PyAny>,
     clone: Option<Py<PyAny>>,
+    immutable: bool,
     errors: ErrorSlot,
 }
 impl AnalyticalScoreProvider for PythonAnalyticalScore {
     /// Copy score state through the explicit protocol; immutable code can remain shared by the provider author.
+    /// A declared immutable score skips the snapshot call and shares the same Python object.
     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
         Python::attach(|py| {
             callback_result(
                 &self.errors,
                 "clone_region_snapshot",
                 (|| -> PyResult<_> {
+                    let callback = if self.immutable {
+                        self.callback.clone_ref(py)
+                    } else {
+                        detached(py, &self.callback, self.clone.as_ref())?
+                    };
                     Ok(Box::new(Self {
-                        callback: detached(py, &self.callback, self.clone.as_ref())?,
+                        callback,
                         clone: self.clone.as_ref().map(|value| value.clone_ref(py)),
+                        immutable: self.immutable,
                         errors: Rc::clone(&self.errors),
                     }) as Box<dyn AnalyticalScoreProvider>)
                 })(),
@@ -693,6 +711,10 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
         })
     }
     /// Return copied real scores from owned finite rows; native analytical geometry derives authoritative labels.
+    ///
+    /// The callback output must be an integer or real array; Boolean, complex, string, and object
+    /// values are rejected. One `numpy.asarray` call and one kind check serve both the rejection
+    /// and the float64 conversion, because the converted array is already an ndarray.
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
         Python::attach(|py| {
             callback_result(
@@ -710,7 +732,9 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
                                 "score_function must return real scores without NaN",
                             ));
                         }
-                        Ok(value.extract::<RealArray1>()?.0)
+                        // The kind is real, so the checked RealArray1 conversion reduces to this dimension check and copy.
+                        let scores: PyArrayLike<'_, f64, Ix1, AllowTypeChange> = raw.extract()?;
+                        Ok(scores.as_array().to_owned())
                     }),
             )
         })
@@ -788,17 +812,35 @@ pub(super) fn finish_native<T>(
     result.map_err(native_error)
 }
 
+/// Reject a snapshot callback together with an immutability declaration, because the declaration replaces every snapshot.
+fn immutable_without_snapshot(immutable: bool, snapshot: &Option<Py<PyAny>>) -> PyResult<()> {
+    if immutable && snapshot.is_some() {
+        return Err(PyValueError::new_err(
+            "an immutable provider shares one object, so it accepts no snapshot callback",
+        ));
+    }
+    Ok(())
+}
+
 /// Freeze a Python provider through an explicit independent snapshot operation and native configuration comparison.
 /// The provider defines actual geometry. Metadata alone does not define unsampled membership.
-#[pyfunction(name = "dynamic_region", signature = (provider, *, snapshot=None))]
+///
+/// `immutable=True` declares that the provider and every provider it returns never change their own state.
+/// Each native query then uses the same Python object, without a `clone_region_snapshot` call.
+/// The default False keeps one detached working copy per query. A provider that declares itself
+/// immutable but changes its state can change frozen geometry, so the declaration is the caller's contract.
+#[pyfunction(name = "dynamic_region", signature = (provider, *, snapshot=None, immutable=false))]
 fn py_dynamic_region(
     provider: Py<PyAny>,
     snapshot: Option<Py<PyAny>>,
+    #[pyo3(from_py_with = checked_extract)] immutable: bool,
 ) -> PyResult<PyCandidateRegion> {
+    immutable_without_snapshot(immutable, &snapshot)?;
     let errors = Rc::new(RefCell::new(None));
     let result = DynamicRegion::new(Box::new(PythonRegionProvider {
         provider,
         clone: snapshot,
+        immutable,
         errors: Rc::clone(&errors),
     }));
     if let Some(error) = errors.borrow_mut().take() {
@@ -811,7 +853,12 @@ fn py_dynamic_region(
 
 /// Freeze native analytical score membership with optional proposal-box intersection and explicit score-state detachment.
 /// Nonpositive scores define membership. Without box intersection, accepted rows can lie outside the declared domain.
-#[pyfunction(name = "analytical_region", signature = (domain, *, score=None, sampling_bounds=None, consider_sampling_box=true, descriptor=None, snapshot=None))]
+/// `immutable=True` declares that the score callback never changes its state; queries then share it without a snapshot call.
+#[pyfunction(name = "analytical_region", signature = (domain, *, score=None, sampling_bounds=None, consider_sampling_box=true, descriptor=None, snapshot=None, immutable=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Independent Python keywords expose geometry, metadata, and score-state controls."
+)]
 fn py_analytical_region(
     domain: &PyDesignBox,
     score: Option<Py<PyAny>>,
@@ -819,12 +866,14 @@ fn py_analytical_region(
     #[pyo3(from_py_with = checked_extract)] consider_sampling_box: bool,
     descriptor: Option<&Bound<'_, PyAny>>,
     snapshot: Option<Py<PyAny>>,
+    #[pyo3(from_py_with = checked_extract)] immutable: bool,
 ) -> PyResult<PyCandidateRegion> {
     if score.is_none() && snapshot.is_some() {
         return Err(PyValueError::new_err(
             "an analytical snapshot callback requires a score provider",
         ));
     }
+    immutable_without_snapshot(immutable, &snapshot)?;
     let descriptor = descriptor.map(self::descriptor).transpose()?.map_or_else(
         || {
             RegionDescriptor::new("python.analytical", 1, Value::Object(Default::default()))
@@ -837,6 +886,7 @@ fn py_analytical_region(
         Box::new(PythonAnalyticalScore {
             callback,
             clone: snapshot,
+            immutable,
             errors: Rc::clone(&errors),
         }) as Box<dyn AnalyticalScoreProvider>
     });
@@ -913,14 +963,17 @@ impl PyRegionRegistry {
     }
     /// Register a restore callback receiving copied snapshot data and returning an actual independently snapshot-capable provider.
     /// A supplied snapshot callback detaches returned provider state. Otherwise clone_region_snapshot is required.
-    #[pyo3(signature = (key, version, restore, *, snapshot=None))]
+    /// `immutable=True` declares restored providers immutable, as in `dynamic_region`.
+    #[pyo3(signature = (key, version, restore, *, snapshot=None, immutable=false))]
     fn register(
         &mut self,
         key: &str,
         #[pyo3(from_py_with = checked_extract)] version: u32,
         restore: Py<PyAny>,
         snapshot: Option<Py<PyAny>>,
+        #[pyo3(from_py_with = checked_extract)] immutable: bool,
     ) -> PyResult<()> {
+        immutable_without_snapshot(immutable, &snapshot)?;
         let errors = Rc::clone(&self.errors);
         self.inner
             .register(key, version, move |configuration| {
@@ -935,6 +988,7 @@ impl PyRegionRegistry {
                             Ok(Box::new(PythonRegionProvider {
                                 provider: provider.unbind(),
                                 clone: snapshot.as_ref().map(|value| value.clone_ref(py)),
+                                immutable,
                                 errors: Rc::clone(&errors),
                             })
                                 as Box<dyn DynamicRegionProvider>)

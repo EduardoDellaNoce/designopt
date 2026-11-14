@@ -16,6 +16,7 @@ See `../../python/README.md` for build steps and numerical contracts.
 
 Inputs are checked by the numerical crates. Python records own their arrays.
 Callback adapters copy numerical inputs and keep Python attached to the interpreter.
+A few callback-free calls on copied inputs release the interpreter lock while they compute (`Python::detach`).
 Native errors become Python exceptions. Original Python callback exceptions are retained.
 
 The continuation binds component regions, composite evaluators, product families,

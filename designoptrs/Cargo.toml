@@ -25,6 +25,23 @@ numpy = "0.30"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# The dev profile builds `cargo test`, `cargo run` without `--release`, and the local qualification.
+# Dependencies such as ndarray, nalgebra, faer, and rand compile at full optimization (opt-level 3),
+# so their array, matrix, and random-number kernels run at release speed in tests and example runs.
+# Workspace crates keep opt-level 0. A debugger then shows every step of the DesignOptRs algorithms.
+# An optimized build of the workspace crates also changes floating-point rounding in some solvers,
+# so seeded dev results would differ from the results of earlier dev builds.
+# Debug assertions and integer overflow checks stay on, because they follow the profile, not the opt-level.
+# The first build of the dependencies takes longer. Later builds reuse them.
+[profile.dev.package."*"]
+opt-level = 3
+
+# The release profile builds delivered libraries, wheels, and timed runs.
+# It targets the baseline instruction set of the platform, so the binary runs on every CPU of that platform.
+# For a local build that runs only on the computer that builds it, set the environment variable
+# RUSTFLAGS="-C target-cpu=native" before the build. Wider vector instructions can then speed up element-wise loops.
+# Floating-point results can differ in rounding from the portable build, so do not compare seeded results
+# across the two builds bit for bit, and do not distribute such a binary.
 [profile.release]
 lto = "thin"
 codegen-units = 1

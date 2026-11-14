@@ -17,6 +17,7 @@ use pyo3::types::{PyDict, PyList, PyTuple};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Immutable canonical labels identifying which variants share each component design.
 #[pyclass(name = "AssignmentScheme", frozen, module = "designoptrs")]
@@ -444,13 +445,73 @@ fn setting<'py>(
 }
 
 /// Flatten a real scalar or residual array without accepting complex values or Boolean scalars.
+///
+/// The output lists the values in logical (row-major) order. A row-major extracted copy
+/// already stores them in that order, so its buffer becomes the vector without a second copy.
 fn flat_residuals(value: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
-    Ok(value
-        .extract::<super::RealArray<ndarray::IxDyn>>()?
-        .0
-        .iter()
-        .copied()
-        .collect())
+    let array = value.extract::<super::RealArray<ndarray::IxDyn>>()?.0;
+    if array.is_standard_layout() {
+        let length = array.len();
+        let (values, offset) = array.into_raw_vec_and_offset();
+        let start = offset.unwrap_or(0);
+        if start == 0 && values.len() == length {
+            return Ok(values);
+        }
+        return Ok(values[start..start + length].to_vec());
+    }
+    Ok(array.iter().copied().collect())
+}
+
+/// Reuse one immutable Python assignment object while consecutive callback calls share an assignment.
+///
+/// A continuous solve evaluates one assignment many times. AssignmentScheme is a frozen Python
+/// class, so a callback cannot change the shared object. A different native assignment builds a
+/// new object. The callbacks therefore receive equal values as before, and consecutive calls with
+/// the same assignment receive the same object.
+struct AssignmentObjects<'py> {
+    last: RefCell<Option<Bound<'py, PyAssignmentScheme>>>,
+}
+impl<'py> AssignmentObjects<'py> {
+    /// Start without a cached object.
+    fn new() -> Self {
+        Self {
+            last: RefCell::new(None),
+        }
+    }
+    /// Return the cached object when it holds `assignment`; otherwise build and cache a new one.
+    fn get(
+        &self,
+        py: Python<'py>,
+        assignment: &AssignmentScheme,
+    ) -> PyResult<Bound<'py, PyAssignmentScheme>> {
+        if let Some(object) = &*self.last.borrow()
+            && object.get().inner == *assignment
+        {
+            return Ok(object.clone());
+        }
+        let object = Bound::new(
+            py,
+            PyAssignmentScheme {
+                inner: assignment.clone(),
+            },
+        )?;
+        *self.last.borrow_mut() = Some(object.clone());
+        Ok(object)
+    }
+}
+
+/// Map the address of each native region to the position of its Python object.
+///
+/// The map replaces a linear search per selected region in each subset callback.
+/// When one region appears twice, the first position wins, as in a linear search.
+fn region_positions(all: &[&dyn CandidateRegion]) -> HashMap<*const (), usize> {
+    let mut positions = HashMap::with_capacity(all.len());
+    for (index, region) in all.iter().enumerate() {
+        positions
+            .entry(std::ptr::from_ref::<dyn CandidateRegion>(*region).cast::<()>())
+            .or_insert(index);
+    }
+    positions
 }
 
 /// Copy inequality-only physical residuals. Equalities belong to the complete-family callback.
@@ -478,24 +539,21 @@ fn constraint_value(
 }
 
 /// Flatten each complete-family channel separately. Equalities retain their raw signed values.
-fn family_constraint_value(
-    py: Python<'_>,
-    callback: &Bound<'_, PyAny>,
-    keywords: Option<&Bound<'_, PyDict>>,
+/// The callback receives the shared immutable assignment object of `assignments`.
+fn family_constraint_value<'py>(
+    py: Python<'py>,
+    callback: &Bound<'py, PyAny>,
+    keywords: Option<&Bound<'py, PyDict>>,
     errors: &RefCell<Option<PyErr>>,
     point: ArrayView1<'_, f64>,
     assignment: &AssignmentScheme,
+    assignments: &AssignmentObjects<'py>,
 ) -> Result<FamilyConstraints> {
-    let result = callback
-        .call(
-            (
-                point.to_owned().into_pyarray(py),
-                PyAssignmentScheme {
-                    inner: assignment.clone(),
-                },
-            ),
-            keywords,
-        )
+    let result = assignments
+        .get(py, assignment)
+        .and_then(|assignment| {
+            callback.call((point.to_owned().into_pyarray(py), assignment), keywords)
+        })
         .and_then(|value| {
             if value.is_instance_of::<PyTuple>() {
                 let tuple = value.cast::<PyTuple>()?;
@@ -535,20 +593,20 @@ fn cancellation_value(callback: &Bound<'_, PyAny>, errors: &RefCell<Option<PyErr
     }
 }
 
-/// Copy the exact selected Python region objects for a subset callback.
+/// Copy the exact selected Python region objects into a new list for a subset callback.
+/// `positions` comes from `region_positions` over every region of the call.
 fn selected_objects<'py>(
     py: Python<'py>,
     selected: &[&dyn CandidateRegion],
-    all: &[&dyn CandidateRegion],
+    positions: &HashMap<*const (), usize>,
     objects: &[Bound<'py, PyAny>],
 ) -> PyResult<Bound<'py, PyList>> {
     let output = PyList::empty(py);
     for region in selected {
-        let index = all
-            .iter()
-            .position(|candidate| std::ptr::eq(*candidate, *region))
+        let index = positions
+            .get(&std::ptr::from_ref::<dyn CandidateRegion>(*region).cast::<()>())
             .ok_or_else(|| PyValueError::new_err("subset callback received an unknown region"))?;
-        output.append(&objects[index])?;
+        output.append(&objects[*index])?;
     }
     Ok(output)
 }
@@ -558,12 +616,12 @@ fn finder_value(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
     selected: &[&dyn CandidateRegion],
-    all: &[&dyn CandidateRegion],
+    positions: &HashMap<*const (), usize>,
     objects: &[Bound<'_, PyAny>],
     errors: &RefCell<Option<PyErr>>,
 ) -> Result<CommonDesignResult> {
     let answer = (|| -> PyResult<CommonDesignResult> {
-        let value = callback.call1((selected_objects(py, selected, all, objects)?,))?;
+        let value = callback.call1((selected_objects(py, selected, positions, objects)?,))?;
         let dictionary = value.cast::<PyDict>()?;
         let outcome = match dictionary
             .get_item("outcome")?
@@ -720,6 +778,7 @@ fn py_find_common_design<'py>(
         .map(|region| region as &dyn CandidateRegion)
         .collect::<Vec<_>>();
     let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let positions = region_positions(&refs);
     let errors = RefCell::new(None);
     let score_callback = setting(options, "score_function")?;
     let guidance_callback = setting(options, "membership_residual_function")?;
@@ -757,7 +816,7 @@ fn py_find_common_design<'py>(
     };
     let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
         let result = (|| -> PyResult<Vec<f64>> {
-            let selected = selected_objects(py, selected, &refs, &objects)?;
+            let selected = selected_objects(py, selected, &positions, &objects)?;
             let value = guidance_callback
                 .as_ref()
                 .expect("guidance callback exists")
@@ -834,6 +893,7 @@ fn group_regions<'py>(
         .map(|region| region as &dyn CandidateRegion)
         .collect::<Vec<_>>();
     let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let positions = region_positions(&refs);
     let errors = RefCell::new(None);
     let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
@@ -851,7 +911,7 @@ fn group_regions<'py>(
             py,
             finder.as_ref().expect("finder exists"),
             selected,
-            &refs,
+            &positions,
             &objects,
             &errors,
         )
@@ -881,7 +941,7 @@ fn group_regions<'py>(
         Err(error) => callback_failure(&errors, error),
     };
     let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
-        let result = selected_objects(py, selected, &refs, &objects)
+        let result = selected_objects(py, selected, &positions, &objects)
             .and_then(|selected| {
                 guidance_callback.as_ref().expect("guidance exists").call(
                     (
@@ -1018,6 +1078,7 @@ fn py_component_commonality<'py>(
         .map(|region| region as &dyn CandidateRegion)
         .collect::<Vec<_>>();
     let objects = regions.try_iter()?.collect::<PyResult<Vec<_>>>()?;
+    let positions = region_positions(&refs);
     let errors = RefCell::new(None);
     let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
@@ -1035,7 +1096,7 @@ fn py_component_commonality<'py>(
             py,
             finder.as_ref().expect("finder exists"),
             selected,
-            &refs,
+            &positions,
             &objects,
             &errors,
         )
@@ -1065,7 +1126,7 @@ fn py_component_commonality<'py>(
         .map(|value| value.cast_into::<PyDict>())
         .transpose()?;
     let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
-        let result = selected_objects(py, selected, &refs, &objects)
+        let result = selected_objects(py, selected, &positions, &objects)
             .and_then(|selected| {
                 guidance_callback.as_ref().expect("guidance exists").call(
                     (
@@ -1210,6 +1271,9 @@ fn py_optimize_family<'py>(
         .map(|regions| regions.try_iter()?.collect::<PyResult<Vec<_>>>())
         .transpose()?
         .unwrap_or_default();
+    let positions = region_positions(&refs);
+    // The cost and complete-family callbacks share the immutable object of the current assignment.
+    let assignment_objects = AssignmentObjects::new();
     let geometry = if let Some(boxes) = &boxes {
         FamilyGeometry::Boxes {
             boxes,
@@ -1245,18 +1309,15 @@ fn py_optimize_family<'py>(
             errors: &errors,
             callback_options: common_optimizer_options,
         });
-    let mut objective = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| match cost
-        .call1((
-            point.to_owned().into_pyarray(py),
-            PyAssignmentScheme {
-                inner: assignment.clone(),
-            },
-        ))
-        .and_then(|value| checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
-    };
+    let mut objective =
+        |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| match assignment_objects
+            .get(py, assignment)
+            .and_then(|assignment| cost.call1((point.to_owned().into_pyarray(py), assignment)))
+            .and_then(|value| checked_extract::<f64>(&value))
+        {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(&errors, error),
+        };
     let mut physical = |point: ArrayView1<'_, f64>| {
         constraint_value(
             py,
@@ -1276,6 +1337,7 @@ fn py_optimize_family<'py>(
             &errors,
             point,
             assignment,
+            &assignment_objects,
         )
     };
     let mut score = |points: ndarray::ArrayView2<'_, f64>| match score_callback
@@ -1288,7 +1350,7 @@ fn py_optimize_family<'py>(
         Err(error) => callback_failure(&errors, error),
     };
     let mut guidance = |point: ArrayView1<'_, f64>, selected: &[&dyn CandidateRegion]| {
-        let result = selected_objects(py, selected, &refs, &objects)
+        let result = selected_objects(py, selected, &positions, &objects)
             .and_then(|selected| {
                 guidance_callback.as_ref().expect("guidance exists").call(
                     (
@@ -1312,7 +1374,7 @@ fn py_optimize_family<'py>(
             py,
             finder.as_ref().expect("finder exists"),
             selected,
-            &refs,
+            &positions,
             &objects,
             &errors,
         )

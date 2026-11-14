@@ -17,6 +17,9 @@ manifest-path = "crates/designopt-python/Cargo.toml"
 python-source = "python"
 module-name = "designoptrs._native"
 features = ["python"]
+# Build the extension with the optimized release profile of the workspace by default.
+# `maturin develop --profile dev` requests an unoptimized build for binding work.
+profile = "release"
 include = [
     { path = "python/tests/**/*.py", format = "sdist" },
     { path = "python/qualification/**/*.py", format = "sdist" },

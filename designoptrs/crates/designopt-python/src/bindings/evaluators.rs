@@ -1,7 +1,7 @@
 //! Stateful native composite evaluators. Evaluators report row counts as diagnostics.
 //! Only logical design budgets stop a run.
 
-use super::regions::to_python;
+use super::regions::{to_python, to_python_except};
 use super::scalars::checked_extract;
 use super::{
     BooleanArray1, PyDesignEvaluation, RealArray1, RealArray2, RealArrayDyn, callback_failure,
@@ -359,7 +359,11 @@ impl SharedEvaluator {
             Node::Multi { evaluator, .. } => evaluator
                 .diagnostics()
                 .map(|value| {
-                    let output = to_python(py, value)?.into_bound(py).cast_into::<PyDict>()?;
+                    // The two retained records receive checked wrappers, so serde skips them.
+                    let output =
+                        to_python_except(py, value, &["low_evaluation", "high_evaluation"])?
+                            .into_bound(py)
+                            .cast_into::<PyDict>()?;
                     output.set_item(
                         "low_evaluation",
                         value
@@ -390,14 +394,19 @@ impl SharedEvaluator {
 }
 
 /// Copy native compensation diagnostics and expose selected deficit records through their checked Python class.
+/// Each row and the record serialize once; the replaced fields are None placeholders until their typed value is set.
 fn compensation_diagnostics(
     py: Python<'_>,
     value: &CompensationDiagnostics,
 ) -> PyResult<Py<PyAny>> {
-    let output = to_python(py, value)?.into_bound(py).cast_into::<PyDict>()?;
+    let output = to_python_except(py, value, &["samples"])?
+        .into_bound(py)
+        .cast_into::<PyDict>()?;
     let samples = PyList::empty(py);
     for row in &value.samples {
-        let item = to_python(py, row)?.into_bound(py).cast_into::<PyDict>()?;
+        let item = to_python_except(py, row, &["selected_evaluation"])?
+            .into_bound(py)
+            .cast_into::<PyDict>()?;
         item.set_item(
             "selected_evaluation",
             row.selected_evaluation

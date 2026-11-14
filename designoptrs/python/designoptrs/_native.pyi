@@ -1861,7 +1861,7 @@ class RegionRegistry:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 
-    def register(self, key: str, version: int, restore: Callable[[DynamicRegionSnapshot], DynamicRegionProvider], *, snapshot: RegionSnapshotCallback | None=None) -> None:
+    def register(self, key: str, version: int, restore: Callable[[DynamicRegionSnapshot], DynamicRegionProvider], *, snapshot: RegionSnapshotCallback | None=None, immutable: bool=False) -> None:
         """Use checked native inputs and return copied evidence for register."""
         ...
 
@@ -2803,11 +2803,11 @@ def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplication
     """Use checked native inputs and return copied evidence for evaluate_movable_node_truss."""
     ...
 
-def dynamic_region(provider: DynamicRegionProvider, *, snapshot: RegionSnapshotCallback | None=None) -> CandidateRegion:
+def dynamic_region(provider: DynamicRegionProvider, *, snapshot: RegionSnapshotCallback | None=None, immutable: bool=False) -> CandidateRegion:
     """Use checked native inputs and return copied evidence for dynamic_region."""
     ...
 
-def analytical_region(domain: DesignBox, *, score: AnalyticalScore | None=None, sampling_bounds: DesignBox | None=None, consider_sampling_box: bool=True, descriptor: RegionDescriptor | None=None, snapshot: AnalyticalSnapshotCallback | None=None) -> CandidateRegion:
+def analytical_region(domain: DesignBox, *, score: AnalyticalScore | None=None, sampling_bounds: DesignBox | None=None, consider_sampling_box: bool=True, descriptor: RegionDescriptor | None=None, snapshot: AnalyticalSnapshotCallback | None=None, immutable: bool=False) -> CandidateRegion:
     """Use checked native inputs and return copied evidence for analytical_region."""
     ...
 

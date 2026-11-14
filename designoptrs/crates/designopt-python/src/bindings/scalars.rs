@@ -1,5 +1,6 @@
 //! Check scalar kind and dimensionality before Python numeric conversion can discard information.
 
+use numpy::{PyArray1, PyArrayMethods};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyFloat, PyInt};
@@ -45,6 +46,47 @@ fn validate_scalar(value: &Bound<'_, PyAny>, integer: bool) -> PyResult<()> {
 pub(super) trait CheckedFromPython: Sized {
     /// Validate Python input kind and dimensions, then preserve the requested Rust value type.
     fn checked_from_python(value: &Bound<'_, PyAny>) -> PyResult<Self>;
+
+    /// Validate each entry of a Python sequence and return the entries in order.
+    ///
+    /// The default checks one entry at a time. Integer types override it with a typed read of
+    /// NumPy index arrays; the result and the errors stay the same.
+    fn checked_vec_from_python(value: &Bound<'_, PyAny>) -> PyResult<Vec<Self>> {
+        value
+            .try_iter()?
+            .map(|item| item.and_then(|value| Self::checked_from_python(&value)))
+            .collect()
+    }
+}
+
+/// Read an exact one-dimensional NumPy int64 or uint64 array in one typed pass.
+///
+/// Input: any Python object. Output: one converted value per entry, in order, or None.
+/// None means that the input is another type, dtype, byte order, or dimension, or that an entry
+/// is outside the range of `T`. The caller then checks each entry separately. That path accepts
+/// exactly the same values, because each NumPy integer scalar is an integer of the same value,
+/// and it raises the original error for the first invalid entry. Boolean arrays never use this path.
+/// `numpy.argsort` and `numpy.arange` return such int64 arrays on 64-bit platforms.
+fn integer_array<T: TryFrom<i64> + TryFrom<u64>>(value: &Bound<'_, PyAny>) -> Option<Vec<T>> {
+    if let Ok(array) = value.cast_exact::<PyArray1<i64>>() {
+        return array
+            .try_readonly()
+            .ok()?
+            .as_array()
+            .iter()
+            .map(|&entry| T::try_from(entry).ok())
+            .collect();
+    }
+    if let Ok(array) = value.cast_exact::<PyArray1<u64>>() {
+        return array
+            .try_readonly()
+            .ok()?
+            .as_array()
+            .iter()
+            .map(|&entry| T::try_from(entry).ok())
+            .collect();
+    }
+    None
 }
 
 /// Convert one checked Python control; use this helper for PyO3 arguments and option dictionaries.
@@ -66,6 +108,17 @@ macro_rules! checked_integer {
             fn checked_from_python(value: &Bound<'_, PyAny>) -> PyResult<Self> {
                 validate_scalar(value, true)?;
                 value.extract::<$kind>()
+            }
+
+            /// Read a NumPy index array in one pass; check other sequences one entry at a time.
+            fn checked_vec_from_python(value: &Bound<'_, PyAny>) -> PyResult<Vec<Self>> {
+                if let Some(values) = integer_array::<$kind>(value) {
+                    return Ok(values);
+                }
+                value
+                    .try_iter()?
+                    .map(|item| item.and_then(|value| Self::checked_from_python(&value)))
+                    .collect()
             }
         }
     )+};
@@ -110,10 +163,7 @@ impl<T: CheckedFromPython> CheckedFromPython for Option<T> {
 impl<T: CheckedFromPython> CheckedFromPython for Vec<T> {
     /// Validate each sequence entry, including nested optional values and integer indices.
     fn checked_from_python(value: &Bound<'_, PyAny>) -> PyResult<Self> {
-        value
-            .try_iter()?
-            .map(|item| item.and_then(|value| T::checked_from_python(&value)))
-            .collect()
+        T::checked_vec_from_python(value)
     }
 }
 

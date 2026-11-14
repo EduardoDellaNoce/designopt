@@ -86,8 +86,10 @@ fn py_measure_to_deficit<'py>(
         normalize_with_measure,
         reject_positive_infinity,
     };
-    let (deficits, factors) =
-        measure_to_deficit(measure.as_array(), &policy).map_err(native_error)?;
+    // The conversion uses only owned data, so it runs without the GIL and other Python threads can run.
+    let (deficits, factors) = py
+        .detach(|| measure_to_deficit(measure.as_array(), &policy))
+        .map_err(native_error)?;
     Ok((deficits.into_pyarray(py), factors.into_pyarray(py)))
 }
 

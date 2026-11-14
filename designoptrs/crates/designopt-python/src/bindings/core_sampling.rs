@@ -191,6 +191,7 @@ fn lloyd_result<'py>(py: Python<'py>, record: LloydResult) -> PyResult<Bound<'py
 /// Relax finite unit-cube rows using native modified Lloyd finite-vertex means and rejection of outside proposals.
 /// Positive batches require at least two coordinates. Resource caps retain the last complete design with explicit nonconvergence.
 /// Planar Delaunay geometry and higher-dimensional enumeration remain native. Output arrays are owned copies.
+/// The relaxation runs without the GIL, so other Python threads can run meanwhile.
 #[pyfunction]
 #[pyo3(signature=(samples, *, options=None))]
 fn relax_lloyd_unit<'py>(
@@ -199,10 +200,8 @@ fn relax_lloyd_unit<'py>(
     options: Option<&Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = lloyd_options(options)?;
-    lloyd_result(
-        py,
-        designopt_core::relax_lloyd_unit(samples.as_array(), &options).map_err(native_error)?,
-    )
+    let record = py.detach(|| designopt_core::relax_lloyd_unit(samples.as_array(), &options));
+    lloyd_result(py, record.map_err(native_error)?)
 }
 
 /// Parse native Latin controls, preserving automatic quality-based optimization when optimization is None.

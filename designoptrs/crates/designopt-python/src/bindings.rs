@@ -2,13 +2,20 @@
 //!
 //! Python callbacks run while attached to the interpreter. Each callback receives
 //! owned arrays. Native algorithms never retain borrowed Python array storage.
+//!
+//! Some native calls take no callback and use only owned data. They release the global
+//! interpreter lock (GIL) while they compute, through `Python::detach`, so that other Python
+//! threads can run. The compiler checks that such a section holds no Python object, because
+//! the closure must be `Send`. The results are the same as with the lock held.
 
 use designopt_core::{
     BadScorePolicy, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError,
     GoodScorePolicy, sample_box, score_deficits_with_policy,
 };
 use ndarray::{Array, Array1, Array2, ArrayView, Dimension, Ix1, Ix2, IxDyn};
-use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike};
+use numpy::{
+    AllowTypeChange, IntoPyArray, PyArray, PyArray1, PyArray2, PyArrayLike, PyArrayMethods,
+};
 use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -99,7 +106,13 @@ impl<'a, 'py> FromPyObject<'a, 'py> for BooleanArray1 {
     type Error = PyErr;
 
     /// Copy one-dimensional actual Boolean values from a sequence or NumPy array.
+    ///
+    /// An exact one-dimensional NumPy bool array already passes the kind check, so it is copied directly.
+    /// Every other input, including an ndarray subclass, goes through `numpy.asarray` and the kind check.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(array) = value.cast_exact::<PyArray1<bool>>() {
+            return Ok(Self(array.readonly().as_array().to_owned()));
+        }
         let numpy = PyModule::import(value.py(), "numpy")?;
         let raw = numpy.call_method1("asarray", (value,))?;
         let kind: String = raw.getattr("dtype")?.getattr("kind")?.extract()?;
@@ -117,7 +130,15 @@ impl<'a, 'py, D: Dimension + 'py> FromPyObject<'a, 'py> for RealArray<D> {
     type Error = PyErr;
 
     /// Reject complex, string, and object arrays before conversion can discard information.
+    ///
+    /// The input is any Python object. The output owns a float64 copy with the requested dimension.
+    /// An exact NumPy float64 array of that dimension in native byte order already satisfies every
+    /// check, so it is copied directly. This fast path skips `numpy.asarray` and the dtype lookups.
+    /// Every other input, including an ndarray subclass, goes through the checked conversion below.
     fn extract(value: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(array) = value.cast_exact::<PyArray<f64, D>>() {
+            return Ok(Self(array.readonly().as_array().to_owned()));
+        }
         let numpy = PyModule::import(value.py(), "numpy")?;
         let raw = numpy.call_method1("asarray", (value,))?;
         let kind: String = raw.getattr("dtype")?.getattr("kind")?.extract()?;
@@ -330,15 +351,16 @@ pub(crate) struct PyDesignEvaluation {
 #[pymethods]
 impl PyDesignEvaluation {
     /// Copy two row-aligned deficit matrices into a checked evaluation record.
+    /// The checked extraction already owns each copy, so the record takes those arrays without a second copy.
     #[new]
     #[pyo3(signature = (performance_deficit, physical_feasibility_deficit=None))]
     fn new(
         performance_deficit: RealArray2,
         physical_feasibility_deficit: Option<RealArray2>,
     ) -> PyResult<Self> {
-        let performance = performance_deficit.as_array().to_owned();
+        let performance = performance_deficit.0;
         let physical = physical_feasibility_deficit
-            .map(|array| array.as_array().to_owned())
+            .map(|array| array.0)
             .unwrap_or_else(|| Array2::zeros((performance.nrows(), 0)));
         Ok(Self {
             inner: DesignEvaluation::new(performance, physical).map_err(native_error)?,
@@ -371,6 +393,7 @@ impl PyDesignEvaluation {
 ///
 /// Return a (count, dimension) float64 array. Fixed coordinates stay fixed.
 /// The seed does not modify Python or NumPy global random state.
+/// The sampling runs without the GIL, so other Python threads can run meanwhile.
 #[pyfunction(name = "sample_box", signature = (bounds, count, *, seed=0))]
 fn py_sample_box<'py>(
     py: Python<'py>,
@@ -379,9 +402,8 @@ fn py_sample_box<'py>(
     #[pyo3(from_py_with = scalars::checked_extract)] seed: u64,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    Ok(sample_box(&bounds.inner, count, &mut rng)
-        .map_err(native_error)?
-        .into_pyarray(py))
+    let samples = py.detach(|| sample_box(&bounds.inner, count, &mut rng));
+    Ok(samples.map_err(native_error)?.into_pyarray(py))
 }
 
 /// Score a sample-by-requirement signed deficit matrix.
@@ -390,6 +412,7 @@ fn py_sample_box<'py>(
 /// use their weighted Euclidean norm. Feasible scores use negative geometric
 /// margins. Empty or inactive groups are feasible and score -1. Optional weights
 /// contain one positive finite value per requirement. NaN deficits are invalid.
+/// The scoring runs without the GIL, so other Python threads can run meanwhile.
 #[pyfunction(name = "score_deficits", signature = (deficits, weights=None, *, good_policy="geometric-mean", bad_policy="euclidean-norm"))]
 #[allow(
     clippy::type_complexity,
@@ -418,7 +441,8 @@ fn py_score_deficits<'py>(
             })?
         },
     };
-    let (labels, scores) = score_deficits_with_policy(deficits.as_array(), weight_view, &policy)
+    let (labels, scores) = py
+        .detach(|| score_deficits_with_policy(deficits.as_array(), weight_view, &policy))
         .map_err(native_error)?;
     Ok((labels.into_pyarray(py), scores.into_pyarray(py)))
 }
