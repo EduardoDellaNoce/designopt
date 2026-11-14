@@ -82,6 +82,57 @@ fn svm_learning_obeys_physical_and_proposal_budgets() {
     assert_eq!(result.completed_rounds, 0);
 }
 
+/// Opt-in search reuse refits with the pair of the last search and reports no search work for those fits.
+/// It protects the default (a search at every fit) and the diagnostics of a reused fit.
+#[test]
+fn svm_learning_reuses_the_searched_pair_only_when_requested() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let limits = ResponseLimits::broadcast(f64::NEG_INFINITY, 0.0, 1).unwrap();
+    let samples = array![[0.0], [0.2], [0.4], [0.6], [0.8], [1.0]];
+    let measures = samples.mapv(|v| v - 0.5);
+    let run = |reuse_search_fits| {
+        let options = SvmActiveLearningOptions {
+            learning: ClassifierActiveLearningOptions {
+                run: LearningRunOptions {
+                    iterations: 2,
+                    ..LearningRunOptions::default()
+                },
+                candidate_count: 20,
+                ..ClassifierActiveLearningOptions::default()
+            },
+            reuse_search_fits,
+            ..SvmActiveLearningOptions::default()
+        };
+        train_svm_active(
+            |x| Ok(x.mapv(|v| v - 0.5)),
+            &bounds,
+            &limits,
+            ClassifierInitialization::Observations {
+                samples: samples.view(),
+                measures: measures.view(),
+            },
+            &options,
+            &mut ChaCha8Rng::seed_from_u64(1),
+        )
+        .unwrap()
+    };
+    let mut initial = SvmClassifier::default();
+    let labels = classify_designs(measures.view(), &limits).unwrap();
+    initial.fit(samples.view(), labels.view(), None).unwrap();
+    let searched = initial.diagnostics.unwrap();
+    assert!(searched.search_trials > 0);
+    let reused = run(usize::MAX);
+    assert_eq!(reused.completed_rounds, 2);
+    let evidence = reused.model.unwrap().diagnostics.unwrap();
+    assert_eq!(evidence.search_trials, 0);
+    assert_eq!(evidence.search_score, None);
+    assert_eq!(evidence.estimator_fits, 1);
+    assert_eq!(evidence.box_constraint, searched.box_constraint);
+    assert_eq!(evidence.kernel_scale, searched.kernel_scale);
+    let default = run(0).model.unwrap().diagnostics.unwrap();
+    assert!(default.search_trials > 0);
+}
+
 /// An analytic classifier exposes the learning workflow's margin ranking independently of numerical boundary fitting.
 struct KnownBoundary;
 

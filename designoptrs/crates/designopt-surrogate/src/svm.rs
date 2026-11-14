@@ -6,6 +6,10 @@
 
 use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::transform;
+use crate::kernel_ridge::{
+    KernelInput, finite_kernel, kernel_input, kernel_value, self_kernel_matrix,
+    validate_kernel_arguments,
+};
 use crate::protocol::{unfitted, validate_query};
 use crate::{
     ClassificationPrediction, ClassifierModel, RegressionKernel, TrainingData, kernel_matrix,
@@ -80,8 +84,11 @@ pub struct SvmFitDiagnostics {
     pub box_constraint: Option<f64>,
     pub kernel_scale: Option<f64>,
     pub search_score: Option<f64>,
+    /// Search trials that ran. The search stops before its trial budget when the best pooled score reaches the
+    /// largest possible score, the score of a trial that labels every positive-weight row correctly.
     pub search_trials: usize,
-    /// Includes fold fits and the final refit. Learning `model_fits` still counts this trainer call once.
+    /// Fold fits that ran, plus the final refit. A trial skips its remaining folds when even correct labels on every
+    /// row not yet validated cannot beat the best score. Learning `model_fits` still counts this trainer call once.
     pub estimator_fits: usize,
     /// Optional zero-based fold per supplied row, including zero-weight rows.
     pub folds: Option<Array1<usize>>,
@@ -133,12 +140,36 @@ impl SvmClassifier {
         self.fitted.as_ref().map(|fit| &fit.scale)
     }
 
+    /// Return the `(C, gamma)` pair that the last fit selected by its hyperparameter search.
+    /// Return None before fitting and after a fit without search (fixed pair, one class, or a minority below two).
+    pub(crate) fn searched_pair(&self) -> Option<(f64, f64)> {
+        let fit = self.fitted.as_ref()?;
+        let diagnostics = self.diagnostics.as_ref()?;
+        if diagnostics.search_trials == 0 {
+            return None;
+        }
+        Some((diagnostics.box_constraint?, fit.gamma))
+    }
+
     /// Fit finite nonempty sample-major designs and Boolean labels with optional nonnegative row weights.
     /// Every represented class needs positive total weight. Zero weights keep their search fold slots.
     /// Search draws C values, kernel scales, then one continuous stratified fold assignment.
     /// It pools weighted out-of-fold class recalls and keeps the first best pair before a full-data refit.
     /// Every fold computes its own class prior and preprocessing. Minority counts below two skip search.
     /// Failed validation or required convergence preserves the last successful fit.
+    ///
+    /// The search runs the trials in their drawn order and stops early in two cases. Neither case changes the
+    /// selected pair or the search score:
+    /// - It stops the search when the best score equals the largest possible score, the sum of the pooled weights of
+    ///   all rows. No later trial can have a strictly larger score.
+    /// - It stops a trial before a fold when the trial cannot beat the best score, even with correct labels on every
+    ///   row that it has not validated yet. This is a bound: the score adds nonnegative weights in row order, and
+    ///   rounded sums of nonnegative terms cannot grow when terms are left out.
+    ///
+    /// The skipped fits do not run, so an error that one of them would raise no longer occurs.
+    /// Each fold computes its preprocessing and its gamma-independent kernel inputs once, at the first trial
+    /// that reaches it, and later trials reuse them. The kernel inputs are kept when all folds need at most
+    /// `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again.
     pub fn fit(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -180,7 +211,8 @@ impl SvmClassifier {
             && let Some(trials) = self.options.hyperparameter_trials
         {
             let count = labels.len().min(5);
-            estimator_fits = trials
+            // The budget must be representable, although early stops can leave part of it unused.
+            trials
                 .checked_mul(count)
                 .and_then(|value| value.checked_add(1))
                 .ok_or_else(|| {
@@ -196,43 +228,67 @@ impl SvmClassifier {
                 .map(|_| generator.random_range(logarithms.0..logarithms.1).exp())
                 .collect();
             let folds = svm_stratified_folds(labels, &mut generator)?;
+            // Pooled score weights: each represented class has total mass one half.
+            let pooled = class_prior_weights(labels, weights.view(), true)?;
+            let all_rows = vec![true; labels.len()];
+            let largest_score = pooled_score(pooled.view(), &all_rows);
+            let cache_inputs =
+                search_cache_bytes(&folds, weights.view(), count) <= SVM_SEARCH_CACHE_BYTES;
+            let mut cache: Vec<Option<SearchFold>> = (0..count).map(|_| None).collect();
+            let mut fold_fits = 0_usize;
             let mut best = f64::NEG_INFINITY;
             for trial in 0..trials {
-                let mut predicted = Array1::from_elem(labels.len(), false);
+                search_trials += 1;
                 let trial_gamma = scales[trial].powi(-2);
-                for fold in 0..count {
-                    let train: Vec<usize> = (0..labels.len())
-                        .filter(|&row| folds[row] != fold)
-                        .collect();
-                    let valid: Vec<usize> = (0..labels.len())
-                        .filter(|&row| folds[row] == fold)
-                        .collect();
-                    let train_x = samples.select(Axis(0), &train);
-                    let train_y = labels.select(Axis(0), &train);
-                    let train_w = weights.select(Axis(0), &train);
-                    let (fit, _) = fit_fixed_svm(
-                        train_x.view(),
-                        train_y.view(),
-                        train_w.view(),
+                // A row is "possible" while it is either not yet validated or validated with its correct label.
+                let mut possible = vec![true; labels.len()];
+                let mut completed = true;
+                for (fold, slot) in cache.iter_mut().enumerate() {
+                    if pooled_score(pooled.view(), &possible) <= best {
+                        completed = false;
+                        break;
+                    }
+                    if slot.is_none() {
+                        *slot = Some(SearchFold::new(
+                            samples,
+                            labels,
+                            weights.view(),
+                            &folds,
+                            fold,
+                            &self.options,
+                            cache_inputs,
+                        )?);
+                    }
+                    let Some(search_fold) = slot.as_mut() else {
+                        unreachable!("the first trial that reaches a fold prepares it");
+                    };
+                    fold_fits += 1;
+                    let predicted = search_fold.classify_trial(
+                        samples,
                         &self.options,
                         penalties[trial],
                         trial_gamma,
                     )?;
-                    let prediction = classify_svm(&fit, samples.select(Axis(0), &valid).view())?;
-                    for (position, &row) in valid.iter().enumerate() {
-                        predicted[row] = prediction.labels[position];
+                    for (position, &row) in search_fold.valid.iter().enumerate() {
+                        possible[row] = predicted[position] == labels[row];
                     }
                 }
-                let trial_score =
-                    pooled_balanced_accuracy(labels, predicted.view(), weights.view())?;
+                if !completed {
+                    continue;
+                }
+                // All rows are validated now, so the possible rows are the correctly labeled rows.
+                let trial_score = pooled_score(pooled.view(), &possible);
                 if trial_score > best {
                     best = trial_score;
                     c = penalties[trial];
                     gamma = trial_gamma;
                 }
+                if best >= largest_score {
+                    break;
+                }
             }
+            estimator_fits = fold_fits + 1;
             score = Some(best);
-            search_trials = trials;
             if self.options.retain_history {
                 retained_folds = Some(folds);
             }
@@ -382,16 +438,36 @@ fn svm_location_scale(
     Ok((mean, scale))
 }
 
-/// Fit one fixed hyperparameter pair using fold-local prior/scaling and the existing native dual solvers.
-/// Zero-weight rows do not enter the dual. Their supplied row count still sets the two-class penalty multiplier.
-fn fit_fixed_svm(
+/// Fold-local preprocessing of one training row set. It does not depend on C or gamma.
+struct PreparedRows {
+    /// Normalized class-prior weights of all supplied rows.
+    prior: Array1<f64>,
+    /// Weighted column center and positive column scale.
+    mean: Array1<f64>,
+    scale: Array1<f64>,
+    /// Supplied rows with positive weight. Only these rows enter the dual.
+    active: Vec<usize>,
+    /// Original and standardized coordinates of the active rows.
+    x: Array2<f64>,
+    centers: Array2<f64>,
+    /// Labels of the active rows as +1 or -1.
+    y: Array1<f64>,
+    /// The label of a one-class fit, or None when both labels are present.
+    one_class_label: Option<bool>,
+    /// Count of supplied rows, including zero-weight rows. It sets the two-class penalty multiplier.
+    rows: usize,
+}
+
+/// Compute the class prior, the weighted standardization, and the active rows of one training row set.
+///
+/// Inputs: finite rows, their labels, nonnegative weights, and the options. Output: the prepared rows, or the
+/// errors of the prior and of the standardization. The two-class dual later needs C, and the kernel needs gamma.
+fn prepare_rows(
     samples: ArrayView2<'_, f64>,
     labels: ArrayView1<'_, bool>,
     weights: ArrayView1<'_, f64>,
     options: &SvmClassifierOptions,
-    c: f64,
-    gamma: f64,
-) -> Result<(SvmFit, SvmFitDiagnostics)> {
+) -> Result<PreparedRows> {
     let prior = class_prior_weights(labels, weights, options.balance_classes)?;
     let (mean, scale) = svm_location_scale(samples, prior.view(), options.standardize)?;
     let active: Vec<usize> = (0..weights.len())
@@ -405,56 +481,287 @@ fn fit_fixed_svm(
     } else {
         None
     };
-    let kernel = kernel_matrix(
-        centers.view(),
-        centers.view(),
-        options.kernel,
-        gamma,
-        options.degree,
-        options.coefficient,
-    )?;
-    let y = target.mapv(|value| if value { 1.0 } else { -1.0 });
-    let (alpha, offset, mut diagnostics) = if one_class_label.is_some() {
+    Ok(PreparedRows {
+        prior,
+        mean,
+        scale,
+        active,
+        x,
+        centers,
+        y: target.mapv(|value| if value { 1.0 } else { -1.0 }),
+        one_class_label,
+        rows: samples.nrows(),
+    })
+}
+
+/// Dual solution of prepared rows: the support rows among the active rows, their signed coefficients, and the offset.
+struct SvmDual {
+    support: Vec<usize>,
+    coefficients: Array1<f64>,
+    offset: f64,
+    diagnostics: SvmFitDiagnostics,
+}
+
+/// Solve the one-class or two-class dual of prepared rows with their exactly symmetric kernel and box constraint `c`.
+///
+/// Inputs: prepared rows, the kernel matrix of their active rows, the options, and positive finite `c` (two-class only).
+/// Output: support positions in the active rows, signed coefficients, the offset, and solver diagnostics.
+fn solve_prepared(
+    prepared: &PreparedRows,
+    kernel: ArrayView2<'_, f64>,
+    options: &SvmClassifierOptions,
+    c: f64,
+) -> Result<SvmDual> {
+    let (alpha, offset, mut diagnostics) = if prepared.one_class_label.is_some() {
         solve_one_class(
-            kernel.view(),
-            prior.select(Axis(0), &active).view(),
+            kernel,
+            prepared.prior.select(Axis(0), &prepared.active).view(),
             options,
         )?
     } else {
-        let upper = prior
-            .select(Axis(0), &active)
-            .mapv(|weight| c * samples.nrows() as f64 * weight);
+        let upper = prepared
+            .prior
+            .select(Axis(0), &prepared.active)
+            .mapv(|weight| c * prepared.rows as f64 * weight);
         if !upper.iter().all(|value| value.is_finite() && *value > 0.0) {
             return Err(DesignOptError::InvalidInput(
                 "SVM weighted penalties must be positive and finite".into(),
             ));
         }
-        solve_two_class(kernel.view(), y.view(), upper.view(), options)?
+        solve_two_class(kernel, prepared.y.view(), upper.view(), options)?
     };
     let support: Vec<usize> = (0..alpha.len()).filter(|&row| alpha[row] > 0.0).collect();
     let coefficients = Array1::from_iter(support.iter().map(|&row| {
-        if one_class_label.is_some() {
+        if prepared.one_class_label.is_some() {
             alpha[row]
         } else {
-            alpha[row] * y[row]
+            alpha[row] * prepared.y[row]
         }
     }));
-    diagnostics.one_class_label = one_class_label;
+    diagnostics.one_class_label = prepared.one_class_label;
     diagnostics.support_vectors = support.len();
+    Ok(SvmDual {
+        support,
+        coefficients,
+        offset,
+        diagnostics,
+    })
+}
+
+/// Fit one fixed hyperparameter pair using fold-local prior/scaling and the existing native dual solvers.
+/// Zero-weight rows do not enter the dual. Their supplied row count still sets the two-class penalty multiplier.
+fn fit_fixed_svm(
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+    weights: ArrayView1<'_, f64>,
+    options: &SvmClassifierOptions,
+    c: f64,
+    gamma: f64,
+) -> Result<(SvmFit, SvmFitDiagnostics)> {
+    let prepared = prepare_rows(samples, labels, weights, options)?;
+    let kernel = self_kernel_matrix(
+        prepared.centers.view(),
+        options.kernel,
+        gamma,
+        options.degree,
+        options.coefficient,
+    )?;
+    let dual = solve_prepared(&prepared, kernel.view(), options, c)?;
     Ok((
         SvmFit {
             options: options.clone(),
-            centers: centers.select(Axis(0), &support),
-            original_support: x.select(Axis(0), &support),
-            coefficients,
-            offset,
+            centers: prepared.centers.select(Axis(0), &dual.support),
+            original_support: prepared.x.select(Axis(0), &dual.support),
+            coefficients: dual.coefficients,
+            offset: dual.offset,
             gamma,
-            mean,
-            scale,
-            one_class_label,
+            mean: prepared.mean,
+            scale: prepared.scale,
+            one_class_label: prepared.one_class_label,
         },
-        diagnostics,
+        dual.diagnostics,
     ))
+}
+
+/// Largest total byte count of the gamma-independent kernel inputs that one search keeps for all its folds: 128 MiB.
+/// A larger search evaluates each fold kernel again for every trial, which needs the same values and less memory.
+const SVM_SEARCH_CACHE_BYTES: usize = 128 << 20;
+
+/// Estimate the bytes of the kernel inputs of all search folds: active training rows squared, plus validation
+/// rows times active training rows, per fold. Saturating arithmetic reports an unrepresentable size as `usize::MAX`.
+fn search_cache_bytes(folds: &Array1<usize>, weights: ArrayView1<'_, f64>, count: usize) -> usize {
+    (0..count).fold(0_usize, |total, fold| {
+        let valid = folds.iter().filter(|&&value| value == fold).count();
+        let active = (0..folds.len())
+            .filter(|&row| folds[row] != fold && weights[row] > 0.0)
+            .count();
+        let entries = active
+            .saturating_mul(active)
+            .saturating_add(valid.saturating_mul(active));
+        total.saturating_add(entries.saturating_mul(std::mem::size_of::<KernelInput>()))
+    })
+}
+
+/// Trial-independent data of one search fold. The first trial that reaches the fold computes it.
+///
+/// The prepared training rows and the gamma-independent kernel inputs ([`KernelInput`]) are the same for every
+/// trial, because only C and gamma change between trials. [`kernel_value`] finishes each entry for the trial gamma
+/// with the expression of [`kernel_matrix`], so every fit sees the kernel values of a fit without this cache.
+struct SearchFold {
+    /// Validation rows of the fold, in supplied-row order.
+    valid: Vec<usize>,
+    prepared: PreparedRows,
+    /// Kernel inputs between active training rows, or None above the cache budget.
+    training_inputs: Option<Array2<KernelInput>>,
+    /// Standardized validation rows and their kernel inputs against the active training rows (None above the
+    /// budget). The first classification computes them, after the first dual solve of the fold, as a fit without
+    /// this cache does. This keeps the order of the errors.
+    validation: Option<(Array2<f64>, Option<Array2<KernelInput>>)>,
+}
+
+impl SearchFold {
+    /// Select and prepare the training rows of one fold, and compute their kernel inputs when `cache_inputs` is true.
+    ///
+    /// Inputs: all supplied rows, labels, and weights, the fold of each row, the fold index, the options, and the
+    /// cache decision. Output: the fold data, or the errors of [`prepare_rows`].
+    fn new(
+        samples: ArrayView2<'_, f64>,
+        labels: ArrayView1<'_, bool>,
+        weights: ArrayView1<'_, f64>,
+        folds: &Array1<usize>,
+        fold: usize,
+        options: &SvmClassifierOptions,
+        cache_inputs: bool,
+    ) -> Result<Self> {
+        let train: Vec<usize> = (0..labels.len())
+            .filter(|&row| folds[row] != fold)
+            .collect();
+        let valid: Vec<usize> = (0..labels.len())
+            .filter(|&row| folds[row] == fold)
+            .collect();
+        let prepared = prepare_rows(
+            samples.select(Axis(0), &train).view(),
+            labels.select(Axis(0), &train).view(),
+            weights.select(Axis(0), &train).view(),
+            options,
+        )?;
+        let training_inputs = cache_inputs.then(|| {
+            let centers = prepared.centers.view();
+            let count = centers.nrows();
+            // Exact symmetry: compute j <= i and copy the input to (j, i), as `self_kernel_matrix` does.
+            let mut inputs = Array2::from_elem((count, count), KernelInput::Dot(0.0));
+            for i in 0..count {
+                for j in 0..=i {
+                    let input = kernel_input(centers.row(i), centers.row(j), options.kernel);
+                    inputs[[i, j]] = input;
+                    inputs[[j, i]] = input;
+                }
+            }
+            inputs
+        });
+        Ok(Self {
+            valid,
+            prepared,
+            training_inputs,
+            validation: None,
+        })
+    }
+
+    /// Fit one trial pair on the training rows of the fold and label its validation rows.
+    ///
+    /// Inputs: all supplied rows, the options, and the trial C and gamma. Output: one label per validation row, or
+    /// the errors of a fixed fit followed by its classification, in the same order.
+    fn classify_trial(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        options: &SvmClassifierOptions,
+        c: f64,
+        gamma: f64,
+    ) -> Result<Array1<bool>> {
+        let prepared = &self.prepared;
+        let centers = prepared.centers.view();
+        let kernel = match &self.training_inputs {
+            Some(inputs) => {
+                validate_kernel_arguments(
+                    centers,
+                    centers,
+                    gamma,
+                    options.degree,
+                    options.coefficient,
+                )?;
+                finite_kernel(inputs.mapv(|input| {
+                    kernel_value(
+                        input,
+                        options.kernel,
+                        gamma,
+                        options.degree,
+                        options.coefficient,
+                    )
+                }))?
+            }
+            None => self_kernel_matrix(
+                centers,
+                options.kernel,
+                gamma,
+                options.degree,
+                options.coefficient,
+            )?,
+        };
+        let dual = solve_prepared(prepared, kernel.view(), options, c)?;
+        if self.validation.is_none() {
+            let rows = samples.select(Axis(0), &self.valid);
+            validate_query(rows.view(), prepared.mean.len())?;
+            let standardized = transform(rows.view(), &prepared.mean, &prepared.scale)?;
+            let inputs = self.training_inputs.is_some().then(|| {
+                Array2::from_shape_fn((standardized.nrows(), centers.nrows()), |(v, t)| {
+                    kernel_input(standardized.row(v), centers.row(t), options.kernel)
+                })
+            });
+            self.validation = Some((standardized, inputs));
+        }
+        let Some((standardized, inputs)) = &self.validation else {
+            unreachable!("the first classification of the fold sets its validation rows");
+        };
+        let support = prepared.centers.select(Axis(0), &dual.support);
+        let decision_kernel = match inputs {
+            Some(inputs) => {
+                validate_kernel_arguments(
+                    standardized.view(),
+                    support.view(),
+                    gamma,
+                    options.degree,
+                    options.coefficient,
+                )?;
+                finite_kernel(Array2::from_shape_fn(
+                    (standardized.nrows(), dual.support.len()),
+                    |(v, s)| {
+                        kernel_value(
+                            inputs[[v, dual.support[s]]],
+                            options.kernel,
+                            gamma,
+                            options.degree,
+                            options.coefficient,
+                        )
+                    },
+                ))?
+            }
+            None => kernel_matrix(
+                standardized.view(),
+                support.view(),
+                options.kernel,
+                gamma,
+                options.degree,
+                options.coefficient,
+            )?,
+        };
+        Ok(svm_decision(
+            decision_kernel,
+            &dual.coefficients,
+            dual.offset,
+            prepared.one_class_label,
+        )?
+        .labels)
+    }
 }
 
 /// Predict one fitted native boundary in original coordinates. Return owned labels and true-oriented finite margins.
@@ -469,13 +776,26 @@ fn classify_svm(fit: &SvmFit, samples: ArrayView2<'_, f64>) -> Result<Classifica
         fit.options.degree,
         fit.options.coefficient,
     )?;
-    let mut decision = kernel.dot(&fit.coefficients) + fit.offset;
-    let labels = if fit.one_class_label == Some(false) {
+    svm_decision(kernel, &fit.coefficients, fit.offset, fit.one_class_label)
+}
+
+/// Turn query-to-support kernel values into labels and true-oriented finite margins.
+///
+/// Inputs: the `(queries, supports)` kernel matrix, the signed support coefficients, the offset, and the one-class
+/// label. Output: the labels and margins. A false one-class model labels an exact zero inlier margin false.
+fn svm_decision(
+    kernel: Array2<f64>,
+    coefficients: &Array1<f64>,
+    offset: f64,
+    one_class_label: Option<bool>,
+) -> Result<ClassificationPrediction> {
+    let mut decision = kernel.dot(coefficients) + offset;
+    let labels = if one_class_label == Some(false) {
         decision.mapv(|value| value < 0.0)
     } else {
         decision.mapv(|value| value >= 0.0)
     };
-    if fit.one_class_label == Some(false) {
+    if one_class_label == Some(false) {
         decision.mapv_inplace(|value| -value);
     }
     if !decision.iter().all(|value| value.is_finite()) {
@@ -490,17 +810,16 @@ fn classify_svm(fit: &SvmFit, samples: ArrayView2<'_, f64>) -> Result<Classifica
     })
 }
 
-/// Pool weighted validation recalls across every row, then average the two represented classes.
-fn pooled_balanced_accuracy(
-    labels: ArrayView1<'_, bool>,
-    predicted: ArrayView1<'_, bool>,
-    weights: ArrayView1<'_, f64>,
-) -> Result<f64> {
-    let prior = class_prior_weights(labels, weights, true)?;
-    Ok((0..labels.len())
-        .filter(|&row| labels[row] == predicted[row])
-        .map(|row| prior[row])
-        .sum())
+/// Pool weighted validation recalls: add the pooled weights of the selected rows in row order.
+///
+/// Inputs: pooled weights that give each represented class total mass one half, and one flag per row.
+/// Output: the sum of the weights of the flagged rows. With the correctly labeled rows, this is the balanced
+/// accuracy of the pooled out-of-fold labels. With every row flagged, it is the largest possible score.
+fn pooled_score(pooled: ArrayView1<'_, f64>, selected: &[bool]) -> f64 {
+    (0..pooled.len())
+        .filter(|&row| selected[row])
+        .map(|row| pooled[row])
+        .sum()
 }
 
 /// Validate finite penalties, positive search/solver budgets, and positive-semidefinite kernel choices.
@@ -535,7 +854,9 @@ fn validate_options(options: &SvmClassifierOptions) -> Result<()> {
 
 /// Solve the binary C-SVM dual by equality-preserving pairwise working-set updates.
 ///
-/// Inputs: the kernel matrix of the active rows, labels of +1 or -1, positive finite upper bounds, and the options.
+/// Inputs: the exactly symmetric kernel matrix of the active rows, labels of +1 or -1, positive finite upper bounds,
+/// and the options. The score update reads kernel rows in place of columns, which is exact only for a symmetric matrix.
+/// [`self_kernel_matrix`] and the search cache build every training kernel this way.
 /// Output: the dual coefficients `alpha`, the decision offset, and diagnostics. Without convergence and without
 /// `options.allow_nonconvergence`, it returns a numerical error that reports the gap, the equality residual,
 /// and the rounding allowance.
@@ -572,6 +893,8 @@ fn solve_two_class(
     let largest_kernel = kernel
         .iter()
         .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    // The pair curvature reads two diagonal entries per update. One copy avoids a strided walk of the matrix.
+    let diagonal: Vec<f64> = (0..n).map(|i| kernel[[i, i]]).collect();
     // I_up holds the coefficients that can move along their label. I_low holds those that can move against it.
     let can_rise = |i: usize, value: f64| {
         if labels[i] > 0.0 {
@@ -673,7 +996,7 @@ fn solve_two_class(
         } else {
             upper[j] - alpha[j]
         };
-        let curvature = (kernel[[i, i]] + kernel[[j, j]] - 2.0 * kernel[[i, j]]).max(0.0);
+        let curvature = (diagonal[i] + diagonal[j] - 2.0 * kernel[[i, j]]).max(0.0);
         let step = if curvature > 0.0 {
             (gap / curvature).min(cap_i).min(cap_j)
         } else {
@@ -689,10 +1012,11 @@ fn solve_two_class(
         alpha[j] = (alpha[j] - labels[j] * step).clamp(0.0, upper[j]);
         // Incremental scores: h_k -= y_i dA_i K_ki + y_j dA_j K_kj. The changes dA are the stored ones:
         // rounding and the clamps can make them differ from the requested step.
+        // The kernel is exactly symmetric, so rows i and j hold the columns K_.i and K_.j as contiguous reads.
         let change_i = labels[i] * (alpha[i] - old_i);
         let change_j = labels[j] * (alpha[j] - old_j);
-        for k in 0..n {
-            h[k] -= change_i * kernel[[k, i]] + change_j * kernel[[k, j]];
+        for ((score, &k_i), &k_j) in h.iter_mut().zip(kernel.row(i)).zip(kernel.row(j)) {
+            *score -= change_i * k_i + change_j * k_j;
         }
         scores_are_exact = false;
         iterations += 1;
@@ -773,7 +1097,8 @@ fn two_class_scores(
 
 /// Solve the one-class dual with nonnegative coefficients and nu-dependent upper bounds.
 ///
-/// Inputs: the kernel matrix of the rows, their positive normalized prior weights `w`, and the options.
+/// Inputs: the exactly symmetric kernel matrix of the rows, their positive normalized prior weights `w`, and the options.
+/// The gradient update reads kernel rows in place of columns, which is exact only for a symmetric matrix.
 /// Output: the coefficients `alpha`, the decision offset `-rho`, and diagnostics. Without convergence and without
 /// `options.allow_nonconvergence`, it returns a numerical error that reports the gap, the equality residual,
 /// and the rounding allowance.
@@ -804,6 +1129,8 @@ fn solve_one_class(
     let largest_kernel = kernel
         .iter()
         .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    // The pair curvature reads two diagonal entries per update. One copy avoids a strided walk of the matrix.
+    let diagonal: Vec<f64> = (0..n).map(|i| kernel[[i, i]]).collect();
     // The first gradient comes from compensated sums, so it is exact for the certificate.
     let mut gradient = compensated_product(kernel, &alpha);
     let mut gradient_is_exact = true;
@@ -883,7 +1210,7 @@ fn solve_one_class(
                 "one-class SVM found a violating gap without a working pair".into(),
             ));
         };
-        let curvature = (kernel[[i, i]] + kernel[[j, j]] - 2.0 * kernel[[i, j]]).max(0.0);
+        let curvature = (diagonal[i] + diagonal[j] - 2.0 * kernel[[i, j]]).max(0.0);
         let maximum = (upper[i] - alpha[i]).min(alpha[j]);
         let step = if curvature > 0.0 {
             (gap / curvature).min(maximum)
@@ -899,10 +1226,11 @@ fn solve_one_class(
         alpha[i] = (alpha[i] + step).min(upper[i]);
         alpha[j] = (alpha[j] - step).max(0.0);
         // Incremental gradient with the stored changes, which rounding and the bounds can make differ from the step.
+        // The kernel is exactly symmetric, so rows i and j hold the columns K_.i and K_.j as contiguous reads.
         let change_i = alpha[i] - old_i;
         let change_j = alpha[j] - old_j;
-        for k in 0..n {
-            gradient[k] += change_i * kernel[[k, i]] + change_j * kernel[[k, j]];
+        for ((value, &k_i), &k_j) in gradient.iter_mut().zip(kernel.row(i)).zip(kernel.row(j)) {
+            *value += change_i * k_i + change_j * k_j;
         }
         gradient_is_exact = false;
         iterations += 1;

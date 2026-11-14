@@ -14,7 +14,7 @@ use crate::{
     SurrogateModel, TrainableModel, TrainingData,
 };
 use designopt_core::{DesignOptError, Result};
-use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
@@ -284,6 +284,11 @@ impl TrainableModel for RegressionFactorySurrogate {
         } else {
             contiguous_folds(data.samples.nrows(), self.options.folds)
         };
+        // The fold arrays depend only on the fold, not on the candidate or the output, so build them once.
+        let fold_data: Vec<FoldRows> = folds
+            .iter()
+            .map(|validation| FoldRows::new(&data, validation))
+            .collect();
         let mut fitted = Vec::new();
         let mut diagnostics = RegressionFactoryDiagnostics {
             accepted_rows: data.samples.nrows(),
@@ -294,6 +299,11 @@ impl TrainableModel for RegressionFactorySurrogate {
         };
         for output in 0..data.measures.ncols() {
             let response = data.measures.select(Axis(1), &[output]);
+            // The training responses of a fold depend on the output only.
+            let fold_responses: Vec<Array2<f64>> = fold_data
+                .iter()
+                .map(|fold| response.select(Axis(0), &fold.training))
+                .collect();
             let candidates = match &self.options.search {
                 RegressionFactorySearch::OneFit => vec![self.options.family.clone()],
                 RegressionFactorySearch::Candidates(candidates) => {
@@ -326,26 +336,16 @@ impl TrainableModel for RegressionFactorySurrogate {
             if !one_fit {
                 for (index, candidate) in candidates.iter().enumerate() {
                     let mut loss = 0.0;
-                    for validation in &folds {
-                        let training: Vec<usize> = (0..data.samples.nrows())
-                            .filter(|i| !validation.contains(i))
-                            .collect();
-                        let x = data.samples.select(Axis(0), &training);
-                        let y = response.select(Axis(0), &training);
-                        let w = data
-                            .sample_weights
-                            .as_ref()
-                            .map(|w| w.select(Axis(0), &training));
+                    for ((validation, fold), y) in folds.iter().zip(&fold_data).zip(&fold_responses)
+                    {
                         let mut model = construct(candidate);
                         validation_fits += 1;
                         model.model_mut().fit_weighted(
-                            x.view(),
+                            fold.samples.view(),
                             y.view(),
-                            w.as_ref().map(|w| w.view()),
+                            fold.weights.as_ref().map(|w| w.view()),
                         )?;
-                        let values = model
-                            .model()
-                            .predict(data.samples.select(Axis(0), validation).view())?;
+                        let values = model.model().predict(fold.validation_samples.view())?;
                         if values.mean.dim() != (validation.len(), 1)
                             || !values.mean.iter().all(|v| v.is_finite())
                         {
@@ -532,6 +532,39 @@ fn integer_log_uniform(rng: &mut ChaCha8Rng, lower: usize, upper: usize) -> usiz
     log_uniform(rng, lower as f64, upper as f64 + 1.0)
         .floor()
         .min(upper as f64) as usize
+}
+
+/// Training rows, their designs and weights, and the validation designs of one validation fold.
+struct FoldRows {
+    /// Retained rows outside the fold, in increasing order.
+    training: Vec<usize>,
+    samples: Array2<f64>,
+    weights: Option<Array1<f64>>,
+    validation_samples: Array2<f64>,
+}
+
+impl FoldRows {
+    /// Select the rows of one contiguous validation fold and of its complement from the retained data.
+    ///
+    /// Inputs: the retained data and the validation rows. Output: the fold arrays.
+    fn new(data: &TrainingData, validation: &[usize]) -> Self {
+        let mut in_fold = vec![false; data.samples.nrows()];
+        for &row in validation {
+            in_fold[row] = true;
+        }
+        let training: Vec<usize> = (0..data.samples.nrows())
+            .filter(|&row| !in_fold[row])
+            .collect();
+        Self {
+            samples: data.samples.select(Axis(0), &training),
+            weights: data
+                .sample_weights
+                .as_ref()
+                .map(|w| w.select(Axis(0), &training)),
+            validation_samples: data.samples.select(Axis(0), validation),
+            training,
+        }
+    }
 }
 
 /// Return balanced contiguous validation row groups. Every retained row belongs to exactly one fold.

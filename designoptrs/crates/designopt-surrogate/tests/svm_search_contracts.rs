@@ -101,6 +101,7 @@ fn svm_folds_keep_both_classes_in_every_training_partition() {
 }
 
 /// A seeded search repeats its chosen pair and reports actual internal fits separately from its numerical solver iterations.
+/// It protects the fit and trial counts of a search that stops early after a trial with the largest possible score.
 #[test]
 fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
     assert_eq!(
@@ -124,8 +125,11 @@ fn svm_search_repeats_selected_pairs_and_counts_fold_fits() {
         (a.box_constraint, a.kernel_scale, a.search_score),
         (b.box_constraint, b.kernel_scale, b.search_score)
     );
-    assert_eq!(a.estimator_fits, 13);
-    assert_eq!(a.search_trials, 3);
+    // The second trial labels every held-out row correctly. No later trial can beat that score,
+    // so the search stops: two trials of four fold fits each, plus the final refit.
+    assert_eq!(a.search_score, Some(1.0));
+    assert_eq!(a.estimator_fits, 9);
+    assert_eq!(a.search_trials, 2);
     assert_eq!(a.folds.as_ref().unwrap().len(), 4);
     assert!((1e-3..=1e3).contains(&a.box_constraint.unwrap()));
     assert!((1e-3..=1e3).contains(&a.kernel_scale.unwrap()));

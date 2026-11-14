@@ -9,7 +9,8 @@ use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, Trainin
 use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
-use std::collections::BTreeSet;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 /// Largest candidate model. Interactions are products of two distinct input columns.
@@ -197,15 +198,13 @@ impl TrainableModel for StepwiseLinearSurrogate {
             outputs: Vec::new(),
             elapsed_seconds: 0.0,
         };
+        let columns = WeightedColumns::new(data.samples.view(), roots.view(), &candidates);
         for output in 0..data.measures.ncols() {
+            let response = data.measures.column(output);
+            let target = DMatrix::from_fn(response.len(), 1, |i, _| roots[i] * response[i]);
             let mut terms: Vec<Vec<usize>> = Vec::new();
             let mut fits = 1;
-            let mut current = fit_terms(
-                data.samples.view(),
-                data.measures.column(output),
-                roots.view(),
-                &terms,
-            )?;
+            let mut current = fit_terms(&columns, &target, &terms)?;
             let mut visited = BTreeSet::from([Vec::<Vec<usize>>::new()]);
             let mut history = self.options.retain_history.then(Vec::new);
             let mut accepted_moves = 0;
@@ -221,12 +220,7 @@ impl TrainableModel for StepwiseLinearSurrogate {
                     let mut expanded = terms.clone();
                     expanded.push(term.clone());
                     fits += 1;
-                    let trial = fit_terms(
-                        data.samples.view(),
-                        data.measures.column(output),
-                        roots.view(),
-                        &expanded,
-                    )?;
+                    let trial = fit_terms(&columns, &target, &expanded)?;
                     let probability = partial_f_probability(&current, &trial, observations)?;
                     if probability.is_finite()
                         && best_add
@@ -268,12 +262,7 @@ impl TrainableModel for StepwiseLinearSurrogate {
                         .cloned()
                         .collect();
                     fits += 1;
-                    let trial = fit_terms(
-                        data.samples.view(),
-                        data.measures.column(output),
-                        roots.view(),
-                        &reduced,
-                    )?;
+                    let trial = fit_terms(&columns, &target, &reduced)?;
                     let probability = partial_f_probability(&trial, &current, observations)?;
                     if probability.is_finite()
                         && best_remove
@@ -354,20 +343,101 @@ fn features(samples: ArrayView2<'_, f64>, terms: &[Vec<usize>]) -> Result<Array2
     Ok(values)
 }
 
-/// Fit raw-coordinate weighted minimum-norm least squares and return SSE, numerical rank, and coefficients.
-fn fit_terms(
+/// Largest byte count of the weighted candidate columns that one fit keeps: 128 MiB.
+/// A larger candidate set computes each column again for every trial fit, with the same values.
+const STEPWISE_COLUMN_CACHE_BYTES: usize = 128 << 20;
+
+/// Return one weighted design column, `sqrt(w_i)` times the product of the term coordinates of row `i`.
+/// Return None when a raw product overflows, which [`features`] reports as an error.
+fn weighted_column(
     samples: ArrayView2<'_, f64>,
-    response: ArrayView1<'_, f64>,
     roots: ArrayView1<'_, f64>,
+    term: &[usize],
+) -> Option<Vec<f64>> {
+    let mut finite = true;
+    let column = (0..samples.nrows())
+        .map(|i| {
+            let value: f64 = term.iter().map(|&k| samples[[i, k]]).product();
+            finite &= value.is_finite();
+            roots[i] * value
+        })
+        .collect();
+    finite.then_some(column)
+}
+
+/// Weighted design columns of the candidate terms of one fit.
+///
+/// Every trial fit of a sweep uses the current terms plus or minus one term, and the columns do not depend on the
+/// output. The fit computes each candidate column once when all of them need at most
+/// [`STEPWISE_COLUMN_CACHE_BYTES`] bytes, and copies the cached columns into each trial design.
+struct WeightedColumns<'a> {
+    samples: ArrayView2<'a, f64>,
+    roots: ArrayView1<'a, f64>,
+    /// Cached column of each candidate term; None marks a raw product that overflows.
+    cache: BTreeMap<Vec<usize>, Option<Vec<f64>>>,
+}
+
+impl<'a> WeightedColumns<'a> {
+    /// Compute the weighted columns of every candidate term, or none above the cache budget.
+    fn new(
+        samples: ArrayView2<'a, f64>,
+        roots: ArrayView1<'a, f64>,
+        candidates: &[Vec<usize>],
+    ) -> Self {
+        let bytes = candidates
+            .len()
+            .saturating_mul(samples.nrows())
+            .saturating_mul(std::mem::size_of::<f64>());
+        let cache = if bytes <= STEPWISE_COLUMN_CACHE_BYTES {
+            candidates
+                .iter()
+                .map(|term| (term.clone(), weighted_column(samples, roots, term)))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
+        Self {
+            samples,
+            roots,
+            cache,
+        }
+    }
+
+    /// Return the weighted column of one term, or None when a raw product overflows.
+    fn column(&self, term: &[usize]) -> Option<Cow<'_, [f64]>> {
+        match self.cache.get(term) {
+            Some(column) => column.as_deref().map(Cow::Borrowed),
+            None => weighted_column(self.samples, self.roots, term).map(Cow::Owned),
+        }
+    }
+}
+
+/// Fit raw-coordinate weighted minimum-norm least squares and return SSE, numerical rank, and coefficients.
+///
+/// Inputs: the weighted candidate columns, the weighted target `sqrt(w) y`, and the ordered terms.
+/// The design is the weighted intercept column `sqrt(w)` followed by one weighted column per term, as
+/// `sqrt(w_i)` times [`features`] gives it. Output: the fit, or an error for an overflowing product or residual.
+fn fit_terms(
+    columns: &WeightedColumns<'_>,
+    target: &DMatrix<f64>,
     terms: &[Vec<usize>],
 ) -> Result<LeastSquaresFit> {
-    let values = features(samples, terms)?;
-    let design = DMatrix::from_fn(values.nrows(), values.ncols(), |i, j| {
-        roots[i] * values[[i, j]]
-    });
-    let target = DMatrix::from_fn(values.nrows(), 1, |i, _| roots[i] * response[i]);
-    let (coefficients, rank) = least_squares(&design, &target, None)?;
-    let squared_error = (&target - &design * &coefficients).norm_squared();
+    let rows = columns.samples.nrows();
+    let mut design = DMatrix::zeros(rows, 1 + terms.len());
+    for i in 0..rows {
+        design[(i, 0)] = columns.roots[i];
+    }
+    for (j, term) in terms.iter().enumerate() {
+        let column = columns.column(term).ok_or_else(|| {
+            DesignOptError::Numerical(
+                "stepwise interaction features overflow float64; scale the design coordinates"
+                    .into(),
+            )
+        })?;
+        design.column_mut(j + 1).copy_from_slice(&column);
+    }
+    let (coefficients, rank) = least_squares(&design, target, None)?;
+    let squared_error = (target - &design * &coefficients).norm_squared();
     if !squared_error.is_finite() {
         return Err(DesignOptError::Numerical(
             "stepwise squared residuals overflow float64".into(),

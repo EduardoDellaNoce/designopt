@@ -15,6 +15,8 @@ use crate::{
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
 use rand::RngCore;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Instant;
 
 /// A classifier that can replace its fitted boundary using Boolean labels and observation weights.
@@ -370,10 +372,75 @@ where
 pub struct SvmActiveLearningOptions {
     pub classifier: SvmClassifierOptions,
     pub learning: ClassifierActiveLearningOptions,
+    /// Fits after each hyperparameter search that reuse its selected `(C, gamma)` pair. The default 0 searches at
+    /// every fit. With `k > 0`, a fit that ran a search is followed by `k` fixed fits with that pair, then the next
+    /// fit searches again. A fit without search (one class, or a minority below two) leaves the schedule unchanged.
+    ///
+    /// Tradeoff: a reused fit runs one dual solve in place of the full search (50 trials of up to 5 folds by
+    /// default), but it does not test other pairs on the new labels. A pair can become poor after the labels
+    /// change, for example after the first two-class round, so the boundary can be less accurate. A reused fit
+    /// reports `search_trials = 0`, no `search_score`, `estimator_fits = 1`, and the reused pair in
+    /// `box_constraint` and `kernel_scale`. Its classifier options hold that fixed pair.
+    pub reuse_search_fits: usize,
+}
+
+/// Search schedule shared by the classifiers of one support-vector learning run.
+#[derive(Debug, Default)]
+struct SearchReuse {
+    /// The `(C, gamma)` pair of the last fit that ran a search.
+    pair: Option<(f64, f64)>,
+    /// Fits that may still reuse `pair` before the next search.
+    remaining: usize,
+}
+
+/// A support-vector classifier that runs its hyperparameter search only on the schedule of
+/// [`SvmActiveLearningOptions::reuse_search_fits`], and fits the last selected pair in between.
+struct ScheduledSvm {
+    classifier: SvmClassifier,
+    reuse_search_fits: usize,
+    schedule: Rc<RefCell<SearchReuse>>,
+}
+
+impl ClassifierModel for ScheduledSvm {
+    /// Classify with the fitted support-vector boundary.
+    fn classify(&self, x: ArrayView2<'_, f64>) -> Result<ClassificationPrediction> {
+        self.classifier.classify(x)
+    }
+}
+
+impl TrainableClassifier for ScheduledSvm {
+    /// Fit with the reused pair while the schedule allows it. Otherwise fit with the configured search and
+    /// remember the pair that the search selected.
+    fn fit_labels(
+        &mut self,
+        x: ArrayView2<'_, f64>,
+        y: ArrayView1<'_, bool>,
+        w: Option<ArrayView1<'_, f64>>,
+    ) -> Result<()> {
+        let mut schedule = self.schedule.borrow_mut();
+        if let Some((c, gamma)) = schedule.pair
+            && schedule.remaining > 0
+        {
+            // A fixed fit needs the search disabled; then C and gamma are explicit.
+            self.classifier.options.hyperparameter_trials = None;
+            self.classifier.options.c = c;
+            self.classifier.options.gamma = Some(gamma);
+            self.classifier.fit(x, y, w)?;
+            schedule.remaining -= 1;
+        } else {
+            self.classifier.fit(x, y, w)?;
+            if let Some(pair) = self.classifier.searched_pair() {
+                schedule.pair = Some(pair);
+                schedule.remaining = self.reuse_search_fits;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Learn a native support-vector boundary, including a one-class bootstrap when only one Boolean label is available.
 /// Physical response limits create labels. Novel candidates nearest the absolute decision margin receive priority.
+/// With `options.reuse_search_fits > 0`, fits between hyperparameter searches reuse the last selected pair.
 pub fn train_svm_active<E, R>(
     evaluate: E,
     bounds: &DesignBox,
@@ -386,15 +453,48 @@ where
     E: FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>>,
     R: RngCore,
 {
-    train_classifier_active(
-        || SvmClassifier::new(options.classifier.clone()),
+    if options.reuse_search_fits == 0 {
+        return train_classifier_active(
+            || SvmClassifier::new(options.classifier.clone()),
+            evaluate,
+            bounds,
+            limits,
+            initialization,
+            &options.learning,
+            rng,
+        );
+    }
+    let schedule = Rc::new(RefCell::new(SearchReuse::default()));
+    let result = train_classifier_active(
+        || ScheduledSvm {
+            classifier: SvmClassifier::new(options.classifier.clone()),
+            reuse_search_fits: options.reuse_search_fits,
+            schedule: Rc::clone(&schedule),
+        },
         evaluate,
         bounds,
         limits,
         initialization,
         &options.learning,
         rng,
-    )
+    )?;
+    Ok(ClassifierActiveLearningResult {
+        predicate: result.predicate,
+        model: result.model.map(|model| model.classifier),
+        design_samples: result.design_samples,
+        measures: result.measures,
+        labels: result.labels,
+        evaluation_ledger: result.evaluation_ledger,
+        history: result.history,
+        evaluated_rows: result.evaluated_rows,
+        model_fits: result.model_fits,
+        completed_rounds: result.completed_rounds,
+        candidate_pools: result.candidate_pools,
+        predictor_rows: result.predictor_rows,
+        stop_reason: result.stop_reason,
+        effective_options: result.effective_options,
+        elapsed_seconds: result.elapsed_seconds,
+    })
 }
 
 /// Validate physical response shape and NaN rejection before converting responses into Boolean labels.

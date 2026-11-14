@@ -9,6 +9,7 @@
 
 use crate::dual_certificate::{DualPoint, Verdict, certify, compensated_product};
 use crate::gaussian_process::{location_scale, transform};
+use crate::kernel_ridge::self_kernel_matrix;
 use crate::protocol::{unfitted, validate_query};
 use crate::{
     Prediction, PredictionModel, RegressionKernel, SurrogateModel, TrainableModel, TrainingData,
@@ -188,8 +189,7 @@ impl TrainableModel for SupportVectorSurrogate {
                 1.0
             }
         });
-        let kernel = kernel_matrix(
-            centers.view(),
+        let kernel = self_kernel_matrix(
             centers.view(),
             self.options.kernel,
             gamma,
@@ -304,6 +304,8 @@ fn solve_output(
     let largest_kernel = kernel
         .iter()
         .fold(0.0_f64, |largest, v| largest.max(v.abs()));
+    // Working-set selection reads K_kk for every candidate. One copy avoids a strided diagonal walk of the matrix.
+    let diagonal: Vec<f64> = (0..n).map(|k| kernel[[k, k]]).collect();
     // I_up holds the variables that can move along their sign. I_low holds those that can move against it.
     let can_move_up = |t: usize, value: f64| {
         if t < n {
@@ -357,7 +359,7 @@ fn solve_output(
                 if gap > 0.0 {
                     let k = sample(t);
                     let curvature =
-                        (row[sample(i)] + kernel[[k, k]] - 2.0 * row[k]).max(MINIMUM_CURVATURE);
+                        (row[sample(i)] + diagonal[k] - 2.0 * row[k]).max(MINIMUM_CURVATURE);
                     let decrease = gap * gap / curvature;
                     if decrease >= best_decrease {
                         best_decrease = decrease;
@@ -428,7 +430,7 @@ fn solve_output(
         };
         let (ki, kj) = (sample(i), sample(j));
         let gap = -sign(i) * gradient[i] + sign(j) * gradient[j];
-        let curvature = kernel[[ki, ki]] + kernel[[kj, kj]] - 2.0 * kernel[[ki, kj]];
+        let curvature = diagonal[ki] + diagonal[kj] - 2.0 * kernel[[ki, kj]];
         if !gap.is_finite() || !curvature.is_finite() {
             return Err(DesignOptError::Numerical(
                 "support-vector regression pair arithmetic is not finite".into(),

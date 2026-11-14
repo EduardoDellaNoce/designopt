@@ -1,6 +1,7 @@
 //! Radial basis interpolation and smoothing with optional polynomial tails.
 
 use crate::gaussian_process::{location_scale, transform};
+use crate::kernel_ridge::{direct_squared_distance, stable_distance};
 use crate::linalg::{array, dense, least_squares};
 use crate::protocol::{unfitted, validate_query};
 use crate::regression::linear_features;
@@ -150,7 +151,7 @@ impl TrainableModel for RadialBasisSurrogate {
         let active_y = data.measures.select(ndarray::Axis(0), &active);
         let (x_mean, x_scale) = location_scale(active_x.view(), self.options.standardize)?;
         let centers = transform(active_x.view(), &x_mean, &x_scale)?;
-        let kernel = radial_matrix(centers.view(), centers.view(), &self.options)?;
+        let kernel = radial_training_matrix(centers.view(), &self.options)?;
         let tail = tail_features(centers.view(), self.options.tail);
         let n = centers.nrows();
         let p = tail.ncols();
@@ -206,36 +207,85 @@ impl SurrogateModel for RadialBasisSurrogate {
     }
 }
 
-/// Build a radial distance matrix, checking for unsupported arithmetic overflow.
-fn radial_matrix(
-    x: ArrayView2<'_, f64>,
-    centers: ArrayView2<'_, f64>,
-    options: &RadialBasisOptions,
-) -> Result<Array2<f64>> {
-    let matrix = Array2::from_shape_fn((x.nrows(), centers.nrows()), |(i, k)| {
-        let r = (0..x.ncols()).fold(0.0_f64, |norm, j| norm.hypot(x[[i, j]] - centers[[k, j]]))
-            * options.shape;
-        match options.basis {
-            RadialBasis::Gaussian => (-r * r).exp(),
-            RadialBasis::InverseMultiquadric => 1.0 / 1.0_f64.hypot(r),
-            RadialBasis::Multiquadric => -1.0_f64.hypot(r),
-            RadialBasis::Linear => -r,
-            RadialBasis::Cubic => r * r * r,
-            RadialBasis::ThinPlateSpline => {
-                if r == 0.0 {
-                    0.0
-                } else {
-                    r * r * r.ln()
-                }
+/// Return the Euclidean distance of two finite rows of equal width.
+///
+/// The distance is the square root of a direct sum of squared differences when every difference is zero or in
+/// `[2^-500, 2^500]` ([`direct_squared_distance`]). Then every square is a normal float, and the sum has a relative
+/// rounding error of order width times machine epsilon. Otherwise the scaled `hypot` fold ([`stable_distance`]) keeps
+/// relative accuracy for subnormal and huge differences. The result is the same for `(a, b)` and `(b, a)`.
+fn radial_distance(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>) -> f64 {
+    match direct_squared_distance(left, right) {
+        Some(squared) => squared.sqrt(),
+        None => stable_distance(left, right),
+    }
+}
+
+/// Evaluate the radial basis at the scaled distance `r = shape * distance`. The value can overflow.
+fn radial_value(r: f64, basis: RadialBasis) -> f64 {
+    match basis {
+        RadialBasis::Gaussian => (-r * r).exp(),
+        RadialBasis::InverseMultiquadric => 1.0 / 1.0_f64.hypot(r),
+        RadialBasis::Multiquadric => -1.0_f64.hypot(r),
+        RadialBasis::Linear => -r,
+        RadialBasis::Cubic => r * r * r,
+        RadialBasis::ThinPlateSpline => {
+            if r == 0.0 {
+                0.0
+            } else {
+                r * r * r.ln()
             }
         }
-    });
+    }
+}
+
+/// Return the radial matrix, or a numerical error when an entry overflows.
+fn finite_radial(matrix: Array2<f64>) -> Result<Array2<f64>> {
     if !matrix.iter().all(|v| v.is_finite()) {
         return Err(DesignOptError::Numerical(
             "radial basis values are not finite".into(),
         ));
     }
     Ok(matrix)
+}
+
+/// Build the query-to-center radial matrix of finite rows, checking for unsupported arithmetic overflow.
+fn radial_matrix(
+    x: ArrayView2<'_, f64>,
+    centers: ArrayView2<'_, f64>,
+    options: &RadialBasisOptions,
+) -> Result<Array2<f64>> {
+    finite_radial(Array2::from_shape_fn(
+        (x.nrows(), centers.nrows()),
+        |(i, k)| {
+            radial_value(
+                radial_distance(x.row(i), centers.row(k)) * options.shape,
+                options.basis,
+            )
+        },
+    ))
+}
+
+/// Build the center-to-center radial matrix of the training system.
+///
+/// The distance is exactly symmetric in its two rows, so the function computes the entries with `k <= i` and copies
+/// each one to `(k, i)`. This halves the distance evaluations, and the matrix is exactly symmetric.
+fn radial_training_matrix(
+    centers: ArrayView2<'_, f64>,
+    options: &RadialBasisOptions,
+) -> Result<Array2<f64>> {
+    let count = centers.nrows();
+    let mut matrix = Array2::zeros((count, count));
+    for i in 0..count {
+        for k in 0..=i {
+            let value = radial_value(
+                radial_distance(centers.row(i), centers.row(k)) * options.shape,
+                options.basis,
+            );
+            matrix[[i, k]] = value;
+            matrix[[k, i]] = value;
+        }
+    }
+    finite_radial(matrix)
 }
 
 /// Evaluate an empty, constant, or affine polynomial tail.

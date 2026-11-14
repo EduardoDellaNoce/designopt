@@ -296,7 +296,94 @@ fn moments(
     (mass, mean, squared.max(0.0))
 }
 
+/// Sort rows by one feature value, with ties in increasing row order.
+///
+/// Input: rows in increasing order and one feature column. Output: the rows ordered by `total_cmp` of the feature.
+/// The sort is stable, so equal values keep increasing row order. This order is a total order on (value, row).
+fn sorted_by_feature(rows: &[usize], samples: ArrayView2<'_, f64>, feature: usize) -> Vec<usize> {
+    let mut sorted = rows.to_vec();
+    sorted.sort_by(|&a, &b| samples[[a, feature]].total_cmp(&samples[[b, feature]]));
+    sorted
+}
+
+/// Find the best threshold split of one feature from its sorted rows. Update `best` when the decrease is larger.
+///
+/// Inputs: the node rows sorted by the feature, the data, the parent error, the total root weight, the options,
+/// two scratch buffers, and the incumbent `(decrease, feature, threshold)`. The prefix and suffix centered moments
+/// give the child errors at every cut. A cut needs distinct neighboring values and `minimum_samples_leaf` rows on
+/// each side. The threshold is the midpoint of the neighbors, or the lower value when the midpoint rounds up.
+#[allow(clippy::too_many_arguments)] // Keep the sorted rows, data, controls, buffers, and incumbent visible.
+fn best_feature_split(
+    sorted: &[usize],
+    feature: usize,
+    samples: ArrayView2<'_, f64>,
+    target: ArrayView1<'_, f64>,
+    weights: ArrayView1<'_, f64>,
+    parent_error: f64,
+    total_weight: f64,
+    options: &RegressionTreeOptions,
+    prefix: &mut Vec<f64>,
+    suffix: &mut Vec<f64>,
+    best: &mut Option<(f64, usize, f64)>,
+) {
+    // Prefix and suffix centered moments avoid subtracting large raw second moments.
+    prefix.clear();
+    let (mut mass, mut mean, mut squared) = (0.0, 0.0, 0.0);
+    for &i in sorted {
+        let next = mass + weights[i];
+        let delta = target[i] - mean;
+        let updated = mean + weights[i] / next * delta;
+        squared += weights[i] * delta * (target[i] - updated);
+        mass = next;
+        mean = updated;
+        prefix.push(squared.max(0.0));
+    }
+    suffix.clear();
+    suffix.resize(sorted.len(), 0.0);
+    let (mut mass, mut mean, mut squared) = (0.0, 0.0, 0.0);
+    for k in (0..sorted.len()).rev() {
+        let i = sorted[k];
+        let next = mass + weights[i];
+        let delta = target[i] - mean;
+        let updated = mean + weights[i] / next * delta;
+        squared += weights[i] * delta * (target[i] - updated);
+        mass = next;
+        mean = updated;
+        suffix[k] = squared.max(0.0);
+    }
+    for k in options.minimum_samples_leaf..=sorted.len() - options.minimum_samples_leaf {
+        let lo = samples[[sorted[k - 1], feature]];
+        let hi = samples[[sorted[k], feature]];
+        if lo >= hi {
+            continue;
+        }
+        let decrease = parent_error - prefix[k - 1] - suffix[k];
+        // As in scikit-learn, a split with zero decrease is allowed when the required decrease is zero.
+        // It lets a tree separate patterns such as XOR, where no single split lowers the error.
+        if decrease / total_weight + f64::EPSILON < options.minimum_impurity_decrease {
+            continue;
+        }
+        if best.is_none_or(|(gain, _, _)| decrease > gain) {
+            let midpoint = lo / 2.0 + hi / 2.0;
+            *best = Some((decrease, feature, if midpoint < hi { midpoint } else { lo }));
+        }
+    }
+}
+
 /// Grow a tree with an explicit node stack. This avoids recursion limits for deep unpruned trees.
+///
+/// Inputs: finite rows, one target column, nonnegative weights (zero-weight rows are left out), the options,
+/// and the generator that proposes features when `maximum_features` is set. Output: the fitted tree, or a
+/// numerical error when the weighted moments overflow.
+///
+/// Each node sorts its rows by every proposed feature and scans the cuts of each sorted list.
+/// Without feature subsampling, every node uses every feature. The tree then sorts the root rows once per feature
+/// and splits each sorted list stably into the two children. A stable split of a list in (value, row) order keeps
+/// that order, so each child list equals a sort of the child rows, and every split is the same as with sorting
+/// at each node. This removes the sort of `r log r` comparisons per node and feature, for `d` lists of memory.
+///
+/// Every open node owns one segment `start..end` of the row list and of each sorted list. A split reorders the
+/// segment in place, left child rows first, so the tree needs no list allocation per node.
 fn build_tree(
     samples: ArrayView2<'_, f64>,
     target: ArrayView1<'_, f64>,
@@ -304,17 +391,27 @@ fn build_tree(
     options: &RegressionTreeOptions,
     rng: &mut ChaCha8Rng,
 ) -> Result<RegressionTree> {
-    let rows: Vec<usize> = (0..samples.nrows()).filter(|&i| weights[i] > 0.0).collect();
-    let total_weight = rows.iter().map(|&i| weights[i]).sum::<f64>();
+    // The node rows stay in increasing row order, so the node moments add the rows in that order.
+    let mut row_list: Vec<usize> = (0..samples.nrows()).filter(|&i| weights[i] > 0.0).collect();
+    let total_weight = row_list.iter().map(|&i| weights[i]).sum::<f64>();
     let mut tree = RegressionTree {
         nodes: vec![TreeNode {
             value: 0.0,
             split: None,
         }],
     };
-    let mut work = vec![(0, rows, 0_usize)];
-    while let Some((node, rows, depth)) = work.pop() {
-        let (mass, mean, parent_error) = moments(&rows, target, weights);
+    // Without subsampling, keep one sorted row list per feature.
+    let mut sorted_lists = options.maximum_features.is_none().then(|| {
+        (0..samples.ncols())
+            .map(|feature| sorted_by_feature(&row_list, samples, feature))
+            .collect::<Vec<_>>()
+    });
+    let mut work = vec![(0, 0, row_list.len(), 0_usize)];
+    let (mut prefix, mut suffix, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+    let mut goes_left = vec![false; samples.nrows()];
+    while let Some((node, start, end, depth)) = work.pop() {
+        let rows = &row_list[start..end];
+        let (mass, mean, parent_error) = moments(rows, target, weights);
         if !mean.is_finite() || !parent_error.is_finite() {
             return Err(DesignOptError::Numerical(
                 "tree weighted moments exceed finite numerical range".into(),
@@ -331,61 +428,58 @@ fn build_tree(
         {
             continue;
         }
-        let mut features: Vec<usize> = (0..samples.ncols()).collect();
-        if let Some(count) = options.maximum_features {
-            features.shuffle(rng);
-            features.truncate(count);
-        }
         let mut best: Option<(f64, usize, f64)> = None;
-        for feature in features {
-            let mut sorted = rows.clone();
-            sorted.sort_by(|&a, &b| samples[[a, feature]].total_cmp(&samples[[b, feature]]));
-            // Prefix and suffix centered moments avoid subtracting large raw second moments.
-            let mut prefix = Vec::with_capacity(sorted.len());
-            let (mut mass, mut mean, mut squared) = (0.0, 0.0, 0.0);
-            for &i in &sorted {
-                let next = mass + weights[i];
-                let delta = target[i] - mean;
-                let updated = mean + weights[i] / next * delta;
-                squared += weights[i] * delta * (target[i] - updated);
-                mass = next;
-                mean = updated;
-                prefix.push(squared.max(0.0));
+        if let Some(lists) = &sorted_lists {
+            for (feature, sorted) in lists.iter().enumerate() {
+                best_feature_split(
+                    &sorted[start..end],
+                    feature,
+                    samples,
+                    target,
+                    weights,
+                    parent_error,
+                    total_weight,
+                    options,
+                    &mut prefix,
+                    &mut suffix,
+                    &mut best,
+                );
             }
-            let mut suffix = vec![0.0; sorted.len()];
-            let (mut mass, mut mean, mut squared) = (0.0, 0.0, 0.0);
-            for k in (0..sorted.len()).rev() {
-                let i = sorted[k];
-                let next = mass + weights[i];
-                let delta = target[i] - mean;
-                let updated = mean + weights[i] / next * delta;
-                squared += weights[i] * delta * (target[i] - updated);
-                mass = next;
-                mean = updated;
-                suffix[k] = squared.max(0.0);
+        } else {
+            let mut features: Vec<usize> = (0..samples.ncols()).collect();
+            if let Some(count) = options.maximum_features {
+                features.shuffle(rng);
+                features.truncate(count);
             }
-            for k in options.minimum_samples_leaf..=sorted.len() - options.minimum_samples_leaf {
-                let lo = samples[[sorted[k - 1], feature]];
-                let hi = samples[[sorted[k], feature]];
-                if lo >= hi {
-                    continue;
-                }
-                let decrease = parent_error - prefix[k - 1] - suffix[k];
-                // As in scikit-learn, a split with zero decrease is allowed when the required decrease is zero.
-                // It lets a tree separate patterns such as XOR, where no single split lowers the error.
-                if decrease / total_weight + f64::EPSILON < options.minimum_impurity_decrease {
-                    continue;
-                }
-                if best.is_none_or(|(gain, _, _)| decrease > gain) {
-                    let midpoint = lo / 2.0 + hi / 2.0;
-                    best = Some((decrease, feature, if midpoint < hi { midpoint } else { lo }));
-                }
+            for feature in features {
+                let sorted = sorted_by_feature(rows, samples, feature);
+                best_feature_split(
+                    &sorted,
+                    feature,
+                    samples,
+                    target,
+                    weights,
+                    parent_error,
+                    total_weight,
+                    options,
+                    &mut prefix,
+                    &mut suffix,
+                    &mut best,
+                );
             }
         }
         if let Some((_, feature, threshold)) = best {
-            let (left_rows, right_rows): (Vec<usize>, Vec<usize>) = rows
-                .into_iter()
-                .partition(|&i| samples[[i, feature]] <= threshold);
+            for &i in rows {
+                goes_left[i] = samples[[i, feature]] <= threshold;
+            }
+            // Split the node segment of every list stably: each child keeps the order of its parent.
+            let middle =
+                start + stable_partition(&mut row_list[start..end], &goes_left, &mut scratch);
+            if let Some(lists) = &mut sorted_lists {
+                for list in lists.iter_mut() {
+                    stable_partition(&mut list[start..end], &goes_left, &mut scratch);
+                }
+            }
             let left = tree.nodes.len();
             let right = left + 1;
             tree.nodes.push(TreeNode {
@@ -397,9 +491,30 @@ fn build_tree(
                 split: None,
             });
             tree.nodes[node].split = Some((feature, threshold, left, right));
-            work.push((right, right_rows, depth + 1));
-            work.push((left, left_rows, depth + 1));
+            work.push((right, middle, end, depth + 1));
+            work.push((left, start, middle, depth + 1));
         }
     }
     Ok(tree)
+}
+
+/// Move the rows marked left to the front of `segment`, and keep the order within both groups.
+///
+/// Inputs: one segment of row indices, one mark per supplied row, and a reusable buffer. Output: the left count.
+/// Left rows move forward in place, because a left row never moves behind its old position. The right rows
+/// wait in the buffer and then fill the end of the segment.
+fn stable_partition(segment: &mut [usize], goes_left: &[bool], scratch: &mut Vec<usize>) -> usize {
+    scratch.clear();
+    let mut left = 0;
+    for position in 0..segment.len() {
+        let row = segment[position];
+        if goes_left[row] {
+            segment[left] = row;
+            left += 1;
+        } else {
+            scratch.push(row);
+        }
+    }
+    segment[left..].copy_from_slice(scratch);
+    left
 }

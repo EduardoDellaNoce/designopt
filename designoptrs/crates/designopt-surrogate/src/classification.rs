@@ -285,14 +285,14 @@ impl LogisticClassifier {
                 let trial = Array1::from_shape_fn(coefficients.len(), |j| {
                     coefficients[j] - step * direction[(j, 0)]
                 });
-                let candidate = logistic_objective(
+                // The Armijo test needs only the objective, not the gradient or the Hessian.
+                let candidate = logistic_loss(
                     features.view(),
                     data.measures.column(0),
                     weights.view(),
                     trial.view(),
                     self.options.ridge,
-                )
-                .0;
+                );
                 if candidate.is_finite() && candidate <= objective - 1e-4 * step * slope {
                     coefficients = trial;
                     accepted = true;
@@ -380,6 +380,31 @@ fn sigmoid(value: f64) -> f64 {
         let e = value.exp();
         e / (1.0 + e)
     }
+}
+
+/// Return the penalized average cross-entropy of [`logistic_objective`] alone, for a line-search trial.
+///
+/// Inputs: finite standardized features with a leading constant column, labels of 0 or 1, normalized weights,
+/// coefficients, and the ridge penalty (the intercept is not penalized). Output: the objective, which can be
+/// nonfinite. It adds the same terms in the same order as [`logistic_objective`], so both give the same bits.
+/// It costs `n p` operations instead of the `n p^2` of the Hessian.
+fn logistic_loss(
+    features: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, f64>,
+    weights: ArrayView1<'_, f64>,
+    beta: ArrayView1<'_, f64>,
+    ridge: f64,
+) -> f64 {
+    let mut objective = 0.0;
+    for i in 0..features.nrows() {
+        let z = features.row(i).dot(&beta);
+        let softplus = z.max(0.0) + (-z.abs()).exp().ln_1p();
+        objective += weights[i] * (softplus - labels[i] * z);
+    }
+    for j in 1..beta.len() {
+        objective += 0.5 * ridge * beta[j] * beta[j];
+    }
+    objective
 }
 
 /// Return penalized average cross-entropy, gradient, and Hessian for finite standardized data.

@@ -687,6 +687,46 @@ fn support_vector_regression_does_not_certify_a_gap_that_roundoff_hides() {
     assert!(!model.diagnostics[0].converged);
 }
 
+/// Protects the opt-in warm start of network updates and the seeded default.
+/// An update that adds a row on the fitted response starts from the previous parameters, mapped to the new
+/// standardization. It then needs fewer iterations than the seeded start on the same rows, and the default
+/// update and an explicit fit report a seeded start.
+#[test]
+fn network_updates_warm_start_only_when_requested() {
+    let x = Array2::from_shape_fn((60, 2), |(i, j)| {
+        ((i * (j + 3) + 1) as f64 * 0.618_033_988_75) % 1.0
+    });
+    let y = Array2::from_shape_fn((60, 1), |(i, _)| {
+        (-3.0 * ((x[[i, 0]] - 0.3).powi(2) + (x[[i, 1]] - 0.6).powi(2))).exp()
+            + x[[i, 0]] * x[[i, 1]]
+    });
+    let options = NeuralNetworkOptions::default();
+    let mut cold = NeuralNetworkSurrogate::new(options.clone());
+    cold.fit(x.view(), y.view()).unwrap();
+    assert_eq!(cold.warm_started(), Some(false));
+    let new_x = array![[0.37, 0.52]];
+    let new_y = cold.predict(new_x.view()).unwrap().mean;
+    let mut warm = NeuralNetworkSurrogate::new(NeuralNetworkOptions {
+        warm_start_updates: true,
+        ..options
+    });
+    warm.fit(x.view(), y.view()).unwrap();
+    assert_eq!(warm.warm_started(), Some(false));
+    cold.update(new_x.view(), new_y.view()).unwrap();
+    warm.update(new_x.view(), new_y.view()).unwrap();
+    assert_eq!(cold.warm_started(), Some(false));
+    assert_eq!(warm.warm_started(), Some(true));
+    let warm_iterations = warm.diagnostics.as_ref().unwrap().iterations;
+    let cold_iterations = cold.diagnostics.as_ref().unwrap().iterations;
+    assert!(
+        warm_iterations < cold_iterations,
+        "{warm_iterations} {cold_iterations}"
+    );
+    let fitted = warm.predict(x.view()).unwrap().mean;
+    let largest_error = (&fitted - &y).iter().fold(0.0_f64, |a, e| a.max(e.abs()));
+    assert!(largest_error < 0.15, "{largest_error}");
+}
+
 /// Protects against a regression of the network start to small Gaussian weights with zero biases.
 /// That start made every unit an almost linear, odd function, and the base network left that
 /// symmetric start too slowly: on this smooth two-coordinate response its holdout error was more than

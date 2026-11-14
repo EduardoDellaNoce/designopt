@@ -6,7 +6,8 @@
 use crate::protocol::{normalized_observation_weights, unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::{DesignOptError, Result};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use ndarray::linalg::general_mat_mul;
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 use std::time::Instant;
@@ -115,20 +116,11 @@ impl RandomFeatureKernelSurrogate {
 
 impl PredictionModel for RandomFeatureKernelSurrogate {
     /// Predict finite aligned queries using the retained standardization and feature map. Reject derived arithmetic overflow.
+    /// The rows are mapped in blocks of bounded memory; the means do not depend on the block size.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.center.len())?;
-        let features = feature_map(
-            samples,
-            &fit.center,
-            &fit.scale,
-            &fit.frequencies,
-            &fit.phases,
-        )?;
-        let mut mean = features.dot(&fit.coefficients);
-        for mut row in mean.rows_mut() {
-            row += &fit.offsets;
-        }
+        let mean = blocked_mean(fit, samples, &fit.coefficients, &fit.offsets)?;
         Prediction::new(mean, None, None)
     }
 
@@ -149,18 +141,12 @@ impl PredictionModel for RandomFeatureKernelSurrogate {
         if samples.nrows() == 0 || outputs.is_empty() {
             return Prediction::new(Array2::zeros((samples.nrows(), outputs.len())), None, None);
         }
-        let features = feature_map(
+        let mean = blocked_mean(
+            fit,
             samples,
-            &fit.center,
-            &fit.scale,
-            &fit.frequencies,
-            &fit.phases,
+            &fit.coefficients.select(Axis(1), outputs),
+            &fit.offsets.select(Axis(0), outputs),
         )?;
-        let mut mean = features.dot(&fit.coefficients.select(Axis(1), outputs));
-        let offsets = fit.offsets.select(Axis(0), outputs);
-        for mut row in mean.rows_mut() {
-            row += &offsets;
-        }
         Prediction::new(mean, None, None)
     }
 }
@@ -374,18 +360,12 @@ fn weighted_standardization(
     Ok((center, scale))
 }
 
-/// Map finite raw coordinates to sqrt(2/D)*cos(W^T u+phase), followed by a constant intercept column.
-fn feature_map(
-    samples: ArrayView2<'_, f64>,
-    center: &Array1<f64>,
-    scale: &Array1<f64>,
-    frequencies: &Array2<f64>,
-    phases: &Array1<f64>,
-) -> Result<Array2<f64>> {
-    for entries in [
-        samples.nrows().checked_mul(samples.ncols()),
-        samples.nrows().checked_mul(phases.len() + 1),
-    ] {
+/// Reject a query whose standardized rows or feature rows cannot be addressed.
+///
+/// Inputs: the row count, the design width, and the component count `D`. Output: an input error when
+/// `rows * width` or `rows * (D + 1)` doubles exceed the addressable byte range.
+fn check_feature_storage(rows: usize, width: usize, components: usize) -> Result<()> {
+    for entries in [rows.checked_mul(width), rows.checked_mul(components + 1)] {
         if entries
             .and_then(|n| n.checked_mul(std::mem::size_of::<f64>()))
             .is_none_or(|bytes| bytes > isize::MAX as usize)
@@ -395,23 +375,106 @@ fn feature_map(
             ));
         }
     }
+    Ok(())
+}
+
+/// Return the error of a design row whose standardized coordinates are not finite.
+fn standardization_error() -> DesignOptError {
+    DesignOptError::Numerical("random-feature design standardization is not finite".into())
+}
+
+/// Byte budget of the feature rows of one prediction block: 64 MiB.
+/// Prediction maps the query rows in blocks of at most this many bytes, so its peak memory stays bounded.
+const PREDICTION_BLOCK_BYTES: usize = 64 << 20;
+
+/// Return the number of query rows of one prediction block, at least one.
+fn prediction_block_rows(width: usize, components: usize) -> usize {
+    let row_bytes = (width + components + 1).saturating_mul(std::mem::size_of::<f64>());
+    (PREDICTION_BLOCK_BYTES / row_bytes.max(1)).max(1)
+}
+
+/// Predict `features(rows) * coefficients + offsets` for finite query rows, one block of rows at a time.
+///
+/// Inputs: the fit, the query rows, and the selected coefficient columns and offsets. Output: one mean row per query.
+/// Each block maps at most [`PREDICTION_BLOCK_BYTES`] bytes of feature rows. The matrix product of one row does not
+/// depend on the other rows of its block, so every mean is the same as with one block for all rows.
+fn blocked_mean(
+    fit: &RandomFeatureFit,
+    samples: ArrayView2<'_, f64>,
+    coefficients: &Array2<f64>,
+    offsets: &Array1<f64>,
+) -> Result<Array2<f64>> {
+    check_feature_storage(samples.nrows(), samples.ncols(), fit.phases.len())?;
+    // A full feature map checks the standardization of every row before the phase arithmetic of any row.
+    // Check it here for all rows, so that a later block cannot report a phase error first.
+    let standardized_finite = samples.rows().into_iter().all(|row| {
+        row.iter()
+            .zip(&fit.center)
+            .zip(&fit.scale)
+            .all(|((&value, &center), &scale)| ((value - center) / scale).is_finite())
+    });
+    if !standardized_finite {
+        return Err(standardization_error());
+    }
+    let mut mean = Array2::zeros((samples.nrows(), coefficients.ncols()));
+    let block = prediction_block_rows(samples.ncols(), fit.phases.len());
+    let mut start = 0;
+    while start < samples.nrows() {
+        let end = (start + block).min(samples.nrows());
+        let features = feature_map(
+            samples.slice_axis(Axis(0), Slice::from(start..end)),
+            &fit.center,
+            &fit.scale,
+            &fit.frequencies,
+            &fit.phases,
+        )?;
+        let mut values = features.dot(coefficients);
+        for mut row in values.rows_mut() {
+            row += offsets;
+        }
+        mean.slice_axis_mut(Axis(0), Slice::from(start..end))
+            .assign(&values);
+        start = end;
+    }
+    Ok(mean)
+}
+
+/// Map finite raw coordinates to sqrt(2/D)*cos(W^T u+phase), followed by a constant intercept column.
+///
+/// Inputs: finite rows, the fitted center and positive scale, the `(width, D)` frequencies, and `D` phases.
+/// Output: the `(rows, D + 1)` feature matrix, or an error for unaddressable storage or nonfinite arithmetic.
+/// The product `u W` is written into the first `D` columns of the feature array, and the cosine map then replaces
+/// each value in place. So only one array of the size of the features exists.
+fn feature_map(
+    samples: ArrayView2<'_, f64>,
+    center: &Array1<f64>,
+    scale: &Array1<f64>,
+    frequencies: &Array2<f64>,
+    phases: &Array1<f64>,
+) -> Result<Array2<f64>> {
+    check_feature_storage(samples.nrows(), samples.ncols(), phases.len())?;
     let standardized = Array2::from_shape_fn(samples.dim(), |(i, j)| {
         (samples[[i, j]] - center[j]) / scale[j]
     });
     if !standardized.iter().all(|v| v.is_finite()) {
-        return Err(DesignOptError::Numerical(
-            "random-feature design standardization is not finite".into(),
-        ));
+        return Err(standardization_error());
     }
-    let arguments = standardized.dot(frequencies);
-    let amplitude = (2.0 / phases.len() as f64).sqrt();
-    let features = Array2::from_shape_fn((samples.nrows(), phases.len() + 1), |(i, j)| {
-        if j == phases.len() {
-            1.0
-        } else {
-            amplitude * (arguments[[i, j]] + phases[j]).cos()
+    let components = phases.len();
+    let mut features = Array2::zeros((samples.nrows(), components + 1));
+    general_mat_mul(
+        1.0,
+        &standardized,
+        frequencies,
+        0.0,
+        &mut features.slice_axis_mut(Axis(1), Slice::from(..components)),
+    );
+    let amplitude = (2.0 / components as f64).sqrt();
+    for mut row in features.rows_mut() {
+        for (value, &phase) in row.iter_mut().zip(phases) {
+            *value = amplitude * (*value + phase).cos();
         }
-    });
+        row[components] = 1.0;
+    }
     if !features.iter().all(|v| v.is_finite()) {
         return Err(DesignOptError::Numerical(
             "random-feature phase arithmetic exceeds float64".into(),

@@ -126,8 +126,12 @@ impl LinearSurrogate {
                 "generalized weights must be positive semidefinite and nonzero".into(),
             ));
         }
-        let root = DMatrix::from_diagonal(&eig.eigenvalues.map(|v| v.max(0.0).sqrt()))
-            * eig.eigenvectors.transpose();
+        // The weight root is diag(sqrt(lambda)) * V'. Scaling row i of V' by sqrt(lambda_i) gives the same
+        // values as the dense diagonal product, without its n^3 multiplications by zero.
+        let mut root = eig.eigenvectors.transpose();
+        for (i, &eigenvalue) in eig.eigenvalues.iter().enumerate() {
+            root.row_mut(i).scale_mut(eigenvalue.max(0.0).sqrt());
+        }
         let features = linear_features(data.samples.view(), self.options.include_intercept);
         let a = &root * dense(features.view());
         let b = &root * dense(data.measures.view());
@@ -483,6 +487,10 @@ fn enumerate_compositions(
 
 /// Evaluate finite query rows at nonnegative monomial powers. Return `(queries, terms)` features.
 /// Reject mismatched widths, exponents above `i32::MAX`, and arithmetic overflow.
+///
+/// Each feature is the product, in coordinate order and from 1, of `x_j^p_j` over the coordinates with a nonzero
+/// power. A zero power gives the factor `x^0 = 1`, and a product times 1 is unchanged, so leaving those factors out
+/// gives the same bits as the product over all coordinates. A term of total degree `g` has at most `g` factors.
 pub fn polynomial_features(
     samples: ArrayView2<'_, f64>,
     exponents: ArrayView2<'_, u32>,
@@ -493,9 +501,23 @@ pub fn polynomial_features(
             "polynomial exponent must fit i32".into(),
         ));
     }
+    // The (coordinate, power) pairs of every term with a nonzero power, in coordinate order.
+    let factors: Vec<Vec<(usize, i32)>> = exponents
+        .rows()
+        .into_iter()
+        .map(|powers| {
+            powers
+                .iter()
+                .enumerate()
+                .filter(|&(_, &power)| power != 0)
+                .map(|(j, &power)| (j, power as i32))
+                .collect()
+        })
+        .collect();
     let result = Array2::from_shape_fn((samples.nrows(), exponents.nrows()), |(i, t)| {
-        (0..samples.ncols())
-            .map(|j| samples[[i, j]].powi(exponents[[t, j]] as i32))
+        factors[t]
+            .iter()
+            .map(|&(j, power)| samples[[i, j]].powi(power))
             .product::<f64>()
     });
     if !result.iter().all(|v| v.is_finite()) {

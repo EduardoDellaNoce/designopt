@@ -162,8 +162,7 @@ impl TrainableModel for KernelRidgeSurrogate {
             };
             let kernel = match private_training {
                 Some(kernel) => kernel,
-                None => kernel_matrix(
-                    centers.view(),
+                None => self_kernel_matrix(
                     centers.view(),
                     self.options.kernel,
                     gamma,
@@ -179,12 +178,14 @@ impl TrainableModel for KernelRidgeSurrogate {
             let admitted = if self.options.kernel == RegressionKernel::RadialBasis
                 && (1.0e-50..=1.0e50).contains(&self.options.alpha)
             {
-                ridge_psd_certificate(&a, centers.view(), roots.view(), gamma, self.options.alpha)
-                    .and_then(|certificate| ridge_cholesky_solution(&a, &b, &certificate))
-                    .or_else(|| {
-                        ridge_cholesky_certificate(&a)
-                            .and_then(|certificate| ridge_cholesky_solution(&a, &b, &certificate))
-                    })
+                ridge_radial_cholesky(
+                    &a,
+                    &b,
+                    centers.view(),
+                    roots.view(),
+                    gamma,
+                    self.options.alpha,
+                )
             } else {
                 None
             };
@@ -859,21 +860,38 @@ fn ridge_psd_inverse_bound(
         .then_some((inverse_infinity, perturbation))
 }
 
-/// Factor a radial system only after its polynomial comparison certifies full numerical rank.
-/// Return the factor and inverse bound for a later checked solve, or None for conservative fallback.
-fn ridge_psd_certificate(
+/// Solve an ordinary radial system by Cholesky after one of two full-rank certificates admits it.
+///
+/// Inputs: the actual rounded weighted system, its weighted responses, finite center rows, square-root weights,
+/// gamma, and alpha. Output: the checked solution, or None for the SVD fallback.
+///
+/// The positive-semidefinite comparison ([`ridge_psd_inverse_bound`]) is tried first. When it admits the system but the
+/// checked solve rejects the solution, the checked-inverse certificate ([`ridge_cholesky_certificate`]) tries again with
+/// its own inverse bound. Both certificates factor the same matrix, so the second one reuses the first factor.
+/// A factorization that fails here fails in the second certificate too, so that case returns None at once.
+fn ridge_radial_cholesky(
     matrix: &DMatrix<f64>,
+    response: &DMatrix<f64>,
     centers: ArrayView2<'_, f64>,
     roots: ArrayView1<'_, f64>,
     gamma: f64,
     alpha: f64,
-) -> Option<RidgeCholeskyCertificate> {
-    let (inverse_infinity, _) = ridge_psd_inverse_bound(matrix, centers, roots, gamma, alpha)?;
-    let factor = Cholesky::new(matrix.clone())?;
-    Some(RidgeCholeskyCertificate {
-        factor,
-        inverse_infinity,
-    })
+) -> Option<DMatrix<f64>> {
+    let mut factor = None;
+    if let Some((inverse_infinity, _)) =
+        ridge_psd_inverse_bound(matrix, centers, roots, gamma, alpha)
+    {
+        let certificate = RidgeCholeskyCertificate {
+            factor: Cholesky::new(matrix.clone())?,
+            inverse_infinity,
+        };
+        if let Some(solution) = ridge_cholesky_solution(matrix, response, &certificate) {
+            return Some(solution);
+        }
+        factor = Some(certificate.factor);
+    }
+    ridge_cholesky_certificate(matrix, factor)
+        .and_then(|certificate| ridge_cholesky_solution(matrix, response, &certificate))
 }
 
 /// Return conservatively enlarged matrix one- and infinity-norms, or None for overflow/nonfinite entries.
@@ -906,13 +924,23 @@ fn ridge_matrix_norms(matrix: &DMatrix<f64>) -> Option<(f64, f64)> {
 /// Certify full numerical rank using a checked approximate inverse, not Cholesky success alone.
 /// For R=I-A*B with norm(R)<1, norm(A^-1)<=norm(B)/(1-norm(R)).
 /// Separate one/infinity bounds control singular values even when weighted rounding makes A slightly asymmetric.
-fn ridge_cholesky_certificate(matrix: &DMatrix<f64>) -> Option<RidgeCholeskyCertificate> {
+///
+/// Inputs: the finite square system and, optionally, its Cholesky factor from an earlier certificate.
+/// The function factors the matrix only when no factor is supplied. Output: the factor and the certified
+/// inverse infinity-norm bound, or None when the certificate fails.
+fn ridge_cholesky_certificate(
+    matrix: &DMatrix<f64>,
+    factor: Option<Cholesky<f64, Dyn>>,
+) -> Option<RidgeCholeskyCertificate> {
     let count = matrix.nrows();
     if count == 0 || matrix.ncols() != count {
         return None;
     }
     let (a_one, a_infinity) = ridge_matrix_norms(matrix)?;
-    let factor = Cholesky::new(matrix.clone())?;
+    let factor = match factor {
+        Some(factor) => factor,
+        None => Cholesky::new(matrix.clone())?,
+    };
     let inverse = factor.inverse();
     let (b_one, b_infinity) = ridge_matrix_norms(&inverse)?;
     let residual = DMatrix::identity(count, count) - matrix * inverse;
@@ -1023,6 +1051,134 @@ const SMALLEST_DIRECT_DIFFERENCE: f64 = 3.054936363499605e-151;
 /// A sum of fewer than 2^23 such squares stays finite.
 const LARGEST_DIRECT_DIFFERENCE: f64 = 3.273390607896142e150;
 
+/// Return the squared Euclidean distance of two equal-width finite rows as a direct sum of squares.
+///
+/// Input domain: every coordinate difference must be zero or have a magnitude in `[2^-500, 2^500]`.
+/// Output: `Some(sum((a - b)^2))`, or None when a difference is outside that domain or the sum overflows.
+/// Inside the domain every square is a normal float, so the sum has a relative rounding error of order
+/// width times machine epsilon. Outside it, the caller uses [`stable_distance`], which is slower but stays
+/// accurate for subnormal and huge differences. The result is the same for `(a, b)` and `(b, a)`, because
+/// `a - b` and `b - a` differ only in sign.
+pub(crate) fn direct_squared_distance(
+    left: ArrayView1<'_, f64>,
+    right: ArrayView1<'_, f64>,
+) -> Option<f64> {
+    let mut squared = 0.0;
+    for (&a, &b) in left.iter().zip(right.iter()) {
+        let difference = (a - b).abs();
+        if difference != 0.0
+            && !(SMALLEST_DIRECT_DIFFERENCE..=LARGEST_DIRECT_DIFFERENCE).contains(&difference)
+        {
+            return None;
+        }
+        squared += difference * difference;
+    }
+    squared.is_finite().then_some(squared)
+}
+
+/// Return the Euclidean distance of two equal-width finite rows as a coordinate-order `hypot` fold.
+///
+/// Input: two rows of finite coordinates. Output: a nonnegative distance, or infinity when it overflows.
+/// The scaled `hypot` norm keeps relative accuracy for subnormal and huge differences.
+pub(crate) fn stable_distance(left: ArrayView1<'_, f64>, right: ArrayView1<'_, f64>) -> f64 {
+    left.iter()
+        .zip(right.iter())
+        .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b))
+}
+
+/// The part of one kernel entry that does not depend on gamma, the degree, or the coefficient.
+///
+/// A support-vector search changes only gamma between trials. It computes these values once per fold and
+/// finishes each entry with [`kernel_value`]. The values give the same entries as [`kernel_matrix`], bit for bit.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum KernelInput {
+    /// Radial basis: direct squared Euclidean distance from [`direct_squared_distance`].
+    SquaredDistance(f64),
+    /// Radial basis: `hypot` distance from [`stable_distance`] for subnormal or huge differences.
+    Distance(f64),
+    /// Linear, polynomial, and sigmoid kernels: the dot product of the two rows.
+    Dot(f64),
+}
+
+/// Compute the gamma-independent input of one kernel entry for two equal-width finite rows.
+///
+/// Inputs: two rows and the kernel family. Output: the distance or the dot product that the family needs.
+/// The output is the same for `(left, right)` and `(right, left)`: differences change only their sign, and
+/// the dot product multiplies the same coordinate pairs in the same order.
+pub(crate) fn kernel_input(
+    left: ArrayView1<'_, f64>,
+    right: ArrayView1<'_, f64>,
+    kernel: RegressionKernel,
+) -> KernelInput {
+    match kernel {
+        RegressionKernel::RadialBasis => match direct_squared_distance(left, right) {
+            Some(squared) => KernelInput::SquaredDistance(squared),
+            None => KernelInput::Distance(stable_distance(left, right)),
+        },
+        RegressionKernel::Linear | RegressionKernel::Polynomial | RegressionKernel::Sigmoid => {
+            KernelInput::Dot(left.dot(&right))
+        }
+    }
+}
+
+/// Finish one kernel entry from its gamma-independent input.
+///
+/// Inputs: the input of [`kernel_input`] for the same family, positive finite gamma, the degree, and the
+/// finite coefficient. Output: `exp(-gamma d^2)` (radial basis), `x'z` (linear), `(gamma x'z + c)^degree`
+/// (polynomial), or `tanh(gamma x'z + c)` (sigmoid). The value can overflow; callers check finiteness.
+pub(crate) fn kernel_value(
+    input: KernelInput,
+    kernel: RegressionKernel,
+    gamma: f64,
+    degree: u32,
+    coefficient: f64,
+) -> f64 {
+    match input {
+        KernelInput::SquaredDistance(squared) => (-(gamma * squared)).exp(),
+        KernelInput::Distance(distance) => (-(gamma.sqrt() * distance).powi(2)).exp(),
+        KernelInput::Dot(dot) => match kernel {
+            RegressionKernel::Polynomial => (gamma * dot + coefficient).powi(degree as i32),
+            RegressionKernel::Sigmoid => (gamma * dot + coefficient).tanh(),
+            // `kernel_input` gives a dot product to the linear, polynomial, and sigmoid families only.
+            RegressionKernel::Linear | RegressionKernel::RadialBasis => dot,
+        },
+    }
+}
+
+/// Reject the arguments that [`kernel_matrix`] cannot evaluate, with its input error.
+///
+/// Inputs: the two coordinate batches and the kernel controls. Output: `Ok` for finite batches of equal positive
+/// width, positive finite gamma, finite coefficient, and a degree that fits `i32`.
+pub(crate) fn validate_kernel_arguments(
+    left: ArrayView2<'_, f64>,
+    right: ArrayView2<'_, f64>,
+    gamma: f64,
+    degree: u32,
+    coefficient: f64,
+) -> Result<()> {
+    if left.ncols() == 0
+        || left.ncols() != right.ncols()
+        || !left.iter().chain(right.iter()).all(|v| v.is_finite())
+        || !gamma.is_finite()
+        || gamma <= 0.0
+        || !coefficient.is_finite()
+        || degree > i32::MAX as u32
+    {
+        return Err(DesignOptError::InvalidInput("kernel arrays must be finite with equal positive widths, positive gamma, and finite kernel controls".into()));
+    }
+    Ok(())
+}
+
+/// Return the kernel matrix, or the numerical error of [`kernel_matrix`] when an entry is not finite.
+pub(crate) fn finite_kernel(result: Array2<f64>) -> Result<Array2<f64>> {
+    if !result.iter().all(|v| v.is_finite()) {
+        return Err(DesignOptError::Numerical(
+            "kernel values are not finite".into(),
+        ));
+    }
+    Ok(result)
+}
+
 /// Evaluate a finite kernel matrix between equal-width finite coordinate batches.
 /// Radial-basis gamma multiplies squared Euclidean distance. Polynomial and sigmoid gamma multiply the dot product.
 /// The radial-basis distance is a direct sum of squares when every coordinate difference is zero or in
@@ -1036,50 +1192,38 @@ pub fn kernel_matrix(
     degree: u32,
     coefficient: f64,
 ) -> Result<Array2<f64>> {
-    if left.ncols() == 0
-        || left.ncols() != right.ncols()
-        || !left.iter().chain(right.iter()).all(|v| v.is_finite())
-        || !gamma.is_finite()
-        || gamma <= 0.0
-        || !coefficient.is_finite()
-        || degree > i32::MAX as u32
-    {
-        return Err(DesignOptError::InvalidInput("kernel arrays must be finite with equal positive widths, positive gamma, and finite kernel controls".into()));
-    }
-    let result = Array2::from_shape_fn((left.nrows(), right.nrows()), |(i, j)| match kernel {
-        RegressionKernel::Linear => left.row(i).dot(&right.row(j)),
-        RegressionKernel::RadialBasis => {
-            // Direct sum of squares when every square is a normal float and the sum cannot overflow.
-            // Otherwise the scaled `hypot` norm keeps relative accuracy for subnormal and huge differences.
-            let mut squared = 0.0;
-            let mut normal = true;
-            for (&a, &b) in left.row(i).iter().zip(right.row(j).iter()) {
-                let difference = (a - b).abs();
-                normal &= difference == 0.0
-                    || (SMALLEST_DIRECT_DIFFERENCE..=LARGEST_DIRECT_DIFFERENCE)
-                        .contains(&difference);
-                squared += difference * difference;
-            }
-            if normal && squared.is_finite() {
-                (-(gamma * squared)).exp()
-            } else {
-                let distance = left
-                    .row(i)
-                    .iter()
-                    .zip(right.row(j).iter())
-                    .fold(0.0_f64, |norm, (&a, &b)| norm.hypot(a - b));
-                (-(gamma.sqrt() * distance).powi(2)).exp()
-            }
+    validate_kernel_arguments(left, right, gamma, degree, coefficient)?;
+    finite_kernel(Array2::from_shape_fn(
+        (left.nrows(), right.nrows()),
+        |(i, j)| {
+            let input = kernel_input(left.row(i), right.row(j), kernel);
+            kernel_value(input, kernel, gamma, degree, coefficient)
+        },
+    ))
+}
+
+/// Evaluate the training kernel of one finite coordinate batch with itself.
+///
+/// Inputs and errors are those of `kernel_matrix(samples, samples, ...)`, and the output is that matrix bit for bit.
+/// Every kernel family here is exactly symmetric in its two rows (see [`kernel_input`]). The function therefore
+/// computes the entries with `j <= i` and copies each one to `(j, i)`. This halves the kernel evaluations.
+pub(crate) fn self_kernel_matrix(
+    samples: ArrayView2<'_, f64>,
+    kernel: RegressionKernel,
+    gamma: f64,
+    degree: u32,
+    coefficient: f64,
+) -> Result<Array2<f64>> {
+    validate_kernel_arguments(samples, samples, gamma, degree, coefficient)?;
+    let count = samples.nrows();
+    let mut result = Array2::zeros((count, count));
+    for i in 0..count {
+        for j in 0..=i {
+            let input = kernel_input(samples.row(i), samples.row(j), kernel);
+            let value = kernel_value(input, kernel, gamma, degree, coefficient);
+            result[[i, j]] = value;
+            result[[j, i]] = value;
         }
-        RegressionKernel::Polynomial => {
-            (gamma * left.row(i).dot(&right.row(j)) + coefficient).powi(degree as i32)
-        }
-        RegressionKernel::Sigmoid => (gamma * left.row(i).dot(&right.row(j)) + coefficient).tanh(),
-    });
-    if !result.iter().all(|v| v.is_finite()) {
-        return Err(DesignOptError::Numerical(
-            "kernel values are not finite".into(),
-        ));
     }
-    Ok(result)
+    finite_kernel(result)
 }
