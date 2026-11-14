@@ -24,6 +24,9 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
     println!("Reading the five caller-owned component catalogue boundaries.");
     let loaded = load_quadrotor_catalogues(folder, &Default::default())?;
     let problem = uav_problem()?;
+    let mut options = UavSeedSearchOptions::new(1, 1)?;
+    // The quadrotor model is deterministic, so a repeated repair design can reuse its model row.
+    options.repair.reuse_repeated_designs = true;
     for (variant, name) in problem.variant_names.iter().enumerate() {
         println!("Checking stored start for {name}; repair runs only when qualification fails.");
         let mut evaluator = uav_variant_evaluator(&problem, variant, &loaded.catalogues)?;
@@ -34,7 +37,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             &mut evaluator,
             &problem.design_space,
             UavSeedStarts::Samples(rows),
-            &UavSeedSearchOptions::new(1, 1)?,
+            &options,
             None,
         )?;
         println!(

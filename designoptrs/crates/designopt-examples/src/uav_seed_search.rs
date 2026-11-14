@@ -6,12 +6,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use designopt_applications::{QuadrotorCatalogues, QuadrotorConfig, quadrotor_uav_model};
 use designopt_core::{
-    DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
-    measure_to_deficit,
+    DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignOptError,
+    PreparedDeficitConversion, Result,
 };
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances,
@@ -155,15 +156,18 @@ where
 }
 
 /// Model and requirement adapter for one product using explicit caller-owned component catalogues.
+/// The two deficit conversions are checked and expanded once, when the evaluator is built.
 pub struct UavVariantEvaluator<'a> {
     config: QuadrotorConfig,
     catalogues: &'a QuadrotorCatalogues,
-    performance_policy: DeficitConversionPolicy,
+    performance_conversion: PreparedDeficitConversion,
+    physical_conversion: PreparedDeficitConversion,
 }
 
 /// Build one zero-based product evaluator without evaluating its stored start.
 /// Validate product index and requirement dimensions. Caller-supplied catalogues establish component feasibility.
 /// The model uses the product payload and shared voltage. Physical catalogue scores have upper limit zero.
+/// Return an input error for an invalid requirement row, because the deficit conversions are prepared here.
 pub fn uav_variant_evaluator<'a>(
     problem: &UavProblem,
     variant: usize,
@@ -182,11 +186,12 @@ pub fn uav_variant_evaluator<'a>(
         config: QuadrotorConfig::new(problem.payloads[variant])?
             .with_battery_voltage(problem.battery_voltage)?,
         catalogues,
-        performance_policy: DeficitConversionPolicy {
+        performance_conversion: PreparedDeficitConversion::new(&DeficitConversionPolicy {
             lower_limit: Some(problem.performance_lower.row(variant).to_owned()),
             upper_limit: Some(problem.performance_upper.row(variant).to_owned()),
             ..Default::default()
-        },
+        })?,
+        physical_conversion: PreparedDeficitConversion::new(&DeficitConversionPolicy::default())?,
     })
 }
 
@@ -194,13 +199,14 @@ impl UavSeedEvaluator for UavVariantEvaluator<'_> {
     /// Evaluate finite positive 13-variable quadrotors and return normalized original deficits and raw thrust/weight.
     fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<UavSeedEvaluation> {
         let response = quadrotor_uav_model(designs, &self.config, self.catalogues)?;
-        let performance =
-            measure_to_deficit(response.performance().view(), &self.performance_policy)?.0;
-        let physical = measure_to_deficit(
-            response.physical_feasibility().view(),
-            &DeficitConversionPolicy::default(),
-        )?
-        .0;
+        let performance = self
+            .performance_conversion
+            .convert(response.performance().view())?
+            .0;
+        let physical = self
+            .physical_conversion
+            .convert(response.physical_feasibility().view())?
+            .0;
         Ok(UavSeedEvaluation {
             evaluation: DesignEvaluation::new(performance, physical)?,
             thrust_to_weight: response.performance().column(0).to_owned(),
@@ -283,14 +289,24 @@ pub struct SeedRepairOptions {
     /// Armijo backtracking controls for the merit search along each SQP direction.
     /// Default: native backtracking with sufficient-decrease fraction 1e-4.
     pub line_search: BacktrackingOptions,
+    /// Reuse the deficits of any earlier design of this repair with bit-equal scaled coordinates. Default false.
+    ///
+    /// Enable it only for a deterministic evaluator, whose equal inputs give equal outputs.
+    /// Then the repair path and the repaired design stay the same, and `model_evaluations`
+    /// counts only the actual model rows. Each SQP iteration repeats many designs: the Armijo
+    /// line search estimates the merit slope with a finite-difference gradient whose probes away
+    /// from the bounds equal the probes of the constraint Jacobian sweep, and the first slack probe
+    /// of each sweep equals the current iterate. On the five stored UAV starts, reuse lowers the repair from about 60
+    /// to about 35 model rows per iteration. Storage: one deficit row per actual model row of the repair.
+    pub reuse_repeated_designs: bool,
     /// Nonnegative solver constraint tolerance. Final seed qualification always uses zero tolerance.
     pub constraint_tolerance: f64,
 }
 
 impl Default for SeedRepairOptions {
     /// Return 60 SQP iterations, damped BFGS curvature from the identity matrix, Armijo backtracking
-    /// with sufficient-decrease fraction 1e-4, a `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance,
-    /// and retained native diagnostics.
+    /// with sufficient-decrease fraction 1e-4, no reuse of repeated designs, a
+    /// `DEFAULT_CONSTRAINT_TOLERANCE` (1e-6) solver tolerance, and retained native diagnostics.
     fn default() -> Self {
         let mut solver = SequentialOptions::default();
         solver.common.max_iterations = 60;
@@ -301,6 +317,7 @@ impl Default for SeedRepairOptions {
                 sufficient_decrease_fraction: 1e-4,
                 ..Default::default()
             },
+            reuse_repeated_designs: false,
             constraint_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
         }
     }
@@ -310,12 +327,14 @@ impl Default for SeedRepairOptions {
 /// Clip the start to the finite positive-width design box, scale x to `[0,1]`, and leave s genuinely unbounded.
 /// Return physical coordinates, solver slack, complete native result, and actual repair model-row count.
 /// Cache consecutive identical x values. Objective and slack changes need no repeated physical model call.
+/// With `reuse_repeated_designs`, every earlier x value of the repair is also reused.
 ///
 /// The repair uses damped BFGS curvature and Armijo backtracking on the exact-penalty merit.
 /// SciPy SLSQP, the repair solver of DesignOptPy, uses the same two kinds of step.
 /// The shared SQP defaults use finite-difference Hessians and golden-section merit minimization.
 /// On the stored UAV starts those defaults take about 400 model rows per iteration and qualify fewer products.
-/// This repair takes about 60 model rows per iteration. The choice belongs to this repair only.
+/// This repair takes about 60 model rows per iteration, or about 35 with `reuse_repeated_designs`.
+/// The choice belongs to this repair only.
 /// The sufficient-decrease fraction 1e-4 is the value of the native limited-memory BFGS line search.
 /// A larger fraction rejected the steps of the Spot-sprayer start, whose merit decreases slowly along the step.
 /// This local method differs from SciPy SLSQP in detail, so equal iteration limits do not imply equal
@@ -341,12 +360,25 @@ pub fn repair_seed(
     }
     let mut last_row: Option<Array1<f64>> = None;
     let mut last_deficits = Array1::zeros(0);
+    // Optional exact memo of every evaluated design, keyed by the bit patterns of its scaled coordinates.
+    let mut known: HashMap<Vec<u64>, Array1<f64>> = HashMap::new();
     let mut model_evaluations = 0;
     let mut deficits = |scaled: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
         if let Some(row) = &last_row
             && row.view() == scaled
         {
             return Ok(last_deficits.clone());
+        }
+        let key = options.reuse_repeated_designs.then(|| {
+            scaled
+                .iter()
+                .map(|value| value.to_bits())
+                .collect::<Vec<_>>()
+        });
+        if let Some(values) = key.as_ref().and_then(|key| known.get(key)) {
+            last_row = Some(scaled.to_owned());
+            last_deficits = values.clone();
+            return Ok(values.clone());
         }
         let physical = bounds.lower() + &(&scaled * &widths);
         let rows = physical.insert_axis(Axis(0));
@@ -358,6 +390,9 @@ pub fn repair_seed(
         }
         model_evaluations += 1;
         let values = bridged_deficits(&evaluation)?.row(0).to_owned();
+        if let Some(key) = key {
+            known.insert(key, values.clone());
+        }
         last_row = Some(scaled.to_owned());
         last_deficits = values.clone();
         Ok(values)

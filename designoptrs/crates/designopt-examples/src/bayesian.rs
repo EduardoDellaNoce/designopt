@@ -15,7 +15,7 @@ use designopt_surrogate::{
     OptimizationDirection, Prediction, PredictionModel, TrainableModel, UncertaintyKind,
     expected_improvement, normal_cdf, optimize_acquisition,
 };
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::Rng;
 use std::{fmt, rc::Rc, time::Instant};
 
@@ -42,6 +42,19 @@ pub struct BayesianPointOptions {
     pub acquisition: AcquisitionOptimizerOptions,
     /// Gaussian-process controls. The point default fixes squared-exponential covariance and a constant mean family.
     pub model: GaussianProcessOptions,
+    /// Start the hyperparameter search of each refit at the values of the previous fit. Default false.
+    ///
+    /// The option applies to the built-in Gaussian-process fit only; a custom `model_trainer` is unchanged.
+    /// It has no effect when `model.optimize_hyperparameters` is false, because fixed settings need no start.
+    /// Each response output keeps its own fitted length scales, signal deviation, and noise deviation.
+    /// A warm-started refit therefore fits the outputs one at a time and reads them as one predictor.
+    /// Each output is fitted independently in both forms, so the predictor form does not change.
+    /// The length scales belong to the standardized coordinates of the previous fit. The refit
+    /// standardizes with all current rows, so the start is near, not at, the previous optimum.
+    /// Tradeoff: a warm start usually needs fewer likelihood evaluations. But the search can then
+    /// stay near the previous optimum, while a start from the data-based values can reach another
+    /// local optimum. Models, acquisitions, selected designs, and work counts can change.
+    pub warm_start_hyperparameters: bool,
     /// Latent uncertainty is the default. Response uncertainty explicitly includes observation noise.
     pub uncertainty_kind: UncertaintyKind,
     /// Finite nonnegative inequality allowance in original residual units.
@@ -69,7 +82,7 @@ pub struct BayesianPointOptions {
 }
 
 impl Default for BayesianPointOptions {
-    /// Use ten initial rows, thirty rounds, and one evaluation from one hundred refined starts.
+    /// Use ten initial rows, thirty rounds, one evaluation from one hundred refined starts, and cold-started fits.
     fn default() -> Self {
         Self {
             maximum_rounds: 30,
@@ -88,6 +101,7 @@ impl Default for BayesianPointOptions {
                 basis_candidates: None,
                 ..Default::default()
             },
+            warm_start_hyperparameters: false,
             uncertainty_kind: UncertaintyKind::Latent,
             inequality_tolerance: 0.0,
             exploration: 0.2,
@@ -367,6 +381,8 @@ where
     result.selected_observation = selected_observation(&result.observations, result.best_feasible);
     let mut model: Option<Rc<dyn PredictionModel>> = None;
     let mut model_current = false;
+    // Fitted hyperparameters of the previous built-in fit. They stay None without warm starts.
+    let mut warm_starts = None;
     if options.retain_surrogates {
         model = fit_model(
             &mut result,
@@ -374,6 +390,7 @@ where
             width,
             options,
             &mut callbacks.model_trainer,
+            &mut warm_starts,
         )?;
         model_current = model.is_some();
         result.initial_surrogate = model.clone();
@@ -402,6 +419,7 @@ where
                     width,
                     options,
                     &mut callbacks.model_trainer,
+                    &mut warm_starts,
                 )?;
                 model_current = model.is_some();
                 if !model_current {
@@ -523,6 +541,7 @@ where
                         width,
                         options,
                         &mut callbacks.model_trainer,
+                        &mut warm_starts,
                     )?;
                     model_current = model.is_some();
                     if !model_current {
@@ -742,14 +761,108 @@ where
     Ok(())
 }
 
+/// Fitted hyperparameters of one response output. A warm-started refit starts its search here.
+#[derive(Debug, Clone)]
+struct OutputStart {
+    /// Length scales in the standardized fitting coordinates of the fit that produced them.
+    length_scales: Vec<f64>,
+    /// Signal standard deviation in original response units. None for a custom covariance.
+    signal_standard_deviation: Option<f64>,
+    /// Noise standard deviation in original response units.
+    noise_standard_deviation: f64,
+}
+
+/// Return the fitted hyperparameters of every output of `model`, in output order, or None before a fit.
+fn output_starts(model: &GaussianProcessSurrogate) -> Option<Vec<OutputStart>> {
+    let lengths = model.fitted_length_scales()?;
+    let signals = model.fitted_signal_standard_deviation()?;
+    let noises = model.fitted_noise_standard_deviation()?;
+    Some(
+        (0..lengths.nrows())
+            .map(|output| OutputStart {
+                length_scales: lengths.row(output).to_vec(),
+                signal_standard_deviation: signals[output],
+                noise_standard_deviation: noises[output],
+            })
+            .collect(),
+    )
+}
+
+/// Independently fitted single-output Gaussian processes, one per response column, read as one predictor.
+/// The joint Gaussian-process fit also fits each output independently. This form exists only
+/// because each output of a warm-started refit needs its own start values.
+struct OutputColumns(Vec<GaussianProcessSurrogate>);
+
+impl OutputColumns {
+    /// Concatenate the one-column predictions of every output in column order.
+    fn combine(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        predict: impl Fn(&GaussianProcessSurrogate, ArrayView2<'_, f64>) -> Result<Prediction>,
+    ) -> Result<Prediction> {
+        let parts = self
+            .0
+            .iter()
+            .map(|model| predict(model, samples))
+            .collect::<Result<Vec<_>>>()?;
+        let mean = Array2::from_shape_fn((samples.nrows(), parts.len()), |(row, column)| {
+            parts[column].mean[(row, 0)]
+        });
+        let deviation = parts
+            .iter()
+            .map(|part| part.standard_deviation.as_ref())
+            .collect::<Option<Vec<_>>>()
+            .map(|columns| {
+                Array2::from_shape_fn((samples.nrows(), columns.len()), |(row, column)| {
+                    columns[column][(row, 0)]
+                })
+            });
+        Prediction::new(
+            mean,
+            deviation,
+            parts.first().and_then(|part| part.uncertainty_kind),
+        )
+    }
+}
+
+impl PredictionModel for OutputColumns {
+    /// Predict every output with its configured uncertainty kind.
+    fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        self.combine(samples, |model, rows| model.predict(rows))
+    }
+
+    /// Predict every output with latent uncertainty, without observation noise.
+    fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
+        self.combine(samples, |model, rows| model.predict_latent(rows))
+    }
+}
+
+/// Add the work counts of one built-in fit to the result and keep its diagnostics when history is retained.
+fn record_fit(result: &mut BayesianPointResult, diagnostics: &GaussianProcessFitDiagnostics) {
+    for output in &diagnostics.outputs {
+        result.likelihood_evaluations +=
+            output.likelihood_evaluations + output.primary_likelihood_evaluations.unwrap_or(0);
+        result.fitting_fallbacks += usize::from(output.used_fallback);
+    }
+    if let Some(history) = &mut result.fit_diagnostics {
+        history.push(diagnostics.clone());
+    }
+}
+
 /// Fit the newest configured window, retaining every observation for incumbent selection and novelty.
 /// Return None when the independent fit-call cap denies a requested model. Custom trainers need only prediction behavior.
+///
+/// `warm_starts` holds the fitted hyperparameters of the previous built-in fit. With
+/// `warm_start_hyperparameters` and optimized hyperparameters, a refit fits each output from its
+/// previous values, and the function then replaces `warm_starts` with the new values.
+/// Otherwise it stays None, and every fit is the joint cold-started fit.
 fn fit_model(
     result: &mut BayesianPointResult,
     dimension: usize,
     width: usize,
     options: &BayesianPointOptions,
     trainer: &mut Option<&mut BayesianPointModelTrainer<'_>>,
+    warm_starts: &mut Option<Vec<OutputStart>>,
 ) -> Result<Option<Rc<dyn PredictionModel>>> {
     if result.model_fits == options.fit_budget {
         result.training_sample_count = None;
@@ -774,18 +887,48 @@ fn fit_model(
     result.model_fits += 1;
     let model: Rc<dyn PredictionModel> = if let Some(callback) = trainer.as_mut() {
         callback(samples.view(), responses.view(), &options.model)?
+    } else if let Some(starts) = warm_starts.as_ref().filter(|starts| starts.len() == width) {
+        // Warm start: fit each output alone, from the hyperparameters of its previous fit.
+        let mut outputs = Vec::with_capacity(width);
+        let mut combined = GaussianProcessFitDiagnostics {
+            accepted_rows: 0,
+            discarded_rows: 0,
+            outputs: Vec::with_capacity(width),
+            elapsed_seconds: 0.0,
+        };
+        for (column, start) in starts.iter().enumerate() {
+            let mut model_options = options.model.clone();
+            model_options.length_scales = start.length_scales.clone();
+            model_options.signal_standard_deviation = start.signal_standard_deviation;
+            model_options.noise_standard_deviation = Some(start.noise_standard_deviation);
+            let mut model = GaussianProcessSurrogate::new(model_options);
+            model.fit(
+                samples.view(),
+                responses.column(column).insert_axis(Axis(1)),
+            )?;
+            if let Some(diagnostics) = &model.diagnostics {
+                combined.accepted_rows = diagnostics.accepted_rows;
+                combined.discarded_rows = diagnostics.discarded_rows;
+                combined.outputs.extend(diagnostics.outputs.iter().cloned());
+                combined.elapsed_seconds += diagnostics.elapsed_seconds;
+            }
+            outputs.push(model);
+        }
+        record_fit(result, &combined);
+        *warm_starts = outputs
+            .iter()
+            .map(output_starts)
+            .collect::<Option<Vec<_>>>()
+            .map(|parts| parts.into_iter().flatten().collect());
+        Rc::new(OutputColumns(outputs))
     } else {
         let mut model = GaussianProcessSurrogate::new(options.model.clone());
         model.fit(samples.view(), responses.view())?;
         if let Some(diagnostics) = &model.diagnostics {
-            for output in &diagnostics.outputs {
-                result.likelihood_evaluations += output.likelihood_evaluations
-                    + output.primary_likelihood_evaluations.unwrap_or(0);
-                result.fitting_fallbacks += usize::from(output.used_fallback);
-            }
-            if let Some(history) = &mut result.fit_diagnostics {
-                history.push(diagnostics.clone());
-            }
+            record_fit(result, diagnostics);
+        }
+        if options.warm_start_hyperparameters && options.model.optimize_hyperparameters {
+            *warm_starts = output_starts(&model);
         }
         Rc::new(model)
     };

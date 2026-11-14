@@ -93,6 +93,7 @@ impl ContinuousAreaConfig {
 /// Integrating `1/(E*A(x))` gives compliance, the extension per unit force.
 /// Its reciprocal gives stiffness. Parallel bars share extension, so their stiffnesses add.
 /// The trapezoidal compliance has second-order grid error for smooth distributions. Increase resolution to assess convergence.
+/// The support and quadrature grids depend only on the configuration, so they are built once per bar for all rows.
 pub fn two_bar_continuous_area_stiffness(
     designs: ArrayView2<'_, f64>,
     config: &ContinuousAreaConfig,
@@ -108,25 +109,37 @@ pub fn two_bar_continuous_area_stiffness(
         ));
     }
     let divisions = designs.ncols() / 2;
+    // Area samples sit on the support grid. The trapezoidal rule integrates on the quadrature grid.
+    let support: [Array1<f64>; 2] =
+        std::array::from_fn(|bar| Array1::linspace(0.0, config.lengths[bar], divisions));
+    let locations: [Array1<f64>; 2] = std::array::from_fn(|bar| {
+        Array1::linspace(0.0, config.lengths[bar], config.integration_points)
+    });
+    let mut flexibility = Array1::<f64>::zeros(config.integration_points);
     let mut total = Array1::<f64>::zeros(designs.nrows());
     for (sample, design) in designs.rows().into_iter().enumerate() {
         for bar in 0..2 {
             let areas =
                 design.slice_axis(Axis(0), Slice::from(bar * divisions..(bar + 1) * divisions));
             let curve = InterpolationCurve::new(
-                Array1::linspace(0.0, config.lengths[bar], divisions),
+                support[bar].clone(),
                 areas.to_owned(),
                 InterpolationMethod::Pchip,
                 false,
             )?;
-            let locations = Array1::linspace(0.0, config.lengths[bar], config.integration_points);
-            let fine_areas = curve.evaluate(locations.view())?;
+            let fine_areas = curve.evaluate(locations[bar].view())?;
+            // Axial flexibility per unit length, 1/(E*A), at each quadrature node.
+            // It is computed once per node; each interior node serves two trapezoid segments.
+            for (node, area) in fine_areas.iter().enumerate() {
+                flexibility[node] = 1.0 / (config.young_moduli[bar] * area);
+            }
             let mut compliance = 0.0;
             for segment in 0..config.integration_points - 1 {
-                let first = 1.0 / (config.young_moduli[bar] * fine_areas[segment]);
-                let second = 1.0 / (config.young_moduli[bar] * fine_areas[segment + 1]);
-                compliance +=
-                    (locations[segment + 1] - locations[segment]) * (first + second) / 2.0;
+                let first = flexibility[segment];
+                let second = flexibility[segment + 1];
+                compliance += (locations[bar][segment + 1] - locations[bar][segment])
+                    * (first + second)
+                    / 2.0;
             }
             if !compliance.is_finite() || compliance <= 0.0 {
                 return Err(DesignOptError::Numerical(

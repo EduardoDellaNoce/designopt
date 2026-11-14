@@ -173,7 +173,12 @@ Optional diagnostics retain `GaussianProcessFitDiagnostics.outputs`, including e
 The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
 Its exact feasible minimum is 0.04, at either interval boundary.
 Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected response, and exploration 0.2.
+Each start predicts at least 37 rows per round, so the default run predicts at least 111,000 rows.
+The binary option `--acquisition-starts N` sets another start count. Fewer starts predict fewer rows,
+but they can miss the best acquisition peak and change the random stream, the selected designs, and the counts.
 The default GP fixes squared-exponential covariance and constant trend; general GP family selection remains separate.
+`warm_start_hyperparameters` (default false) starts each refit's hyperparameter search at the previous fitted values of each output.
+It usually needs fewer likelihood evaluations, but the search can stay near the previous optimum, so models and selections can change.
 Training windows limit fitting inputs only. All observations still define novelty and historical selection.
 Empty acquisition rounds count and can invoke progress. Model and trial-point retention remain explicit options.
 Read [the workflow contract](src/bayesian.rs) before adapting its finite response and inequality-only interface.
@@ -255,10 +260,13 @@ Missing or conflicting observations leave the final response unavailable. No raw
 Storage grows with actual physical calls. A finite total evaluation budget bounds this storage.
 Unlimited runs have no fixed storage bound. Standalone `BeamPointModel` calls do not retain this history.
 
-The last-design cache is an explicit argument. The deterministic beam example enables it.
+Response reuse is an explicit argument (`reuse_last_design`). The deterministic beam example enables it.
 Objective and constraint callbacks at the same height then share one physical response.
+Reuse checks the last design first, then the retained response history, newest first.
+The solver evaluates all objective probes of a derivative sweep before the constraint probes at the same heights.
+The last design alone therefore misses each constraint probe; the history serves it, as one cache hit and no physical row.
 Disable reuse when adapting the recipe to stateful or noisy mappings.
-The retained response history serves evidence selection only. It never serves callback requests or changes work counts.
+Without reuse, the retained history serves evidence selection only and never changes work counts.
 `final_checked` means the solver has final residual evidence. It does not require another physical experiment.
 
 ```powershell
@@ -354,6 +362,7 @@ Failed starts can use a native sequential quadratic phase-I repair, defaulting t
 The slack coordinate uses truly unbounded point bounds.
 Solver success alone never qualifies a seed. Signed-infinite rejection is converted only for solver guidance.
 The native SQP method differs in detail from the SciPy SLSQP solver of DesignOptPy, so equal iteration limits do not imply equal work or repair quality.
+The example enables exact reuse of repeated repair designs (`reuse_repeated_designs`), because the quadrotor model is deterministic.
 This example implements seed qualification and repair only.
 `application_uav_product_family` runs the product-family design study of the five products. It needs the same catalogue arguments.
 Its steps are in the `uav_product_family` module: seeds, box and component solution spaces, box and component family

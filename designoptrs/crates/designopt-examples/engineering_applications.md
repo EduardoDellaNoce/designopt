@@ -171,6 +171,12 @@ On the stored starts, the shared SQP defaults take about 400 model rows per iter
 The repair takes about 60 model rows per iteration.
 The native result and actual model-row counts remain available for inspection.
 Consecutive identical design rows reuse the last physical evaluation.
+With `SeedRepairOptions::reuse_repeated_designs`, every repeated design of one repair reuses its model row.
+The option is off by default, because it assumes a deterministic evaluator.
+The UAV study and `application_uav_seed_search` enable it, because the quadrotor model is deterministic.
+Away from the bounds, the finite-difference gradient of the Armijo line search probes the same designs as the
+constraint Jacobian sweep of the same iteration, so these probes need no new model row.
+On the five stored starts, the repair then takes about 35 model rows per iteration, with the same repaired designs.
 
 Below hover thrust, modeled speed is zero and its deficit has no useful gradient.
 The bridge adds `1-thrust_to_weight` only to an already-positive speed deficit.
@@ -236,6 +242,10 @@ inward by `d` times its width. SQP accepts the tightened inequalities up to `d/1
 problem with a margin. The search returns the cheapest design that passed the exact check, of all designs that it
 evaluated. The family search then checks that design and the start again and keeps the cheaper one. The box searches
 refine without back-off. With a finite allowance, the cost search keeps two evaluations for those two checks.
+A repeated request for one of the last `2n+2` distinct designs (`n` packed coordinates) reuses its family observation.
+The SQP asks for the objective and the constraints at the same finite-difference probes, and its line search probes
+them again. In one box-family measurement (boxes of 2 percent of each width around the seeds), this reuse removed
+17 to 43 percent of the family objective evaluations of a component. Without an allowance, designs and costs stay the same.
 
 Solver differences. The native pattern search polls coordinate directions and prefers feasible designs; it uses no
 augmented Lagrangian, and its allowance counts objective and constraint callback rows together. The native SQP uses damped

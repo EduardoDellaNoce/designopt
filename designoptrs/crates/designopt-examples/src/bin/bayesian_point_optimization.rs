@@ -1,10 +1,25 @@
 //! Minimize an expensive quadratic while a forbidden interval excludes its unconstrained optimum.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
+//!
+//! Options: `--diagnostics` prints the round and fit records. `--output DIRECTORY` writes an SVG figure.
+//! `--acquisition-starts N` sets the positive number of acquisition starts per round. The default is the
+//! module default of 100.
+//!
+//! Cost of the acquisition starts: each round refines every start with a bounded coordinate search on
+//! the Gaussian-process predictor. A start predicts at least 37 rows: the start, then at least 18
+//! step halvings from 0.25 to 1e-6 with two rows each. One round with 100 starts therefore predicts at
+//! least 3,700 rows, and 30 rounds predict at least 111,000 rows. The run prints the actual count.
+//! The predicted rows fall in proportion to the start count. Tradeoff: fewer starts can miss the best
+//! acquisition peak, so the selected designs, the incumbent, and the work counts can change. The starts
+//! come from the same random stream as the initial rows, so a different count also changes that stream.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::{
     LessonOptions,
     bayesian::{BayesianPointOptions, bayesian_point},
@@ -14,12 +29,49 @@ use ndarray::{Array2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+/// Read `--diagnostics`, `--output DIRECTORY`, and `--acquisition-starts N` from `arguments`
+/// (the process arguments without the program name).
+/// Return the lesson options and the positive acquisition start count, 100 by default.
+/// Return an input error for an unknown argument, a missing value, or a start count that is not positive.
+fn parse_arguments(
+    arguments: impl IntoIterator<Item = OsString>,
+) -> Result<(LessonOptions, usize)> {
+    let mut command = LessonOptions::default();
+    let mut starts = BayesianPointOptions::default().acquisition_starts;
+    let mut arguments = arguments.into_iter();
+    while let Some(argument) = arguments.next() {
+        if argument == "--diagnostics" {
+            command.diagnostics = true;
+        } else if argument == "--output" {
+            let directory = arguments.next().ok_or_else(|| {
+                DesignOptError::InvalidInput("--output requires a directory".into())
+            })?;
+            command.output_directory = Some(PathBuf::from(directory));
+        } else if argument == "--acquisition-starts" {
+            starts = arguments
+                .next()
+                .and_then(|value| value.to_str().and_then(|text| text.parse().ok()))
+                .filter(|count| *count > 0)
+                .ok_or_else(|| {
+                    DesignOptError::InvalidInput(
+                        "--acquisition-starts requires a positive integer".into(),
+                    )
+                })?;
+        } else {
+            return Err(DesignOptError::InvalidInput(format!(
+                "unknown argument {argument:?}; use --diagnostics, --output DIRECTORY, or --acquisition-starts N"
+            )));
+        }
+    }
+    Ok((command, starts))
+}
+
 /// Search dimensionless `x` in `[0,1]` for minimum `(x-0.5)^2`, subject to `0.04-(x-0.5)^2 <= 0`.
 /// The open interval `(0.3,0.7)` is forbidden. Exact feasible optima are 0.3 and 0.7, with objective 0.04.
 /// Two initial observations are infeasible, so the workflow must first seek physical feasibility.
 /// Finite Bayesian search returns its best actual feasible observation and does not certify either optimum.
 fn main() -> Result<()> {
-    let command = LessonOptions::from_env()?;
+    let (command, acquisition_starts) = parse_arguments(std::env::args_os().skip(1))?;
     let domain = DesignBox::new(array![0.0], array![1.0])?;
     let result = bayesian_point(
         |samples| {
@@ -36,6 +88,7 @@ fn main() -> Result<()> {
         1,
         &BayesianPointOptions {
             retain_history: command.diagnostics,
+            acquisition_starts,
             ..Default::default()
         },
         &mut ChaCha8Rng::seed_from_u64(41),
@@ -118,4 +171,28 @@ fn main() -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The start count keeps the module default of 100 unless `--acquisition-starts` replaces it.
+    ///
+    /// Regression: a smaller example count reduced the acquisition search without a visible switch,
+    /// or a zero count reached the Bayesian search.
+    #[test]
+    fn acquisition_start_switch_keeps_the_module_default_and_rejects_zero() {
+        let words =
+            |text: &str| -> Vec<OsString> { text.split_whitespace().map(OsString::from).collect() };
+        let (command, starts) = parse_arguments(words("--diagnostics")).unwrap();
+        assert!(command.diagnostics);
+        assert_eq!(starts, 100);
+        assert_eq!(
+            parse_arguments(words("--acquisition-starts 20")).unwrap().1,
+            20
+        );
+        assert!(parse_arguments(words("--acquisition-starts 0")).is_err());
+        assert!(parse_arguments(words("--acquisition-starts")).is_err());
+    }
 }

@@ -7,7 +7,8 @@
 use std::{cell::RefCell, time::Instant};
 
 use designopt_core::{
-    DeficitConversionPolicy, DesignBox, DesignOptError, MappingResponse, Result, measure_to_deficit,
+    DeficitConversionPolicy, DesignBox, DesignOptError, MappingResponse, PreparedDeficitConversion,
+    Result,
 };
 use designopt_point::constrained::{
     ConstrainedOptimizationResult, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
@@ -86,17 +87,19 @@ pub struct BeamPointWork {
     pub requests: usize,
     /// Actual one-row calls to `BeamParameters::map`, including responses that reject a design.
     pub physical_rows: usize,
-    /// Requests served by the explicitly enabled last-design cache.
+    /// Requests served by explicitly enabled reuse: the last design, or a retained observation of the solver recipe.
     pub cache_hits: usize,
     /// Accumulated successful physical mapping and conversion time in seconds. Cache hits do not add physical time.
     pub physical_seconds: f64,
 }
 
-/// Beam-specific callback evidence with an explicit deterministic last-design cache.
+/// Beam-specific callback evidence with explicit deterministic response reuse.
 /// Configuration remains immutable so cached responses cannot outlive a changed width, load, or requirement.
 pub struct BeamPointModel {
     study: BeamPointStudy,
-    performance_policy: DeficitConversionPolicy,
+    // Both conversions are checked and expanded once, at construction.
+    performance_conversion: PreparedDeficitConversion,
+    physical_conversion: PreparedDeficitConversion,
     reuse_last_design: bool,
     last: Option<BeamPointEvaluation>,
     // The solver recipe retains actual physical responses separately from the last-design cache.
@@ -109,6 +112,8 @@ impl BeamPointModel {
     /// Bind finite positive material values, width, scales, and limits; allow a nonnegative finite applied force.
     /// Select one of the three response columns explicitly. Return a configuration error before physical evaluation.
     /// `reuse_last_design` enables exact-coordinate reuse for this deterministic beam model only.
+    /// A standalone model reuses only the last design. The solver recipe of `minimize_beam_mass`
+    /// also retains every physical response, and reuse then searches those responses too.
     /// Disable reuse when adapting this visible recipe to a stateful or noisy mapping.
     pub fn new(study: BeamPointStudy, reuse_last_design: bool) -> Result<Self> {
         if [
@@ -130,7 +135,7 @@ impl BeamPointModel {
                 "beam point study needs positive finite physical values, scales and limits, nonnegative force, and objective column 0, 1, or 2".into(),
             ));
         }
-        let performance_policy = DeficitConversionPolicy {
+        let performance_conversion = PreparedDeficitConversion::new(&DeficitConversionPolicy {
             // Mass has no upper-bound requirement. The mass recipe selects it as the scalar objective.
             upper_limit: Some(array![
                 f64::INFINITY,
@@ -143,10 +148,13 @@ impl BeamPointModel {
                 study.maximum_stress
             ]),
             ..Default::default()
-        };
+        })?;
         Ok(Self {
             study,
-            performance_policy,
+            performance_conversion,
+            physical_conversion: PreparedDeficitConversion::new(
+                &DeficitConversionPolicy::default(),
+            )?,
             reuse_last_design,
             last: None,
             observations: None,
@@ -157,6 +165,11 @@ impl BeamPointModel {
     /// Evaluate one finite height coordinate, in metres, and return copied objective, raw response, and residual evidence.
     /// Nonpositive heights retain the beam model's positive-infinity rejection. No finite penalty replaces that response.
     /// Finite valid responses must produce a finite scaled objective. Arithmetic failures return typed errors.
+    ///
+    /// With reuse enabled, an equal height returns a stored response and counts one cache hit.
+    /// The last design is checked first. A miss then searches the retained observations, newest first.
+    /// The SQP sweeps its objective probes before its constraint probes at the same heights,
+    /// so the last-design cache alone misses every constraint probe. The retained responses serve them.
     pub fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<BeamPointEvaluation> {
         if point.len() != 1 || !point[0].is_finite() {
             return Err(DesignOptError::InvalidInput(
@@ -164,12 +177,18 @@ impl BeamPointModel {
             ));
         }
         self.work.requests += 1;
-        if self.reuse_last_design
-            && let Some(last) = &self.last
-            && last.full_design[1] == point[0]
-        {
-            self.work.cache_hits += 1;
-            return Ok(last.clone());
+        if self.reuse_last_design {
+            let stored = self
+                .last
+                .iter()
+                .chain(self.observations.iter().flatten().rev())
+                .find(|stored| stored.full_design[1] == point[0]);
+            if let Some(stored) = stored {
+                let stored = stored.clone();
+                self.work.cache_hits += 1;
+                self.last = Some(stored.clone());
+                return Ok(stored);
+            }
         }
         let started = Instant::now();
         self.work.physical_rows += 1;
@@ -177,10 +196,9 @@ impl BeamPointModel {
             .study
             .parameters
             .map(array![[self.study.fixed_width, point[0]]].view())?;
-        let (mut performance, _) = measure_to_deficit(
-            response.performance_measure().view(),
-            &self.performance_policy,
-        )?;
+        let (mut performance, _) = self
+            .performance_conversion
+            .convert(response.performance_measure().view())?;
         // Conversion normally follows active limits. Explicit positive-infinity model rejection overrides inactive limits too.
         for (deficit, measure) in performance
             .iter_mut()
@@ -190,10 +208,9 @@ impl BeamPointModel {
                 *deficit = f64::INFINITY;
             }
         }
-        let (physical, _) = measure_to_deficit(
-            response.physical_feasibility_measure().view(),
-            &DeficitConversionPolicy::default(),
-        )?;
+        let (physical, _) = self
+            .physical_conversion
+            .convert(response.physical_feasibility_measure().view())?;
         let raw_objective = response.performance_measure()[(0, self.study.objective_column)];
         let objective = raw_objective / self.study.objective_scale;
         if raw_objective.is_finite() && !objective.is_finite() {
@@ -282,7 +299,8 @@ fn accepted_beam_evaluation(
 /// Positive fixed response scales preserve inclusive residual signs. The residual tolerance is 1e-8 in normalized units.
 /// Sequential quadratic programming uses local derivatives and constrained quadratic subproblems; inspect its termination and final checks.
 /// The native constrained callback contract preserves positive-infinite model rejection. No finite objective surrogate is introduced.
-/// Optional exact last-design reuse shares deterministic physical evidence across the objective and residual callback pair.
+/// Optional exact reuse (`reuse_last_design`) shares deterministic physical evidence across the objective and residual callbacks.
+/// It checks the last design, then every retained response, so a constraint probe reuses the objective probe at the same height.
 /// Retain one response per completed physical call so later derivative probes cannot replace the accepted response.
 /// Storage grows with actual physical calls. A finite total evaluation budget bounds this storage; unlimited runs have no fixed bound.
 /// `final_checked` identifies available final residual evidence. It does not require a second independent physical experiment.

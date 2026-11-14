@@ -45,7 +45,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
 use designopt_applications::{
@@ -133,7 +133,8 @@ pub struct UavStudyOptions {
     pub check_redundancy_cadence: usize,
     /// Rows of each planar region that trimming keeps as shape rows. Default `None`.
     pub shape_definition: ShapeDefinition,
-    /// Controls of the phase I seed repair of step 1. Default: 60 SQP iterations.
+    /// Controls of the phase I seed repairs of steps 1 and 4. Default: 60 SQP iterations and exact
+    /// reuse of repeated designs (`reuse_repeated_designs`), because the quadrotor model is deterministic.
     pub seed_repair: SeedRepairOptions,
     /// Allowance of each assignment cost search of steps 3 and 6, in evaluated designs.
     /// None leaves the solver iteration limits as the only bound. Default None.
@@ -170,9 +171,10 @@ pub struct UavStudyOptions {
 
 impl Default for UavStudyOptions {
     /// Return the full study: 300 exploration and 300 consolidation iterations with 300 samples,
-    /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, family
-    /// searches without an allowance, 3000 evaluations per commonality check, 100000 rows per
-    /// independent search, tolerance 0, back-off 1e-4, and five GA runs of 5 assignments and 20 generations.
+    /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, seed repairs
+    /// that reuse repeated designs, family searches without an allowance, 3000 evaluations per
+    /// commonality check, 100000 rows per independent search, tolerance 0, back-off 1e-4, and five
+    /// GA runs of 5 assignments and 20 generations.
     fn default() -> Self {
         Self {
             random_seed: 4,
@@ -187,7 +189,10 @@ impl Default for UavStudyOptions {
             maximum_padding: 10_000,
             check_redundancy_cadence: 5,
             shape_definition: ShapeDefinition::None,
-            seed_repair: SeedRepairOptions::default(),
+            seed_repair: SeedRepairOptions {
+                reuse_repeated_designs: true,
+                ..Default::default()
+            },
             family_maximum_evaluations: None,
             commonality_maximum_evaluations: 3000,
             individual_maximum_evaluations: Some(100_000),
@@ -669,6 +674,15 @@ pub fn product_design_evaluator<'a>(
 /// pattern-search design, which the family check then rejects. A reached allowance stops both
 /// phases at once and keeps the designs found so far. The family search keeps its own reserve
 /// of the allowance for the checks of the start and the returned design.
+///
+/// One family observation serves every repeated request for an equal design among the last
+/// `2*n + 2` distinct observed designs, where `n` is the number of packed coordinates. In each
+/// SQP iteration, the objective is requested at all finite-difference probes first, then the
+/// constraints at the same probes. The line search then starts at the current iterate again, and
+/// its finite-difference merit gradient probes the same designs away from the bounds. The kept
+/// observations serve these repeats. The family callbacks are deterministic, so a kept observation equals a new one.
+/// Fewer observations reach the family search, so its evaluation counts fall. With a finite
+/// allowance, the saved observations let the search continue further.
 #[derive(Debug, Clone)]
 pub struct AssignmentCostSearch {
     /// Inward back-off `d` of the refinement, in the units of the inequalities. Nonnegative.
@@ -692,7 +706,9 @@ impl AssignmentCostSearch {
 
 /// Observation state shared by the two phases of one assignment cost search.
 struct CostSearchState {
-    last: Option<FamilyTrial>,
+    /// The most recent distinct observations, oldest first, at most `capacity` of them.
+    recent: VecDeque<FamilyTrial>,
+    capacity: usize,
     best: Option<(FamilyTrial, &'static str)>,
     phase: &'static str,
     stopped: bool,
@@ -713,17 +729,22 @@ impl FamilyContinuousOptimizer for AssignmentCostSearch {
         let dimension = bounds.dimension();
         let evaluate = RefCell::new(evaluate);
         let state = RefCell::new(CostSearchState {
-            last: None,
+            recent: VecDeque::new(),
+            capacity: 2 * dimension + 2,
             best: None,
             phase: "pattern-search",
             stopped: false,
         });
-        // One family observation per distinct design. A repeated design reuses the last trial.
+        // One family observation per distinct design. A repeated recent design reuses its trial.
         let observe = |point: ArrayView1<'_, f64>| -> Result<FamilyTrial> {
-            if let Some(last) = &state.borrow().last
-                && last.design.view() == point
+            if let Some(known) = state
+                .borrow()
+                .recent
+                .iter()
+                .rev()
+                .find(|trial| trial.design.view() == point)
             {
-                return Ok(last.clone());
+                return Ok(known.clone());
             }
             let Some(trial) = (evaluate.borrow_mut())(point)? else {
                 state.borrow_mut().stopped = true;
@@ -741,7 +762,10 @@ impl FamilyContinuousOptimizer for AssignmentCostSearch {
             {
                 current.best = Some((trial.clone(), phase));
             }
-            current.last = Some(trial.clone());
+            if current.recent.len() == current.capacity {
+                current.recent.pop_front();
+            }
+            current.recent.push_back(trial.clone());
             Ok(trial)
         };
         let first = match observe(start.view()) {
