@@ -356,6 +356,13 @@ impl GroupBlockMemo {
         };
         list.get_mut(position)
     }
+
+    /// Drop every stored block, so the next request of each block evaluates again.
+    fn clear(&mut self) {
+        for list in &mut self.groups {
+            list.clear();
+        }
+    }
 }
 
 /// Return the design block of one group in a packed family design of `width` coordinates per group.
@@ -651,6 +658,8 @@ fn solve_assignment<R: Rng>(
         validate_residuals(&result)?;
         Ok(result)
     };
+    // The start and proposal checks observe the regions and the physical callback again.
+    let mut fresh_check = || block_memo.borrow_mut().clear();
     let refined = solve_subproblem(
         VerificationModel {
             bounds: &bounds,
@@ -658,6 +667,7 @@ fn solve_assignment<R: Rng>(
             objective: &mut objective,
             residuals: &mut residuals,
             membership: &mut membership,
+            fresh_check: &mut fresh_check,
         },
         &initial,
         &options.continuous,

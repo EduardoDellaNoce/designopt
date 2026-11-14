@@ -43,6 +43,7 @@ pub(super) fn sampling_options(dictionary: Option<&Value>) -> BridgeResult<Regio
                 "maximum_proposals" => options.maximum_proposals = read(value)?,
                 "maximum_batches" => options.maximum_batches = read(value)?,
                 "batch_size" => options.batch_size = read(value)?,
+                "adaptive_batch_size" => options.adaptive_batch_size = read(value)?,
                 "maximum_padding" => options.maximum_padding = read(value)?,
                 "retain_history" => options.retain_history = read(value)?,
                 name => {

@@ -86,8 +86,9 @@ pub struct OptimalSamplingDiagnostics {
     pub target: SamplingTarget,
     pub mode: RegionalSamplingMode,
     pub effective_options: OptimalSamplingOptions,
-    /// Model prediction calls and rows. A constraint request on the batch that the acquisition has just
-    /// predicted reuses that prediction and adds no model call.
+    /// Model prediction calls and rows. For a model whose `latent_mean_equals_mean` is true, a constraint
+    /// request on the batch that the acquisition has just predicted reuses that prediction and adds no model
+    /// call. For every other model each constraint request is a model call.
     pub predictor_calls: usize,
     pub predictor_rows: usize,
     /// Acquisition and constraint requests, whether or not a request needed a new model prediction.
@@ -192,9 +193,10 @@ pub fn sample_limit_optimal_acquisition(
 /// Optimize pure latent uncertainty with a closed constraint, then apply the requested region membership rule.
 /// Intervals include boundaries. One-sided exteriors exclude their boundary. Missing regions fail before work.
 /// If no eligible result belongs, keep the largest gain and explicitly report regional fallback.
-/// The constraint reads the predicted target mean. For the batch that the acquisition has just scored, it
-/// reuses the mean of that latent prediction instead of a second model call. This assumes that `predict`
-/// and `predict_latent` give the same means, as every built-in model does: observation noise has zero mean.
+/// The constraint reads the predicted target mean. When the model declares equal latent and ordinary means
+/// (`PredictionModel::latent_mean_equals_mean`), the constraint on the batch that the acquisition has just
+/// scored reuses the mean of that latent prediction instead of a second model call. Otherwise, the default,
+/// the constraint predicts its batch with the ordinary mean.
 pub fn sample_exploration_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -301,7 +303,9 @@ fn sample_optimal(
         options.exploration_factor.unwrap_or(0.5)
     };
     // The last acquisition batch and its predicted target means. A constraint request on the same batch
-    // reuses these means instead of predicting the batch again.
+    // reuses these means instead of predicting the batch again. The acquisition reads latent means and the
+    // constraint reads ordinary means, so the reuse needs a model that declares both means equal.
+    let reuse_means = exploration && request.model.latent_mean_equals_mean();
     let last_acquisition: RefCell<Option<(Array2<f64>, Array1<f64>)>> = RefCell::new(None);
     let mut acquisition = |designs: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
         acquisition_calls.set(acquisition_calls.get() + 1);
@@ -312,7 +316,7 @@ fn sample_optimal(
             .model
             .predict_latent_selected(designs, &[target.output])?;
         let prediction = checked_selected_prediction(prediction, designs.nrows())?;
-        if exploration {
+        if reuse_means {
             *last_acquisition.borrow_mut() =
                 Some((designs.to_owned(), prediction.mean.column(0).to_owned()));
         }

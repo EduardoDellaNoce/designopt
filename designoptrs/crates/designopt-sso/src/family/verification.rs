@@ -147,6 +147,9 @@ pub(super) struct VerificationModel<'a> {
     pub objective: &'a mut FamilyObjective<'a>,
     pub residuals: &'a mut SubproblemResidualFunction<'a>,
     pub membership: &'a mut dyn FnMut(ArrayView1<'_, f64>) -> Result<bool>,
+    /// Called before each start and proposal check. The caller drops the point memos that serve the
+    /// solver, so the checks observe the regions and the callbacks again and stay independent.
+    pub fresh_check: &'a mut dyn FnMut(),
 }
 
 /// Require a finite nonnegative absolute residual tolerance.
@@ -176,7 +179,9 @@ pub(super) fn validate_residuals(values: &FamilyConstraints) -> Result<()> {
 
 impl VerificationModel<'_> {
     /// Check exact bounds and membership before raw residuals, then evaluate the true cost.
+    /// The point memos of the caller are dropped first, so no check reuses a stored solver observation.
     fn check(&mut self, point: Option<&Array1<f64>>) -> Result<SubproblemCheck> {
+        (self.fresh_check)();
         let mut checked = SubproblemCheck {
             design: point.cloned(),
             accepted: false,

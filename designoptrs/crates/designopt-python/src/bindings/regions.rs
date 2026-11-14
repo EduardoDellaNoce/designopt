@@ -83,6 +83,7 @@ pub(super) fn sampling_options(
                 "maximum_proposals" => options.maximum_proposals = checked_extract(&value)?,
                 "maximum_batches" => options.maximum_batches = checked_extract(&value)?,
                 "batch_size" => options.batch_size = checked_extract(&value)?,
+                "adaptive_batch_size" => options.adaptive_batch_size = checked_extract(&value)?,
                 "maximum_padding" => options.maximum_padding = checked_extract(&value)?,
                 "retain_history" => options.retain_history = checked_extract(&value)?,
                 name => {

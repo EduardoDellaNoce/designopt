@@ -61,7 +61,9 @@ pub struct PolyhedralEvidence {
     pub program_solves: usize,
     /// Public status name of the last simplex solve, when one ran.
     pub program_status: Option<String>,
-    /// Optimal value `s` of the program: the largest normalized row residual at its point. Negative is interior.
+    /// Optimal value `s` of the last solved program: the largest normalized residual of its rows at its point.
+    /// With constraint generation that program holds `active_rows` of the rows. An `Interior` outcome also
+    /// requires every left-out row to have a negative residual at the point. Negative is interior.
     pub largest_normalized_residual: Option<f64>,
     /// `R - M + rounding` of the certificate check. Negative proves emptiness.
     pub certificate_residual: Option<f64>,
@@ -494,6 +496,24 @@ pub fn polyhedral_intersection(
                 return Ok(evidence);
             }
         } else if violated.is_empty() {
+            // The generation tolerance can leave out a row whose residual lies between `s` and zero.
+            // An interior answer needs every left-out row strictly satisfied at the point, so such a row
+            // joins the program, and the program is solved again. Rows only join, so the loop ends.
+            let not_interior: Vec<usize> = (0..number_rows)
+                .filter(|&index| !is_active[index])
+                .filter(|&index| {
+                    let row = &normalized[index];
+                    let residual = row.coefficients.dot(&unit_point) - row.rhs;
+                    residual >= 0.0 || residual.is_nan()
+                })
+                .collect();
+            if !not_interior.is_empty() {
+                for index in not_interior {
+                    is_active[index] = true;
+                    active.push(index);
+                }
+                continue;
+            }
             let point = Array1::from_shape_fn(d, |j| {
                 (lower[j] + widths[j] * unit_point[j].clamp(0.0, 1.0)).clamp(lower[j], upper[j])
             });

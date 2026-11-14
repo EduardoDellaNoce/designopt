@@ -125,6 +125,14 @@ pub trait PredictionModel {
     ) -> Result<Array2<f64>> {
         Ok(self.predict_latent_selected(samples, indices)?.mean)
     }
+
+    /// Return true when the latent means equal the ordinary means bit for bit, for every query and output.
+    /// Then `predict_latent_selected(x, i).mean` equals `predict_mean_selected(x, i)`, and a caller may reuse one for the other.
+    /// The default is false: a model may give its latent prediction another mean, so a caller must predict both.
+    /// Override it only when the equality holds for every fit of the model.
+    fn latent_mean_equals_mean(&self) -> bool {
+        false
+    }
 }
 
 /// A prediction model that can replace its fit using paired observations.
@@ -259,6 +267,10 @@ impl<T: PredictionModel + ?Sized> PredictionModel for Box<T> {
         indices: &[usize],
     ) -> Result<Array2<f64>> {
         (**self).predict_latent_mean_selected(samples, indices)
+    }
+    /// Forward the mean-equality capability of the boxed model.
+    fn latent_mean_equals_mean(&self) -> bool {
+        (**self).latent_mean_equals_mean()
     }
 }
 

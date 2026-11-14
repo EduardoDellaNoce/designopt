@@ -177,6 +177,11 @@ Every completed bounded solve checks its start and final solver proposal indepen
 3. Check raw inequalities and equalities with the single tolerance.
 4. Recompute the true cost and require a finite value.
 
+The solver itself can be served by point memos: the common-design search keeps the classification and the
+custom score of its latest points, and a family assignment solve keeps the coverage and physical residuals of
+its latest group blocks (`reuse_group_evaluations`). Each check drops these memos first, so the checks classify
+the regions, score the point, and call the physical constraint again. They do not reuse a solver observation.
+
 The proposal replaces an accepted start only when its cost is strictly lower.
 A cost tie keeps the start. A rejected proposal can leave the start available.
 A nonfinite final cost rejects that point; NaN during a solver objective request is an error.
@@ -262,7 +267,7 @@ membership, and the physical residuals of each group block for the latest solver
 changes one block, so every other block reuses its values. Set it false for a physical callback whose
 repeated calls at one design can differ. The whole-family constraint runs at every point.
 The solver's first residual request at the start reuses the residuals of the width probe at that start.
-The start and proposal checks evaluate again.
+The start and proposal checks drop the memo and evaluate again (see "Independent start and proposal checks").
 
 `evaluation_budget` counts requested assignment entries, including duplicate memo hits.
 `processed_assignments` reports those entries; `assignment_evaluations` reports fresh preparation/solve work.

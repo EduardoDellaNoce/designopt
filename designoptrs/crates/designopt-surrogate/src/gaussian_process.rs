@@ -403,7 +403,8 @@ pub struct GaussianOutputFitDiagnostics {
     /// True when an append update kept the previous kernel and trend without a family search.
     /// Such an output has no selection scores and a zero selection fit count.
     pub reused_family: bool,
-    /// True when the hyperparameter search started at the previous fitted values (`GaussianRefitPolicy::warm_start`).
+    /// True when at least one optimized hyperparameter of the search started at its previous fitted value
+    /// (`GaussianRefitPolicy::warm_start`). False when no search ran or when every start came from the options or the data.
     pub warm_started: bool,
     pub used_fallback: bool,
     pub primary_failure: Option<String>,
@@ -970,6 +971,11 @@ impl PredictionModel for GaussianProcessSurrogate {
         self.predict_mean_selected(samples, columns)
     }
 
+    /// Return true: both conventions compute the mean with the same code, and noise changes only the variance.
+    fn latent_mean_equals_mean(&self) -> bool {
+        true
+    }
+
     /// Predict in the uncertainty convention retained by the last successful fit.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let kind = self.fitted.as_ref().ok_or_else(unfitted)?[0]
@@ -1063,17 +1069,21 @@ impl GaussianProcessSurrogate {
                     scoring_weights.as_ref(),
                 )?,
             };
-            let warm_started = self.options.refit_policy.warm_start
+            let eligible = self.options.refit_policy.warm_start
                 && previous.is_some_and(|previous| {
                     !previous.family.used_fallback
                         && previous.family.kernel == options.kernel
                         && previous.family.basis == options.basis
                 });
-            let options = match previous {
-                Some(previous) if warm_started => {
-                    warm_started_options(options, previous, data.samples.nrows())
-                }
-                _ => options,
+            // The flag reports a start that the search really used, not only the eligible policy.
+            let (options, warm_started) = match previous {
+                Some(previous) if eligible => warm_started_options(
+                    options,
+                    previous,
+                    data.samples.nrows(),
+                    self.callbacks.covariance.is_some(),
+                ),
+                _ => (options, false),
             };
             let selected = self.callbacks.provenance(&options);
             let mut work = gaussian_fitting::FitWork::new(options.retain_history);
@@ -1202,31 +1212,41 @@ fn reused_family_options(
 
 /// Start the hyperparameter search of one output at its previous fitted values.
 /// Only settings that are optimized and that the options leave unset change, so fixed settings keep their meaning.
-/// Inputs are the selected options, the previous fit of the output, and the accepted training-row count.
-/// A single row optimizes nothing, so the options stay unchanged.
+/// Inputs are the selected options, the previous fit of the output, the accepted training-row count, and
+/// whether a covariance callback is installed. A single row optimizes nothing, so the options stay unchanged.
+/// Output: the options, and true when at least one search coordinate now starts at its previous value.
+/// The coordinates follow the rule of `gaussian_fitting::fit_output`: a covariance callback has no signal and
+/// no shape coordinate, and only the rational-quadratic kernel has a shape coordinate. A setting that the
+/// search does not optimize can take its previous value, but it does not make the start a warm start.
 fn warm_started_options(
     mut options: GaussianProcessOptions,
     previous: &PreviousOutputFit,
     rows: usize,
-) -> GaussianProcessOptions {
+    covariance_callback: bool,
+) -> (GaussianProcessOptions, bool) {
     if !options.optimize_hyperparameters || rows < 2 {
-        return options;
+        return (options, false);
     }
+    let mut started = false;
     if options.optimize_length_scales && options.length_scales.is_empty() {
         options.length_scales = previous.length_scales.to_vec();
+        started = true;
     }
     if options.optimize_signal && options.signal_standard_deviation.is_none() {
         options.signal_standard_deviation = previous.signal_standard_deviation;
+        started |= previous.signal_standard_deviation.is_some() && !covariance_callback;
     }
     if options.optimize_noise && options.noise_standard_deviation.is_none() {
         options.noise_standard_deviation = Some(previous.noise_standard_deviation);
+        started = true;
     }
     if options.optimize_shape
         && let Some(shape) = previous.rational_quadratic_alpha
     {
         options.rational_quadratic_alpha = shape;
+        started |= !covariance_callback && options.kernel == GaussianKernel::RationalQuadratic;
     }
-    options
+    (options, started)
 }
 
 impl SurrogateModel for GaussianProcessSurrogate {

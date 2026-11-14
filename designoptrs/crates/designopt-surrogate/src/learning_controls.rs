@@ -984,6 +984,11 @@ impl<M: SurrogateModel> PredictionModel for LearningAcquisitionView<'_, M> {
         self.count(x.nrows())?;
         self.model.predict_latent_mean_selected(x, indices)
     }
+    /// Return true: every request of the view uses the latent convention of the model, so the latent and
+    /// ordinary means of the view are the same values by the override rule of `predict_latent_mean_selected`.
+    fn latent_mean_equals_mean(&self) -> bool {
+        true
+    }
 }
 
 impl<M: SurrogateModel> TrainableModel for LearningAcquisitionView<'_, M> {

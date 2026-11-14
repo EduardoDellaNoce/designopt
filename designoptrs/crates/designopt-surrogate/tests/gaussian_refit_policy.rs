@@ -1,7 +1,7 @@
 //! Behavior checks for the opt-in Gaussian-process refit policy of append updates.
 
 use designopt_surrogate::*;
-use ndarray::{Array2, array};
+use ndarray::{Array2, ArrayView1, ArrayView2, array};
 
 /// Return smooth one-input observations on `[0, 1)`, one row per point.
 fn observations(points: usize) -> (Array2<f64>, Array2<f64>) {
@@ -57,6 +57,62 @@ fn append_updates_reuse_the_selected_family_between_family_searches() {
         }
         assert!(output.warm_started || output.used_fallback || !reused);
     }
+}
+
+/// Fixed hyperparameters run no search, so an update under the warm-start policy reports no warm start.
+/// Protects the truth of `warm_started`: it must describe a start that a search used, not only the policy.
+#[test]
+fn warm_start_flag_stays_false_without_a_hyperparameter_search() {
+    let (x, y) = observations(12);
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        optimize_hyperparameters: false,
+        ..small_search(GaussianRefitPolicy {
+            family_search_interval: 1,
+            warm_start: true,
+        })
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    let new_x = array![[0.04_f64]];
+    let new_y = new_x.mapv(|v| (6.0 * v).sin());
+    model.update(new_x.view(), new_y.view()).unwrap();
+    assert!(!model.diagnostics.as_ref().unwrap().outputs[0].warm_started);
+}
+
+/// A covariance callback has no signal coordinate, so a signal-only search optimizes nothing.
+/// Protects the truth of `warm_started` when a callback is installed after a built-in fit: the previous
+/// signal deviation can be copied into the options, but no search coordinate starts there.
+#[test]
+fn warm_start_flag_stays_false_when_the_callback_leaves_no_search_coordinate() {
+    let (x, y) = observations(12);
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        optimize_hyperparameters: false,
+        refit_policy: GaussianRefitPolicy {
+            family_search_interval: 1,
+            warm_start: true,
+        },
+        ..Default::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    let unit_length = |a: ArrayView2<'_, f64>, b: ArrayView2<'_, f64>, _: ArrayView1<'_, f64>| {
+        Ok(Array2::from_shape_fn((a.nrows(), b.nrows()), |(i, j)| {
+            let distance = a[[i, 0]] - b[[j, 0]];
+            (-0.5 * distance * distance).exp()
+        }))
+    };
+    model = model
+        .with_covariance("unit squared exponential", unit_length)
+        .unwrap();
+    model.options.optimize_hyperparameters = true;
+    model.options.optimize_length_scales = false;
+    model.options.optimize_noise = false;
+    model.options.optimize_shape = false;
+    model.options.optimize_signal = true;
+    let new_x = array![[0.04_f64]];
+    let new_y = new_x.mapv(|v| (6.0 * v).sin());
+    model.update(new_x.view(), new_y.view()).unwrap();
+    assert!(!model.diagnostics.as_ref().unwrap().outputs[0].warm_started);
 }
 
 /// The default policy repeats the complete fit in every append update.

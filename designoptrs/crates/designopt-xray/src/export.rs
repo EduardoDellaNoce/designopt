@@ -137,7 +137,7 @@ impl XRaySession {
         }];
         let options = PlotOptions {
             title: format!(
-                "{} Ã— {} â€” {} evidence",
+                "{} × {} — {} evidence",
                 va.label(),
                 vb.label(),
                 if config.sample_data.is_some() {

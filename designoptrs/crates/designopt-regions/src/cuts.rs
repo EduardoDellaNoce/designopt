@@ -473,21 +473,35 @@ impl PlanarRegion {
         // A combination with such a pair has no vertex: its matrix is exactly singular, so its computed smallest
         // singular value lies at rounding level, below `tolerance`, and the set was skipped after an SVD before.
         // The skip now comes first, so these sets need neither the matrix nor the SVD.
+        // One coordinate has no plane pair in a combination, so it needs no test. A table of every pair costs
+        // planes^2 bytes; above `MAXIMUM_PAIR_TABLE` entries each pair is compared directly, with the same result.
+        const MAXIMUM_PAIR_TABLE: usize = 1 << 22;
         let planes = normals.len();
-        let mut dependent = vec![false; planes * planes];
-        for first in 0..planes {
-            for second in 0..first {
-                let is_dependent = (0..dimension).all(|j| normals[first][j] == normals[second][j])
-                    || (0..dimension).all(|j| normals[first][j] == -normals[second][j]);
-                dependent[first * planes + second] = is_dependent;
-                dependent[second * planes + first] = is_dependent;
-            }
-        }
+        let pair_is_dependent = |first: usize, second: usize| {
+            (0..dimension).all(|j| normals[first][j] == normals[second][j])
+                || (0..dimension).all(|j| normals[first][j] == -normals[second][j])
+        };
+        let table =
+            (dimension > 1 && planes.saturating_mul(planes) <= MAXIMUM_PAIR_TABLE).then(|| {
+                let mut dependent = vec![false; planes * planes];
+                for first in 0..planes {
+                    for second in 0..first {
+                        let is_dependent = pair_is_dependent(first, second);
+                        dependent[first * planes + second] = is_dependent;
+                        dependent[second * planes + first] = is_dependent;
+                    }
+                }
+                dependent
+            });
+        let dependent = |first: usize, second: usize| match &table {
+            Some(table) => table[first * planes + second],
+            None => pair_is_dependent(first, second),
+        };
         let mut indices: Vec<usize> = (0..dimension).collect();
         let mut vertices: Vec<Array1<f64>> = Vec::new();
         loop {
             let exactly_dependent =
-                (0..dimension).any(|i| (0..i).any(|j| dependent[indices[i] * planes + indices[j]]));
+                (0..dimension).any(|i| (0..i).any(|j| dependent(indices[i], indices[j])));
             if exactly_dependent {
                 if !next_combination(&mut indices, planes) {
                     break;

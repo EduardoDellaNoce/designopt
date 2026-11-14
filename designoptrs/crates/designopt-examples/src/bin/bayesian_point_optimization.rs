@@ -6,9 +6,11 @@
 //! module default of 100.
 //!
 //! Cost of the acquisition starts: each round refines every start with a bounded coordinate search on
-//! the Gaussian-process predictor. A start predicts at least 37 rows: the start, then at least 18
-//! step halvings from 0.25 to 1e-6 with two rows each. One round with 100 starts therefore predicts at
-//! least 3,700 rows, and 30 rounds predict at least 111,000 rows. The run prints the actual count.
+//! the Gaussian-process predictor. A start predicts at least 19 rows: the start, then at least 18
+//! step halvings from 0.25 to 1e-6 with one or two rows each (a poll row that the box clamps back
+//! onto the incumbent is not predicted). With two rows per halving, the usual case away from a box
+//! face, a start predicts 37 rows, one round with 100 starts about 3,700 rows, and 30 rounds about
+//! 111,000 rows. The run prints the actual count.
 //! The predicted rows fall in proportion to the start count. Tradeoff: fewer starts can miss the best
 //! acquisition peak, so the selected designs, the incumbent, and the work counts can change. The starts
 //! come from the same random stream as the initial rows, so a different count also changes that stream.

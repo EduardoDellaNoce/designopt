@@ -93,10 +93,17 @@ The seed uses native ChaCha8 and does not reproduce NumPy's random sequence.
 
 ## Decisions and recovery
 
-`Converged` candidates need finite recomputed likelihoods and gradients, with representable decoded settings.
+`Converged` candidates need finite likelihoods and gradients at their returned point, with representable decoded settings.
+A custom optimizer's candidate is always recomputed, so the check stays independent of the provider's own calls.
+For the native optimizer, the driver first looks in the cache of the last evaluated point. When that point has the
+same coordinate values as the returned point (numeric equality, so `+0.0` equals `-0.0`) and holds a profiled fit,
+the driver reuses the fit, which is the same deterministic
+computation, and `likelihood_evaluations` does not count it twice. Otherwise it recomputes and counts the fit, as
+for a custom optimizer. This happens, for example, when the last evaluation was a finite-difference perturbation of
+a custom covariance or a rejected line-search trial.
 `LineSearchStopped` additionally needs strict improvement over its own start.
 `Nonconverged` candidates never win, even with a lower objective.
-The first minimum recomputed objective wins. Reported objectives cannot reverse this ranking.
+The first minimum checked objective wins. Reported objectives cannot reverse this ranking.
 Input errors and optimizer callback errors propagate unchanged.
 Numerical rejection and reported nonconvergence permit configured recovery.
 

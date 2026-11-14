@@ -155,6 +155,38 @@ fn extreme_row_coefficients_give_no_false_decision() {
     assert!(empty.point.is_none());
 }
 
+/// A row that constraint generation leaves out cannot be violated by an interior answer.
+/// It protects against an `Interior` outcome whose point breaks a left-out row: the generation tolerance
+/// ignores a row whose residual lies between the program value `s` and zero, and a value just below zero
+/// does not prove that such a row holds.
+#[test]
+fn omitted_near_active_row_gives_no_false_interior() {
+    // The region keeps x >= 0, which is the whole square. The caller rows make a strip of width 2e-11.
+    let region = half_plane([0.0, 0.5], [1.0, 0.0]);
+    let regions: [&dyn CandidateRegion; 1] = [&region];
+    let mut matrix = Vec::new();
+    let mut rhs = Vec::new();
+    for _ in 0..8 {
+        matrix.extend([1.0, 0.0]); // x <= 0.25
+        rhs.push(0.25);
+        matrix.extend([-1.0, 0.0]); // x >= 0.25 - 2e-11
+        rhs.push(-(0.25 - 2e-11));
+    }
+    matrix.extend([0.0, -1.0]); // y >= 4e-11
+    rhs.push(-4e-11);
+    let rows = LinearInequalities {
+        matrix: ndarray::Array2::from_shape_vec((rhs.len(), 2), matrix).unwrap(),
+        rhs: Array1::from_vec(rhs),
+    };
+    let evidence = polyhedral_intersection(&regions, &square(), Some(&rows), 0.0).unwrap();
+    if evidence.outcome == PolyhedralOutcome::Interior {
+        let point = evidence.point.unwrap();
+        assert!(point[0] <= 0.25 && point[0] >= 0.25 - 2e-11, "{point}");
+        assert!(point[1] >= 4e-11, "{point}");
+    }
+    assert_ne!(evidence.outcome, PolyhedralOutcome::Empty);
+}
+
 /// Return a planar region of the unit square: a regular polygon of `sides` cuts around a center.
 fn polygon(center: [f64; 2], radius: f64, sides: usize) -> PlanarRegion {
     let cuts = (0..sides)

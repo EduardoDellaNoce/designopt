@@ -18,7 +18,8 @@ use zip::write::SimpleFileOptions;
 pub const ARCHIVE_SCHEMA: u32 = 1;
 
 /// Number of array values that the encoder converts to bytes before one ZIP write.
-/// The chunk size changes only the count of writer calls, not the archive bytes.
+/// The decoded floating-point bits do not depend on the chunk size. The compressed bytes and the encoded size can:
+/// the deflate encoder can split its blocks at other places when its input arrives in other pieces.
 const VALUES_PER_WRITE: usize = 8192;
 
 /// ZIP compression method for every entry that the encoder writes.

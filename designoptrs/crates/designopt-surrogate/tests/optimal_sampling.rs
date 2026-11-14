@@ -11,6 +11,8 @@ struct UncertainModel {
     data: TrainingData,
     calls: Cell<usize>,
     rows: Cell<usize>,
+    /// Declared mean equality. `predict` changes only the deviation, so `true` is a true claim.
+    equal_means: bool,
 }
 impl UncertainModel {
     fn new() -> Self {
@@ -19,6 +21,7 @@ impl UncertainModel {
             data: TrainingData::from_arrays(x.view(), x.view(), None).unwrap(),
             calls: Cell::new(0),
             rows: Cell::new(0),
+            equal_means: true,
         }
     }
 }
@@ -36,6 +39,9 @@ impl PredictionModel for UncertainModel {
         self.rows.set(self.rows.get() + x.nrows());
         let sigma = x.mapv(|v| 1.0 - (v - 0.8).powi(2));
         Prediction::new(x.to_owned(), Some(sigma), Some(UncertaintyKind::Latent))
+    }
+    fn latent_mean_equals_mean(&self) -> bool {
+        self.equal_means
     }
 }
 impl TrainableModel for UncertainModel {
@@ -104,6 +110,54 @@ fn native_constrained_sampling_finds_a_closed_regional_maximum_and_counts_all_pr
         result.diagnostics.predictor_rows,
         result.diagnostics.reported_optimizer_rows.unwrap() / 2
             + result.diagnostics.novel_candidates
+    );
+}
+
+/// A model that does not declare equal latent and ordinary means gets no mean reuse.
+/// Regression protected: a custom model whose latent mean differs from its ordinary mean must have its
+/// constraint predicted with the ordinary mean, so every reported optimizer row is a model row.
+#[test]
+fn constraint_reuses_acquisition_means_only_for_a_declared_equal_mean_model() {
+    let model = UncertainModel {
+        equal_means: false,
+        ..UncertainModel::new()
+    };
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let ledger = Array2::zeros((0, 1));
+    let request = CandidateRequest {
+        model: &model,
+        bounds: &bounds,
+        evaluation_ledger: ledger.view(),
+        allow_repeated_evaluations: false,
+        requested_count: 1,
+    };
+    let mut sampler = |_: &DesignBox, _: usize, _: &mut dyn RngCore| Ok(array![[0.1], [0.9]]);
+    let mut callbacks = OptimalSamplingCallbacks {
+        sampler: Some(&mut sampler),
+        acquisition: None,
+        optimizer: None,
+    };
+    let options = OptimalSamplingOptions {
+        trial_count: 2,
+        retain_candidates: true,
+        ..Default::default()
+    };
+    let result = sample_exploration_optimal_acquisition(
+        &request,
+        &SamplingTarget {
+            output: 0,
+            lower: Some(0.2),
+            upper: Some(0.4),
+        },
+        &options,
+        Some(&mut callbacks),
+        &mut ChaCha8Rng::seed_from_u64(3),
+    )
+    .unwrap();
+    assert_eq!(result.diagnostics.predictor_rows, model.rows.get());
+    assert_eq!(
+        result.diagnostics.predictor_rows,
+        result.diagnostics.reported_optimizer_rows.unwrap() + result.diagnostics.novel_candidates
     );
 }
 

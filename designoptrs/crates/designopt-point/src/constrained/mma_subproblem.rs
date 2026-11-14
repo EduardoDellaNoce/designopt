@@ -522,7 +522,7 @@ fn residual(
 ///
 /// Inputs are a strictly interior state, its shared `terms`, and the barrier parameter `epsilon`.
 /// The output is the change of every variable group, or None when the system has a nonfinite
-/// entry, its reduced matrix is singular, or the change is not finite.
+/// entry, or when both the reduced and the full matrix are singular or give a nonfinite change.
 ///
 /// The bound, artificial-variable, and slack changes have closed forms. Their elimination leaves
 /// the quasi-definite system in the design change `dx` and the multiplier change `dλ`:
@@ -543,6 +543,9 @@ fn residual(
 /// LU with partial pivoting solves it. LU fails only on an exact zero pivot, as for the full system.
 /// Cholesky would also fail on a rounding-level negative pivot, which can occur when the two
 /// mirrored rows of an equality make `J D⁻¹ Jᵀ` nearly singular.
+/// The reduced matrix multiplies entries of `J` with each other, so it can overflow where the full matrix
+/// stays finite. When the reduced form overflows, fails or gives a nonfinite change, the function solves
+/// the full system with LU instead (`full_newton_direction`).
 fn newton_change(
     model: &Model,
     bounds: &DesignBox,
@@ -586,9 +589,9 @@ fn newton_change(
     {
         return None;
     }
-    let (dx, dl) = if m == 0 {
+    let reduced = if m == 0 {
         // Without soft rows, the system is the diagonal design block alone.
-        (&bx / &diagonal, Array1::zeros(0))
+        Some((&bx / &diagonal, Array1::zeros(0)))
     } else if m <= n {
         // Eliminate dx: W = J D⁻¹ has the shape of J.
         let weighted = Array2::from_shape_fn((m, n), |(i, j)| jacobian[(i, j)] / diagonal[j]);
@@ -596,13 +599,11 @@ fn newton_change(
             weighted.row(i).dot(&jacobian.row(k)) + if i == k { multiplier_diag[i] } else { 0.0 }
         });
         let rhs = DVector::from_iterator(m, (0..m).map(|i| weighted.row(i).dot(&bx) - bl[i]));
-        if schur.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
-            return None;
-        }
-        let solved = schur.lu().solve(&rhs)?;
-        let dl = Array1::from_iter(solved.iter().copied());
-        let dx = (&bx - jacobian.t().dot(&dl)) / &diagonal;
-        (dx, dl)
+        finite_solution(schur, rhs).map(|solved| {
+            let dl = Array1::from_iter(solved.iter().copied());
+            let dx = (&bx - jacobian.t().dot(&dl)) / &diagonal;
+            (dx, dl)
+        })
     } else {
         // Eliminate dλ: V = M⁻¹ J has the shape of J.
         let weighted =
@@ -611,17 +612,18 @@ fn newton_change(
             jacobian.column(j).dot(&weighted.column(k)) + if j == k { diagonal[j] } else { 0.0 }
         });
         let rhs = DVector::from_iterator(n, (0..n).map(|j| bx[j] + weighted.column(j).dot(&bl)));
-        if schur.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
-            return None;
-        }
-        let solved = schur.lu().solve(&rhs)?;
-        let dx = Array1::from_iter(solved.iter().copied());
-        let dl = (jacobian.dot(&dx) - &bl) / &multiplier_diag;
-        (dx, dl)
+        finite_solution(schur, rhs).map(|solved| {
+            let dx = Array1::from_iter(solved.iter().copied());
+            let dl = (jacobian.dot(&dx) - &bl) / &multiplier_diag;
+            (dx, dl)
+        })
     };
-    if dx.iter().chain(&dl).any(|v| !v.is_finite()) {
-        return None;
-    }
+    // The reduced matrix multiplies entries of J with each other, so it can overflow or lose a pivot where the
+    // full system of the same step stays finite and solvable. The full system then gives the step, as before.
+    let (dx, dl) = match reduced.filter(|(dx, dl)| dx.iter().chain(dl).all(|v| v.is_finite())) {
+        Some(step) => step,
+        None => full_newton_direction(&jacobian, &diagonal, &multiplier_diag, &bx, &bl)?,
+    };
     let dy = (&dl - &ry) / &dy_diag;
     let dxi = -&state.xi + epsilon / &low - &state.xi * &dx / &low;
     let deta = -&state.eta + epsilon / &high + &state.eta * &dx / &high;
@@ -636,6 +638,54 @@ fn newton_change(
         eta: deta,
         mu: dmu,
     })
+}
+
+/// Solve a square system by LU when the matrix and the right side are finite, and return a finite solution.
+/// Return `None` for a nonfinite input, an exact zero pivot, or a nonfinite solution.
+fn finite_solution(matrix: DMatrix<f64>, rhs: DVector<f64>) -> Option<DVector<f64>> {
+    if matrix.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
+        return None;
+    }
+    matrix
+        .lu()
+        .solve(&rhs)
+        .filter(|solved| solved.iter().all(|v| v.is_finite()))
+}
+
+/// Solve the full Newton system `[[D, Jᵀ], [J, -M]] [dx; dλ] = [bx; bl]` by LU with partial pivoting.
+///
+/// Inputs: the positive design diagonal `D` (length n), the m x n soft-row Jacobian `J`, the positive
+/// multiplier diagonal `M` (length m), and the right sides `bx` (length n) and `bl` (length m), all finite.
+/// Output: `(dx, dλ)`, or `None` when the matrix has an exact zero pivot or the solution is not finite.
+/// This is the system that the Schur forms of `newton_change` reduce. It costs `O((n+m)^3)`, so
+/// `newton_change` uses it only when a reduced form overflows or fails.
+fn full_newton_direction(
+    jacobian: &Array2<f64>,
+    diagonal: &Array1<f64>,
+    multiplier_diag: &Array1<f64>,
+    bx: &Array1<f64>,
+    bl: &Array1<f64>,
+) -> Option<(Array1<f64>, Array1<f64>)> {
+    let (m, n) = jacobian.dim();
+    let mut matrix = DMatrix::zeros(n + m, n + m);
+    let mut rhs = DVector::zeros(n + m);
+    for j in 0..n {
+        matrix[(j, j)] = diagonal[j];
+        rhs[j] = bx[j];
+    }
+    for i in 0..m {
+        matrix[(n + i, n + i)] = -multiplier_diag[i];
+        rhs[n + i] = bl[i];
+        for j in 0..n {
+            matrix[(j, n + i)] = jacobian[(i, j)];
+            matrix[(n + i, j)] = jacobian[(i, j)];
+        }
+    }
+    let direction = finite_solution(matrix, rhs)?;
+    Some((
+        Array1::from_iter((0..n).map(|j| direction[j])),
+        Array1::from_iter((0..m).map(|i| direction[n + i])),
+    ))
 }
 
 /// Follow barrier levels to the requested final accuracy and retain final-level evidence.

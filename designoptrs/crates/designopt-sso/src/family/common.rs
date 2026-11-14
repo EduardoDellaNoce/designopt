@@ -524,7 +524,8 @@ impl CommonCalls<'_, '_, '_, '_> {
     /// derivative sweeps visit the same probes for the objective and for the residuals. A point with
     /// the same bits reuses its classification, so each point costs one classification. This memo
     /// assumes that a region and the custom score return the same values for the same point during
-    /// one search. The values are then bit-identical to a new classification.
+    /// one search. The values are then bit-identical to a new classification. The start and proposal
+    /// checks clear the memo first (`VerificationModel::fresh_check`), so they classify and score again.
     fn recent_point(&mut self, point: ArrayView1<'_, f64>) -> Result<usize> {
         if let Some(position) = self.recent.iter().position(|entry| {
             entry.point.len() == point.len()
@@ -927,6 +928,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
             })
         };
         let mut membership = |point: ArrayView1<'_, f64>| calls.borrow_mut().point_inside(point);
+        let mut fresh_check = || calls.borrow_mut().recent.clear();
         let refined = solve_subproblem(
             VerificationModel {
                 bounds: &bounds,
@@ -934,6 +936,7 @@ pub(super) fn find_common_design_reusing<R: Rng>(
                 objective: &mut objective,
                 residuals: &mut residuals,
                 membership: &mut membership,
+                fresh_check: &mut fresh_check,
             },
             &initial,
             &options.search,

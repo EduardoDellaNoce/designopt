@@ -173,7 +173,7 @@ Optional diagnostics retain `GaussianProcessFitDiagnostics.outputs`, including e
 The dimensionless example forbids `(0.3,0.7)` while minimizing `(x-0.5)^2`.
 Its exact feasible minimum is 0.04, at either interval boundary.
 Defaults use ten initial rows, 30 rounds, 100 acquisition starts, one selected response, and exploration 0.2.
-Each start predicts at least 37 rows per round, so the default run predicts at least 111,000 rows.
+Each start predicts about 37 rows per round (at least 19, because a poll row that the box clamps onto the incumbent is not predicted), so the default run predicts about 111,000 rows.
 The binary option `--acquisition-starts N` sets another start count. Fewer starts predict fewer rows,
 but they can miss the best acquisition peak and change the random stream, the selected designs, and the counts.
 The default GP fixes squared-exponential covariance and constant trend; general GP family selection remains separate.
