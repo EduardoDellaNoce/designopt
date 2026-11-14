@@ -18,6 +18,7 @@ pub(in crate::ops::surrogate) fn optimization_result(
                 AcquisitionTermination::StepTolerance => "step-tolerance",
                 AcquisitionTermination::IterationLimit => "iteration-limit",
                 AcquisitionTermination::FixedDomain => "fixed-domain",
+                AcquisitionTermination::NotRefined => "not-refined",
             })
             .collect::<Vec<_>>(),
     )?;

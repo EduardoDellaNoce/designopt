@@ -622,6 +622,8 @@ fn prediction_range(value: Option<&Value>) -> BridgeResult<PredictionRange> {
     }
 }
 /// Construct one native prediction group. The predictor is a callback or the surrogate owner's cloned native model.
+/// A native model predicts means only (`PredictionModel::predict_mean`). A Gaussian process then solves no
+/// posterior variance, raises no variance error, and calls a custom covariance only for cross covariances.
 fn prediction_group(
     args: &Args,
     group: &str,
@@ -659,10 +661,11 @@ fn prediction_group(
         };
         let slot = slot.clone();
         use designopt_surrogate::PredictionModel;
+        // The deficit conversion reads only the means, so the model skips its deviation work where it can.
         return Ok(PredictionGroup::new(
             move |samples| {
                 let _call = model.scoped_latch(&slot.latch());
-                model.predict(samples).map(|prediction| prediction.mean)
+                model.predict_mean(samples)
             },
             conversion,
             trust,

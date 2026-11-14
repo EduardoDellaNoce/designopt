@@ -1,6 +1,6 @@
 //! Linear and total-degree polynomial regression with weighted minimum-norm fitting.
 
-use crate::linalg::{array, dense, least_squares};
+use crate::linalg::{PREDICTION_BLOCK_ROWS, array, dense, least_squares, predict_in_blocks};
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::{DesignOptError, Result};
@@ -241,7 +241,9 @@ pub struct PolynomialOptions {
     pub degree: usize,
     /// Maximum number of enumerated monomials. Check the combinatorial count before allocation.
     pub maximum_terms: usize,
-    /// Maximum estimated model-owned feature bytes per fit or prediction call. Default: 512 MiB.
+    /// Maximum estimated model-owned feature bytes per fit or prediction block. Default: 512 MiB.
+    /// A prediction evaluates at most `PREDICTION_BLOCK_ROWS` (16 384) rows per block, so the budget bounds
+    /// the memory of a prediction for any row count. A fit uses all its rows in one block.
     pub maximum_feature_bytes: usize,
     /// Nonnegative squared-coefficient penalty, excluding the constant term.
     pub ridge: f64,
@@ -292,24 +294,31 @@ impl PolynomialSurrogate {
 }
 
 impl PredictionModel for PolynomialSurrogate {
-    /// Evaluate the last fitted polynomial for finite queries. Check this call's feature byte budget before allocation.
-    /// Reject feature or prediction overflow with an owned scaling error.
+    /// Evaluate the last fitted polynomial for finite queries. Reject feature or prediction overflow with an owned scaling error.
+    ///
+    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`. The feature byte budget
+    /// applies to each block before its allocation, so the budget bounds the memory of one call for any row count.
+    /// Every row keeps its value, because a monomial row and its product use only that query row.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let data = self.data.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, data.samples.ncols())?;
         let exponents = self.exponents.as_ref().ok_or_else(unfitted)?;
-        require_feature_byte_budget(
-            samples.nrows(),
-            exponents.ncols(),
-            exponents.nrows(),
-            self.options.maximum_feature_bytes,
+        let coefficients = self.coefficients.as_ref().ok_or_else(unfitted)?;
+        let mean = predict_in_blocks(
+            samples,
+            coefficients.ncols(),
+            PREDICTION_BLOCK_ROWS,
+            |rows| {
+                require_feature_byte_budget(
+                    rows.nrows(),
+                    exponents.ncols(),
+                    exponents.nrows(),
+                    self.options.maximum_feature_bytes,
+                )?;
+                Ok(polynomial_features(rows, exponents.view())?.dot(coefficients))
+            },
         )?;
-        let features = polynomial_features(samples, exponents.view())?;
-        Prediction::new(
-            features.dot(self.coefficients.as_ref().ok_or_else(unfitted)?),
-            None,
-            None,
-        )
+        Prediction::new(mean, None, None)
     }
 }
 

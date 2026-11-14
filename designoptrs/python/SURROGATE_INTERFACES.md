@@ -219,9 +219,15 @@ Default work is `outputs*(50*5+1)` internal estimator fits.
 Ordered `candidates` supply complete settings for the chosen family and cannot combine with `search="none"`.
 Candidate errors abort replacement and preserve prior state.
 Native estimators and ChaCha streams differ from scikit-learn and NumPy.
+`search_interval` (default 1) repeats the search only in every `k`-th fit of a sequence of fits.
+An append `update` continues the sequence, and so does each replacement fit of a learning loop.
+The other fits refit each output's earlier selected setting once and report `reused_selection=True`.
+A direct `fit` always searches. Tradeoff: the kept setting can lag behind new data, so the model can be worse.
 
 Polynomial `maximum_feature_bytes` defaults to 536,870,912.
 The estimate `8*((2*rows+3*d+2)*(terms-1)+rows)` is checked before enumeration, fit, or prediction allocation.
+Predictions of polynomial, radial-basis, and kernel-ridge models run in blocks of at most 16,384 rows.
+The budget applies to each prediction block, so large pools stay within it. Blocking changes no predicted value.
 Generalized linear weights admit Frobenius roundoff asymmetry and fit the symmetric part.
 Custom nonlinear responses require initial parameters at construction.
 Cascade-forward omission uses zero L2; explicit penalties and feed-forward defaults stay authoritative.
@@ -319,6 +325,7 @@ class RegressionFactoryOptions(TypedDict, total=False):
     folds: int
     seed: int
     retain_history: bool
+    search_interval: int
 
 RegressionFactoryParameters: TypeAlias = RegressionFactoryTreeEvidence | RegressionFactoryEnsembleEvidence | RegressionFactoryKernelEvidence | RegressionFactoryNetworkEvidence
 
@@ -335,6 +342,7 @@ class RegressionFactoryOutputDiagnostics(TypedDict):
     final_fits: int
     validation_prediction_rows: int
     trials: list[RegressionFactoryTrial] | None
+    reused_selection: bool
 
 class RegressionFactoryDiagnostics(TypedDict):
     kind: Literal['regression-factory']
@@ -1232,7 +1240,7 @@ class Surrogate:
     def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
         ...
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: Sequence[int] | None=None) -> Prediction:
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: Sequence[int] | None=None, uncertainty: bool=True) -> Prediction:
         ...
 
     def fit_generalized(self, samples: ArrayLike, measures: ArrayLike, weight_matrix: ArrayLike) -> None:
@@ -1303,6 +1311,14 @@ Coordinates use native fitted standardization when standardization is enabled.
 Every covariance candidate profiles trend coefficients through whitened minimum-norm least squares.
 Trend-coefficient uncertainty remains excluded from predictive deviations.
 Custom covariance self-diagonals determine prior variance, including nonstationary priors.
+During prediction a covariance callback receives one query row per call by default.
+The Gaussian option `covariance_callback_rows=b` sends up to `b` query rows per cross call and per prior call.
+The prior call returns `b` by `b` values, of which only the diagonal is used. A row-independent callback gives the same predictions.
+A callback that depends on the call shape can give other values or errors, so the default stays one row.
+
+`predict(..., outputs=[...])` conditions only the requested outputs where the family supports it, also with `latent=True`.
+`predict(..., uncertainty=False)` returns means without deviations. A Gaussian process then solves no posterior variance,
+raises no variance error, and calls a custom covariance only for cross covariances. The means keep their values.
 Configured callbacks have names `python_covariance` and `python_trend` in provenance.
 For example, covariance provenance is `{"NativeCallback": {"name": "python_covariance"}}`.
 Built-in components use `{"BuiltinCovariance": "SquaredExponential"}` and `{"BuiltinTrend": "Constant"}`.
@@ -1324,6 +1340,10 @@ Its general exploration factor defaults to zero; optimal limit and scheduled sel
 The retired Gaussian misclassification-probability function has no alias.
 All acquisition scores are maximized, including confidence bounds for minimized responses.
 Numerical coordinate-search completion establishes local termination, not global optimality.
+`refined_starts=k` (default None, every start) searches only from the `k` best-scored starts; a tie keeps the first start.
+The other rows keep their start and start score with termination `not-refined`, and `converged` describes the searched starts.
+The Bayesian workflow applies the same rule after one batched start score. Optimal sampling rejects the option.
+Tradeoff: a low-scored start can lead to the largest maximum, so the reduced search can miss it.
 
 ```python
 OptimizationDirection: TypeAlias = Literal['minimize', 'maximize']
@@ -1335,12 +1355,13 @@ class AcquisitionOptimizerOptions(TypedDict, total=False):
     initial_step: float
     step_tolerance: float
     retain_history: bool
+    refined_starts: int | None
 
 class AcquisitionOptimizationResult(TypedDict):
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain']]
+    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain', 'not-refined']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
@@ -1398,6 +1419,9 @@ Mean squared error can be positive infinity; R-squared and explained variance ca
 Undefined metrics remain NaN.
 Cross-validation removes invalid paired rows once. It aligns group labels and weights with that mask.
 Fold indices refer to accepted rows. `accepted_rows` maps accepted rows to the raw inputs.
+`refit_all_rows=False` (default True) skips the final all-rows fit: `model` is None and `model_fits` counts the folds only.
+The predictions and metrics keep their values. The adjusted R-squared then uses the predictor count of the fold models,
+and it is unavailable (NaN) when the fold models report different counts. Model selection rejects `refit_all_rows=False`.
 Every candidate factory clones its native template before each fit.
 The all-data model and each fold model have separate native model state.
 Callback closures share captured Python state. Caller callback side effects cannot roll back.
@@ -1432,6 +1456,7 @@ class CrossValidationOptions(TypedDict, total=False):
     training_weights: ArrayLike | None
     diagnostic_weights: ArrayLike | None
     retain_folds: bool
+    refit_all_rows: bool
 
 class CrossValidationFold(TypedDict):
     training_indices: list[int]
@@ -1446,7 +1471,7 @@ class CrossValidationResult(TypedDict):
     fold_index: list[int]
     accepted_rows: list[int]
     metrics: RegressionMetrics
-    model: Surrogate | CallbackSurrogate
+    model: Surrogate | CallbackSurrogate | None
     fold_metrics: list[RegressionMetrics | None]
     folds: list[CrossValidationFold] | None
     model_fits: int
@@ -1471,7 +1496,7 @@ class ModelSelectionResult(TypedDict):
 
 class SelectedSurrogate:
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None, uncertainty: bool=True) -> Prediction:
         ...
 
     def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
@@ -2031,7 +2056,7 @@ class CallbackSurrogate:
     def update(self, samples: ArrayLike, measures: ArrayLike, *, combined_weights: ArrayLike | None=None) -> None:
         ...
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None, uncertainty: bool=True) -> Prediction:
         ...
 
     @property

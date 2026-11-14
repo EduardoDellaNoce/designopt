@@ -29,28 +29,38 @@ impl Prediction {
         standard_deviation: Option<Array2<f64>>,
         uncertainty_kind: Option<UncertaintyKind>,
     ) -> Result<Self> {
-        if !mean.iter().all(|v| v.is_finite()) {
+        let prediction = Self {
+            mean,
+            standard_deviation,
+            uncertainty_kind,
+        };
+        prediction.validate()?;
+        Ok(prediction)
+    }
+
+    /// Check the rules of `new` on this prediction without copying its arrays.
+    /// The public fields can change after construction, so a consumer checks them again before use.
+    /// Rules: every mean is finite; deviations, when present, have the mean shape and are finite and nonnegative;
+    /// an uncertainty kind requires deviations. Return the error of `new` for the first broken rule.
+    pub fn validate(&self) -> Result<()> {
+        if !self.mean.iter().all(|v| v.is_finite()) {
             return Err(DesignOptError::Numerical(
                 "prediction mean is not finite: the fitted response overflowed float64 or the model has nonfinite coefficients; scale the design variables or query closer to the training data".into(),
             ));
         }
-        if let Some(sigma) = &standard_deviation {
-            if sigma.dim() != mean.dim() || !sigma.iter().all(|v| v.is_finite() && *v >= 0.0) {
+        if let Some(sigma) = &self.standard_deviation {
+            if sigma.dim() != self.mean.dim() || !sigma.iter().all(|v| v.is_finite() && *v >= 0.0) {
                 return Err(DesignOptError::Numerical(
                     "prediction deviations must be finite, nonnegative, and aligned with means"
                         .into(),
                 ));
             }
-        } else if uncertainty_kind.is_some() {
+        } else if self.uncertainty_kind.is_some() {
             return Err(DesignOptError::InvalidInput(
                 "uncertainty kind requires standard deviations".into(),
             ));
         }
-        Ok(Self {
-            mean,
-            standard_deviation,
-            uncertainty_kind,
-        })
+        Ok(())
     }
 
     /// Return selected output columns in the supplied order, including repeated or zero columns.
@@ -79,6 +89,15 @@ pub trait PredictionModel {
     /// Return latent uncertainty when available. Other models retain their ordinary prediction convention.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.predict(samples)
+    }
+
+    /// Return only the finite means of `predict`, for callers that read no uncertainty.
+    /// Input: finite query rows of the fitted width. Output: one row per query and one column per output.
+    /// The default calls `predict` and drops the deviations.
+    /// A model can override it and skip the deviation work. The returned means must keep the same values.
+    /// Such an override does not raise deviation errors and does not call deviation-only callbacks.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        Ok(self.predict(samples)?.mean)
     }
 
     /// Predict selected zero-based outputs. An empty index slice returns zero output columns.
@@ -205,25 +224,19 @@ pub trait SurrogateModel: TrainableModel {
         measures: ArrayView2<'_, f64>,
         combined_weights: ArrayView1<'_, f64>,
     ) -> Result<()> {
-        validate_shapes(samples, measures)?;
-        // Validate the new batch before combining, so an all-invalid update cannot refit old data.
-        TrainingData::from_arrays(samples, measures, None)?;
-        let (x, y) = if let Some(old) = self.training_data() {
-            if samples.ncols() != old.samples.ncols() || measures.ncols() != old.measures.ncols() {
-                return Err(DesignOptError::InvalidInput(
-                    "new input and output widths must match the fitted data".into(),
-                ));
-            }
-            (
-                concatenate(Axis(0), &[old.samples.view(), samples])
-                    .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
-                concatenate(Axis(0), &[old.measures.view(), measures])
-                    .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
-            )
-        } else {
-            (samples.to_owned(), measures.to_owned())
-        };
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
         self.fit_weighted(x.view(), y.view(), Some(combined_weights))
+    }
+
+    /// Prepare this fresh model to continue the refit schedule of `previous`, a fitted model of the same configuration.
+    /// A learning loop calls it before each replacement fit (`LearningFitPolicy::FreshFit`). The default does nothing.
+    /// A model with a search interval, such as `RegressionFactoryOptions::search_interval`, can then refit the
+    /// hyperparameters that `previous` selected in its next fit, instead of a new search. Its options decide when.
+    /// The method needs a sized model: a boxed trait object keeps the default and always searches.
+    fn carry_selection_from(&mut self, _previous: &Self)
+    where
+        Self: Sized,
+    {
     }
 }
 
@@ -235,6 +248,10 @@ impl<T: PredictionModel + ?Sized> PredictionModel for Box<T> {
     /// Forward latent prediction without changing the uncertainty convention.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         (**self).predict_latent(samples)
+    }
+    /// Forward mean-only prediction to preserve specialized implementations.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        (**self).predict_mean(samples)
     }
     /// Forward selected output prediction to preserve specialized implementations.
     fn predict_selected(
@@ -454,6 +471,32 @@ pub(crate) fn normalized_observation_weights(
     let total = normalized.sum();
     normalized /= total;
     Ok(normalized)
+}
+
+/// Combine retained rows with raw new rows for a weighted append update, in retained-then-new order.
+/// The new batch must have at least one finite paired row, so an all-invalid update cannot refit old data.
+/// Widths must match the retained data. Without retained data, the new rows alone are returned.
+pub(crate) fn appended_raw_rows(
+    old: Option<&TrainingData>,
+    samples: ArrayView2<'_, f64>,
+    measures: ArrayView2<'_, f64>,
+) -> Result<(Array2<f64>, Array2<f64>)> {
+    validate_shapes(samples, measures)?;
+    TrainingData::from_arrays(samples, measures, None)?;
+    let Some(old) = old else {
+        return Ok((samples.to_owned(), measures.to_owned()));
+    };
+    if samples.ncols() != old.samples.ncols() || measures.ncols() != old.measures.ncols() {
+        return Err(DesignOptError::InvalidInput(
+            "new input and output widths must match the fitted data".into(),
+        ));
+    }
+    Ok((
+        concatenate(Axis(0), &[old.samples.view(), samples])
+            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
+        concatenate(Axis(0), &[old.measures.view(), measures])
+            .map_err(|e| DesignOptError::InvalidInput(e.to_string()))?,
+    ))
 }
 
 /// Combine retained rows with accepted new rows after checking both widths.

@@ -104,6 +104,12 @@ where
 
 /// Run an independent native coordinate pattern search from every start and retain its real trial evidence.
 /// This bounded local-search backend differs from SciPy L-BFGS-B. It cannot certify a global uncertainty maximum.
+///
+/// With `options.refined_starts = Some(k)`, one acquisition call first scores every start. Only the `k` best
+/// starts are searched (largest score first; on a tie the first start wins). Every other row keeps its start,
+/// its start score as negative objective, and a trial with termination `not_refined`, no convergence claim,
+/// zero iterations, and zero query rows. The batch query rows add the rows of the start-scoring call, and the
+/// batch `converged` describes the refined trials only.
 pub fn native_bayesian_batch_optimizer(
     problem: &mut BayesianOptimizationProblem<'_>,
     rng: &mut dyn RngCore,
@@ -114,10 +120,45 @@ pub fn native_bayesian_batch_optimizer(
             "Bayesian optimization requires at least one start".into(),
         ));
     }
+    problem.options.validate_refined_starts()?;
+    // Optional start ranking: score every start in one call, then refine only the best starts.
+    let start_scores = match problem.options.refined_starts {
+        Some(_) => {
+            let scores = problem.acquisition.evaluate(problem.starts)?;
+            if scores.len() != problem.starts.nrows() || !scores.iter().all(|v| v.is_finite()) {
+                return Err(DesignOptError::Numerical(
+                    "acquisition must return one finite gain per optimizer query".into(),
+                ));
+            }
+            Some(scores)
+        }
+        None => None,
+    };
+    let refined = match &start_scores {
+        Some(scores) => problem.options.refined_start_mask(scores.view()),
+        None => vec![true; problem.starts.nrows()],
+    };
     let mut trials = Vec::with_capacity(problem.starts.nrows());
     let mut designs = Array2::zeros(problem.starts.dim());
     let mut objective = Array1::zeros(problem.starts.nrows());
     for (row, start) in problem.starts.rows().into_iter().enumerate() {
+        if let Some(scores) = start_scores.as_ref().filter(|_| !refined[row]) {
+            // An unrefined start keeps its coordinates and its start score. No search ran from it.
+            let trial = SamplingOptimizationTrial {
+                design: start.to_owned(),
+                objective: -scores[row],
+                converged: None,
+                termination: Some("not_refined".into()),
+                reported_query_rows: Some(0),
+                iterations: Some(0),
+                status_codes: Vec::new(),
+                history: None,
+            };
+            designs.row_mut(row).assign(&trial.design);
+            objective[row] = trial.objective;
+            trials.push(trial);
+            continue;
+        }
         let mut local = SamplingAcquisitionProblem {
             bounds: problem.bounds,
             start,
@@ -130,15 +171,31 @@ pub fn native_bayesian_batch_optimizer(
         objective[row] = trial.objective;
         trials.push(trial);
     }
-    let converged = if trials.iter().any(|trial| trial.converged == Some(false)) {
+    // Convergence describes the searches that ran; an unrefined start makes no convergence claim.
+    let searched = || {
+        trials
+            .iter()
+            .zip(&refined)
+            .filter(|(_, refined)| **refined)
+            .map(|(trial, _)| trial)
+    };
+    let converged = if searched().any(|trial| trial.converged == Some(false)) {
         Some(false)
-    } else if trials.iter().all(|trial| trial.converged == Some(true)) {
+    } else if searched().all(|trial| trial.converged == Some(true)) {
         Some(true)
     } else {
         None
     };
+    let ranking_rows = start_scores.as_ref().map_or(0, |scores| scores.len());
     let reported_query_rows =
-        sum_optional_counts(trials.iter().map(|trial| trial.reported_query_rows))?;
+        sum_optional_counts(trials.iter().map(|trial| trial.reported_query_rows))?
+            .map(|rows| rows.checked_add(ranking_rows))
+            .map(|rows| {
+                rows.ok_or_else(|| {
+                    DesignOptError::Numerical("Bayesian reported work count overflow".into())
+                })
+            })
+            .transpose()?;
     let iterations = sum_optional_counts(trials.iter().map(|trial| trial.iterations))?;
     let status_codes = trials
         .iter()

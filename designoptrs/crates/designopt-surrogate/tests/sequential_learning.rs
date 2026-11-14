@@ -90,6 +90,96 @@ fn acquisition_search_finds_a_bounded_maximum_and_reports_nonconvergence() {
     assert_eq!(limited.predictor_rows, 1);
 }
 
+/// With `refined_starts = Some(2)`, only the two best-scored starts are searched; a tie keeps the first start.
+/// The other rows keep their start and start score with `NotRefined`, and the searched rows equal a full run.
+/// The Bayesian batch optimizer applies the same ranking after one batched start score.
+/// Protects the row alignment, the tie rule, the truthful terminations, and the default of refining every start.
+#[test]
+fn acquisition_search_refines_only_the_best_scored_starts_when_requested() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let objective = |x: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
+        Ok(x.column(0).mapv(|v| -(v - 0.7).powi(2)))
+    };
+    // Start scores, about: 0.1 -> -0.36, 0.5 -> -0.04, 0.9 -> -0.04, 0.3 -> -0.16.
+    let starts = array![[0.1], [0.5], [0.9], [0.3]];
+    let full = optimize_acquisition(
+        objective,
+        &bounds,
+        starts.view(),
+        &AcquisitionOptimizerOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        full.terminations
+            .iter()
+            .all(|&t| t == AcquisitionTermination::StepTolerance)
+    );
+    let partial = optimize_acquisition(
+        objective,
+        &bounds,
+        starts.view(),
+        &AcquisitionOptimizerOptions {
+            refined_starts: Some(2),
+            ..AcquisitionOptimizerOptions::default()
+        },
+    )
+    .unwrap();
+    for row in [1, 2] {
+        assert_eq!(partial.designs.row(row), full.designs.row(row));
+        assert_eq!(partial.acquisition[row], full.acquisition[row]);
+        assert_eq!(partial.terminations[row], full.terminations[row]);
+    }
+    for row in [0, 3] {
+        assert_eq!(partial.designs.row(row), starts.row(row));
+        assert_eq!(
+            partial.acquisition[row],
+            objective(starts.view()).unwrap()[row]
+        );
+        assert_eq!(
+            partial.terminations[row],
+            AcquisitionTermination::NotRefined
+        );
+    }
+    assert!(partial.converged);
+    assert!(partial.predictor_rows < full.predictor_rows);
+    // 0.25 and 0.75 have exactly equal scores around a peak at 0.5, so the first start wins the tie.
+    let symmetric = |x: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
+        Ok(x.column(0).mapv(|v| -(v - 0.5).powi(2)))
+    };
+    let tie = optimize_acquisition(
+        symmetric,
+        &bounds,
+        array![[0.25], [0.75]].view(),
+        &AcquisitionOptimizerOptions {
+            refined_starts: Some(1),
+            ..AcquisitionOptimizerOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(tie.terminations[0], AcquisitionTermination::StepTolerance);
+    assert_eq!(tie.terminations[1], AcquisitionTermination::NotRefined);
+    let mut gain = objective;
+    let batch = native_bayesian_batch_optimizer(
+        &mut BayesianOptimizationProblem {
+            bounds: &bounds,
+            starts: starts.view(),
+            acquisition: &mut gain,
+            options: &AcquisitionOptimizerOptions {
+                refined_starts: Some(2),
+                ..AcquisitionOptimizerOptions::default()
+            },
+        },
+        &mut ChaCha8Rng::seed_from_u64(0),
+    )
+    .unwrap();
+    let trials = batch.trials.unwrap();
+    assert_eq!(trials[0].termination.as_deref(), Some("not_refined"));
+    assert_eq!(trials[0].converged, None);
+    assert_eq!(batch.designs.row(3), starts.row(3));
+    assert_eq!(trials[1].termination.as_deref(), Some("step_tolerance"));
+    assert_eq!(batch.converged, Some(true));
+}
+
 /// Inclusive response labels retain infinity semantics; logistic scores orient positive toward true labels.
 #[test]
 fn response_classification_and_native_logistic_prediction_are_usable() {

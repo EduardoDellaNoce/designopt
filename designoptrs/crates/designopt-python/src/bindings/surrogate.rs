@@ -16,7 +16,7 @@ use designopt_surrogate::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
     RegressionFactoryOptions, RegressionFactorySearch, RegressionFactorySurrogate,
 };
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::{Array2, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -608,6 +608,7 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
                 "folds" => settings.folds = checked_extract(&value)?,
                 "seed" => settings.seed = checked_extract(&value)?,
                 "retain_history" => settings.retain_history = checked_extract(&value)?,
+                "search_interval" => settings.search_interval = checked_extract(&value)?,
                 "estimator_options" => estimator_options = Some(value.cast::<PyDict>()?.clone()),
                 "candidates" => candidate_options = Some(value),
                 _ => {
@@ -840,32 +841,26 @@ impl PySurrogate {
     }
 
     /// Predict finite query rows, optionally selecting latent uncertainty or output columns.
-    #[pyo3(signature = (samples, *, latent=false, outputs=None))]
+    /// `uncertainty=False` returns means only and skips the deviation work where the family supports it.
+    #[pyo3(signature = (samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
         samples: RealArray2,
         #[pyo3(from_py_with = super::scalars::checked_extract)] latent: bool,
         #[pyo3(from_py_with = super::scalars::checked_extract)] outputs: Option<Vec<usize>>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] uncertainty: bool,
     ) -> PyResult<PyPrediction> {
         self.errors.borrow_mut().take();
-        let model = self.inner.model();
-        let result = if latent {
-            model.predict_latent(samples.as_array())
-        } else if let Some(outputs) = &outputs {
-            model.predict_selected(samples.as_array(), outputs)
-        } else {
-            model.predict(samples.as_array())
-        };
-        let prediction = self.finish(result)?;
-        let prediction = if latent {
-            match outputs {
-                Some(outputs) => prediction.select(&outputs).map_err(native_error)?,
-                None => prediction,
-            }
-        } else {
-            prediction
-        };
-        Ok(PyPrediction { inner: prediction })
+        let result = requested_prediction(
+            self.inner.model(),
+            samples.as_array(),
+            latent,
+            outputs.as_deref(),
+            uncertainty,
+        );
+        Ok(PyPrediction {
+            inner: self.finish(result)?,
+        })
     }
 
     /// Fit correlated observation weights for the linear family only.
@@ -1201,6 +1196,46 @@ impl PySurrogate {
     }
 }
 
+/// Run one `predict` request of a Python model class through the native prediction protocol.
+/// Inputs: finite query rows, the latent convention flag, optional output indices (repeats allowed), and
+/// whether deviations are requested. Output: a Prediction with one column per requested output.
+/// A selection conditions only the requested outputs when the model supports it; the values keep their bits.
+/// Without uncertainty, the Prediction holds only means, and a supporting model skips its deviation work.
+/// Such a request does not raise deviation errors and does not call deviation-only callbacks.
+pub(super) fn requested_prediction(
+    model: &dyn PredictionModel,
+    samples: ArrayView2<'_, f64>,
+    latent: bool,
+    outputs: Option<&[usize]>,
+    uncertainty: bool,
+) -> designopt_core::Result<Prediction> {
+    match (uncertainty, latent, outputs) {
+        (true, true, Some(indices)) => model.predict_latent_selected(samples, indices),
+        (true, true, None) => model.predict_latent(samples),
+        (true, false, Some(indices)) => model.predict_selected(samples, indices),
+        (true, false, None) => model.predict(samples),
+        (false, true, Some(indices)) => Prediction::new(
+            model.predict_latent_mean_selected(samples, indices)?,
+            None,
+            None,
+        ),
+        // A model that declares equal latent and ordinary means can skip the latent deviations.
+        (false, true, None) => {
+            let mean = if model.latent_mean_equals_mean() {
+                model.predict_mean(samples)?
+            } else {
+                model.predict_latent(samples)?.mean
+            };
+            Prediction::new(mean, None, None)
+        }
+        (false, false, Some(indices)) => {
+            Prediction::new(model.predict_mean_selected(samples, indices)?, None, None)
+        }
+        (false, false, None) => Prediction::new(model.predict_mean(samples)?, None, None),
+    }
+}
+
+/// Every method forwards to the selected native family, so its specialized work saving applies.
 impl PredictionModel for NativeSurrogate {
     /// Predict finite rows using the selected native family's protocol.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
@@ -1209,6 +1244,46 @@ impl PredictionModel for NativeSurrogate {
     /// Return the selected family's latent convention where available.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
         self.model().predict_latent(samples)
+    }
+    /// Return the selected family's means without unused deviation work where available.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_mean(samples)
+    }
+    /// Predict only the selected outputs where the family supports it.
+    fn predict_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Prediction> {
+        self.model().predict_selected(samples, indices)
+    }
+    /// Predict only the selected outputs in the latent convention where the family supports it.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Prediction> {
+        self.model().predict_latent_selected(samples, indices)
+    }
+    /// Return only the means of the selected outputs where the family supports it.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_mean_selected(samples, indices)
+    }
+    /// Return only the latent means of the selected outputs where the family supports it.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_latent_mean_selected(samples, indices)
+    }
+    /// Report the mean-equality capability of the selected family.
+    fn latent_mean_equals_mean(&self) -> bool {
+        self.model().latent_mean_equals_mean()
     }
 }
 impl TrainableModel for NativeSurrogate {
@@ -1249,6 +1324,34 @@ impl SurrogateModel for NativeSurrogate {
     /// Borrow accepted paired observations retained by the selected family.
     fn training_data(&self) -> Option<&TrainingData> {
         self.model().training_data()
+    }
+
+    /// Carry the refit schedule of `previous` into the next fit when both hold the same family.
+    /// Each family applies `SurrogateModel::carry_selection_from`; different families carry nothing.
+    /// Boxed families call the method on the concrete model, because a box keeps the no-op default.
+    fn carry_selection_from(&mut self, previous: &Self) {
+        match (self, previous) {
+            (Self::Linear(model), Self::Linear(p)) => model.carry_selection_from(p),
+            (Self::Polynomial(model), Self::Polynomial(p)) => model.carry_selection_from(p),
+            (Self::Gaussian(model), Self::Gaussian(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            (Self::Radial(model), Self::Radial(p)) => model.carry_selection_from(p),
+            (Self::Kernel(model), Self::Kernel(p)) => model.carry_selection_from(p),
+            (Self::SupportVector(model), Self::SupportVector(p)) => model.carry_selection_from(p),
+            (Self::Tree(model), Self::Tree(p)) => model.carry_selection_from(p),
+            (Self::Ensemble(model), Self::Ensemble(p)) => model.carry_selection_from(p),
+            (Self::Neural(model), Self::Neural(p)) => model.carry_selection_from(p),
+            (Self::Nonlinear(model), Self::Nonlinear(p)) => model.carry_selection_from(p),
+            (Self::Stepwise(model), Self::Stepwise(p)) => model.carry_selection_from(p),
+            (Self::RandomFeature(model), Self::RandomFeature(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            (Self::Factory(model), Self::Factory(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            _ => {}
+        }
     }
 }
 

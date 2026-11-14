@@ -6,7 +6,7 @@ use designopt_core::{
     BottomUpMapping, CallableMapping, CallableMappingResponseMetadata, MappingPrediction,
     MappingResult, MeasureOutput, SurrogateMapping, SurrogateMappingMetadata,
 };
-use designopt_surrogate::PredictionModel;
+use designopt_surrogate::{Prediction, PredictionModel};
 
 type System = Box<
     dyn for<'a> FnMut(ndarray::ArrayView2<'a, f64>) -> designopt_core::Result<MappingResult<Value>>,
@@ -113,8 +113,16 @@ fn result<M>(r: &MappingResult<M>, metadata: Option<Value>) -> BridgeResult<Valu
 }
 
 /// Adapt an explicit predictor or copied native model template. Retain the original native prediction output object.
-fn predictor(value: Value, current: ContextSlot) -> BridgeResult<Predictor> {
+/// With `mean_only`, a model predictor returns only its means, and the retained Prediction has no deviations.
+/// A model that supports mean-only prediction then skips its deviation work, for example the Gaussian-process
+/// variance solve. A callable predictor returns its own MappingPrediction, so `mean_only` rejects it.
+fn predictor(value: Value, current: ContextSlot, mean_only: bool) -> BridgeResult<Predictor> {
     match &value {
+        Value::Callback(_) if mean_only => {
+            return Err(BridgeError::invalid(
+                "mean_only requires Surrogate or CallbackSurrogate predictors; a callable returns its own MappingPrediction",
+            ));
+        }
         Value::Callback(_) => {}
         Value::Object(o) if matches!(o.class(), "Surrogate" | "CallbackSurrogate") => {}
         _ => {
@@ -139,7 +147,11 @@ fn predictor(value: Value, current: ContextSlot) -> BridgeResult<Predictor> {
             Value::Object(_) => {
                 let model = model.as_ref().expect("checked native model template");
                 model.activate(&c);
-                let prediction = model.predict(samples)?;
+                let prediction = if mean_only {
+                    Prediction::new(model.predict_mean(samples)?, None, None)?
+                } else {
+                    model.predict(samples)?
+                };
                 Ok(MappingPrediction {
                     values: prediction.mean.clone(),
                     output: Value::Object(ObjectCell::new("Prediction", prediction)),
@@ -431,7 +443,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_class(
         registry,
         "SurrogateMapping",
-        "Native prediction/default channels with independent trusted ranges. Present models override defaults; skipped rows get positive infinity and explicit skip masks.",
+        "Native prediction/default channels with independent trusted ranges. Present models override defaults; skipped rows get positive infinity and explicit skip masks. mean_only=True predicts model means only; the retained Predictions then have no deviations.",
         const {
             &[
                 kw("performance_model", ParamKind::Any, "None"),
@@ -440,17 +452,23 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("default_feasibility", ParamKind::Any, "None"),
                 kw("performance_trusted_range", ParamKind::Any, "None"),
                 kw("feasibility_trusted_range", ParamKind::Any, "None"),
+                kw("mean_only", ParamKind::Bool, "false"),
             ]
         },
         |a, _| {
             let current = slot();
+            // The measure groups use only the means. The default keeps the full Prediction as metadata.
+            let mean_only = match a.optional("mean_only") {
+                Some(value) => value.as_bool()?,
+                None => false,
+            };
             let performance = a
                 .optional("performance_model")
-                .map(|v| predictor(v.clone(), current.clone()))
+                .map(|v| predictor(v.clone(), current.clone(), mean_only))
                 .transpose()?;
             let feasibility = a
                 .optional("feasibility_model")
-                .map(|v| predictor(v.clone(), current.clone()))
+                .map(|v| predictor(v.clone(), current.clone(), mean_only))
                 .transpose()?;
             let native = SurrogateMapping::new()
                 .with_default_performance(a.optional("default_performance").map(a1).transpose()?)

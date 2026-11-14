@@ -489,6 +489,7 @@ class GaussianProcessOptions(TypedDict, total=False):
     model_selection_weights: ArrayLike | None
     maximum_model_selection_fits: int
     retain_history: bool
+    covariance_callback_rows: int
 
 class RadialBasisOptions(TypedDict, total=False):
     """Control native radial interpolation or smoothing and its polynomial tail."""
@@ -4204,13 +4205,14 @@ class AcquisitionOptimizerOptions(TypedDict, total=False):
     initial_step: float
     step_tolerance: float
     retain_history: bool
+    refined_starts: int | None
 
 class AcquisitionOptimizationResult(TypedDict):
     """Describe checked native fields for AcquisitionOptimizationResult."""
     designs: FloatArray
     acquisition: FloatArray
     converged: bool
-    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain']]
+    terminations: list[Literal['step-tolerance', 'iteration-limit', 'fixed-domain', 'not-refined']]
     predictor_rows: int
     optimizer_iterations: int
     objective_history: list[list[float]] | None
@@ -4252,6 +4254,7 @@ class CrossValidationOptions(TypedDict, total=False):
     retain_folds: bool
     training_weights: ArrayLike | None
     diagnostic_weights: ArrayLike | None
+    refit_all_rows: bool
 
 class CrossValidationFold(TypedDict):
     """Describe checked native fields for CrossValidationFold."""
@@ -4268,7 +4271,7 @@ class CrossValidationResult(TypedDict):
     fold_index: list[int]
     accepted_rows: list[int]
     metrics: RegressionMetrics
-    model: Surrogate | CallbackSurrogate
+    model: Surrogate | CallbackSurrogate | None
     fold_metrics: list[RegressionMetrics | None]
     folds: list[CrossValidationFold] | None
     model_fits: int
@@ -4615,6 +4618,7 @@ class EffectiveAcquisitionOptimizerOptions(TypedDict):
     initial_step: float
     step_tolerance: float
     retain_history: bool
+    refined_starts: int | None
 
 class EffectiveOptimalSamplingOptions(TypedDict):
     """Describe checked native fields for EffectiveOptimalSamplingOptions."""
@@ -5061,6 +5065,7 @@ class RegressionFactoryOptions(TypedDict, total=False):
     folds: int
     seed: int
     retain_history: bool
+    search_interval: int
 
 class RegressionFactoryTreeParameters(TypedDict):
     """Retain the tunable tree setting selected by a regression factory."""
@@ -5116,6 +5121,7 @@ class RegressionFactoryOutputDiagnostics(TypedDict):
     final_fits: int
     validation_prediction_rows: int
     trials: list[RegressionFactoryTrial] | None
+    reused_selection: bool
 
 class RegressionFactoryDiagnostics(TypedDict):
     """Count actual per-output factory fits and retain selected-model evidence."""

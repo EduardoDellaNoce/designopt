@@ -144,6 +144,11 @@ pub(super) fn update(
 }
 
 /// Predict finite rows. Latent and selected-output requests preserve the native ordering rules.
+/// Inputs: query rows, `latent` (default false) for the latent convention, optional output indices, and
+/// `uncertainty` (default true). Output: a Prediction with one column per requested output.
+/// A selection conditions only the requested outputs when the model supports it.
+/// `uncertainty=false` returns means without deviations and skips the deviation work when the model supports it.
+/// Such a request does not raise deviation errors and does not call deviation-only callbacks.
 pub(super) fn predict(
     object: &ObjectRef,
     args: &Args,
@@ -151,21 +156,34 @@ pub(super) fn predict(
 ) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     let latent = defaulted(args, "latent", false)?;
+    let uncertainty = defaulted(args, "uncertainty", true)?;
     let outputs = args
         .optional("outputs")
         .map(checked_extract::<Vec<usize>>)
         .transpose()?;
     with_prediction_model(object, context, |model| {
-        let result = if latent {
-            let prediction = model.predict_latent(samples.view())?;
-            match &outputs {
-                Some(indices) => prediction.select(indices)?,
-                None => prediction,
+        let x = samples.view();
+        let result = match (uncertainty, latent, &outputs) {
+            (true, true, Some(indices)) => model.predict_latent_selected(x, indices)?,
+            (true, true, None) => model.predict_latent(x)?,
+            (true, false, Some(indices)) => model.predict_selected(x, indices)?,
+            (true, false, None) => model.predict(x)?,
+            (false, true, Some(indices)) => {
+                Prediction::new(model.predict_latent_mean_selected(x, indices)?, None, None)?
             }
-        } else if let Some(indices) = &outputs {
-            model.predict_selected(samples.view(), indices)?
-        } else {
-            model.predict(samples.view())?
+            // A model that declares equal latent and ordinary means can skip the latent deviations.
+            (false, true, None) => {
+                let mean = if model.latent_mean_equals_mean() {
+                    model.predict_mean(x)?
+                } else {
+                    model.predict_latent(x)?.mean
+                };
+                Prediction::new(mean, None, None)?
+            }
+            (false, false, Some(indices)) => {
+                Prediction::new(model.predict_mean_selected(x, indices)?, None, None)?
+            }
+            (false, false, None) => Prediction::new(model.predict_mean(x)?, None, None)?,
         };
         Ok(prediction_object(result))
     })
@@ -466,11 +484,12 @@ pub(super) const MODEL_METHODS: &[Method] = &[
     },
     Method {
         name: "predict",
-        doc: "Predict finite query rows. Optional outputs are strict zero-based integer indices.",
+        doc: "Predict finite query rows. Optional outputs are strict zero-based integer indices. uncertainty=False returns means only and skips deviation work where the model supports it.",
         params: &[
             required("samples", ParamKind::RealArray),
             keyword("latent", ParamKind::Bool, "false"),
             keyword("outputs", ParamKind::Optional(&ParamKind::Any), "None"),
+            keyword("uncertainty", ParamKind::Bool, "true"),
         ],
         run: predict,
     },

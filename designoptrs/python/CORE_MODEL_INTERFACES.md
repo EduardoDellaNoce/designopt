@@ -555,6 +555,8 @@ A separate feasibility call returns a combined metadata dictionary with both out
 A predictor callback receives copied finite rows and returns strict `MappingPrediction(values, output)`.
 This explicit record selects predicted means without reflection on an arbitrary object's attributes.
 Native/callback surrogate inputs retain a copied native `Prediction` as their model output.
+`mean_only=True` (default False) predicts model means only. The retained `Prediction` then has no deviations,
+and a Gaussian process solves no posterior variance. `mean_only` rejects callable predictors.
 Custom `MappingPrediction.output` is opaque and keeps its identity.
 Present predictors override defaults. Absent or empty defaults leave their channels unavailable.
 Used surrogate predictions and defaults must be finite and row-aligned.
@@ -642,6 +644,8 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
         performance_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[PerformanceT]] | None = None,
         feasibility_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[FeasibilityT]] | None = None,
         default_performance: ArrayLike | None = None, default_feasibility: ArrayLike | None = None,
+        performance_trusted_range: ArrayLike | None = None, feasibility_trusted_range: ArrayLike | None = None,
+        mean_only: bool = False,
     ) -> SurrogateMapping[PerformanceT, FeasibilityT]: ...
     def response(
         self, samples: ArrayLike,

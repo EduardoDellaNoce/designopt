@@ -857,7 +857,12 @@ where
                     y = retained.measures.clone();
                 } else {
                     // A fresh fit filters the full raw history, including prior valid rows after a rejected new observation.
+                    // It continues the refit schedule of the current model, so a model with a search interval
+                    // can keep its previous hyperparameter selection. Other models ignore the carried state.
                     let mut fitted = factory();
+                    if let Some(previous) = model.as_ref() {
+                        fitted.carry_selection_from(previous);
+                    }
                     fitted.fit(x.view(), y.view())?;
                     model = Some(fitted);
                 }

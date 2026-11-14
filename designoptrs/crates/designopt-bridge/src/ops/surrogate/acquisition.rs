@@ -26,6 +26,7 @@ pub(super) fn optimizer_options(
                 "initial_step",
                 "step_tolerance",
                 "retain_history",
+                "refined_starts",
             ],
         )? {
             match name.as_str() {
@@ -33,6 +34,7 @@ pub(super) fn optimizer_options(
                 "initial_step" => options.initial_step = checked_extract(value)?,
                 "step_tolerance" => options.step_tolerance = checked_extract(value)?,
                 "retain_history" => options.retain_history = checked_extract(value)?,
+                "refined_starts" => options.refined_starts = checked_extract(value)?,
                 _ => unreachable!(),
             }
         }

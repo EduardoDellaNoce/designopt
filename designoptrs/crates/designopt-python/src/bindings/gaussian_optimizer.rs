@@ -535,6 +535,9 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                     };
                 }
                 "retain_history" => options.retain_history = checked_extract(&value)?,
+                "covariance_callback_rows" => {
+                    options.covariance_callback_rows = checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown Gaussian-process option: {name}"

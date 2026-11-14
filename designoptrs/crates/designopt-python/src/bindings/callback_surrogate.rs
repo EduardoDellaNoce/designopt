@@ -7,7 +7,7 @@ use designopt_core::{DesignOptError, Result};
 use designopt_surrogate::{
     Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData,
 };
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::{Array2, ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
@@ -300,23 +300,26 @@ impl PyCallbackSurrogate {
     }
 
     /// Predict finite query rows with owned callback arrays; optionally request latent uncertainty and select response columns.
-    #[pyo3(signature=(samples, *, latent=false, outputs=None))]
+    /// The Python model always returns its full Prediction. `uncertainty=False` then keeps only the means.
+    #[pyo3(signature=(samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
         samples: RealArray2,
         #[pyo3(from_py_with=checked_extract)] latent: bool,
         #[pyo3(from_py_with=checked_extract)] outputs: Option<Vec<usize>>,
+        #[pyo3(from_py_with=checked_extract)] uncertainty: bool,
     ) -> PyResult<PyPrediction> {
         self.inner.errors.borrow_mut().take();
         let prediction = finish(
             &self.inner.errors,
-            self.inner.prediction(samples.as_array(), latent),
+            super::surrogate::requested_prediction(
+                &self.inner,
+                samples.as_array(),
+                latent,
+                outputs.as_deref(),
+                uncertainty,
+            ),
         )?;
-        // Without an output selection, the owned prediction moves into the result without a copy.
-        let prediction = match outputs {
-            None => prediction,
-            Some(outputs) => prediction.select(&outputs).map_err(native_error)?,
-        };
         Ok(PyPrediction { inner: prediction })
     }
 
@@ -426,6 +429,8 @@ impl BindingModel {
     }
 }
 
+/// Every method forwards to the selected model, so a native family keeps its specialized work saving.
+/// A Python callback model uses the protocol defaults, which predict every output with uncertainty.
 impl PredictionModel for BindingModel {
     /// Preserve the selected model's ordinary finite prediction convention.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
@@ -434,6 +439,46 @@ impl PredictionModel for BindingModel {
     /// Preserve explicit latent requests without fabricating unavailable uncertainty.
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         self.model().predict_latent(samples)
+    }
+    /// Preserve specialized mean-only prediction.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        self.model().predict_mean(samples)
+    }
+    /// Preserve specialized selected-output prediction.
+    fn predict_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        self.model().predict_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output latent prediction.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        self.model().predict_latent_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output mean prediction.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        self.model().predict_mean_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output latent mean prediction.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        self.model().predict_latent_mean_selected(samples, indices)
+    }
+    /// Report the mean-equality capability of the selected model.
+    fn latent_mean_equals_mean(&self) -> bool {
+        self.model().latent_mean_equals_mean()
     }
 }
 
@@ -472,6 +517,13 @@ impl SurrogateModel for BindingModel {
     /// Borrow accepted paired observations retained by the selected model.
     fn training_data(&self) -> Option<&TrainingData> {
         self.model().training_data()
+    }
+    /// Carry a native family's refit schedule into a fresh template copy. Python callback models carry nothing.
+    fn carry_selection_from(&mut self, previous: &Self) {
+        if let (Self::Native(model), Self::Native(previous)) = (self, previous) {
+            // Call the concrete family: a box keeps the no-op default of the protocol.
+            model.as_mut().carry_selection_from(previous.as_ref());
+        }
     }
 }
 

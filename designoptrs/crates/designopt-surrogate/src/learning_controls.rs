@@ -52,6 +52,8 @@ impl Default for LearningSnapshotPolicy {
 }
 
 /// A replacement fit creates a fresh model. An append update preserves model-specific update behavior.
+/// Before a replacement fit, the fresh model receives `SurrogateModel::carry_selection_from` with the current model,
+/// so a model with a search interval can continue its refit schedule. Other models ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum LearningFitPolicy {
@@ -647,7 +649,12 @@ where
             result.measures = append_rows(result.measures.view(), observed.view())?;
             match options.fit_policy {
                 LearningFitPolicy::FreshFit => {
+                    // The fresh model continues the refit schedule of the current model, so a model with a
+                    // search interval can keep its previous hyperparameter selection.
                     let mut model = factory()?;
+                    if let Some(previous) = result.model.as_ref() {
+                        model.carry_selection_from(previous);
+                    }
                     fit_workflow(
                         &mut model,
                         result.design_samples.view(),

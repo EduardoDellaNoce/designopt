@@ -30,6 +30,13 @@ pub struct CrossValidationOptions {
     /// Model selection scores with these weights too, unless a custom loss owns the weighting.
     pub diagnostic_weights: Option<Array1<f64>>,
     pub retain_folds: bool,
+    /// Fit one final model on all accepted rows after the folds. Default: true.
+    /// With false, `cross_validate` skips that fit: `model` is None and `model_fits` counts only the folds.
+    /// The predictions and the metrics do not use the final model, so they keep their values, with one exception:
+    /// the predictor count of the overall adjusted R-squared then comes from the fold models. It is available
+    /// only when every fold model reports the same count; otherwise the adjusted R-squared is unavailable.
+    /// Model selection always fits the selected candidate on all rows, so it rejects false with an input error.
+    pub refit_all_rows: bool,
 }
 
 impl Default for CrossValidationOptions {
@@ -42,6 +49,7 @@ impl Default for CrossValidationOptions {
             training_weights: None,
             diagnostic_weights: None,
             retain_folds: true,
+            refit_all_rows: true,
         }
     }
 }
@@ -74,7 +82,8 @@ pub struct CrossValidationResult<M> {
     pub fold_index: Vec<usize>,
     pub accepted_rows: Vec<usize>,
     pub metrics: RegressionMetrics,
-    pub model: M,
+    /// The model fitted on all accepted rows, or None when `CrossValidationOptions::refit_all_rows` is false.
+    pub model: Option<M>,
     /// Per-fold metrics can be unavailable when every validation observation has zero scoring weight.
     pub fold_metrics: Vec<Option<RegressionMetrics>>,
     pub folds: Option<Vec<CrossValidationFold<M>>>,
@@ -83,7 +92,8 @@ pub struct CrossValidationResult<M> {
 }
 
 /// Fit fresh models without their validation folds and reconstruct predictions in original accepted-row order.
-/// `factory` must create an independent unfitted model for each call. A final fit uses all accepted rows.
+/// `factory` must create an independent unfitted model for each call. A final fit uses all accepted rows,
+/// unless `options.refit_all_rows` is false; then the result has no model and one fit less.
 /// Fitting weights are opt-in through `options.training_weights`. Models without that capability return
 /// their own error. A quadratic matrix dispatches through `TrainableModel::fit_generalized`.
 /// Scoring always uses `options.diagnostic_weights`. A fold with no positive diagnostic weight has no metrics.
@@ -115,6 +125,8 @@ where
     let training_weights = prepare_training_weights(&data, samples.nrows(), options)?;
     let mut fold_index = vec![0; data.samples.nrows()];
     let mut model_fits = 0;
+    // Predictor count of every fold model, for the overall metrics when no all-rows model is fitted.
+    let mut fold_predictors = Vec::with_capacity(labels.len());
     for (fold, label) in labels.iter().enumerate() {
         let training: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] != *label).collect();
         let validation: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] == *label).collect();
@@ -157,6 +169,7 @@ where
             )?)
         };
         fold_metrics.push(metrics.clone());
+        fold_predictors.push(model.n_predictors());
         if let Some(records) = &mut records {
             records.push(CrossValidationFold {
                 training_indices: training,
@@ -167,19 +180,29 @@ where
             });
         }
     }
-    let mut model = factory();
-    model_fits += 1;
-    fit_validation_model(
-        &mut model,
-        data.samples.view(),
-        data.measures.view(),
-        training_weights.as_ref(),
-    )?;
+    // The final all-rows fit is optional. Its only use in the metrics is the adjusted R-squared predictor count.
+    let model = if options.refit_all_rows {
+        let mut model = factory();
+        model_fits += 1;
+        fit_validation_model(
+            &mut model,
+            data.samples.view(),
+            data.measures.view(),
+            training_weights.as_ref(),
+        )?;
+        Some(model)
+    } else {
+        None
+    };
+    let n_predictors = match &model {
+        Some(model) => model.n_predictors(),
+        None => common_predictor_count(&fold_predictors),
+    };
     let metrics = regression_metrics(
         data.measures.view(),
         predictions.view(),
         data.sample_weights.as_ref().map(|w| w.view()),
-        model.n_predictors(),
+        n_predictors,
     )?;
     Ok(CrossValidationResult {
         predictions,
@@ -193,6 +216,17 @@ where
         model_fits,
         elapsed_seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// Return the predictor count that every fold model reports, or None when a count is missing or the counts differ.
+/// Input: one optional count per fold model. Without an all-rows model, this count is the only defensible
+/// predictor count for the adjusted R-squared of the pooled out-of-fold predictions.
+fn common_predictor_count(counts: &[Option<usize>]) -> Option<usize> {
+    let first = counts.first().copied().flatten()?;
+    counts
+        .iter()
+        .all(|&count| count == Some(first))
+        .then_some(first)
 }
 
 /// A named fresh-model factory for heterogeneous native model selection.
@@ -368,6 +402,7 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 /// The final fit receives every accepted row and the complete accepted training-weight block.
 /// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate.
 /// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
+/// `options.validation.refit_all_rows` must stay true, because the result always holds the all-rows model.
 pub fn select_model(
     candidates: &mut [ModelCandidate],
     samples: ArrayView2<'_, f64>,
@@ -379,6 +414,12 @@ pub fn select_model(
     if candidates.is_empty() {
         return Err(DesignOptError::InvalidInput(
             "model selection requires at least one candidate".into(),
+        ));
+    }
+    if !options.validation.refit_all_rows {
+        return Err(DesignOptError::InvalidInput(
+            "model selection fits the selected candidate on all rows: keep validation.refit_all_rows true"
+                .into(),
         ));
     }
     if loss.is_some()
@@ -720,6 +761,8 @@ fn validation_groups(
 }
 
 /// Reject malformed predictions before reconstructing held-out row order.
+/// Inputs: a prediction, the requested row count, and the output count. The shape must match exactly.
+/// The prediction then passes the checks of `Prediction::new`, in place and without copying its arrays.
 pub(crate) fn validate_prediction_width(
     prediction: &Prediction,
     rows: usize,
@@ -730,10 +773,5 @@ pub(crate) fn validate_prediction_width(
             "model prediction shape differs from the requested row/output shape".into(),
         ));
     }
-    Prediction::new(
-        prediction.mean.clone(),
-        prediction.standard_deviation.clone(),
-        prediction.uncertainty_kind,
-    )?;
-    Ok(())
+    prediction.validate()
 }

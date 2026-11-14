@@ -66,6 +66,7 @@ pub(super) fn optimizer_options(
                 "initial_step" => options.initial_step = checked_extract(&value)?,
                 "step_tolerance" => options.step_tolerance = checked_extract(&value)?,
                 "retain_history" => options.retain_history = checked_extract(&value)?,
+                "refined_starts" => options.refined_starts = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown acquisition optimizer option: {name}"
@@ -205,6 +206,7 @@ pub(super) fn optimization_result<'py>(
                 AcquisitionTermination::StepTolerance => "step-tolerance",
                 AcquisitionTermination::IterationLimit => "iteration-limit",
                 AcquisitionTermination::FixedDomain => "fixed-domain",
+                AcquisitionTermination::NotRefined => "not-refined",
             })
             .collect::<Vec<_>>(),
     )?;

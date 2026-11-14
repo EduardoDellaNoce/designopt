@@ -10,7 +10,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{
-    DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignEvaluator, Result, sample_box,
+    DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
+    sample_box,
 };
 use designopt_sso::evaluation::{FastForwardEvaluator, PredictionGroup, PredictionRange};
 use designopt_sso::{
@@ -78,7 +79,10 @@ fn main() -> Result<()> {
         "Cross-validation RMSE per measure: {:?}",
         validation.metrics.rmse
     );
-    let model = &validation.model;
+    // The default `refit_all_rows` keeps the final all-rows fit, so the model is always present here.
+    let model = validation.model.as_ref().ok_or_else(|| {
+        DesignOptError::InvalidInput("cross-validation kept no all-rows model".into())
+    })?;
     let policy = DeficitConversionPolicy {
         lower_limit: Some(array![LOWER, LOWER]),
         upper_limit: Some(array![UPPER, UPPER]),

@@ -2,7 +2,7 @@
 
 use crate::gaussian_process::{location_scale, transform};
 use crate::kernel_ridge::{direct_squared_distance, stable_distance};
-use crate::linalg::{array, dense, least_squares};
+use crate::linalg::{PREDICTION_BLOCK_ROWS, array, dense, least_squares, predict_in_blocks};
 use crate::protocol::{unfitted, validate_query};
 use crate::regression::linear_features;
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
@@ -95,17 +95,23 @@ impl RadialBasisSurrogate {
 
 impl PredictionModel for RadialBasisSurrogate {
     /// Evaluate weighted radial distances and the fitted polynomial tail for finite query rows.
+    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`, so the query-to-center
+    /// matrix stays small. Every row keeps its value, because each row uses only its own distances.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.centers.ncols())?;
         let x = transform(samples, &fit.x_mean, &fit.x_scale)?;
-        let kernel = radial_matrix(x.view(), fit.centers.view(), &fit.options)?;
-        let tail = tail_features(x.view(), fit.options.tail);
-        Prediction::new(
-            kernel.dot(&fit.coefficients) + tail.dot(&fit.tail_coefficients),
-            None,
-            None,
-        )
+        let mean = predict_in_blocks(
+            x.view(),
+            fit.coefficients.ncols(),
+            PREDICTION_BLOCK_ROWS,
+            |rows| {
+                let kernel = radial_matrix(rows, fit.centers.view(), &fit.options)?;
+                let tail = tail_features(rows, fit.options.tail);
+                Ok(kernel.dot(&fit.coefficients) + tail.dot(&fit.tail_coefficients))
+            },
+        )?;
+        Prediction::new(mean, None, None)
     }
 }
 

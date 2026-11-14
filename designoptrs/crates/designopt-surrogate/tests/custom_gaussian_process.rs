@@ -49,6 +49,50 @@ fn custom_covariance_uses_its_diagonal_and_retains_response_noise() {
     assert!(!model.fitted_provenance().unwrap()[0].callbacks_serializable);
 }
 
+/// Prediction with `covariance_callback_rows = 4` sends 10 query rows in three cross calls and three prior calls,
+/// instead of 20 one-row calls, and returns the same means and deviations for a row-independent callback.
+/// A mean-only request makes only the three cross calls. Protects the default one-row protocol, the block
+/// sizes, and the bit equality of the blocked path.
+#[test]
+fn blocked_covariance_callbacks_keep_predictions_of_a_row_independent_kernel() {
+    let fitted = |rows: usize| {
+        let calls = Rc::new(Cell::new(0));
+        let counter = calls.clone();
+        let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+            kernel_candidates: None,
+            basis_candidates: None,
+            optimize_hyperparameters: false,
+            covariance_callback_rows: rows,
+            ..Default::default()
+        })
+        .with_covariance(
+            "counted nonstationary",
+            move |left: ArrayView2<'_, f64>,
+                  right: ArrayView2<'_, f64>,
+                  scales: ArrayView1<'_, f64>| {
+                counter.set(counter.get() + 1);
+                nonstationary(left, right, scales)
+            },
+        )
+        .unwrap();
+        let x = Array2::from_shape_fn((6, 1), |(i, _)| i as f64 / 5.0);
+        let y = x.mapv(|v| (4.0 * v).sin());
+        model.fit(x.view(), y.view()).unwrap();
+        calls.set(0);
+        (model, calls)
+    };
+    let query = Array2::from_shape_fn((10, 1), |(i, _)| 0.05 + i as f64 / 10.0);
+    let (single, single_calls) = fitted(1);
+    let (blocked, blocked_calls) = fitted(4);
+    let expected = single.predict(query.view()).unwrap();
+    assert_eq!(single_calls.get(), 20);
+    assert_eq!(blocked.predict(query.view()).unwrap(), expected);
+    assert_eq!(blocked_calls.get(), 6);
+    blocked_calls.set(0);
+    assert_eq!(blocked.predict_mean(query.view()).unwrap(), expected.mean);
+    assert_eq!(blocked_calls.get(), 3);
+}
+
 #[test]
 fn custom_trend_uses_standardized_coordinates_and_skips_empty_predictions() {
     let calls = Rc::new(Cell::new(0));

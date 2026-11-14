@@ -52,6 +52,7 @@ pub(super) fn validation_options(
                     }
                 }
                 "retain_folds" => options.retain_folds = checked_extract(&value)?,
+                "refit_all_rows" => options.refit_all_rows = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown cross-validation option: {name}"
@@ -135,6 +136,7 @@ fn regression_metrics<'py>(
 
 /// Fit independent copies for held-out folds and one all-data model. Return predictions in accepted input order.
 /// Native filtering aligns data, groups, and weights. Callback handles share their captured Python state.
+/// `options["refit_all_rows"] = False` skips the all-data fit; the result model is then None.
 #[pyfunction]
 #[pyo3(signature=(model, samples, measures, *, options=None))]
 fn cross_validate<'py>(
@@ -167,7 +169,12 @@ pub(super) fn cross_validation_result<'py>(
     result.set_item("fold_index", record.fold_index)?;
     result.set_item("accepted_rows", record.accepted_rows)?;
     result.set_item("metrics", metrics_result(py, &record.metrics)?)?;
-    result.set_item("model", model_to_python(py, record.model, errors.clone())?)?;
+    // The all-rows model is None when `refit_all_rows` was false.
+    let model = record
+        .model
+        .map(|model| model_to_python(py, model, errors.clone()))
+        .transpose()?;
+    result.set_item("model", model)?;
     let metrics = PyList::empty(py);
     for value in &record.fold_metrics {
         metrics.append(
@@ -223,28 +230,29 @@ struct PySelectedSurrogate {
 #[pymethods]
 impl PySelectedSurrogate {
     /// Predict finite query rows; optional latent uncertainty and output columns preserve native conventions.
-    #[pyo3(signature=(samples, *, latent=false, outputs=None))]
+    /// A selection conditions only the requested outputs where the selected family supports it.
+    /// `uncertainty=False` returns means only and skips the deviation work where the family supports it.
+    #[pyo3(signature=(samples, *, latent=false, outputs=None, uncertainty=true))]
     fn predict(
         &self,
         samples: RealArray2,
         #[pyo3(from_py_with=checked_extract)] latent: bool,
         #[pyo3(from_py_with=checked_extract)] outputs: Option<Vec<usize>>,
+        #[pyo3(from_py_with=checked_extract)] uncertainty: bool,
     ) -> PyResult<PyPrediction> {
         self.errors.borrow_mut().take();
-        let prediction = if latent {
-            self.model.predict_latent(samples.as_array())
-        } else {
-            self.model.predict(samples.as_array())
-        };
+        let prediction = super::surrogate::requested_prediction(
+            self.model.as_ref(),
+            samples.as_array(),
+            latent,
+            outputs.as_deref(),
+            uncertainty,
+        );
         if let Some(error) = self.errors.borrow_mut().take() {
             return Err(error);
         }
-        let prediction = prediction.map_err(native_error)?;
         Ok(PyPrediction {
-            inner: match outputs {
-                Some(outputs) => prediction.select(&outputs).map_err(native_error)?,
-                None => prediction,
-            },
+            inner: prediction.map_err(native_error)?,
         })
     }
 

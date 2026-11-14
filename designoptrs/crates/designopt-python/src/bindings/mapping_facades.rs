@@ -9,10 +9,10 @@ use designopt_core::{
     BottomUpMapping, CallableMapping, CallableMappingResponseMetadata, MappingPrediction,
     MappingResult, MeasureOutput, Result, SurrogateMapping, SurrogateMappingMetadata,
 };
-use designopt_surrogate::PredictionModel;
+use designopt_surrogate::{Prediction, PredictionModel};
 use ndarray::{Array2, ArrayView2};
 use numpy::{IntoPyArray, PyArray2};
-use pyo3::exceptions::PyTypeError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyType};
 use std::{cell::RefCell, rc::Rc};
@@ -375,15 +375,26 @@ impl PyCallableMapping {
 }
 
 /// Adapt a native-or-callback surrogate or a strict explicit MappingPrediction-returning predictor, preserving original callback errors.
+/// With `mean_only`, a model predictor returns only its means, and the retained Prediction has no deviations.
+/// A model that supports mean-only prediction then skips its deviation work, for example the Gaussian-process
+/// variance solve. A callable predictor returns its own MappingPrediction, so `mean_only` rejects it.
 fn predictor(
     py: Python<'_>,
     value: Py<PyAny>,
     errors: Rc<RefCell<Option<PyErr>>>,
+    mean_only: bool,
 ) -> PyResult<Predictor> {
     if let Ok(model) = value.extract::<ModelTemplate>(py) {
         return Ok(Box::new(move |samples| {
             model.errors.borrow_mut().take();
-            let prediction = model.inner.predict(samples);
+            let prediction = if mean_only {
+                model
+                    .inner
+                    .predict_mean(samples)
+                    .and_then(|mean| Prediction::new(mean, None, None))
+            } else {
+                model.inner.predict(samples)
+            };
             if let Some(error) = model.errors.borrow_mut().take() {
                 return callback_failure(&errors, error);
             }
@@ -402,6 +413,11 @@ fn predictor(
     if !value.bind(py).is_callable() {
         return Err(PyTypeError::new_err(
             "mapping predictor must be Surrogate, CallbackSurrogate, or a callable returning MappingPrediction",
+        ));
+    }
+    if mean_only {
+        return Err(PyValueError::new_err(
+            "mean_only requires Surrogate or CallbackSurrogate predictors; a callable returns its own MappingPrediction",
         ));
     }
     Ok(Box::new(move |samples| {
@@ -478,8 +494,9 @@ impl PySurrogateMapping {
     /// Store optional native/callback models or strict predictor callbacks, with independent optional repeated finite default rows.
     /// A present predictor overrides its default. Empty defaults leave groups unavailable. Admitted predicted means must be finite.
     /// Each optional two-row trusted range screens designs before prediction. Skipped measure rows receive positive infinity.
+    /// `mean_only=True` makes model predictors return means only; the retained Predictions then have no deviations.
     #[new]
-    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None))]
+    #[pyo3(signature=(*, performance_model=None, feasibility_model=None, default_performance=None, default_feasibility=None, performance_trusted_range=None, feasibility_trusted_range=None, mean_only=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -489,13 +506,14 @@ impl PySurrogateMapping {
         default_feasibility: Option<RealArray1>,
         performance_trusted_range: Option<RealArray2>,
         feasibility_trusted_range: Option<RealArray2>,
+        #[pyo3(from_py_with = checked_extract)] mean_only: bool,
     ) -> PyResult<Self> {
         let errors = Rc::new(RefCell::new(None));
         let performance = performance_model
-            .map(|value| predictor(py, value, errors.clone()))
+            .map(|value| predictor(py, value, errors.clone(), mean_only))
             .transpose()?;
         let feasibility = feasibility_model
-            .map(|value| predictor(py, value, errors.clone()))
+            .map(|value| predictor(py, value, errors.clone(), mean_only))
             .transpose()?;
         let native = SurrogateMapping::new()
             .with_default_performance(default_performance.map(|value| value.0))

@@ -69,6 +69,7 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
                 "training_weights",
                 "diagnostic_weights",
                 "retain_folds",
+                "refit_all_rows",
             ],
         )? {
             match name.as_str() {
@@ -79,6 +80,7 @@ pub(super) fn validation_options(value: Option<&Value>) -> BridgeResult<CrossVal
                 "training_weights" => options.training_weights = training_weights(value)?,
                 "diagnostic_weights" => options.diagnostic_weights = optional_vector(Some(value))?,
                 "retain_folds" => options.retain_folds = checked_extract(value)?,
+                "refit_all_rows" => options.refit_all_rows = checked_extract(value)?,
                 _ => unreachable!(),
             }
         }
@@ -144,6 +146,7 @@ fn cross_validate(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
 }
 
 /// Copy native validation evidence, retained fold models, and accepted-row mappings independently.
+/// The all-rows model is None when `refit_all_rows` was false.
 fn cross_validation_result(record: CrossValidationResult<NativeModelState>) -> BridgeResult<Value> {
     let mut result = Record::new();
     result.set_item("predictions", record.predictions)?;
@@ -151,7 +154,7 @@ fn cross_validation_result(record: CrossValidationResult<NativeModelState>) -> B
     result.set_item("fold_index", record.fold_index)?;
     result.set_item("accepted_rows", record.accepted_rows)?;
     result.set_item("metrics", metrics_result(&record.metrics)?)?;
-    result.set_item("model", model_object(record.model))?;
+    result.set_item("model", record.model.map_or(Value::None, model_object))?;
     result.set_item(
         "fold_metrics",
         record
@@ -418,7 +421,7 @@ pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,
         "cross_validate",
-        "Independent native fold fits and an all-data model with accepted-row evidence.",
+        "Independent native fold fits and an all-data model with accepted-row evidence. options.refit_all_rows=False skips the all-data fit; model is then None.",
         VALIDATION_PARAMS,
         cross_validate,
     );

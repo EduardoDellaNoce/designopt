@@ -29,6 +29,7 @@ pub(super) fn optimizer_controls<'py>(
     result.set_item("initial_step", options.initial_step)?;
     result.set_item("step_tolerance", options.step_tolerance)?;
     result.set_item("retain_history", options.retain_history)?;
+    result.set_item("refined_starts", options.refined_starts)?;
     Ok(result)
 }
 

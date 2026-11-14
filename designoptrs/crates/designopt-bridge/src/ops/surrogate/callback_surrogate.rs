@@ -150,6 +150,8 @@ pub(crate) fn with_prediction_model<R>(
     }
 }
 
+/// Every method forwards to the retained model, so a native family keeps its specialized work saving.
+/// A callback model uses the protocol defaults, which predict every output with uncertainty.
 impl PredictionModel for NativeModelState {
     /// Predict finite sample-major means with the model's native uncertainty convention.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
@@ -159,6 +161,10 @@ impl PredictionModel for NativeModelState {
     fn predict_latent(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Prediction> {
         self.model().predict_latent(samples)
     }
+    /// Preserve specialized mean-only prediction.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_mean(samples)
+    }
     /// Preserve specialized selected-output prediction.
     fn predict_selected(
         &self,
@@ -166,6 +172,34 @@ impl PredictionModel for NativeModelState {
         indices: &[usize],
     ) -> designopt_core::Result<Prediction> {
         self.model().predict_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output latent prediction.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Prediction> {
+        self.model().predict_latent_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output mean prediction.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_mean_selected(samples, indices)
+    }
+    /// Preserve specialized selected-output latent mean prediction.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> designopt_core::Result<Array2<f64>> {
+        self.model().predict_latent_mean_selected(samples, indices)
+    }
+    /// Report the mean-equality capability of the retained model.
+    fn latent_mean_equals_mean(&self) -> bool {
+        self.model().latent_mean_equals_mean()
     }
 }
 impl TrainableModel for NativeModelState {
@@ -221,6 +255,18 @@ impl SurrogateModel for NativeModelState {
         w: ArrayView1<'_, f64>,
     ) -> designopt_core::Result<()> {
         self.model_mut().update_weighted(x, y, w)
+    }
+    /// Carry a native family's refit schedule into a fresh template copy. Callback models carry nothing.
+    fn carry_selection_from(&mut self, previous: &Self) {
+        if let (
+            Self::Native { family, .. },
+            Self::Native {
+                family: previous, ..
+            },
+        ) = (self, previous)
+        {
+            family.carry_selection_from(previous);
+        }
     }
 }
 

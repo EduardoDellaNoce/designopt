@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_surrogate::{
-    CrossValidationOptions, DesignOptError, ModelCandidate, ModelSelectionOptions, Prediction,
-    PredictionModel, Result, SurrogateModel, TrainableModel, TrainingData, ValidationPlan,
-    ValidationSplit, select_model,
+    CrossValidationOptions, DesignOptError, LinearSurrogate, ModelCandidate, ModelSelectionOptions,
+    Prediction, PredictionModel, Result, SurrogateModel, TrainableModel, TrainingData,
+    ValidationPlan, ValidationSplit, cross_validate, select_model,
 };
 use ndarray::{Array2, ArrayView2, array};
 use std::{cell::RefCell, rc::Rc};
@@ -313,4 +313,47 @@ fn candidate_failure_evidence_and_callback_error_boundaries_remain_truthful() {
     let weighted = select_model(&mut candidates[1..], x.view(), y.view(), &defaults, None).unwrap();
     assert_eq!(weighted.scores[0].loss, Some(0.0));
     assert_eq!(weighted.model_fits, 3);
+}
+
+/// Without the all-rows fit, cross-validation returns no model and one fit less, with the same held-out evidence.
+/// Every fold of a linear model reports the same predictor count, so the adjusted R-squared stays available.
+/// Model selection always needs the all-rows model, so it rejects the option instead of ignoring it.
+/// Protects against a skipped fit that changes predictions or metrics, or an option that selection ignores.
+#[test]
+fn cross_validation_without_the_all_rows_fit_keeps_the_held_out_evidence() {
+    let x = Array2::from_shape_fn((10, 2), |(i, j)| ((3 * i + 5 * j) % 10) as f64 / 9.0);
+    let y = Array2::from_shape_fn((10, 1), |(i, _)| {
+        1.0 + 2.0 * x[[i, 0]] - x[[i, 1]] + 0.1 * (i as f64).sin()
+    });
+    let refit = cross_validate(
+        LinearSurrogate::default,
+        x.view(),
+        y.view(),
+        &CrossValidationOptions::default(),
+    )
+    .unwrap();
+    let options = CrossValidationOptions {
+        refit_all_rows: false,
+        ..CrossValidationOptions::default()
+    };
+    let skipped = cross_validate(LinearSurrogate::default, x.view(), y.view(), &options).unwrap();
+    assert!(refit.model.is_some() && skipped.model.is_none());
+    assert_eq!(skipped.model_fits, refit.model_fits - 1);
+    assert_eq!(skipped.predictions, refit.predictions);
+    assert_eq!(skipped.metrics.mse, refit.metrics.mse);
+    assert_eq!(
+        skipped.metrics.adjusted_r_squared,
+        refit.metrics.adjusted_r_squared
+    );
+    let mut candidates = vec![ModelCandidate::new("linear", || {
+        Box::new(LinearSurrogate::default())
+    })];
+    let selection = ModelSelectionOptions {
+        validation: options,
+        ..ModelSelectionOptions::default()
+    };
+    assert!(matches!(
+        select_model(&mut candidates, x.view(), y.view(), &selection, None),
+        Err(DesignOptError::InvalidInput(_))
+    ));
 }

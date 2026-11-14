@@ -55,6 +55,34 @@ impl NativeFamily {
             Self::Factory(model) => model.as_mut(),
         }
     }
+
+    /// Carry the refit schedule of `previous` into the next fit when both hold the same family.
+    /// Each family applies `SurrogateModel::carry_selection_from`; different families carry nothing.
+    /// Boxed families call the method on the concrete model, because a box keeps the no-op default.
+    pub(crate) fn carry_selection_from(&mut self, previous: &Self) {
+        match (self, previous) {
+            (Self::Linear(model), Self::Linear(p)) => model.carry_selection_from(p),
+            (Self::Polynomial(model), Self::Polynomial(p)) => model.carry_selection_from(p),
+            (Self::Gaussian(model), Self::Gaussian(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            (Self::Radial(model), Self::Radial(p)) => model.carry_selection_from(p),
+            (Self::Kernel(model), Self::Kernel(p)) => model.carry_selection_from(p),
+            (Self::SupportVector(model), Self::SupportVector(p)) => model.carry_selection_from(p),
+            (Self::Tree(model), Self::Tree(p)) => model.carry_selection_from(p),
+            (Self::Ensemble(model), Self::Ensemble(p)) => model.carry_selection_from(p),
+            (Self::Neural(model), Self::Neural(p)) => model.carry_selection_from(p),
+            (Self::Nonlinear(model), Self::Nonlinear(p)) => model.carry_selection_from(p),
+            (Self::Stepwise(model), Self::Stepwise(p)) => model.carry_selection_from(p),
+            (Self::RandomFeature(model), Self::RandomFeature(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            (Self::Factory(model), Self::Factory(p)) => {
+                model.as_mut().carry_selection_from(p.as_ref())
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Construct a native family with explicit named controls and unchanged native defaults.
@@ -495,6 +523,7 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
                 "folds" => settings.folds = checked_extract(value)?,
                 "seed" => settings.seed = checked_extract(value)?,
                 "retain_history" => settings.retain_history = checked_extract(value)?,
+                "search_interval" => settings.search_interval = checked_extract(value)?,
                 "estimator_options" => estimator_options = Some(value.clone()),
                 "candidates" => candidate_options = Some(value),
                 _ => {

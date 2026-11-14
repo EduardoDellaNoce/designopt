@@ -8,7 +8,7 @@
 //! The shared public kernel remains unchanged for support-vector models.
 
 use crate::gaussian_process::{location_scale, transform};
-use crate::linalg::{array, least_squares};
+use crate::linalg::{PREDICTION_BLOCK_ROWS, array, least_squares, predict_in_blocks, row_blocks};
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::{DesignOptError, Result};
@@ -85,26 +85,49 @@ impl KernelRidgeSurrogate {
 
 impl PredictionModel for KernelRidgeSurrogate {
     /// Multiply fitted dual coefficients by query-to-center kernel values. Reject nonfinite predictions.
+    ///
+    /// Large query batches are evaluated in row blocks of `PREDICTION_BLOCK_ROWS`, so the query-to-center
+    /// matrix stays small. The private radial path keeps its two batch decisions: the norm expansion applies
+    /// only when it applies to every query row, and its means are used only when every block passes the
+    /// roundoff bound. Otherwise every row uses the general kernel. Each row value therefore keeps its bits.
     fn predict(&self, samples: ArrayView2<'_, f64>) -> Result<Prediction> {
         let fit = self.fitted.as_ref().ok_or_else(unfitted)?;
         validate_query(samples, fit.centers.ncols())?;
         let queries = transform(samples, &fit.mean, &fit.scale)?;
+        let outputs = fit.dual.ncols();
         if fit.certified_cholesky && fit.options.kernel == RegressionKernel::RadialBasis {
-            let fast = ridge_radial_matrix(queries.view(), fit.centers.view(), fit.gamma);
-            let mean = fast.values.dot(&fit.dual);
-            if ridge_prediction_bound(&fast, &fit.dual, &fit.response_scale, mean.view()) {
+            let expansion = ridge_norm_expansion_applies(queries.view(), fit.centers.view());
+            let mut mean = Array2::zeros((queries.nrows(), outputs));
+            let mut admitted = true;
+            for rows in row_blocks(queries.nrows(), PREDICTION_BLOCK_ROWS) {
+                let rows = ndarray::Slice::from(rows);
+                let block = queries.slice_axis(ndarray::Axis(0), rows);
+                let fast = ridge_radial_matrix(block, fit.centers.view(), fit.gamma, expansion);
+                let block_mean = fast.values.dot(&fit.dual);
+                if !ridge_prediction_bound(&fast, &fit.dual, &fit.response_scale, block_mean.view())
+                {
+                    admitted = false;
+                    break;
+                }
+                mean.slice_axis_mut(ndarray::Axis(0), rows)
+                    .assign(&block_mean);
+            }
+            if admitted {
                 return Prediction::new(mean, None, None);
             }
         }
-        let kernel = kernel_matrix(
-            queries.view(),
-            fit.centers.view(),
-            fit.options.kernel,
-            fit.gamma,
-            fit.options.degree,
-            fit.options.coefficient,
-        )?;
-        Prediction::new(kernel.dot(&fit.dual), None, None)
+        let mean = predict_in_blocks(queries.view(), outputs, PREDICTION_BLOCK_ROWS, |rows| {
+            let kernel = kernel_matrix(
+                rows,
+                fit.centers.view(),
+                fit.options.kernel,
+                fit.gamma,
+                fit.options.degree,
+                fit.options.coefficient,
+            )?;
+            Ok(kernel.dot(&fit.dual))
+        })?;
+        Prediction::new(mean, None, None)
     }
 }
 
@@ -587,37 +610,49 @@ fn ridge_direct_pair(
     }
 }
 
+/// Return the squared Euclidean norm of a finite row, or NaN when a coordinate square is not a normal float.
+/// Relative dot-product bounds require normal coordinate products. A nonnormal square disables expansion.
+fn ridge_squared_norm(row: ArrayView1<'_, f64>) -> f64 {
+    let mut norm = 0.0;
+    for &value in row {
+        let term = value * value;
+        if !term.is_finite() || (value != 0.0 && !term.is_normal()) {
+            return f64::NAN;
+        }
+        norm += term;
+    }
+    norm
+}
+
+/// Return true when every row of both finite row sets has a finite squared norm with normal coordinate squares.
+/// Then the norm expansion `|a|^2 + |b|^2 - 2 a.b` can evaluate the squared distances of the whole batch.
+/// This is one decision for a complete query batch, so a blocked prediction makes it before its first block.
+fn ridge_norm_expansion_applies(left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>) -> bool {
+    left.rows()
+        .into_iter()
+        .chain(right.rows())
+        .all(|row| ridge_squared_norm(row).is_finite())
+}
+
 /// Evaluate private kernel ridge radial values from finite aligned rows and positive gamma.
 /// Matrix multiplication expands squared distance. Its error bound detects cancellation near coincident or translated rows.
 /// Direct squared differences avoid cancellation. Stable hypot handles remaining extreme-value cases.
+/// `expansion` is `ridge_norm_expansion_applies` of the complete query batch and the centers. Without it,
+/// every entry uses the direct formula. Each row then depends only on its own coordinates and on `expansion`.
 fn ridge_radial_matrix(
     left: ArrayView2<'_, f64>,
     right: ArrayView2<'_, f64>,
     gamma: f64,
+    expansion: bool,
 ) -> RidgeRadialMatrix {
     let width = left.ncols();
     let distance_roundoff = ridge_roundoff(2 * width + 8);
     let reference_roundoff = ridge_roundoff(4 * width + 16);
-    // Relative dot-product bounds require normal coordinate products. A nonnormal square disables expansion.
-    let squared_norm = |row: ArrayView1<'_, f64>| {
-        let mut norm = 0.0;
-        for &value in row {
-            let term = value * value;
-            if !term.is_finite() || (value != 0.0 && !term.is_normal()) {
-                return f64::NAN;
-            }
-            norm += term;
-        }
-        norm
-    };
-    let left_norm = Array1::from_shape_fn(left.nrows(), |row| squared_norm(left.row(row)));
-    let right_norm = Array1::from_shape_fn(right.nrows(), |row| squared_norm(right.row(row)));
+    let left_norm = Array1::from_shape_fn(left.nrows(), |row| ridge_squared_norm(left.row(row)));
+    let right_norm = Array1::from_shape_fn(right.nrows(), |row| ridge_squared_norm(right.row(row)));
     let left_root_norm = left_norm.mapv(f64::sqrt);
     let right_root_norm = right_norm.mapv(f64::sqrt);
-    let finite_norms = left_norm
-        .iter()
-        .chain(right_norm.iter())
-        .all(|value| value.is_finite());
+    let finite_norms = expansion;
     let mut values = if finite_norms {
         left.dot(&right.t())
     } else {

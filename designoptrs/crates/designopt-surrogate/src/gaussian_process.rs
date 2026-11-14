@@ -333,6 +333,19 @@ pub struct GaussianProcessOptions {
     pub retain_history: bool,
     /// Reuse of the previous fit by append updates. The default repeats the complete fit.
     pub refit_policy: GaussianRefitPolicy,
+    /// Positive count of query rows that one custom covariance callback receives during prediction. Default: 1.
+    ///
+    /// With the default, prediction calls the callback twice per query row and output: once for the cross
+    /// covariance against the training rows and once for the 1-by-1 prior covariance. With `b > 1`, one call
+    /// receives up to `b` query rows for the cross covariance (training rows by `b`), and one call receives the
+    /// same rows for the prior covariance (`b` by `b`, of which only the diagonal is used). A mean-only request
+    /// skips the prior calls. Built-in covariances and fitting do not read this value.
+    ///
+    /// Tradeoff: about `2 q / b` calls replace `2 q` calls for `q` query rows, and the training matrix is sent
+    /// `q / b` times instead of `q` times. The prior call computes `b * b` values instead of `b`. A callback whose
+    /// values do not depend on the other rows of a call gives the same predictions. A callback that depends on
+    /// the call shape or on its call count can give other values, other errors, or other admitted variances.
+    pub covariance_callback_rows: usize,
 }
 
 impl Default for GaussianProcessOptions {
@@ -378,6 +391,7 @@ impl Default for GaussianProcessOptions {
             maximum_model_selection_fits: 256,
             retain_history: false,
             refit_policy: GaussianRefitPolicy::default(),
+            covariance_callback_rows: 1,
         }
     }
 }
@@ -457,12 +471,16 @@ struct GaussianFit {
 
 /// Independent-output Gaussian-process regression with transactional fitting and optional diagnostics.
 /// Each likelihood takes cubic time and quadratic storage in the accepted training-row count.
+///
+/// A clone shares the fitted factors and the retained training rows of the last successful fit through
+/// reference counting (`Rc`), because a fit replaces that state as a whole and never changes it in place.
+/// A clone therefore costs the options and the diagnostics, not `outputs * n^2` factor entries.
 #[derive(Debug, Clone, Default)]
 pub struct GaussianProcessSurrogate {
     pub options: GaussianProcessOptions,
     callbacks: GaussianCallbacks,
-    data: Option<TrainingData>,
-    fitted: Option<Vec<GaussianFit>>,
+    data: Option<Rc<TrainingData>>,
+    fitted: Option<Rc<Vec<GaussianFit>>>,
     pub diagnostics: Option<GaussianProcessFitDiagnostics>,
     /// Selected family of each output of the last successful fit, for the refit policy of append updates.
     families: Option<Vec<SelectedFamily>>,
@@ -711,8 +729,10 @@ impl GaussianProcessSurrogate {
 /// For row `q`, the cross covariance `k` holds one value per training row. The mean is the trend plus
 /// `k'alpha`, with `alpha = K^-1 (y - trend)` from the fit. The latent variance is `prior - ||L^-1 k||^2`,
 /// where `L L'` is the fitted covariance `K`. Response variance adds the observation noise variance.
-/// Custom covariance callbacks receive one query row per call, in row order, as before.
-/// A mean-only request calls them only for the cross covariance of each row.
+/// Custom covariance callbacks receive one query row per call, in row order, by default. With
+/// `covariance_callback_rows = b > 1` (fit-time options), one cross call and one prior call serve each block
+/// of `b` rows; each row then reads its column of the cross values and its diagonal prior entry.
+/// A mean-only request calls them only for the cross covariance.
 ///
 /// Theory: `k' K^-1 k = k' L^-T L^-1 k = ||L^-1 k||^2`, so one forward substitution replaces the solve
 /// with `K`. Every row uses the same operations whatever the other rows are. A query therefore gets the
@@ -753,10 +773,29 @@ fn predict_output(
     let lower = fit.factor.l_dirty().as_slice();
     let alpha = fit.alpha.as_slice();
     let mut covariance = vec![0.0; fit.scaled_samples.nrows()];
+    // Custom covariance callbacks receive `covariance_callback_rows` query rows per call. With one row per
+    // call (the default) the callback values come row by row below. Otherwise one cross call and one prior
+    // call serve a block of rows, and each row reads its own column and diagonal entry.
+    let callback_rows = fit.options.covariance_callback_rows.max(1);
+    let mut callback_block: Option<CallbackBlock> = None;
     for row in 0..samples.nrows() {
         let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
+        if fit.callbacks.covariance.is_some() && callback_rows > 1 && row % callback_rows == 0 {
+            let end = (row + callback_rows).min(samples.nrows());
+            callback_block = Some(CallbackBlock::evaluate(
+                fit,
+                queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..end)),
+                row,
+                kind.is_some(),
+            )?);
+        }
         // Cross covariance between this query row and every training row.
-        if fit.callbacks.covariance.is_some() {
+        if let Some(block) = &callback_block {
+            covariance
+                .iter_mut()
+                .zip(block.cross.column(row - block.first_row))
+                .for_each(|(target, &value)| *target = value);
+        } else if fit.callbacks.covariance.is_some() {
             let cross = checked_covariance(
                 fit.scaled_samples.view(),
                 query,
@@ -793,7 +832,10 @@ fn predict_output(
             means[[row, 0]] += correction;
             continue;
         };
-        let prior = if fit.callbacks.covariance.is_some() {
+        let prior = if let Some(prior) = callback_block.as_ref().and_then(|block| block.prior(row))
+        {
+            prior
+        } else if fit.callbacks.covariance.is_some() {
             checked_covariance(
                 query,
                 query,
@@ -831,6 +873,61 @@ fn predict_output(
         deviations[[row, 0]] = variance.sqrt();
     }
     Prediction::new(means, deviations, kind)
+}
+
+/// Custom covariance values of one block of query rows, from one cross call and an optional prior call.
+/// Used only when `GaussianProcessOptions::covariance_callback_rows` is above one.
+struct CallbackBlock {
+    /// Index of the first query row of the block.
+    first_row: usize,
+    /// Cross covariance: one row per training row and one column per block query row.
+    cross: Array2<f64>,
+    /// Prior covariance of the block rows with themselves, when deviations are requested.
+    prior: Option<Array2<f64>>,
+}
+
+impl CallbackBlock {
+    /// Request the cross covariance of the block rows, and their prior covariance when `with_prior` is true.
+    /// Inputs are the fitted output, the block rows in fitted coordinates, and the index of the first row.
+    /// The callback checks are those of the one-row requests; the prior must also be symmetric.
+    fn evaluate(
+        fit: &GaussianFit,
+        rows: ArrayView2<'_, f64>,
+        first_row: usize,
+        with_prior: bool,
+    ) -> Result<Self> {
+        let cross = checked_covariance(
+            fit.scaled_samples.view(),
+            rows,
+            fit.length_scales.view(),
+            &fit.options,
+            &fit.callbacks,
+            false,
+        )?;
+        let prior = with_prior
+            .then(|| {
+                checked_covariance(
+                    rows,
+                    rows,
+                    fit.length_scales.view(),
+                    &fit.options,
+                    &fit.callbacks,
+                    true,
+                )
+            })
+            .transpose()?;
+        Ok(Self {
+            first_row,
+            cross,
+            prior,
+        })
+    }
+
+    /// Return the prior variance of query row `row` (a diagonal entry), or None without a prior request.
+    fn prior(&self, row: usize) -> Option<f64> {
+        let local = row - self.first_row;
+        self.prior.as_ref().map(|prior| prior[[local, local]])
+    }
 }
 
 /// Evaluate the built-in covariance between a training row and a query row in fitted coordinates, at unit signal.
@@ -949,6 +1046,15 @@ impl PredictionModel for GaussianProcessSurrogate {
         columns: &[usize],
     ) -> Result<Prediction> {
         self.predict_columns(samples, columns, Some(UncertaintyKind::Latent))
+    }
+
+    /// Return the means of every output. No posterior variance is solved.
+    /// The means keep the bits of `predict`, because the mean does not use the variance terms.
+    /// A custom covariance callback receives only the cross covariance of each row, not the self covariance.
+    /// A posterior variance that `predict` would reject as negative raises no error here.
+    fn predict_mean(&self, samples: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        let outputs: Vec<usize> = (0..self.fitted.as_ref().ok_or_else(unfitted)?.len()).collect();
+        Ok(self.predict_columns(samples, &outputs, None)?.mean)
     }
 
     /// Return the means of the requested outputs. No posterior variance is solved.
@@ -1190,8 +1296,8 @@ impl GaussianProcessSurrogate {
             outputs: diagnostics,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         });
-        self.fitted = Some(fits);
-        self.data = Some(data);
+        self.fitted = Some(Rc::new(fits));
+        self.data = Some(Rc::new(data));
         self.families = Some(families);
         Ok(())
     }
@@ -1252,7 +1358,7 @@ fn warm_started_options(
 impl SurrogateModel for GaussianProcessSurrogate {
     /// Borrow the accepted original-unit paired rows from the last successful fit.
     fn training_data(&self) -> Option<&TrainingData> {
-        self.data.as_ref()
+        self.data.as_deref()
     }
 
     /// Append compatible finite observations and refit the combined rows, as the default update does.
@@ -1322,6 +1428,11 @@ fn validate_options(options: &GaussianProcessOptions, dimensions: usize) -> Resu
     if options.refit_policy.family_search_interval == 0 {
         return Err(DesignOptError::InvalidInput(
             "Gaussian-process family search interval must be positive".into(),
+        ));
+    }
+    if options.covariance_callback_rows == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "Gaussian-process covariance callback rows must be positive".into(),
         ));
     }
     Ok(())

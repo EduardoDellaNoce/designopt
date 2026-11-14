@@ -21,7 +21,11 @@ assert!(prediction.standard_deviation.is_none());
 ```
 
 `PredictionModel` supplies prediction and optional latent prediction.
+`predict_mean` and the selected-output methods let a caller skip deviation work and unrequested outputs.
+A model overrides them only when the returned means keep their values; the Gaussian process does.
 `TrainableModel` adds fitting. `SurrogateModel` adds retained observations and append-and-refit updates.
+`SurrogateModel::carry_selection_from` lets a learning loop pass a hyperparameter selection to its fresh model.
+`RegressionFactoryOptions::search_interval` (default 1) uses it to search only in every `k`-th fit of a sequence.
 The traits support boxed heterogeneous models and mutable callbacks without thread-safety requirements.
 
 `TrainableModel::fit_generalized` accepts a finite square observation weight matrix through the same boxed interfaces.
@@ -319,6 +323,7 @@ These signals remain distinct from undefined NaN metrics and invalid-input failu
 
 `cross_validate` predicts each accepted observation from a fresh model fitted without its held-out fold.
 It reconstructs original row order and fits a final model to all observations.
+`CrossValidationOptions::refit_all_rows = false` skips that final fit and returns no model.
 Default folds are balanced and shuffled with seed zero.
 Explicit group labels keep related observations in the same held-out fold.
 Scoring weights and training weights are separate choices.
@@ -503,6 +508,8 @@ A checked approximate inverse provides a second certificate before the original 
 The solve residual bounds error relative to the exact rounded regularized system.
 That bound does not claim bit equality with the old SVD solution. Tests compare complete fits separately.
 Admitted radial predictions can construct kernel values with native matrix products.
+Kernel-ridge, radial-basis, and polynomial predictions run in blocks of at most 16,384 query rows.
+Each row keeps its value; the batch decisions of the kernel-ridge radial path still cover the whole query batch.
 Cancellation and extreme-value guards use direct differences or the original stable kernel when required.
 The shared kernel used by support-vector models retains its existing arithmetic.
 
@@ -519,6 +526,7 @@ Every row uses the same operations whatever the other rows are. A query gets the
 and identical queries tie exactly. Acquisition searches that evaluate one row therefore agree with batch scores.
 Built-in kernels sum squared scaled coordinate differences directly when every square is a normal float.
 Subnormal or huge differences use the stable `hypot` distance. Custom covariance callbacks receive one query row per call.
+`GaussianProcessOptions::covariance_callback_rows` (default 1) can send a block of query rows per callback call.
 Tradeoff: a blocked solve with matrix products is faster for large batches, but its result depends on the batch.
 The squared norm uses compensated summation, because `prior - ||L^-1 k||^2` cancels most digits when the variance is small.
 No admission bound guards this path. The error of the fitted `alpha` dominates the mean error on ill-conditioned fits.

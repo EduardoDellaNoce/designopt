@@ -613,8 +613,8 @@ class Surrogate:
         """Append valid observations and refit; failed replacement preserves prior state."""
         ...
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: Sequence[int] | None=None) -> Prediction:
-        """Predict finite query rows with optional latent uncertainty and selected outputs."""
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: Sequence[int] | None=None, uncertainty: bool=True) -> Prediction:
+        """Predict finite query rows with optional latent uncertainty and selected outputs; uncertainty=False returns means only."""
         ...
 
     def fit_generalized(self, samples: ArrayLike, measures: ArrayLike, weight_matrix: ArrayLike) -> None:
@@ -948,8 +948,8 @@ class ResponseLimits:
 class SelectedSurrogate:
     """Describe checked native fields for SelectedSurrogate."""
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
-        """Use checked native inputs and return copied evidence for predict."""
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None, uncertainty: bool=True) -> Prediction:
+        """Predict finite query rows with optional latent uncertainty and selected outputs; uncertainty=False returns means only."""
         ...
 
     def fit(self, samples: ArrayLike, measures: ArrayLike, *, weights: ArrayLike | None=None) -> None:
@@ -1242,8 +1242,8 @@ class CallbackSurrogate:
         """Use checked native inputs and return copied evidence for update."""
         ...
 
-    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None) -> Prediction:
-        """Use checked native inputs and return copied evidence for predict."""
+    def predict(self, samples: ArrayLike, *, latent: bool=False, outputs: list[int] | None=None, uncertainty: bool=True) -> Prediction:
+        """Predict finite query rows with optional latent uncertainty and selected outputs; uncertainty=False returns means only."""
         ...
 
     @property
@@ -1809,7 +1809,7 @@ class SurrogateMapping(Generic[PerformanceT, FeasibilityT]):
         """Return this runtime class with both static model-output types preserved."""
         ...
 
-    def __new__(cls, *, performance_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[PerformanceT]] | None=None, feasibility_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[FeasibilityT]] | None=None, default_performance: ArrayLike | None=None, default_feasibility: ArrayLike | None=None, performance_trusted_range: ArrayLike | None=None, feasibility_trusted_range: ArrayLike | None=None) -> SurrogateMapping[PerformanceT, FeasibilityT]:
+    def __new__(cls, *, performance_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[PerformanceT]] | None=None, feasibility_model: Surrogate | CallbackSurrogate | Callable[[FloatArray], MappingPrediction[FeasibilityT]] | None=None, default_performance: ArrayLike | None=None, default_feasibility: ArrayLike | None=None, performance_trusted_range: ArrayLike | None=None, feasibility_trusted_range: ArrayLike | None=None, mean_only: bool=False) -> SurrogateMapping[PerformanceT, FeasibilityT]:
         """Use checked native inputs and return copied evidence for __new__."""
         ...
 

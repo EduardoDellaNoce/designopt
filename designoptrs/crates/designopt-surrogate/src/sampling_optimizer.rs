@@ -243,7 +243,8 @@ fn validate_problem(problem: &SamplingAcquisitionProblem<'_>) -> Result<()> {
     {
         return Err(DesignOptError::InvalidInput("native optimizer needs representable box lengths, relative step in (0,1], and positive finite tolerance".into()));
     }
-    Ok(())
+    // One start is always refined; only a zero start count is invalid.
+    problem.options.validate_refined_starts()
 }
 
 /// Evaluate one checked candidate batch. Count actual callback query rows; scalar gain and residual calls remain distinct work.

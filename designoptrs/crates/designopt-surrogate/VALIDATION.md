@@ -158,6 +158,9 @@ A candidate can fail before completing all folds, so actual fits can be below `c
 The final model uses every accepted finite observation, independently of training omissions during validation.
 Final fitting preserves the existing optional observation-weight behavior.
 Final-fit errors propagate. No replacement success result is fabricated.
+Selection always needs this final model, so it rejects `validation.refit_all_rows = false` with an input error.
+`cross_validate` accepts that option: it then returns no model, one fit less, and the same held-out evidence.
+Its adjusted R-squared uses the fold models' common predictor count, or none when the counts differ.
 
 ## Independent fitting and diagnostic weights
 
@@ -212,7 +215,8 @@ let options = CrossValidationOptions {
 let result = cross_validate(LinearSurrogate::default, samples.view(), measures.view(), &options)?;
 assert!((result.predictions[[0, 0]] - 16.0 / 3.0).abs() < 1e-10);
 assert!((result.metrics.mse[0] - 2995.0 / 144.0).abs() < 1e-10);
-assert!((result.model.predict(array![[0.0]].view())?.mean[[0, 0]] - 22.0 / 7.0).abs() < 1e-10);
+let model = result.model.as_ref().expect("the default refit_all_rows keeps the all-rows model");
+assert!((model.predict(array![[0.0]].view())?.mean[[0, 0]] - 22.0 / 7.0).abs() < 1e-10);
 assert_eq!(result.model_fits, 3);
 # Ok::<(), designopt_surrogate::DesignOptError>(())
 ```

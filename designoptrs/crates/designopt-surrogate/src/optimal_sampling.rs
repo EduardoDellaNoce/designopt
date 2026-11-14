@@ -244,6 +244,13 @@ fn sample_optimal(
     {
         return Err(DesignOptError::InvalidInput("optimal sampling needs positive trial count and nonnegative non-NaN exploration factor".into()));
     }
+    // Limit sampling ranks trials by constraint feasibility as well as gain, so a gain-only start ranking
+    // would be the wrong rule here. Reject the option instead of ignoring it.
+    if options.optimizer.refined_starts.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "optimal sampling optimizes every trial: leave optimizer.refined_starts unset".into(),
+        ));
+    }
     let mut diagnostics = OptimalSamplingDiagnostics {
         target: target.clone(),
         mode,

@@ -3,7 +3,7 @@
 //! Automatic search draws 50 settings, evaluates five held-out folds, then refits the first lowest-MSE setting.
 //! Direct native estimator constructors remain available. Candidate errors abort rather than becoming successful fits.
 
-use crate::protocol::{unfitted, validate_query};
+use crate::protocol::{appended_raw_rows, appended_training, unfitted, validate_query};
 use crate::random_feature_kernel::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, interquartile_range,
 };
@@ -56,6 +56,18 @@ pub struct RegressionFactoryOptions {
     pub seed: u64,
     /// Retain every trial's settings and original-unit validation MSE. Counts and selected settings always remain available.
     pub retain_history: bool,
+    /// Positive interval of the hyperparameter search in a sequence of fits. Default: 1, a search in every fit.
+    ///
+    /// A fit continues a sequence when it is an append update (`SurrogateModel::update` or `update_weighted`),
+    /// or a replacement fit that a learning loop prepared with `SurrogateModel::carry_selection_from`.
+    /// With `k > 1`, such a fit searches only when `k - 1` fits without search have followed the last search.
+    /// The other fits keep each output's previously selected setting and fit it once, without validation folds.
+    /// A direct `fit` always searches. The `OneFit` policy has no search, so the interval does not change it.
+    ///
+    /// Tradeoff: a fit without search costs one fit per output instead of `trials * folds + 1`, but it does not
+    /// test other settings on the new data. The kept setting can lag behind the data, so the model can be worse.
+    /// Such a fit reports `reused_selection = true`, no validation fits, and no selected validation error.
+    pub search_interval: usize,
 }
 
 impl Default for RegressionFactoryOptions {
@@ -67,6 +79,7 @@ impl Default for RegressionFactoryOptions {
             folds: 5,
             seed: 0,
             retain_history: false,
+            search_interval: 1,
         }
     }
 }
@@ -119,6 +132,9 @@ pub struct RegressionFactoryOutputDiagnostics {
     pub final_fits: usize,
     pub validation_prediction_rows: usize,
     pub trials: Option<Vec<RegressionFactoryTrial>>,
+    /// True when the fit kept the setting of an earlier search (`RegressionFactoryOptions::search_interval`).
+    /// Then `selected_index` and `selected_parameters` describe that earlier selection, and no validation ran.
+    pub reused_selection: bool,
 }
 
 /// Complete factory fit counts and elapsed time. Each output receives its own final fitted scalar model.
@@ -173,6 +189,26 @@ pub struct RegressionFactorySurrogate {
     data: Option<TrainingData>,
     fitted: Vec<FittedRegression>,
     pub diagnostics: Option<RegressionFactoryDiagnostics>,
+    /// Selected setting of each output in the last successful fit, for `RegressionFactoryOptions::search_interval`.
+    selected: Vec<SelectedSetting>,
+    /// Fits without search since the last fit that searched.
+    fits_since_search: usize,
+    /// The selection of a previous model, carried into the next fit by `carry_selection_from`.
+    carried: Option<CarriedSelection>,
+}
+
+/// One output's selected complete candidate and its index in the search that selected it.
+#[derive(Debug, Clone)]
+struct SelectedSetting {
+    index: usize,
+    family: RegressionFactoryFamily,
+}
+
+/// The selection of an earlier fit in a sequence of fits, and the fits without search since its search.
+#[derive(Debug, Clone)]
+struct CarriedSelection {
+    settings: Vec<SelectedSetting>,
+    fits_since_search: usize,
 }
 
 impl RegressionFactorySurrogate {
@@ -182,6 +218,14 @@ impl RegressionFactorySurrogate {
             options,
             ..Self::default()
         }
+    }
+
+    /// Return the selection of the last successful fit as the start of the next fit in a sequence, or None before a fit.
+    fn own_selection(&self) -> Option<CarriedSelection> {
+        (!self.selected.is_empty()).then(|| CarriedSelection {
+            settings: self.selected.clone(),
+            fits_since_search: self.fits_since_search,
+        })
     }
 }
 
@@ -237,13 +281,38 @@ impl TrainableModel for RegressionFactorySurrogate {
 
     /// Fit each candidate on its training folds only. Any candidate error preserves the prior complete factory fit.
     /// Five-fold automatic validation uses contiguous balanced folds, as an unshuffled regression KFold does.
+    /// A selection carried by `carry_selection_from` applies to this fit attempt only; see `search_interval`.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
         measures: ArrayView2<'_, f64>,
         weights: Option<ArrayView1<'_, f64>>,
     ) -> Result<()> {
+        let carried = self.carried.take();
+        self.fit_in_sequence(samples, measures, weights, carried)
+    }
+}
+
+impl RegressionFactorySurrogate {
+    /// Fit as `fit_weighted` describes. `carried` is the selection of the previous fit in a sequence of fits.
+    ///
+    /// The search runs unless all of these hold: a selection is carried, the policy searches, the carried
+    /// selection has one setting per output, and fewer than `search_interval - 1` fits without search have
+    /// followed its search. Otherwise each output fits its carried setting once, and no validation runs.
+    /// Inputs are paired sample-major arrays and optional raw-row weights. State changes only on success.
+    fn fit_in_sequence(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        weights: Option<ArrayView1<'_, f64>>,
+        carried: Option<CarriedSelection>,
+    ) -> Result<()> {
         let start = Instant::now();
+        if self.options.search_interval == 0 {
+            return Err(DesignOptError::InvalidInput(
+                "regression factory search interval must be positive".into(),
+            ));
+        }
         let data = TrainingData::from_relative_weights(samples, measures, weights)?;
         let one_fit = matches!(self.options.search, RegressionFactorySearch::OneFit);
         if !one_fit && (self.options.folds < 2 || self.options.folds > data.samples.nrows()) {
@@ -251,6 +320,12 @@ impl TrainableModel for RegressionFactorySurrogate {
                 "regression factory folds must be between two and the retained row count".into(),
             ));
         }
+        // Selection reuse: keep the carried settings while the search interval allows it.
+        let reused = carried.filter(|carried| {
+            !one_fit
+                && carried.settings.len() == data.measures.ncols()
+                && carried.fits_since_search + 1 < self.options.search_interval
+        });
         if matches!(self.options.search, RegressionFactorySearch::Automatic)
             && self.options.trials == 0
         {
@@ -279,7 +354,7 @@ impl TrainableModel for RegressionFactorySurrogate {
                     .into(),
             ));
         }
-        let folds = if one_fit {
+        let folds = if one_fit || reused.is_some() {
             Vec::new()
         } else {
             contiguous_folds(data.samples.nrows(), self.options.folds)
@@ -290,6 +365,7 @@ impl TrainableModel for RegressionFactorySurrogate {
             .map(|validation| FoldRows::new(&data, validation))
             .collect();
         let mut fitted = Vec::new();
+        let mut selected_settings = Vec::with_capacity(data.measures.ncols());
         let mut diagnostics = RegressionFactoryDiagnostics {
             accepted_rows: data.samples.nrows(),
             discarded_rows: data.discarded_rows,
@@ -299,6 +375,33 @@ impl TrainableModel for RegressionFactorySurrogate {
         };
         for output in 0..data.measures.ncols() {
             let response = data.measures.select(Axis(1), &[output]);
+            if let Some(reused) = &reused {
+                // A fit without search: refit the setting of the earlier search once on all rows.
+                let setting = &reused.settings[output];
+                let mut model = construct(&setting.family);
+                model.model_mut().fit_weighted(
+                    data.samples.view(),
+                    response.view(),
+                    data.sample_weights.as_ref().map(|w| w.view()),
+                )?;
+                diagnostics.model_fits += 1;
+                diagnostics
+                    .outputs
+                    .push(RegressionFactoryOutputDiagnostics {
+                        selected_index: setting.index,
+                        selected_parameters: parameters(&setting.family),
+                        selected_mean_squared_error: None,
+                        candidate_count: 0,
+                        validation_fits: 0,
+                        final_fits: 1,
+                        validation_prediction_rows: 0,
+                        trials: self.options.retain_history.then(Vec::new),
+                        reused_selection: true,
+                    });
+                selected_settings.push(setting.clone());
+                fitted.push(model);
+                continue;
+            }
             // The training responses of a fold depend on the output only.
             let fold_responses: Vec<Array2<f64>> = fold_data
                 .iter()
@@ -409,10 +512,17 @@ impl TrainableModel for RegressionFactorySurrogate {
                         candidates.len() * data.samples.nrows()
                     },
                     trials,
+                    reused_selection: false,
                 });
+            selected_settings.push(SelectedSetting {
+                index: selected,
+                family: candidates[selected].clone(),
+            });
             fitted.push(model);
         }
         diagnostics.elapsed_seconds = start.elapsed().as_secs_f64();
+        self.fits_since_search = reused.map_or(0, |reused| reused.fits_since_search + 1);
+        self.selected = selected_settings;
         self.fitted = fitted;
         self.data = Some(data);
         self.diagnostics = Some(diagnostics);
@@ -423,6 +533,42 @@ impl TrainableModel for RegressionFactorySurrogate {
 impl SurrogateModel for RegressionFactorySurrogate {
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
+    }
+
+    /// Append compatible finite observations and refit the combined rows without weights, as the default update does.
+    /// The fit continues the sequence of this model, so `search_interval` decides whether it searches.
+    fn update(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+    ) -> Result<()> {
+        let combined = appended_training(self.training_data(), samples, measures)?;
+        let carried = self.own_selection();
+        self.fit_in_sequence(
+            combined.samples.view(),
+            combined.measures.view(),
+            None,
+            carried,
+        )
+    }
+
+    /// Append raw observations and refit with weights for every combined row, as the default weighted update does.
+    /// The fit continues the sequence of this model, so `search_interval` decides whether it searches.
+    fn update_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        combined_weights: ArrayView1<'_, f64>,
+    ) -> Result<()> {
+        let (x, y) = appended_raw_rows(self.training_data(), samples, measures)?;
+        let carried = self.own_selection();
+        self.fit_in_sequence(x.view(), y.view(), Some(combined_weights), carried)
+    }
+
+    /// Carry the selection and the search schedule of `previous` into the next fit of this model.
+    /// A previous model without a successful fit carries nothing, so the next fit searches.
+    fn carry_selection_from(&mut self, previous: &Self) {
+        self.carried = previous.own_selection();
     }
 }
 

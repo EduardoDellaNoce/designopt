@@ -64,12 +64,24 @@ fn independent_vectors_change_fitting_and_reporting_separately() {
     }
     close(result.metrics.mse[0], 2995.0 / 144.0);
     close(
-        result.model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
+        result
+            .model
+            .as_ref()
+            .unwrap()
+            .predict(array![[0.0]].view())
+            .unwrap()
+            .mean[[0, 0]],
         22.0 / 7.0,
     );
     assert_eq!(result.model_fits, 3);
     assert_eq!(
-        result.model.training_data().unwrap().sample_weights,
+        result
+            .model
+            .as_ref()
+            .unwrap()
+            .training_data()
+            .unwrap()
+            .sample_weights,
         Some(array![1.0, 3.0, 2.0, 1.0])
     );
     let different_diagnostics = cross_validate(
@@ -94,6 +106,8 @@ fn independent_vectors_change_fitting_and_reporting_separately() {
     close(
         ordinary_fit
             .model
+            .as_ref()
+            .unwrap()
             .predict(array![[0.0]].view())
             .unwrap()
             .mean[[0, 0]],
@@ -196,7 +210,13 @@ fn quadratic_weights_keep_native_meaning_and_both_observation_axes() {
     close(result.predictions[[0, 0]], 5.0);
     close(result.predictions[[2, 0]], 8.0 / 7.0);
     close(
-        result.model.predict(array![[0.0]].view()).unwrap().mean[[0, 0]],
+        result
+            .model
+            .as_ref()
+            .unwrap()
+            .predict(array![[0.0]].view())
+            .unwrap()
+            .mean[[0, 0]],
         38.0 / 13.0,
     );
     // A nonfinite raw design removes row 1 from both observation axes, not only one matrix axis.
@@ -225,7 +245,7 @@ fn quadratic_weights_keep_native_meaning_and_both_observation_axes() {
     assert_eq!(result.accepted_rows, vec![0, 2, 3, 4]);
     assert_eq!(result.model_fits, 3);
     close(result.metrics.mse[0], 5.0);
-    let retained = result.model.training_data().unwrap();
+    let retained = result.model.as_ref().unwrap().training_data().unwrap();
     assert_eq!(retained.accepted_rows, vec![0, 1, 2, 3]);
     assert_eq!(retained.samples, array![[0.0], [1.0], [2.0], [3.0]]);
     assert!(

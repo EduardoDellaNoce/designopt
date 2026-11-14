@@ -212,6 +212,20 @@ pub struct AcquisitionOptimizerOptions {
     pub initial_step: f64,
     pub step_tolerance: f64,
     pub retain_history: bool,
+    /// Refine only the `k` starts with the largest start scores. Default: None, refine every start.
+    ///
+    /// The multistart searches (`optimize_acquisition` and `native_bayesian_batch_optimizer`) score all starts
+    /// in one acquisition call, rank them (largest score first; on a tie the first start wins), and run the
+    /// pattern search only from the `k` best. Every other start keeps its coordinates and its start score, with
+    /// the termination `NotRefined`, so the result rows stay aligned with the start rows. `k` must be positive;
+    /// `k` at or above the start count refines every start. The one-start native optimizer
+    /// (`native_internal_acquisition_optimizer`) always refines its start.
+    /// Optimal sampling ranks its trials by feasibility as well as gain, so it rejects this option.
+    ///
+    /// Tradeoff: a search from a start with a low score can still reach the largest acquisition maximum, so
+    /// the option can miss it. It costs about `k / starts` of the predictor rows of the default.
+    /// The search draws no random numbers, so the random stream does not change.
+    pub refined_starts: Option<usize>,
 }
 
 impl Default for AcquisitionOptimizerOptions {
@@ -221,7 +235,38 @@ impl Default for AcquisitionOptimizerOptions {
             initial_step: 0.25,
             step_tolerance: 1e-6,
             retain_history: false,
+            refined_starts: None,
         }
+    }
+}
+
+impl AcquisitionOptimizerOptions {
+    /// Reject `refined_starts = Some(0)` before any acquisition call. Other values are valid.
+    pub(crate) fn validate_refined_starts(&self) -> Result<()> {
+        if self.refined_starts == Some(0) {
+            return Err(DesignOptError::InvalidInput(
+                "refined_starts must be positive".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Return one flag per start score: true for a start that the search refines.
+    /// Input: the finite scores of all starts, after `validate_refined_starts`. With `refined_starts = Some(k)`,
+    /// the `k` largest scores are refined; a stable sort keeps the first start of a tie.
+    /// Without the option every start is refined.
+    pub(crate) fn refined_start_mask(&self, scores: ArrayView1<'_, f64>) -> Vec<bool> {
+        let Some(count) = self.refined_starts else {
+            return vec![true; scores.len()];
+        };
+        let mut order: Vec<usize> = (0..scores.len()).collect();
+        // A stable sort by decreasing score keeps the first index of equal scores in front.
+        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        let mut refined = vec![false; scores.len()];
+        for &start in order.iter().take(count) {
+            refined[start] = true;
+        }
+        refined
     }
 }
 
@@ -232,9 +277,13 @@ pub enum AcquisitionTermination {
     StepTolerance,
     IterationLimit,
     FixedDomain,
+    /// The start was not among the `refined_starts` best start scores, so no search ran from it.
+    NotRefined,
 }
 
 /// Bounded candidate coordinates and convergence evidence for every local search start.
+/// With `refined_starts`, an unrefined row holds its start and start score. `converged` then describes
+/// the refined starts only: it is true when no refined search stopped at the iteration limit.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct AcquisitionOptimizationResult {
     pub designs: Array2<f64>,
@@ -255,6 +304,8 @@ pub struct AcquisitionOptimizationResult {
 /// incumbent score, so it could never pass the strict improvement test. `predictor_rows` counts only sent rows.
 /// This rule needs an acquisition whose row score is deterministic and independent of the other rows, of the
 /// batch size, and of the call order. Such an acquisition gives the same designs and scores as a full poll.
+/// With `options.refined_starts = Some(k)`, only the `k` starts with the largest start scores are searched.
+/// The best returned score then always comes from a refined start, because a search never lowers its score.
 pub fn optimize_acquisition<F>(
     mut acquisition: F,
     bounds: &DesignBox,
@@ -284,6 +335,7 @@ where
                 .into(),
         ));
     }
+    options.validate_refined_starts()?;
     let lengths = bounds.lengths();
     if !lengths.iter().all(|v| v.is_finite()) {
         return Err(DesignOptError::InvalidInput(
@@ -295,13 +347,22 @@ where
         .collect();
     let mut designs = starts.to_owned();
     let mut scores = checked_acquisition(&mut acquisition, designs.view())?;
+    let refined = options.refined_start_mask(scores.view());
     let mut predictor_rows = starts.nrows();
     let mut iterations = 0;
     let mut terminations = Vec::new();
     let mut history = options.retain_history.then(Vec::new);
     for i in 0..starts.nrows() {
-        let mut step = options.initial_step;
         let mut local_history = vec![scores[i]];
+        if !refined[i] {
+            // An unrefined start keeps its coordinates and its start score.
+            terminations.push(AcquisitionTermination::NotRefined);
+            if let Some(history) = &mut history {
+                history.push(local_history);
+            }
+            continue;
+        }
+        let mut step = options.initial_step;
         let mut termination = if free.is_empty() {
             AcquisitionTermination::FixedDomain
         } else {
@@ -408,13 +469,10 @@ pub(crate) fn without_incumbent(
     }
 }
 
-/// Validate public prediction fields and require available uncertainty for acquisition arithmetic.
+/// Validate public prediction fields in place and require available uncertainty for acquisition arithmetic.
+/// Input: a prediction whose public fields can have changed after construction. Output: its deviations.
 fn acquisition_uncertainty(prediction: &Prediction) -> Result<&Array2<f64>> {
-    Prediction::new(
-        prediction.mean.clone(),
-        prediction.standard_deviation.clone(),
-        prediction.uncertainty_kind,
-    )?;
+    prediction.validate()?;
     prediction.standard_deviation.as_ref().ok_or_else(|| {
         DesignOptError::InvalidInput(
             "this acquisition requires available predictive uncertainty".into(),

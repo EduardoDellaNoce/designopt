@@ -22,7 +22,8 @@ The estimate for each fit or prediction is:
 `8 * ((2*rows + 3*dimensions + 2)*(terms-1) + rows)`.
 
 Count all total-degree terms first. Check the term budget, then the byte budget, before enumeration and feature allocation.
-Fits count retained finite rows. Updates count all combined retained rows. Predictions count every row in that call.
+Fits count retained finite rows. Updates count all combined retained rows.
+Predictions run in blocks of at most 16,384 rows and count the rows of one block, so large pools stay within the budget.
 Split large queries into explicit row batches or raise the byte budget.
 Degree zero is a constant mean model and still checks its row-dependent byte estimate.
 The estimate excludes the solver workspace, coefficients, and final predictions. It is not a process memory limit.
