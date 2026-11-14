@@ -222,12 +222,41 @@ pub struct CommonDesignOptions {
     pub feasibility_tolerance: f64,
     /// Explicit local or global solver method and optional history controls.
     pub search: ContinuousSearchOptions,
-    /// Run the linear-program intersection test as the last step when no witness was found and every
-    /// region is planar or a box. Default true. False keeps the sampled and numerical search alone.
+    /// Run the linear-program intersection test when the retained rows (and, by default, the score
+    /// search) kept no witness and every region is planar or a box. Default true. False keeps the
+    /// sampled and numerical search alone.
     pub check_with_linear_program: bool,
+    /// When the linear-program test runs: after the score search (default) or before it.
+    /// It has no effect when `check_with_linear_program` is false.
+    pub linear_program_placement: LinearProgramPlacement,
     /// Optional outer linear description of the physical constraint, used only by the linear program.
     /// Every physically feasible design must satisfy these rows within `feasibility_tolerance`.
     pub physical_linear_rows: Option<LinearInequalities>,
+}
+
+/// Position of the linear-program intersection test in the common-design search.
+///
+/// The test runs only when the retained rows kept no witness. Its certificate of emptiness is a
+/// proof, so an earlier test never changes the outcome of an empty subset. It changes which work runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinearProgramPlacement {
+    /// Run the test as the last step, when the score search kept no witness either. Default.
+    /// A subset without a common design pays the complete score search before the proof.
+    #[default]
+    AfterScoreSearch,
+    /// Run the test before the score search. A certificate of emptiness then ends the search without
+    /// the score search, so its callbacks, evaluations, and random draws do not occur. A checked
+    /// interior point becomes the witness and the solver start (unless `initial_design` is given);
+    /// the score search can still replace it with a better design. Cost: a subset that the score
+    /// search alone would resolve pays one linear program more. The test does not run a second time.
+    BeforeScoreSearch,
+    /// As `BeforeScoreSearch`, and a checked interior point ends the search without the score search.
+    /// The score search remains the fallback for an undecided or inapplicable test and for a point
+    /// that fails its check. Tradeoff: the witness is the Chebyshev center, not the design with the
+    /// best aggregate score, so witness designs, scores, reasons, and later solver starts change, and
+    /// fewer random numbers are drawn. This reduces search thoroughness.
+    WitnessBeforeScoreSearch,
 }
 
 impl Default for CommonDesignOptions {
@@ -247,6 +276,7 @@ impl Default for CommonDesignOptions {
                 ..Default::default()
             },
             check_with_linear_program: true,
+            linear_program_placement: LinearProgramPlacement::AfterScoreSearch,
             physical_linear_rows: None,
         }
     }
@@ -355,15 +385,85 @@ pub(super) fn unavailable_common(
     }
 }
 
+/// Classifications of retained rows, kept for one grouping or family call.
+///
+/// Entry `(owner, classifier)` holds the acceptance flags and the scores of the rows of `owner` in the
+/// region `classifier`, both given as positions in the call's region list. Owner `None` stands for the
+/// known designs. A subset search assembles the classification of its pool from these entries, so each
+/// pair of row block and region is classified once per call, instead of once per subset that holds both.
+/// This assumes that a region classifies each row independently of the other rows of its batch, which
+/// holds for the native regions. Searches with a dynamic region do not use the table.
+#[derive(Default)]
+pub(super) struct PoolClassifications {
+    entries: std::collections::HashMap<PoolKey, PoolEntry>,
+}
+
+/// Owner block (`None` for the known designs) and classifier region of one stored classification.
+type PoolKey = (Option<usize>, usize);
+/// Acceptance flags and scores of the rows of one block in one region, as `classify_region_scores` gives them.
+type PoolEntry = (Array1<bool>, Array1<f64>);
+/// A checked common design and its membership-signed score.
+type Witness = (Array1<f64>, f64);
+
+/// Evidence from earlier searches of the same call that a subset search can reuse.
+#[derive(Default)]
+pub(super) struct SearchReuse<'t> {
+    /// Evidence of an earlier linear-program test of the same subset.
+    pub linear_program: Option<&'t PolyhedralEvidence>,
+    /// Stored pool classifications, and the positions of the searched regions in the call's list.
+    pub pool: Option<(&'t mut PoolClassifications, &'t [usize])>,
+}
+
+/// Classification of one recent solver point. The signed score is computed on first request.
+struct PointClassification {
+    point: Array1<f64>,
+    inside: Array1<bool>,
+    raw: Array2<f64>,
+    signed: Option<f64>,
+}
+
 /// Shared scoring context; each callback invocation contributes its actual work once.
 struct CommonCalls<'a, 'b, 'c, 'd> {
     regions: &'a [&'a dyn CandidateRegion],
     options: &'b CommonDesignOptions,
     execution: &'c mut CommonDesignExecution<'d>,
     diagnostics: FamilyDiagnostics,
+    /// Classifications of the latest solver points, oldest first, at most `recent_capacity` entries.
+    recent: std::collections::VecDeque<PointClassification>,
+    /// One derivative stencil: two probes per coordinate and the base point.
+    recent_capacity: usize,
 }
 
 impl CommonCalls<'_, '_, '_, '_> {
+    /// Apply the custom score, when present, and sign it from actual membership.
+    /// Without a custom score, aggregate the raw region scores. Return one signed score per row.
+    fn signed_rows(
+        &mut self,
+        designs: ArrayView2<'_, f64>,
+        inside: &Array1<bool>,
+        raw: &Array2<f64>,
+    ) -> Result<Array1<f64>> {
+        if let Some(score) = self.execution.score.as_mut() {
+            let values = score(designs)?;
+            if values.len() != designs.nrows() || values.iter().any(|value| value.is_nan()) {
+                return Err(DesignOptError::Evaluation(
+                    "score_function must return one non-NaN score per design".into(),
+                ));
+            }
+            Ok(Array1::from_iter(values.iter().zip(inside).map(
+                |(&value, &member)| {
+                    if member {
+                        value
+                    } else {
+                        value.abs().max(f64::MIN_POSITIVE)
+                    }
+                },
+            )))
+        } else {
+            signed_scores(inside, raw, self.options.use_variant_score)
+        }
+    }
+
     /// Evaluate actual region classifications and optional custom scores for every row.
     fn scored_rows(&mut self, designs: ArrayView2<'_, f64>) -> Result<(Array1<f64>, Array2<f64>)> {
         let cells = designs
@@ -373,24 +473,107 @@ impl CommonCalls<'_, '_, '_, '_> {
         let (inside, raw) = classify_region_scores(designs, self.regions)?;
         add_count(&mut self.diagnostics.classification_cells, cells)?;
         add_count(&mut self.diagnostics.scored_rows, designs.nrows())?;
-        let signed = if let Some(score) = self.execution.score.as_mut() {
-            let values = score(designs)?;
-            if values.len() != designs.nrows() || values.iter().any(|value| value.is_nan()) {
-                return Err(DesignOptError::Evaluation(
-                    "score_function must return one non-NaN score per design".into(),
-                ));
-            }
-            Array1::from_iter(values.iter().zip(&inside).map(|(&value, &member)| {
-                if member {
-                    value
-                } else {
-                    value.abs().max(f64::MIN_POSITIVE)
-                }
-            }))
-        } else {
-            signed_scores(&inside, &raw, self.options.use_variant_score)?
-        };
+        let signed = self.signed_rows(designs, &inside, &raw)?;
         Ok((signed, raw))
+    }
+
+    /// Score the pool rows like `scored_rows`, with the region classifications taken from `table`.
+    ///
+    /// `blocks` lists the owner and the row count of each consecutive block of `designs`. A block and
+    /// region pair without a stored entry is classified once and stored, and only those cells count.
+    /// The custom score, when present, still runs on the complete pool.
+    fn stored_pool_rows(
+        &mut self,
+        designs: ArrayView2<'_, f64>,
+        blocks: &[(Option<usize>, usize)],
+        table: &mut PoolClassifications,
+        members: &[usize],
+    ) -> Result<(Array1<f64>, Array2<f64>)> {
+        let mut inside = Array1::from_elem(designs.nrows(), true);
+        let mut raw = Array2::zeros((designs.nrows(), self.regions.len()));
+        let mut start = 0;
+        for &(owner, count) in blocks {
+            if count > 0 {
+                let rows = designs
+                    .slice_axis(ndarray::Axis(0), ndarray::Slice::from(start..start + count));
+                for (column, region) in self.regions.iter().enumerate() {
+                    let (accepts, scores) = match table.entries.entry((owner, members[column])) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let (accepts, scores) = classify_region_scores(rows, &[*region])?;
+                            add_count(&mut self.diagnostics.classification_cells, count)?;
+                            entry.insert((accepts, scores.column(0).to_owned()))
+                        }
+                    };
+                    for row in 0..count {
+                        inside[start + row] &= accepts[row];
+                        raw[[start + row, column]] = scores[row];
+                    }
+                }
+            }
+            start += count;
+        }
+        add_count(&mut self.diagnostics.scored_rows, designs.nrows())?;
+        let signed = self.signed_rows(designs, &inside, &raw)?;
+        Ok((signed, raw))
+    }
+
+    /// Return the position of the classification of one point in the recent list, classifying a new point.
+    ///
+    /// The solver asks for the objective, the residuals, and the membership at the same point, and its
+    /// derivative sweeps visit the same probes for the objective and for the residuals. A point with
+    /// the same bits reuses its classification, so each point costs one classification. This memo
+    /// assumes that a region and the custom score return the same values for the same point during
+    /// one search. The values are then bit-identical to a new classification.
+    fn recent_point(&mut self, point: ArrayView1<'_, f64>) -> Result<usize> {
+        if let Some(position) = self.recent.iter().position(|entry| {
+            entry.point.len() == point.len()
+                && entry
+                    .point
+                    .iter()
+                    .zip(point)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+        }) {
+            return Ok(position);
+        }
+        let (inside, raw) =
+            classify_region_scores(point.insert_axis(ndarray::Axis(0)), self.regions)?;
+        add_count(
+            &mut self.diagnostics.classification_cells,
+            self.regions.len(),
+        )?;
+        if self.recent.len() >= self.recent_capacity {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(PointClassification {
+            point: point.to_owned(),
+            inside,
+            raw,
+            signed: None,
+        });
+        Ok(self.recent.len() - 1)
+    }
+
+    /// Return the actual common membership of one solver point.
+    fn point_inside(&mut self, point: ArrayView1<'_, f64>) -> Result<bool> {
+        let position = self.recent_point(point)?;
+        Ok(self.recent[position].inside[0])
+    }
+
+    /// Return the membership-signed score of one solver point, as `scored_rows` gives it for one row.
+    fn point_score(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
+        let position = self.recent_point(point)?;
+        if let Some(signed) = self.recent[position].signed {
+            return Ok(signed);
+        }
+        let (inside, raw) = {
+            let entry = &self.recent[position];
+            (entry.inside.clone(), entry.raw.clone())
+        };
+        add_count(&mut self.diagnostics.scored_rows, 1)?;
+        let signed = self.signed_rows(point.insert_axis(ndarray::Axis(0)), &inside, &raw)?[0];
+        self.recent[position].signed = Some(signed);
+        Ok(signed)
     }
 
     /// Evaluate physical inequalities before applying the single verification tolerance.
@@ -427,13 +610,52 @@ pub fn find_common_design<'a, R: Rng>(
 
 /// Select retained witnesses, solve once, and independently verify start and final proposal.
 /// Custom scores never override actual membership. Guidance supplies finite solver inequalities only.
+///
+/// Inputs: regions of one finite coordinate width, the options, a random generator for random
+/// search methods, the callbacks, and an optional cancellation predicate. Output: a verified witness
+/// (`Feasible`), a proof of emptiness (`CertifiedInfeasible`), or a `SearchMiss` with its evidence.
+///
+/// Steps: (1) classify the known designs and the retained inside rows; (2) test the physical
+/// constraint on the qualifying rows in rank order, and keep the first row that passes; (3) by option,
+/// run the linear-program test before the score search; (4) run the score search; (5) run the
+/// linear-program test last when no step kept a witness. See `LinearProgramPlacement`.
 pub fn find_common_design_with_execution<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &CommonDesignOptions,
     rng: &mut R,
     execution: &mut CommonDesignExecution<'_>,
-    mut cancellation: Option<&mut dyn FnMut() -> bool>,
+    cancellation: Option<&mut dyn FnMut() -> bool>,
 ) -> Result<CommonDesignResult> {
+    find_common_design_reusing(
+        regions,
+        options,
+        rng,
+        execution,
+        cancellation,
+        SearchReuse::default(),
+    )
+}
+
+/// Run `find_common_design_with_execution`, with optional evidence of earlier searches of the same call.
+///
+/// `reuse.linear_program` is the evidence of an earlier test of the same regions, common bounds, caller
+/// rows, and tolerance. The test reads no callback and draws no random number, so a repeat gives the same
+/// evidence. The search then reuses it instead of solving the program again, and counts it in
+/// `linear_program_reuses`. An interior point is still checked again, because the callbacks can hold state.
+/// `reuse.pool` supplies stored classifications of the known designs and retained rows (see
+/// `PoolClassifications`). Only newly classified cells count in `classification_cells`.
+pub(super) fn find_common_design_reusing<R: Rng>(
+    regions: &[&dyn CandidateRegion],
+    options: &CommonDesignOptions,
+    rng: &mut R,
+    execution: &mut CommonDesignExecution<'_>,
+    mut cancellation: Option<&mut dyn FnMut() -> bool>,
+    reuse: SearchReuse<'_>,
+) -> Result<CommonDesignResult> {
+    let SearchReuse {
+        linear_program: stored_linear_program,
+        pool: mut stored_pool,
+    } = reuse;
     options.validate()?;
     let started = Instant::now();
     if regions.is_empty() {
@@ -460,8 +682,10 @@ pub fn find_common_design_with_execution<R: Rng>(
             "known_designs must contain finite vectors of the region width".into(),
         ));
     }
+    // Owner and row count of each consecutive pool block: the known designs, then each region's rows.
+    let mut blocks: Vec<(Option<usize>, usize)> = vec![(None, pool.len())];
     if options.check_existing_samples {
-        for region in regions {
+        for (position, region) in regions.iter().enumerate() {
             if let Some(definition) = region.definition() {
                 if definition.samples().ncols() != dimension
                     || definition.samples().nrows() != definition.is_inside().len()
@@ -470,6 +694,7 @@ pub fn find_common_design_with_execution<R: Rng>(
                         "retained region sample dimensions are inconsistent".into(),
                     ));
                 }
+                let before = pool.len();
                 for (row, &inside) in definition
                     .samples()
                     .rows()
@@ -480,8 +705,16 @@ pub fn find_common_design_with_execution<R: Rng>(
                         pool.push(row.to_owned());
                     }
                 }
+                let owner = stored_pool
+                    .as_ref()
+                    .map_or(position, |(_, members)| members[position]);
+                blocks.push((Some(owner), pool.len() - before));
             }
         }
+    }
+    // Stored classifications assume row-independent native regions, so dynamic regions classify anew.
+    if regions.iter().any(|region| region.is_dynamic()) {
+        stored_pool = None;
     }
     let mut optimizer = execution.optimizer.take();
     let calls = RefCell::new(CommonCalls {
@@ -492,6 +725,8 @@ pub fn find_common_design_with_execution<R: Rng>(
             common_design_searches: 1,
             ..Default::default()
         },
+        recent: std::collections::VecDeque::new(),
+        recent_capacity: dimension.saturating_mul(2).saturating_add(2),
     });
     let mut retained: Option<(Array1<f64>, f64)> = None;
     let mut diagnostic: Option<(Array1<f64>, f64)> = None;
@@ -500,179 +735,251 @@ pub fn find_common_design_with_execution<R: Rng>(
         Some(bounds.clone()),
         CommonDesignReason::ScoreSearchDisabled,
     );
-    let operation =
-        (|| -> Result<()> {
-            if !pool.is_empty() {
-                if cancellation.as_mut().is_some_and(|callback| callback()) {
-                    result.termination = FamilyTermination::Cancelled;
-                    result.reason = CommonDesignReason::Cancelled;
-                    return Ok(());
-                }
-                let matrix = Array2::from_shape_vec(
-                    (pool.len(), dimension),
-                    pool.iter()
-                        .flat_map(|point| point.iter().copied())
-                        .collect(),
-                )
-                .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
-                let (signed, raw) = calls.borrow_mut().scored_rows(matrix.view())?;
-                let mut best_rank = f64::INFINITY;
-                for (row, point) in pool.iter().enumerate() {
-                    let in_bounds = point.iter().enumerate().all(|(i, &value)| {
-                        value >= bounds.lower()[i] && value <= bounds.upper()[i]
-                    });
-                    if signed[row] <= 0.0
-                        && in_bounds
-                        && calls
-                            .borrow_mut()
-                            .physical(point.view())?
-                            .iter()
-                            .all(|&value| value <= options.feasibility_tolerance)
-                    {
-                        let rank = match options.existing_sample_ranking {
-                            SampleRanking::WorstCase => -raw
-                                .row(row)
-                                .iter()
-                                .copied()
-                                .fold(f64::NEG_INFINITY, f64::max)
-                                .abs(),
-                            SampleRanking::Cumulative => -signed[row].abs(),
-                        };
-                        if retained.is_none() || rank < best_rank {
-                            best_rank = rank;
-                            retained = Some((point.clone(), signed[row]));
-                        }
-                    }
-                }
-                if retained.is_none() {
-                    diagnostic = Some((pool[0].clone(), signed[0]));
-                }
-            }
-            if retained.is_some() && options.stop_when_existing_feasible {
-                result.reason = CommonDesignReason::ExistingDesign;
-                return Ok(());
-            }
-            if let Some(initial) = &options.initial_design
-                && (initial.len() != dimension
-                    || initial.iter().enumerate().any(|(i, &value)| {
-                        !value.is_finite() || value < bounds.lower()[i] || value > bounds.upper()[i]
-                    }))
-            {
-                return Err(DesignOptError::InvalidInput(
-                    "initial_design must be a finite vector inside the common bounds".into(),
-                ));
-            }
-            if !options.check_score_optimization {
-                return Ok(());
-            }
-            let initial =
-                options.initial_design.clone().unwrap_or_else(|| {
-                    retained.as_ref().or(diagnostic.as_ref()).map_or_else(
-                        || midpoint(&bounds),
-                        |(point, _)| {
-                            Array1::from_iter(point.iter().enumerate().map(|(i, &value)| {
-                                value.clamp(bounds.lower()[i], bounds.upper()[i])
-                            }))
-                        },
-                    )
-                });
-            let mut objective = |point: ArrayView1<'_, f64>| {
-                let score = calls
-                    .borrow_mut()
-                    .scored_rows(point.insert_axis(ndarray::Axis(0)))?
-                    .0[0];
-                Ok(if score == f64::INFINITY {
-                    1.0
-                } else if score == f64::NEG_INFINITY {
-                    -1.0
-                } else {
-                    score
-                })
-            };
-            let mut residuals = |point: ArrayView1<'_, f64>| {
-                let mut context = calls.borrow_mut();
-                let mut inequalities = context.physical(point)?;
-                inequalities.push(context.scored_rows(point.insert_axis(ndarray::Axis(0)))?.0[0]);
-                if let Some(guidance) = context.execution.membership_residual.as_mut() {
-                    let values = guidance(point, regions)?;
-                    if values.iter().any(|value| !value.is_finite()) {
-                        return Err(DesignOptError::Evaluation(
-                            "membership_residual_function must return finite residuals".into(),
-                        ));
-                    }
-                    inequalities.extend(values);
-                }
-                Ok(FamilyConstraints {
-                    inequalities,
-                    equalities: Vec::new(),
-                })
-            };
-            let mut membership = |point: ArrayView1<'_, f64>| {
-                let mut context = calls.borrow_mut();
-                let inside =
-                    classify_region_scores(point.insert_axis(ndarray::Axis(0)), regions)?.0[0];
-                add_count(&mut context.diagnostics.classification_cells, regions.len())?;
-                Ok(inside)
-            };
-            let refined = solve_subproblem(
-                VerificationModel {
-                    bounds: &bounds,
-                    tolerance: options.feasibility_tolerance,
-                    objective: &mut objective,
-                    residuals: &mut residuals,
-                    membership: &mut membership,
-                },
-                &initial,
-                &options.search,
-                rng,
-                optimizer
-                    .as_mut()
-                    .map(|value| &mut **value as &mut dyn FamilyContinuousOptimizer),
-                &mut cancellation,
+    let mut certified_empty = false;
+    let mut linear_program_done = false;
+    // Run or reuse the linear-program test once, then check an interior point like every other witness.
+    // Return the checked witness and its score, and whether the test certified emptiness.
+    let linear_program_step = |context: &mut CommonCalls<'_, '_, '_, '_>,
+                               result: &mut CommonDesignResult|
+     -> Result<(Option<Witness>, bool)> {
+        let evidence = if let Some(stored) = stored_linear_program {
+            add_count(&mut context.diagnostics.linear_program_reuses, 1)?;
+            stored.clone()
+        } else {
+            let evidence = polyhedral_intersection(
+                regions,
+                &bounds,
+                options.physical_linear_rows.as_ref(),
+                options.feasibility_tolerance,
             )?;
-            result.termination = refined.search.termination;
-            result.search = Some(refined.search);
-            result.adapter_output = refined.output;
-            let retained_cost = retained.as_ref().map_or(f64::INFINITY, |(_, value)| {
-                if *value == f64::NEG_INFINITY {
-                    -1.0
-                } else {
-                    *value
+            add_count(&mut context.diagnostics.linear_program_tests, 1)?;
+            evidence
+        };
+        let mut witness = None;
+        let mut empty = false;
+        match (evidence.outcome, &evidence.point) {
+            (PolyhedralOutcome::Interior, Some(point)) => {
+                // The program point is checked like every other witness.
+                let signed = context.point_score(point.view())?;
+                if signed <= 0.0
+                    && context
+                        .physical(point.view())?
+                        .iter()
+                        .all(|&value| value <= options.feasibility_tolerance)
+                {
+                    witness = Some((point.clone(), signed));
                 }
+            }
+            (PolyhedralOutcome::Empty, _) => empty = true,
+            _ => {}
+        }
+        result.linear_program = Some(evidence);
+        Ok((witness, empty))
+    };
+    let operation = (|| -> Result<()> {
+        if !pool.is_empty() {
+            if cancellation.as_mut().is_some_and(|callback| callback()) {
+                result.termination = FamilyTermination::Cancelled;
+                result.reason = CommonDesignReason::Cancelled;
+                return Ok(());
+            }
+            let matrix = Array2::from_shape_vec(
+                (pool.len(), dimension),
+                pool.iter()
+                    .flat_map(|point| point.iter().copied())
+                    .collect(),
+            )
+            .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
+            let (signed, raw) = match stored_pool.as_mut() {
+                Some((table, members)) => {
+                    calls
+                        .borrow_mut()
+                        .stored_pool_rows(matrix.view(), &blocks, table, members)?
+                }
+                None => calls.borrow_mut().scored_rows(matrix.view())?,
+            };
+            // Rank every row inside the bounds with a nonpositive score. Then test the physical
+            // constraint in ascending (rank, row) order and keep the first row that passes. This is
+            // the passing row of lowest rank, the earliest one on a tie, so a callback runs only
+            // until the first pass. Ranks are never NaN: raw scores are non-NaN, and the signed
+            // score of a qualifying row is nonpositive.
+            let mut ranked = pool
+                .iter()
+                .enumerate()
+                .filter(|(row, point)| {
+                    signed[*row] <= 0.0
+                        && point.iter().enumerate().all(|(i, &value)| {
+                            value >= bounds.lower()[i] && value <= bounds.upper()[i]
+                        })
+                })
+                .map(|(row, _)| {
+                    let rank = match options.existing_sample_ranking {
+                        SampleRanking::WorstCase => -raw
+                            .row(row)
+                            .iter()
+                            .copied()
+                            .fold(f64::NEG_INFINITY, f64::max)
+                            .abs(),
+                        SampleRanking::Cumulative => -signed[row].abs(),
+                    };
+                    (rank, row)
+                })
+                .collect::<Vec<_>>();
+            ranked.sort_by(|first, second| {
+                first
+                    .0
+                    .partial_cmp(&second.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then(first.1.cmp(&second.1))
             });
-            if let (Some(design), Some(cost)) = (refined.design, refined.cost)
-                && (retained.is_none() || cost < retained_cost)
-            {
-                let score = calls
+            for (_, row) in ranked {
+                if calls
                     .borrow_mut()
-                    .scored_rows(design.view().insert_axis(ndarray::Axis(0)))?
-                    .0[0];
-                retained = Some((design, score));
-                result.reason = if refined.evidence.source == CheckSource::Candidate {
-                    CommonDesignReason::ScoreSearchProposal
-                } else {
-                    CommonDesignReason::ScoreSearchStart
-                };
+                    .physical(pool[row].view())?
+                    .iter()
+                    .all(|&value| value <= options.feasibility_tolerance)
+                {
+                    retained = Some((pool[row].clone(), signed[row]));
+                    break;
+                }
             }
             if retained.is_none() {
-                if let Some(design) = refined
-                    .evidence
-                    .candidate
-                    .as_ref()
-                    .and_then(|check| check.design.clone())
-                    && design.iter().all(|value| value.is_finite())
-                {
-                    let score = calls
-                        .borrow_mut()
-                        .scored_rows(design.view().insert_axis(ndarray::Axis(0)))?
-                        .0[0];
-                    diagnostic = Some((design, score));
-                }
-                result.reason = CommonDesignReason::ScoreSearchMiss;
+                diagnostic = Some((pool[0].clone(), signed[0]));
             }
-            result.evidence = Some(refined.evidence);
-            Ok(())
-        })();
+        }
+        if retained.is_some() && options.stop_when_existing_feasible {
+            result.reason = CommonDesignReason::ExistingDesign;
+            return Ok(());
+        }
+        if let Some(initial) = &options.initial_design
+            && (initial.len() != dimension
+                || initial.iter().enumerate().any(|(i, &value)| {
+                    !value.is_finite() || value < bounds.lower()[i] || value > bounds.upper()[i]
+                }))
+        {
+            return Err(DesignOptError::InvalidInput(
+                "initial_design must be a finite vector inside the common bounds".into(),
+            ));
+        }
+        // Optional early step: a proof of emptiness makes the score search unnecessary.
+        if retained.is_none()
+            && options.check_with_linear_program
+            && options.linear_program_placement != LinearProgramPlacement::AfterScoreSearch
+        {
+            linear_program_done = true;
+            let (witness, empty) = linear_program_step(&mut calls.borrow_mut(), &mut result)?;
+            if empty {
+                certified_empty = true;
+                return Ok(());
+            }
+            if let Some(witness) = witness {
+                retained = Some(witness);
+                result.reason = CommonDesignReason::LinearProgramWitness;
+                if options.linear_program_placement
+                    == LinearProgramPlacement::WitnessBeforeScoreSearch
+                {
+                    return Ok(());
+                }
+            }
+        }
+        if !options.check_score_optimization {
+            return Ok(());
+        }
+        let initial = options.initial_design.clone().unwrap_or_else(|| {
+            retained.as_ref().or(diagnostic.as_ref()).map_or_else(
+                || midpoint(&bounds),
+                |(point, _)| {
+                    Array1::from_iter(
+                        point
+                            .iter()
+                            .enumerate()
+                            .map(|(i, &value)| value.clamp(bounds.lower()[i], bounds.upper()[i])),
+                    )
+                },
+            )
+        });
+        let mut objective = |point: ArrayView1<'_, f64>| {
+            let score = calls.borrow_mut().point_score(point)?;
+            Ok(if score == f64::INFINITY {
+                1.0
+            } else if score == f64::NEG_INFINITY {
+                -1.0
+            } else {
+                score
+            })
+        };
+        let mut residuals = |point: ArrayView1<'_, f64>| {
+            let mut context = calls.borrow_mut();
+            let mut inequalities = context.physical(point)?;
+            inequalities.push(context.point_score(point)?);
+            if let Some(guidance) = context.execution.membership_residual.as_mut() {
+                let values = guidance(point, regions)?;
+                if values.iter().any(|value| !value.is_finite()) {
+                    return Err(DesignOptError::Evaluation(
+                        "membership_residual_function must return finite residuals".into(),
+                    ));
+                }
+                inequalities.extend(values);
+            }
+            Ok(FamilyConstraints {
+                inequalities,
+                equalities: Vec::new(),
+            })
+        };
+        let mut membership = |point: ArrayView1<'_, f64>| calls.borrow_mut().point_inside(point);
+        let refined = solve_subproblem(
+            VerificationModel {
+                bounds: &bounds,
+                tolerance: options.feasibility_tolerance,
+                objective: &mut objective,
+                residuals: &mut residuals,
+                membership: &mut membership,
+            },
+            &initial,
+            &options.search,
+            rng,
+            optimizer
+                .as_mut()
+                .map(|value| &mut **value as &mut dyn FamilyContinuousOptimizer),
+            &mut cancellation,
+        )?;
+        result.termination = refined.search.termination;
+        result.search = Some(refined.search);
+        result.adapter_output = refined.output;
+        let retained_cost = retained.as_ref().map_or(f64::INFINITY, |(_, value)| {
+            if *value == f64::NEG_INFINITY {
+                -1.0
+            } else {
+                *value
+            }
+        });
+        if let (Some(design), Some(cost)) = (refined.design, refined.cost)
+            && (retained.is_none() || cost < retained_cost)
+        {
+            let score = calls.borrow_mut().point_score(design.view())?;
+            retained = Some((design, score));
+            result.reason = if refined.evidence.source == CheckSource::Candidate {
+                CommonDesignReason::ScoreSearchProposal
+            } else {
+                CommonDesignReason::ScoreSearchStart
+            };
+        }
+        if retained.is_none() {
+            if let Some(design) = refined
+                .evidence
+                .candidate
+                .as_ref()
+                .and_then(|check| check.design.clone())
+                && design.iter().all(|value| value.is_finite())
+            {
+                let score = calls.borrow_mut().point_score(design.view())?;
+                diagnostic = Some((design, score));
+            }
+            result.reason = CommonDesignReason::ScoreSearchMiss;
+        }
+        result.evidence = Some(refined.evidence);
+        Ok(())
+    })();
     let mut context = calls.into_inner();
     context.execution.optimizer = optimizer;
     operation?;
@@ -682,38 +989,17 @@ pub fn find_common_design_with_execution<R: Rng>(
         result.reason = CommonDesignReason::EvaluationBudget;
     }
     // Last step: thin overlaps hold no retained sample, and the score search can stall on them.
-    let mut certified_empty = false;
-    if retained.is_none()
+    if !linear_program_done
+        && retained.is_none()
         && options.check_with_linear_program
         && result.termination != FamilyTermination::Cancelled
     {
-        let evidence = polyhedral_intersection(
-            regions,
-            &bounds,
-            options.physical_linear_rows.as_ref(),
-            options.feasibility_tolerance,
-        )?;
-        add_count(&mut context.diagnostics.linear_program_tests, 1)?;
-        match (evidence.outcome, &evidence.point) {
-            (PolyhedralOutcome::Interior, Some(point)) => {
-                // The program point is checked like every other witness.
-                let signed = context
-                    .scored_rows(point.view().insert_axis(ndarray::Axis(0)))?
-                    .0[0];
-                if signed <= 0.0
-                    && context
-                        .physical(point.view())?
-                        .iter()
-                        .all(|&value| value <= options.feasibility_tolerance)
-                {
-                    retained = Some((point.clone(), signed));
-                    result.reason = CommonDesignReason::LinearProgramWitness;
-                }
-            }
-            (PolyhedralOutcome::Empty, _) => certified_empty = true,
-            _ => {}
+        let (witness, empty) = linear_program_step(&mut context, &mut result)?;
+        certified_empty = empty;
+        if let Some(witness) = witness {
+            retained = Some(witness);
+            result.reason = CommonDesignReason::LinearProgramWitness;
         }
-        result.linear_program = Some(evidence);
     }
     if certified_empty {
         result.outcome = SearchOutcome::CertifiedInfeasible;

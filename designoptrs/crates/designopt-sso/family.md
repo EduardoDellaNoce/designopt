@@ -83,9 +83,19 @@ Configure physical constraints and variant-score selection on the family.
 `find_common_design` searches for one design accepted by every selected region.
 `find_common_design_with_execution` also accepts typed score, guidance, and optimizer callbacks.
 `CommonDesignOptions` first considers `known_designs` and optional retained inside samples.
-It checks exact bounds, signed scores, and physical inequalities.
+It checks exact bounds and signed scores, and ranks the qualifying rows.
 `existing_sample_ranking` defaults to `WorstCase`; `Cumulative` is explicit.
-The first row wins an exact ranking tie.
+The physical inequalities are then tested in ascending rank order, and the first passing row is kept.
+This is the passing row of lowest rank; the first row wins an exact ranking tie.
+The physical callback therefore runs only until the first pass, not once for every qualifying row.
+
+Each solver point is classified once. The solver asks for the objective, the residuals, and the
+membership at the same point, and its derivative sweeps visit the same probes twice. A point with
+the same bits reuses its classification and its signed score from a short list of recent points.
+`classification_cells` and `scored_rows` count only new work. A custom score runs once per point.
+In one grouping or family call, the classification of each block of retained rows (and of the known
+designs) in each native region is kept and reused by every subset search that holds both.
+Searches with a dynamic region classify their rows again.
 
 `stop_when_existing_feasible` returns a verified retained witness before refinement.
 Otherwise `check_score_optimization` controls whether refinement runs.
@@ -114,7 +124,7 @@ A search miss can retain a diagnostic proposal and score. It does not prove empt
 ### Linear-program intersection test
 
 When no retained sample and no score search gave a witness, `check_with_linear_program` (default true) runs one
-linear program as the last step, if every region is planar or a box (`CandidateRegion::membership_half_spaces`).
+linear-program test as the last step, if every region is planar or a box (`CandidateRegion::membership_half_spaces`).
 Each planar cut gives one row; boxes are already part of the common bounds. `physical_linear_rows` adds caller rows,
 an outer linear description of the physical constraint such as catalogue hull facets. The callback stays authoritative.
 In domain-normalized coordinates, each row is divided by its Euclidean norm, after a scale by its largest coefficient.
@@ -131,6 +141,32 @@ share one line, keeps the earlier outcome. `CommonDesignResult::linear_program` 
 `FamilyDiagnostics::linear_program_tests` counts the tests. The arithmetic is `f64` only, so the proof needs no precision rule.
 Result signal: a group that ended as a search miss can now be feasible or certified infeasible.
 `check_with_linear_program = false` keeps the sampled and numerical search alone.
+
+The program has one variable per free coordinate and one for `t = -s`; a fixed coordinate has no variable.
+It minimizes `-t`. Its simplex then starts at the lower bounds, a point that meets every row, so it needs no
+feasibility phase. With more than `max(2 f, 8)` rows for `f` free coordinates, the program is solved by
+constraint generation: the first program holds the box-face rows only, each solve adds the most violated
+left-out rows (at most `max(2 f, 8)`), and a solve with `s >= 0` first tries its own multipliers as a
+certificate. The loop stops at a passing certificate or when the point meets every row. A row subset has a
+larger feasible set, so its minimum is a lower bound; a point that meets every row gives the full minimum;
+multipliers of any subset that pass the check prove emptiness. The decision is therefore that of one program
+with all rows; only the returned point can differ when several points are optimal. The evidence records
+`active_rows` and `program_solves`.
+
+`linear_program_placement` selects when the test runs. `AfterScoreSearch` is the default.
+`BeforeScoreSearch` runs it after the retained rows and before the score search. A certificate then ends the
+search without the score search, its callbacks, and its random draws; a checked interior point becomes the
+witness and the solver start. A subset that the score search alone resolves pays one program more.
+`WitnessBeforeScoreSearch` also returns a checked interior point without the score search. Its witness is the
+Chebyshev center, not the design with the best aggregate score, so it reduces search thoroughness.
+The score search remains the fallback for an undecided or inapplicable test and for a point that fails its check.
+
+Inside one grouping or family call, the evidence of a subset that ended as a search miss is kept.
+A repeated search of that subset reuses it instead of solving the same program again, and counts it in
+`linear_program_reuses`. An interior point is still checked again, because callbacks can hold state.
+A certificate lists the regions whose rows carry it (`certificate_regions`). When they form a smaller subset,
+grouping tests that subset with its own common bounds. A passing certificate stores it as certified
+infeasible, so each of its supersets is pruned without a search. Such core subsets appear in `subset_results`.
 
 ## Independent start and proposal checks
 
@@ -181,7 +217,10 @@ Pure backtracking removes the last member after a failed joint search.
 
 Each grouping call starts with an empty conclusive subset memo.
 Verified witnesses and certified infeasibility can be reused inside that call.
-A certified failed subset also rejects its supersets. Search misses remain retryable.
+A certified failed subset also rejects its supersets. Search misses remain retryable by default.
+`GroupingOptions::reuse_search_misses = true` reuses the answer of a repeated missed subset as a cache hit.
+It removes retries that can succeed with random methods, a caller optimizer or finder, or stateful callbacks,
+so it reduces search thoroughness. Misses never enter `subset_results` and never prune a superset.
 No persistent public cache or revision interface remains.
 `evaluation_budget` counts actual finder calls; memo hits and proof prunes are free.
 Diagnostics separate calls, hits, proof prunes, backtracking, singleton fallback, and selected method.
@@ -191,6 +230,9 @@ Random grouping samples the remaining proposal envelope.
 It filters memberships by the declared domain and physical inequalities before counting coverage.
 A physically rejected row loses every membership.
 Selection uses maximum coverage, pattern frequency, best ranking score, then original variant order.
+The physical filter visits the member counts from the highest down and stops at the first count with a
+passing row. A row with fewer members cannot win, because a smaller pattern never ranks first, so the
+filter does not see it. The selected group and witness equal those of filtering every row.
 `sample_ranking` defaults to `WorstCase`; `Cumulative` is explicit.
 A custom sampler must return the requested number of finite in-envelope rows.
 Exhausting sampling attempts raises an evaluation error.
@@ -212,6 +254,15 @@ The genetic tournament, crossover, canonical-label mutation, and elite policy re
 Its defaults are population 10, 100 generations, tournaments of 2, 1 elite, crossover fraction 0.8, and mutation `1 / variants`, as DesignOptPy `AssignmentGeneticOptions`. Each parent pair gives two children.
 A mutation rate of `1 / variants` keeps one expected change per assignment at every family size.
 An optional stall stop ends a search after `stall_generations` generations whose best cost improves on the best known cost by no more than `function_tolerance`.
+
+`FamilyOptimizationOptions::reuse_search_misses` (default false) reuses missed group searches and missed
+assignment solves inside one call, with the same thoroughness tradeoff as in grouping.
+During one assignment solve, `reuse_group_evaluations` (default true) keeps the coverage score, the
+membership, and the physical residuals of each group block for the latest solver points. A derivative probe
+changes one block, so every other block reuses its values. Set it false for a physical callback whose
+repeated calls at one design can differ. The whole-family constraint runs at every point.
+The solver's first residual request at the start reuses the residuals of the width probe at that start.
+The start and proposal checks evaluate again.
 
 `evaluation_budget` counts requested assignment entries, including duplicate memo hits.
 `processed_assignments` reports those entries; `assignment_evaluations` reports fresh preparation/solve work.

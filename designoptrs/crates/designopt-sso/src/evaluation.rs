@@ -12,7 +12,12 @@ use designopt_point::constrained::{
     SequentialOptions, sequential_quadratic_programming,
 };
 use designopt_point::{OptimizationStatus, PointBounds};
-use std::{cell::RefCell, cmp::Ordering, time::Instant};
+use std::{
+    cell::RefCell,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    time::Instant,
+};
 
 use crate::LabelScorers;
 use designopt_core::{
@@ -32,6 +37,18 @@ fn validate_samples(samples: ArrayView2<'_, f64>) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Return a hash key of one finite vector that matches exactly when the vectors compare equal with `==`.
+///
+/// Each value contributes its bit pattern, with negative zero mapped to positive zero, because `==`
+/// treats both zeros as equal. Finite values with equal bits are equal, and NaN cannot occur here.
+/// A key lookup therefore finds the same stored vector as a linear scan with `==`.
+fn exact_value_key(values: ArrayView1<'_, f64>) -> Vec<u64> {
+    values
+        .iter()
+        .map(|&value| if value == 0.0 { 0 } else { value.to_bits() })
+        .collect()
 }
 
 /// Require one returned deficit row per requested input row, without changing deficit signals.
@@ -2040,7 +2057,8 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 let mut outputs = Vec::new();
                 let mut base_records = Vec::new();
                 let mut solver_evidence = Vec::new();
-                let mut evaluation_cache: Vec<CompensationCandidate> = Vec::new();
+                // Deterministic evidence of this A-space row, keyed by its B-space values.
+                let mut evaluation_cache: HashMap<Vec<u64>, CompensationCandidate> = HashMap::new();
                 let mut row_evaluations = 0usize;
                 let mut shortcut = false;
                 let row_result: Result<()> = (|| {
@@ -2048,9 +2066,7 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                         |b: ArrayView1<'_, f64>| -> Result<CompensationCandidate> {
                             validate_b(b, &self.space.b_bounds)?;
                             if !self.options.noisy_repeats
-                                && let Some(candidate) = evaluation_cache
-                                    .iter()
-                                    .find(|candidate| candidate.design.view() == b)
+                                && let Some(candidate) = evaluation_cache.get(&exact_value_key(b))
                             {
                                 return Ok(candidate.clone());
                             }
@@ -2076,7 +2092,7 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                                 &mut callbacks.scorers,
                             )?;
                             if !self.options.noisy_repeats {
-                                evaluation_cache.push(candidate.clone());
+                                evaluation_cache.insert(exact_value_key(b), candidate.clone());
                             }
                             Ok(candidate)
                         };
@@ -2183,13 +2199,9 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
         if diagnostics.completed && self.options.append_new_closest {
             if !self.options.noisy_repeats {
-                let mut unique = Vec::with_capacity(cached.len());
-                for design in cached {
-                    if !unique.contains(&design) {
-                        unique.push(design);
-                    }
-                }
-                cached = unique;
+                // Keep the first occurrence of each design. A key set gives the `==` test in one lookup.
+                let mut seen = HashSet::with_capacity(cached.len());
+                cached.retain(|design| seen.insert(exact_value_key(design.view())));
             }
             if let Some(maximum) = self.options.maximum_cached_designs {
                 let discarded = cached.len().saturating_sub(maximum);
@@ -2342,12 +2354,17 @@ fn compensation_starts(
                     ))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            distances.sort_by(|first, second| first.1.total_cmp(&second.1));
-            distances
-                .into_iter()
-                .take(count)
-                .map(|(index, _)| index)
-                .collect()
+            // Order by distance, then by insertion index, as a stable sort by distance does.
+            // A finite cap selects its nearest rows first, so only those rows are sorted.
+            let nearer = |first: &(usize, f64), second: &(usize, f64)| {
+                first.1.total_cmp(&second.1).then(first.0.cmp(&second.0))
+            };
+            if count < distances.len() {
+                distances.select_nth_unstable_by(count - 1, nearer);
+                distances.truncate(count);
+            }
+            distances.sort_by(nearer);
+            distances.into_iter().map(|(index, _)| index).collect()
         };
         starts.extend(
             indices
@@ -2378,10 +2395,12 @@ fn compensation_starts(
                 .map(|(&lower, &upper)| lower / 2.0 + upper / 2.0),
         ));
     }
+    // Keep the first occurrence of each start. A key set gives the `==` test in one lookup.
     let mut unique = Vec::new();
+    let mut seen = HashSet::new();
     for start in starts {
         validate_b(start.view(), &space.b_bounds)?;
-        if options.noisy_repeats || !unique.contains(&start) {
+        if options.noisy_repeats || seen.insert(exact_value_key(start.view())) {
             unique.push(start);
         }
     }
@@ -2435,8 +2454,13 @@ fn compensation_distance(
     Ok(if distance == 0.0 { 0.0 } else { distance })
 }
 
+/// Largest pair-distance table of a nearest-neighbor path with several starts: 2^22 cells, 32 MiB.
+/// Larger inputs compute each requested distance again, with the same result.
+const MAXIMUM_PATH_TABLE_CELLS: usize = 1 << 22;
+
 /// Build input-order or configured-metric nearest-neighbor traversal with an explicit starting-row work cap.
 /// Path entries index original input rows. Equal distances prefer the first remaining input row.
+/// With several starts and a built-in metric, each ordered pair distance is computed once and reused.
 fn compensation_path(
     samples: ArrayView2<'_, f64>,
     policy: &CompensationPathPolicy,
@@ -2494,6 +2518,21 @@ fn compensation_path(
         }
     }
     let metric = prepare_compensation_metric(coordinates.view(), metric_policy, custom.is_some())?;
+    // With several starts, the walks ask for the same ordered pairs again. A built-in metric is a pure
+    // function, so one table of the computed distances serves every walk with the same values. NaN
+    // marks a pair not yet computed; a distance is never NaN. A custom callback can hold state, so it is
+    // called for every request as before. The table stays below `MAXIMUM_PATH_TABLE_CELLS`.
+    let rows = samples.nrows();
+    let use_table = starts > 1
+        && custom.is_none()
+        && rows
+            .checked_mul(rows)
+            .is_some_and(|cells| cells <= MAXIMUM_PATH_TABLE_CELLS);
+    let mut table = if use_table {
+        vec![f64::NAN; rows * rows]
+    } else {
+        Vec::new()
+    };
     let mut best = None;
     let mut best_maximum = f64::INFINITY;
     for initial in 0..starts {
@@ -2506,12 +2545,23 @@ fn compensation_path(
             let mut nearest: Option<(usize, f64)> = None;
             for (candidate, &unvisited) in remaining.iter().enumerate() {
                 if unvisited {
-                    let distance = compensation_distance(
-                        metric.as_ref(),
-                        custom,
-                        coordinates.row(current),
-                        coordinates.row(candidate),
-                    )?;
+                    let mut pair_distance = || {
+                        compensation_distance(
+                            metric.as_ref(),
+                            custom,
+                            coordinates.row(current),
+                            coordinates.row(candidate),
+                        )
+                    };
+                    let distance = if use_table {
+                        let cell = &mut table[current * rows + candidate];
+                        if cell.is_nan() {
+                            *cell = pair_distance()?;
+                        }
+                        *cell
+                    } else {
+                        pair_distance()?
+                    };
                     if nearest.is_none_or(|old| distance < old.1) {
                         nearest = Some((candidate, distance));
                     }

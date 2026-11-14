@@ -299,6 +299,10 @@ const FINAL_CHECK_EVALUATIONS: usize = 2;
 /// share. A search that used its whole share therefore still leaves a checked design when it found one.
 /// The termination stays `EvaluationLimit`, because the allowance cut the search short. Cancellation
 /// skips the checks. An allowance below two checks the start only, or nothing.
+///
+/// The native sequential quadratic programming path first evaluates the residuals at the start to learn
+/// the row counts. The solver's first residual request at that same start reuses these values; it is
+/// still admitted and counted. The start and proposal checks always evaluate their callbacks again.
 pub(super) fn solve_subproblem<R: Rng>(
     model: VerificationModel<'_>,
     initial: &Array1<f64>,
@@ -388,9 +392,15 @@ pub(super) fn solve_subproblem<R: Rng>(
                 return Ok(Some(initial.clone()));
             }
             admit()?;
+            // The width probe evaluates the residuals at the start. The solver's first residual request
+            // at the same start reuses these values once: that request is still admitted and counted,
+            // so `evaluations` and the termination do not change. The start and proposal checks below
+            // evaluate again, so they stay independent of the solver observations.
+            let probe = RefCell::new(Some((calls.borrow_mut().residuals)(initial.view())?));
             let widths = {
-                let values = (calls.borrow_mut().residuals)(initial.view())?;
-                validate_residuals(&values)?;
+                let values = probe.borrow();
+                let values = values.as_ref().expect("probe values exist");
+                validate_residuals(values)?;
                 (values.inequalities.len(), values.equalities.len())
             };
             let mut objective = |point: ArrayView1<'_, f64>| {
@@ -405,7 +415,15 @@ pub(super) fn solve_subproblem<R: Rng>(
             };
             let mut residuals = |point: ArrayView1<'_, f64>| {
                 admit()?;
-                let values = (calls.borrow_mut().residuals)(point)?;
+                let at_start = point
+                    .iter()
+                    .zip(initial)
+                    .all(|(a, b)| a.to_bits() == b.to_bits());
+                let reused = if at_start { probe.take() } else { None };
+                let values = match reused {
+                    Some(values) => values,
+                    None => (calls.borrow_mut().residuals)(point)?,
+                };
                 validate_residuals(&values)?;
                 if (values.inequalities.len(), values.equalities.len()) != widths {
                     return Err(DesignOptError::Evaluation(

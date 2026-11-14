@@ -51,6 +51,16 @@ fn scaled(count: usize, factor: f64) -> usize {
 }
 
 /// Compare resolved settings before and after limits without maintaining a separate option inventory.
+///
+/// Inputs: the cases, their resolved options before the limits, and the executed options. Output: the
+/// changed cases in case order, and the equalized pairs `(i, j)` with `i < j` in lexicographic order.
+/// A pair is equalized when its declared snapshots differ and its executed snapshots are equal.
+///
+/// The cases are first grouped by equal executed snapshot: each case is compared with one
+/// representative of each group. Snapshot equality is an equivalence relation (serialized options hold
+/// no NaN), so two cases share a group exactly when their executed snapshots are equal. The declared
+/// snapshots are then compared only inside one group. This gives the same pairs as a test of every pair,
+/// with `n * groups` comparisons plus the pairs inside each group, instead of `n (n - 1) / 2` pairs.
 fn changes<O: Serialize>(
     cases: &[BatchCase<O>],
     before: &[O],
@@ -63,13 +73,32 @@ fn changes<O: Serialize>(
     };
     let previous = before.iter().map(snapshot).collect::<Result<Vec<_>>>()?;
     let executed = after.iter().map(snapshot).collect::<Result<Vec<_>>>()?;
+    // Group the case indices by equal executed snapshot, in first-occurrence order.
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut group_of = vec![0; cases.len()];
+    for i in 0..cases.len() {
+        match groups
+            .iter()
+            .position(|members| executed[members[0]] == executed[i])
+        {
+            Some(group) => {
+                groups[group].push(i);
+                group_of[i] = group;
+            }
+            None => {
+                group_of[i] = groups.len();
+                groups.push(vec![i]);
+            }
+        }
+    }
     let mut result = BatchCaseLimitDiagnostics::default();
     for i in 0..cases.len() {
         if previous[i] != executed[i] {
             result.changed_cases.push(cases[i].id.clone());
         }
-        for j in i + 1..cases.len() {
-            if previous[i] != previous[j] && executed[i] == executed[j] {
+        // Later members of the same group, in ascending order, keep the lexicographic pair order.
+        for &j in groups[group_of[i]].iter().filter(|&&j| j > i) {
+            if previous[i] != previous[j] {
                 result
                     .equalized_cases
                     .push((cases[i].id.clone(), cases[j].id.clone()));

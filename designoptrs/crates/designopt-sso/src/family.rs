@@ -84,6 +84,60 @@ pub enum AssignmentOrder {
     RestrictedGrowth,
 }
 
+/// Prefix tree of allowed Boolean group patterns.
+///
+/// Each node stands for one distinct prefix of at least one pattern; the root is the empty prefix.
+/// A partial group of an assignment can still become an allowed pattern exactly when its membership
+/// prefix is a node of this tree. One lookup walks the prefix once, instead of comparing it with every
+/// pattern. The tree holds at most one node per pattern and prefix length.
+#[derive(Debug, Clone)]
+struct PatternPrefixes {
+    /// Child node for a false and for a true entry, per node.
+    children: Vec<[Option<usize>; 2]>,
+    /// False when no pattern was inserted; then no prefix, not even the empty one, is allowed.
+    any_pattern: bool,
+}
+
+impl PatternPrefixes {
+    /// Build the tree of every prefix of every pattern.
+    fn new(patterns: &[Vec<bool>]) -> Self {
+        let mut children: Vec<[Option<usize>; 2]> = vec![[None, None]];
+        for pattern in patterns {
+            let mut node = 0;
+            for &entry in pattern {
+                node = match children[node][usize::from(entry)] {
+                    Some(child) => child,
+                    None => {
+                        children.push([None, None]);
+                        let child = children.len() - 1;
+                        children[node][usize::from(entry)] = Some(child);
+                        child
+                    }
+                };
+            }
+        }
+        Self {
+            children,
+            any_pattern: !patterns.is_empty(),
+        }
+    }
+
+    /// Return whether some pattern starts with this prefix.
+    fn contains(&self, prefix: impl Iterator<Item = bool>) -> bool {
+        if !self.any_pattern {
+            return false;
+        }
+        let mut node = 0;
+        for entry in prefix {
+            match self.children[node][usize::from(entry)] {
+                Some(child) => node = child,
+                None => return false,
+            }
+        }
+        true
+    }
+}
+
 /// One depth-first search frame for canonical assignment generation.
 #[derive(Debug, Clone)]
 struct AssignmentFrame {
@@ -100,7 +154,7 @@ pub struct AssignmentIter {
     stack: Vec<AssignmentFrame>,
     order: AssignmentOrder,
     target_groups: usize,
-    allowed: Option<Vec<Vec<bool>>>,
+    allowed: Option<PatternPrefixes>,
     empty_pending: bool,
 }
 
@@ -136,18 +190,18 @@ impl AssignmentIter {
     ) -> Result<Self> {
         validate_patterns(patterns, n_variants)?;
         let mut iterator = Self::new(n_variants, order);
-        iterator.allowed = Some(patterns.to_vec());
+        iterator.allowed = Some(PatternPrefixes::new(patterns));
         Ok(iterator)
     }
 
     /// Check whether every prefix group can still become one supplied allowed pattern.
     /// Assigned variants cannot move groups. Unassigned variants remain available for extension.
+    /// The rule: for each group, some allowed pattern has `pattern[i] == (labels[i] == group)` for
+    /// every assigned position `i`. The prefix tree tests this with one walk per group.
     fn prefix_allowed(&self, position: usize, maximum: usize) -> bool {
-        self.allowed.as_ref().is_none_or(|patterns| {
+        self.allowed.as_ref().is_none_or(|prefixes| {
             (0..=maximum).all(|group| {
-                patterns.iter().any(|pattern| {
-                    (0..position).all(|index| pattern[index] == (self.labels[index] == group))
-                })
+                prefixes.contains((0..position).map(|index| self.labels[index] == group))
             })
         })
     }
@@ -172,7 +226,9 @@ impl Iterator for AssignmentIter {
                 {
                     continue;
                 }
-                if !self.prefix_allowed(frame.position, frame.maximum) {
+                // A continuation frame (candidate above zero) has the same assigned prefix as the entry
+                // frame that pushed it, and that entry passed this test, so only an entry needs it.
+                if frame.candidate == 0 && !self.prefix_allowed(frame.position, frame.maximum) {
                     continue;
                 }
                 if frame.position == self.labels.len() {
@@ -443,6 +499,7 @@ pub struct FamilyDiagnostics {
     /// Started common-design searches, excluding cache hits and exact subset pruning.
     pub common_design_searches: usize,
     /// Classified design-region pairs. A batch of n rows in m regions costs n*m cells.
+    /// A reused classification of the same point or retained row costs no cell.
     pub classification_cells: usize,
     /// Candidate rows scored during common-design search.
     pub scored_rows: usize,
@@ -450,7 +507,8 @@ pub struct FamilyDiagnostics {
     pub objective_evaluations: usize,
     /// User constraint callback calls.
     pub constraint_evaluations: usize,
-    /// Reused conclusive subset answers within the current operation.
+    /// Reused subset or assignment answers within the current operation: conclusive answers, and
+    /// search misses when `reuse_search_misses` is enabled.
     pub cache_hits: usize,
     /// Certified failed subsets that pruned a containing query.
     pub failed_superset_prunes: usize,
@@ -462,6 +520,10 @@ pub struct FamilyDiagnostics {
     pub cache_entries: usize,
     /// Linear-program intersection tests of common-design searches.
     pub linear_program_tests: usize,
+    /// Repeated searches of one subset in one call that reused its stored linear-program evidence
+    /// instead of solving the same program again. These are not counted in `linear_program_tests`.
+    #[serde(default)]
+    pub linear_program_reuses: usize,
     /// Requested clique method, when applicable.
     pub requested_method: Option<CliqueSelectionMethod>,
     /// Resolved clique method. `None` means that no method applied, for example without regions.
@@ -485,11 +547,25 @@ fn add_count(counter: &mut usize, increment: usize) -> Result<()> {
 /// Return `None` exactly when a coordinate's maximum lower bound exceeds its minimum upper bound.
 /// Inclusive faces retain touching and fixed-coordinate intersections.
 pub fn intersect_boxes(boxes: &[DesignBox]) -> Result<Option<DesignBox>> {
-    let dimension = validate_boxes(boxes)?;
-    let mut lower = boxes[0].lower().clone();
-    let mut upper = boxes[0].upper().clone();
-    for bounds in &boxes[1..] {
-        for coordinate in 0..dimension {
+    validate_boxes(boxes)?;
+    intersect_box_sequence(boxes.iter())
+}
+
+/// Intersect boxes of one already validated common dimension, in sequence order.
+/// Return `None` exactly when a coordinate's maximum lower bound exceeds its minimum upper bound.
+/// An empty sequence is an input error, as in `intersect_boxes`.
+fn intersect_box_sequence<'a>(
+    mut boxes: impl Iterator<Item = &'a DesignBox>,
+) -> Result<Option<DesignBox>> {
+    let Some(first) = boxes.next() else {
+        return Err(DesignOptError::InvalidInput(
+            "at least one product box is required".into(),
+        ));
+    };
+    let mut lower = first.lower().clone();
+    let mut upper = first.upper().clone();
+    for bounds in boxes {
+        for coordinate in 0..lower.len() {
             lower[coordinate] = lower[coordinate].max(bounds.lower()[coordinate]);
             upper[coordinate] = upper[coordinate].min(bounds.upper()[coordinate]);
         }
@@ -715,6 +791,10 @@ pub fn box_commonality(
         };
         let mut termination = stopped.unwrap_or(FamilyTermination::Complete);
         if stopped.is_none() {
+            // Project each product box once per component, before the first tested pattern. A pattern
+            // intersects the stored projections of its members in variant order, which gives the same
+            // bounds as projecting them again.
+            let mut projected: Option<Vec<DesignBox>> = None;
             for pattern in rows {
                 if cancellation.as_mut().is_some_and(|callback| callback()) {
                     termination = FamilyTermination::Cancelled;
@@ -724,15 +804,26 @@ pub fn box_commonality(
                     termination = FamilyTermination::PatternLimit;
                     break;
                 }
-                let selected = boxes
-                    .iter()
-                    .zip(&pattern)
-                    .filter(|(_, active)| **active)
-                    .map(|(bounds, _)| project_box(bounds, coordinates))
-                    .collect::<Result<Vec<_>>>()?;
+                if projected.is_none() {
+                    projected = Some(
+                        boxes
+                            .iter()
+                            .map(|bounds| project_box(bounds, coordinates))
+                            .collect::<Result<Vec<_>>>()?,
+                    );
+                }
+                let intersection = intersect_box_sequence(
+                    projected
+                        .as_ref()
+                        .expect("projections exist after the first pattern")
+                        .iter()
+                        .zip(&pattern)
+                        .filter(|(_, active)| **active)
+                        .map(|(bounds, _)| bounds),
+                )?;
                 entries.push(BoxCommonalityEntry {
                     pattern,
-                    intersection: intersect_boxes(&selected)?,
+                    intersection,
                 });
                 add_count(&mut processed, 1)?;
             }
@@ -1363,6 +1454,10 @@ fn merge_diagnostics(total: &mut FamilyDiagnostics, current: &FamilyDiagnostics)
     add_count(
         &mut total.linear_program_tests,
         current.linear_program_tests,
+    )?;
+    add_count(
+        &mut total.linear_program_reuses,
+        current.linear_program_reuses,
     )?;
     Ok(())
 }

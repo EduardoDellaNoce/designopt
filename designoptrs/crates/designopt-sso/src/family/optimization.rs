@@ -8,6 +8,7 @@ use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 
 /// Physical geometry for one independent component type.
 pub enum FamilyGeometry<'a> {
@@ -117,6 +118,21 @@ pub struct FamilyOptimizationOptions {
     pub use_variant_score: bool,
     pub feasibility_tolerance: f64,
     pub retain_candidates: bool,
+    /// Reuse search misses inside one call: a missed group search (as `GroupingOptions::reuse_search_misses`)
+    /// and a missed assignment solve. Default false: a requested miss is solved again, because a retry can
+    /// succeed with random methods, a caller optimizer or finder, or stateful callbacks. True removes these
+    /// retries, so it reduces search thoroughness; each repeated request then costs one memo lookup.
+    /// A reused assignment counts as a cache hit and stays out of `assignment_results`.
+    pub reuse_search_misses: bool,
+    /// Reuse the coverage score, the membership, and the physical residuals of one group block during one
+    /// assignment solve, when the solver asks again for the same block values. Default true.
+    ///
+    /// A solver point changes one coordinate for each derivative probe, so all other group blocks keep
+    /// their values. Each group block then costs one classification and one physical call, instead of one
+    /// for every probe. The values are the same for a deterministic constraint, so only
+    /// `classification_cells` and `constraint_evaluations` change. Set false for a physical constraint whose
+    /// repeated calls at the same design can differ. The whole-family constraint runs at every point.
+    pub reuse_group_evaluations: bool,
 }
 
 impl Default for FamilyOptimizationOptions {
@@ -133,6 +149,8 @@ impl Default for FamilyOptimizationOptions {
             use_variant_score: true,
             feasibility_tolerance: DEFAULT_FEASIBILITY_TOLERANCE,
             retain_candidates: true,
+            reuse_search_misses: false,
+            reuse_group_evaluations: true,
         }
     }
 }
@@ -277,6 +295,77 @@ fn unavailable_assignment(
     }
 }
 
+/// Evaluations of one group block, stored for repeated solver requests with the same block values.
+struct BlockEvaluation {
+    block: Array1<f64>,
+    /// Common membership and coverage score from one classification of the group regions.
+    coverage: Option<(bool, f64)>,
+    /// Raw physical residuals of the group design.
+    physical: Option<Vec<f64>>,
+}
+
+/// Recent group-block evaluations of one assignment solve: one list per group, oldest first.
+///
+/// One list holds one derivative stencil of its group: the base block and two probes per coordinate.
+/// A probe of the packed design changes one coordinate, so it changes one block, and every other group
+/// finds its block in its list. A block matches only with the same bits, so a stored value equals the
+/// value of a new call for a deterministic region and constraint.
+struct GroupBlockMemo {
+    groups: Vec<VecDeque<BlockEvaluation>>,
+    capacity: usize,
+    enabled: bool,
+}
+
+impl GroupBlockMemo {
+    /// Create one empty list per group with room for one stencil of `width` coordinates.
+    fn new(groups: usize, width: usize, enabled: bool) -> Self {
+        Self {
+            groups: (0..groups).map(|_| VecDeque::new()).collect(),
+            capacity: width.saturating_mul(2).saturating_add(2),
+            enabled,
+        }
+    }
+
+    /// Return the stored entry of this block, adding an empty entry for a new block.
+    /// Return None when reuse is disabled, so every request evaluates again.
+    fn lookup(&mut self, group: usize, block: ArrayView1<'_, f64>) -> Option<&mut BlockEvaluation> {
+        if !self.enabled {
+            return None;
+        }
+        let list = &mut self.groups[group];
+        let position = list.iter().position(|entry| {
+            entry
+                .block
+                .iter()
+                .zip(block)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        });
+        let position = match position {
+            Some(position) => position,
+            None => {
+                if list.len() >= self.capacity {
+                    list.pop_front();
+                }
+                list.push_back(BlockEvaluation {
+                    block: block.to_owned(),
+                    coverage: None,
+                    physical: None,
+                });
+                list.len() - 1
+            }
+        };
+        list.get_mut(position)
+    }
+}
+
+/// Return the design block of one group in a packed family design of `width` coordinates per group.
+fn group_block(point: ArrayView1<'_, f64>, group: usize, width: usize) -> ArrayView1<'_, f64> {
+    point.slice_axis_move(
+        ndarray::Axis(0),
+        ndarray::Slice::from(group * width..(group + 1) * width),
+    )
+}
+
 /// Prepare and solve one assignment. Exhaustive misses continue from admissible midpoints.
 #[allow(
     clippy::too_many_arguments,
@@ -361,10 +450,15 @@ fn solve_assignment<R: Rng>(
                 let mut lower = Vec::new();
                 let mut upper = Vec::new();
                 let mut initial = Vec::new();
+                // The group searches inherit the family tolerance and score rule. One copy serves every group.
+                let mut common = options.common_design.clone();
+                common.feasibility_tolerance = options.feasibility_tolerance;
+                common.use_variant_score = options.use_variant_score;
+                let work = GroupingOptions {
+                    reuse_search_misses: options.reuse_search_misses,
+                    ..GroupingOptions::default()
+                };
                 for members in assignment.memberships() {
-                    let mut common = options.common_design.clone();
-                    common.feasibility_tolerance = options.feasibility_tolerance;
-                    common.use_variant_score = options.use_variant_score;
                     let mut preparation_physical = |point: ArrayView1<'_, f64>| {
                         physical
                             .borrow_mut()
@@ -396,7 +490,6 @@ fn solve_assignment<R: Rng>(
                             .as_mut()
                             .map(|finder| &mut **finder as &mut CommonDesignFinder<'_>),
                     };
-                    let work = GroupingOptions::default();
                     let mut search = SubsetSearch {
                         regions,
                         common: &common,
@@ -452,17 +545,66 @@ fn solve_assignment<R: Rng>(
     };
     let initial = prepared.initial_design.unwrap_or(generated);
     let diagnostics = RefCell::new(candidate.diagnostics);
+    // The groups and their regions are fixed for this assignment, so they are built once.
+    let memberships = assignment.memberships();
+    let group_regions: Vec<Vec<&dyn CandidateRegion>> = match geometry {
+        FamilyGeometry::Components { regions } => memberships
+            .iter()
+            .map(|members| members.iter().map(|&i| regions[i]).collect())
+            .collect(),
+        FamilyGeometry::Boxes { .. } => Vec::new(),
+    };
+    let block_memo = RefCell::new(GroupBlockMemo::new(
+        memberships.len(),
+        width,
+        options.reuse_group_evaluations,
+    ));
+    // Common membership and coverage score of one group block, from one classification.
+    let group_coverage = |group: usize, block: ArrayView1<'_, f64>| -> Result<(bool, f64)> {
+        let mut memo = block_memo.borrow_mut();
+        let mut entry = memo.lookup(group, block);
+        if let Some(value) = entry.as_ref().and_then(|entry| entry.coverage) {
+            return Ok(value);
+        }
+        let (inside, scores) = classify_common_rows(
+            block.insert_axis(ndarray::Axis(0)),
+            &group_regions[group],
+            options.use_variant_score,
+        )?;
+        add_count(
+            &mut diagnostics.borrow_mut().classification_cells,
+            group_regions[group].len(),
+        )?;
+        if let Some(entry) = entry.as_mut() {
+            entry.coverage = Some((inside[0], scores[0]));
+        }
+        Ok((inside[0], scores[0]))
+    };
+    // Raw physical residuals of one group block. Call only with a physical callback.
+    let group_physical = |group: usize, block: ArrayView1<'_, f64>| -> Result<Vec<f64>> {
+        let mut memo = block_memo.borrow_mut();
+        let mut entry = memo.lookup(group, block);
+        if let Some(values) = entry.as_ref().and_then(|entry| entry.physical.clone()) {
+            return Ok(values);
+        }
+        let values = match physical.borrow_mut().as_mut() {
+            Some(callback) => callback(block)?,
+            None => return Ok(Vec::new()),
+        };
+        add_count(&mut diagnostics.borrow_mut().constraint_evaluations, 1)?;
+        if let Some(entry) = entry.as_mut() {
+            entry.physical = Some(values.clone());
+        }
+        Ok(values)
+    };
     let mut objective = |point: ArrayView1<'_, f64>| {
         let result = cost(point, assignment);
         add_count(&mut diagnostics.borrow_mut().objective_evaluations, 1)?;
         result
     };
     let mut membership = |point: ArrayView1<'_, f64>| {
-        for (group, members) in assignment.memberships().iter().enumerate() {
-            let block = point.slice_axis(
-                ndarray::Axis(0),
-                ndarray::Slice::from(group * width..(group + 1) * width),
-            );
+        for (group, members) in memberships.iter().enumerate() {
+            let block = group_block(point, group, width);
             match geometry {
                 FamilyGeometry::Boxes { boxes, coordinates } => {
                     if members.iter().any(|&member| {
@@ -474,19 +616,8 @@ fn solve_assignment<R: Rng>(
                         return Ok(false);
                     }
                 }
-                FamilyGeometry::Components { regions } => {
-                    let selected = members.iter().map(|&i| regions[i]).collect::<Vec<_>>();
-                    let inside = classify_common_rows(
-                        block.insert_axis(ndarray::Axis(0)),
-                        &selected,
-                        options.use_variant_score,
-                    )?
-                    .0[0];
-                    add_count(
-                        &mut diagnostics.borrow_mut().classification_cells,
-                        members.len(),
-                    )?;
-                    if !inside {
+                FamilyGeometry::Components { .. } => {
+                    if !group_coverage(group, block)?.0 {
                         return Ok(false);
                     }
                 }
@@ -497,28 +628,13 @@ fn solve_assignment<R: Rng>(
     let mut residuals = |point: ArrayView1<'_, f64>| {
         let mut coverage = Vec::new();
         let mut physical_parts = Vec::new();
-        for (group, members) in assignment.memberships().iter().enumerate() {
-            let block = point.slice_axis(
-                ndarray::Axis(0),
-                ndarray::Slice::from(group * width..(group + 1) * width),
-            );
-            if let FamilyGeometry::Components { regions } = geometry {
-                let selected = members.iter().map(|&i| regions[i]).collect::<Vec<_>>();
-                coverage.push(
-                    component_cumulative_score(
-                        block.insert_axis(ndarray::Axis(0)),
-                        &selected,
-                        options.use_variant_score,
-                    )?[0],
-                );
-                add_count(
-                    &mut diagnostics.borrow_mut().classification_cells,
-                    members.len(),
-                )?;
+        for group in 0..memberships.len() {
+            let block = group_block(point, group, width);
+            if let FamilyGeometry::Components { .. } = geometry {
+                coverage.push(group_coverage(group, block)?.1);
             }
-            if let Some(callback) = physical.borrow_mut().as_mut() {
-                physical_parts.extend(callback(block)?);
-                add_count(&mut diagnostics.borrow_mut().constraint_evaluations, 1)?;
+            if physical.borrow().is_some() {
+                physical_parts.extend(group_physical(group, block)?);
             }
         }
         coverage.extend(physical_parts);
@@ -673,9 +789,20 @@ pub fn optimize_product_family_with_execution<R: Rng>(
         assignment_results: Vec::new(),
     };
     let mut memo = SearchMemo::default();
+    // The lazy exhaustive stream yields each assignment once, so its solves never repeat. It keeps only
+    // the summary of each conclusive answer, and the candidate list takes each solved candidate itself.
+    // Explicit lists and the genetic search can repeat an assignment, so they keep complete answers.
+    let repeats_possible = assignments.is_some()
+        || matches!(
+            options.assignment_search,
+            FamilyAssignmentSearch::Genetic(_)
+        );
     let mut assignments_memo: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate> =
         BTreeMap::new();
-    let mut insertion_order = Vec::new();
+    let mut missed_assignments: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate> =
+        BTreeMap::new();
+    let mut assignment_results = Vec::new();
+    let mut candidates = options.retain_candidates.then(Vec::new);
     let mut evaluate = |assignment: &AssignmentScheme,
                         rng: &mut R|
      -> Result<Option<FamilyOptimizationCandidate>> {
@@ -694,7 +821,10 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             return Ok(None);
         }
         add_count(&mut result.processed_assignments, 1)?;
-        let candidate = if let Some(previous) = assignments_memo.get(assignment) {
+        let candidate = if let Some(previous) = assignments_memo
+            .get(assignment)
+            .or_else(|| missed_assignments.get(assignment))
+        {
             let mut reused = previous.clone();
             reused.cached_solve_diagnostics = Some(previous.diagnostics.clone());
             reused.diagnostics = FamilyDiagnostics {
@@ -714,11 +844,19 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 &mut memo,
                 execution,
             )?;
-            if candidate.outcome != SearchOutcome::SearchMiss
-                && candidate.termination != FamilyTermination::Cancelled
-            {
-                insertion_order.push(assignment.clone());
-                assignments_memo.insert(assignment.clone(), candidate.clone());
+            if candidate.termination != FamilyTermination::Cancelled {
+                if candidate.outcome != SearchOutcome::SearchMiss {
+                    assignment_results.push(AssignmentResult {
+                        assignment: assignment.clone(),
+                        cost: candidate.cost,
+                        status: candidate.outcome,
+                    });
+                    if repeats_possible {
+                        assignments_memo.insert(assignment.clone(), candidate.clone());
+                    }
+                } else if repeats_possible && options.reuse_search_misses {
+                    missed_assignments.insert(assignment.clone(), candidate.clone());
+                }
             }
             candidate
         };
@@ -730,9 +868,6 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 .is_none_or(|best| candidate_cost(&candidate) < candidate_cost(best))
         {
             result.best = Some(candidate.clone());
-        }
-        if let Some(records) = result.candidates.as_mut() {
-            records.push(candidate.clone());
         }
         if candidate.termination == FamilyTermination::Cancelled {
             result.termination = candidate.termination;
@@ -749,8 +884,11 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 |rows| Box::new(rows.iter().cloned()),
             );
             for assignment in stream {
-                if evaluate(&assignment, rng)?.is_none() {
+                let Some(candidate) = evaluate(&assignment, rng)? else {
                     break;
+                };
+                if let Some(records) = candidates.as_mut() {
+                    records.push(candidate);
                 }
             }
             result.traversal_complete = result.termination == FamilyTermination::Complete;
@@ -772,6 +910,9 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 let Some(candidate) = evaluate(&assignment, rng)? else {
                     break;
                 };
+                if let Some(records) = candidates.as_mut() {
+                    records.push(candidate.clone());
+                }
                 population.push(candidate);
             }
             if population.len() == genetic.population_size {
@@ -828,6 +969,9 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                             let Some(candidate) = evaluate(&assignment, rng)? else {
                                 break 'generations;
                             };
+                            if let Some(records) = candidates.as_mut() {
+                                records.push(candidate.clone());
+                            }
                             next.push(candidate);
                         }
                     }
@@ -853,18 +997,9 @@ pub fn optimize_product_family_with_execution<R: Rng>(
         }
     }
     result.stop_reason = stop_reason(result.termination);
+    result.candidates = candidates;
     result.subset_results = memo.results();
-    result.assignment_results = insertion_order
-        .iter()
-        .map(|assignment| {
-            let answer = &assignments_memo[assignment];
-            AssignmentResult {
-                assignment: assignment.clone(),
-                cost: answer.cost,
-                status: answer.outcome,
-            }
-        })
-        .collect();
+    result.assignment_results = assignment_results;
     result.diagnostics.cache_entries =
         result.subset_results.len() + result.assignment_results.len();
     result.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();

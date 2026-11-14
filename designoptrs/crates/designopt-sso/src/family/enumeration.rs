@@ -59,6 +59,8 @@ pub fn restricted_assignment_schemes(
             result.schemes_by_component.push(schemes);
             continue;
         }
+        // A partial group survives when some allowed row starts with its membership prefix.
+        let prefixes = PatternPrefixes::new(&patterns);
         // One stack entry enters one new state. A saved continuation tries the next group.
         let mut labels = vec![0; width];
         let mut stack = vec![(1_usize, 1_usize, 0_usize)];
@@ -81,11 +83,10 @@ pub fn restricted_assignment_schemes(
             stack.push((position, groups, next_group + 1));
             labels[position] = next_group;
             let new_groups = groups.max(next_group + 1);
-            let extendable = (0..new_groups).all(|group| {
-                patterns
-                    .iter()
-                    .any(|row| (0..=position).all(|i| row[i] == (labels[i] == group)))
-            });
+            // The rule: each group has an allowed row with `row[i] == (labels[i] == group)` for every
+            // assigned position `i`. One walk of the prefix tree tests it for one group.
+            let extendable = (0..new_groups)
+                .all(|group| prefixes.contains((0..=position).map(|i| labels[i] == group)));
             if extendable {
                 stack.push((position + 1, new_groups, 0));
             }

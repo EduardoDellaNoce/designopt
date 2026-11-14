@@ -3,7 +3,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::common::{classify_common_rows, unavailable_common};
+use super::common::{
+    PoolClassifications, SearchReuse, classify_common_rows, find_common_design_reusing,
+    unavailable_common,
+};
 use super::*;
 
 /// Conclusive common-design evidence for one explicitly identified subset.
@@ -40,6 +43,14 @@ pub struct GroupingOptions {
     pub auto_repeat_search_maximum_variants: usize,
     /// Largest automatic depth-level problem size.
     pub auto_depth_level_maximum_variants: usize,
+    /// Reuse the answer of a subset that ended as a search miss when the same call asks for it again.
+    /// Default false: a search miss is retried, because a retry can find a witness with differential
+    /// evolution, a caller optimizer or finder, or stateful callbacks. True removes these retries, so it
+    /// reduces search thoroughness. It saves one complete search per repeated request. A reused miss
+    /// counts as a cache hit. Misses stay out of `subset_results` and never prune a superset, because a
+    /// miss is not a proof.
+    #[serde(default)]
+    pub reuse_search_misses: bool,
 }
 
 impl Default for GroupingOptions {
@@ -50,6 +61,7 @@ impl Default for GroupingOptions {
             retain_history: false,
             auto_repeat_search_maximum_variants: 8,
             auto_depth_level_maximum_variants: 30,
+            reuse_search_misses: false,
         }
     }
 }
@@ -121,6 +133,13 @@ pub(super) struct SearchMemo {
     answers: BTreeMap<Vec<usize>, CommonDesignResult>,
     order: Vec<Vec<usize>>,
     failed: Vec<Vec<usize>>,
+    /// Linear-program evidence of subsets whose search ended as a miss. The program reads only the
+    /// regions, their common bounds, the caller rows, and the tolerance, so a repeat gives the same evidence.
+    miss_programs: BTreeMap<Vec<usize>, PolyhedralEvidence>,
+    /// Complete search-miss answers, kept only with `GroupingOptions::reuse_search_misses`.
+    misses: BTreeMap<Vec<usize>, CommonDesignResult>,
+    /// Classifications of the known designs and retained rows by region, shared by every subset search.
+    pool: PoolClassifications,
 }
 
 impl SearchMemo {
@@ -178,6 +197,9 @@ pub(super) struct SubsetSearch<'a, 'b, 'c, 'd, R> {
 
 impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
     /// Query one sorted nonempty subset. None means an ordinary budget/cancellation stop.
+    /// Order: stored conclusive answer, certified-subset prune, stored miss (only with
+    /// `reuse_search_misses`), budget test, then a new search that can reuse stored evidence.
+    /// A certified result can also store the empty core of its certificate.
     pub(super) fn evaluate(
         &mut self,
         members: &[usize],
@@ -205,6 +227,12 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             self.memo.store(members, &result);
             return Ok(Some(result));
         }
+        if self.options.reuse_search_misses
+            && let Some(result) = self.memo.misses.get(members)
+        {
+            add_count(&mut self.diagnostics.cache_hits, 1)?;
+            return Ok(Some(result.clone()));
+        }
         if self
             .options
             .evaluation_budget
@@ -214,18 +242,22 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             return Ok(None);
         }
         let selected = members.iter().map(|&i| self.regions[i]).collect::<Vec<_>>();
-        let common = self.common.clone();
+        let common = self.common;
         let mut result = if let Some(finder) = self.execution.finder.as_mut() {
             finder(&selected)?
         } else {
-            find_common_design_with_execution(
+            find_common_design_reusing(
                 &selected,
-                &common,
+                common,
                 self.rng,
                 &mut self.execution.common,
                 cancellation
                     .as_mut()
                     .map(|callback| &mut **callback as &mut dyn FnMut() -> bool),
+                SearchReuse {
+                    linear_program: self.memo.miss_programs.get(members),
+                    pool: Some((&mut self.memo.pool, members)),
+                },
             )?
         };
         let mut counts = result.diagnostics.clone();
@@ -298,11 +330,79 @@ impl<R: Rng> SubsetSearch<'_, '_, '_, '_, R> {
             result.bounds = Some(bounds);
         }
         self.memo.store(members, &result);
+        if result.outcome == SearchOutcome::SearchMiss
+            && result.termination != FamilyTermination::Cancelled
+        {
+            if let Some(evidence) = &result.linear_program {
+                self.memo
+                    .miss_programs
+                    .insert(members.to_vec(), evidence.clone());
+            }
+            if self.options.reuse_search_misses {
+                self.memo.misses.insert(members.to_vec(), result.clone());
+            }
+        }
+        if result.outcome == SearchOutcome::CertifiedInfeasible {
+            self.certify_empty_core(members, &result)?;
+        }
         self.diagnostics.cache_entries = self.memo.answers.len();
         if result.termination == FamilyTermination::Cancelled {
             self.termination = result.termination;
         }
         Ok(Some(result))
+    }
+
+    /// Store the empty core of a linear-program certificate as its own certified subset.
+    ///
+    /// A basic program solution has at most `d + 1` rows with a positive multiplier, so few regions can
+    /// carry the proof of a large subset. When these regions form a smaller subset, this step tests that
+    /// subset with its own common bounds. Its box is larger, so the first certificate does not transfer by
+    /// itself. A passing certificate is a proof, so the core joins the memo as certified infeasible, and
+    /// `failed_superset` then prunes each of its supersets without a search. A core that the program
+    /// does not certify stores nothing. A core with a stored answer or a stored missed program is skipped.
+    fn certify_empty_core(&mut self, members: &[usize], result: &CommonDesignResult) -> Result<()> {
+        let Some(positions) = result
+            .linear_program
+            .as_ref()
+            .and_then(|evidence| evidence.certificate_regions.as_ref())
+        else {
+            return Ok(());
+        };
+        if positions.is_empty() || positions.len() >= members.len() {
+            return Ok(());
+        }
+        let core = positions
+            .iter()
+            .map(|&position| members[position])
+            .collect::<Vec<_>>();
+        if self.memo.answers.contains_key(&core)
+            || self.memo.failed_superset(&core)
+            || self.memo.miss_programs.contains_key(&core)
+        {
+            return Ok(());
+        }
+        let selected = core.iter().map(|&i| self.regions[i]).collect::<Vec<_>>();
+        let Some(bounds) = common_bounds(&selected)? else {
+            return Ok(());
+        };
+        let evidence = polyhedral_intersection(
+            &selected,
+            &bounds,
+            self.common.physical_linear_rows.as_ref(),
+            self.common.feasibility_tolerance,
+        )?;
+        add_count(&mut self.diagnostics.linear_program_tests, 1)?;
+        if evidence.outcome == PolyhedralOutcome::Empty {
+            let mut core_result = unavailable_common(
+                SearchOutcome::CertifiedInfeasible,
+                Some(bounds),
+                CommonDesignReason::CertifiedEmptyLinearProgram,
+            );
+            core_result.diagnostics.linear_program_tests = 1;
+            core_result.linear_program = Some(evidence);
+            self.memo.store(&core, &core_result);
+        }
+        Ok(())
     }
 }
 
@@ -623,6 +723,13 @@ pub struct RandomGroupingExecution<'a> {
 
 /// Sample coverage patterns after declared-domain and physical filtering.
 /// Pattern order is coverage, frequency, best ranking, then original variant order.
+///
+/// Inputs: regions of one width, sampling and ranking options, a random generator, an optional
+/// physical filter and sampler, and an optional cancellation predicate. Output: a witnessed cover.
+/// Each sampling attempt classifies its rows in every remaining region. It then visits the member
+/// counts of the rows from the highest down. For one count it calls the physical filter for those rows
+/// in row order, and the first count with a passing row selects the group. A row of a lower count
+/// cannot win, because a pattern with fewer members never ranks first, so the filter does not see it.
 pub fn random_compatible_groups<R: Rng>(
     regions: &[&dyn CandidateRegion],
     options: &RandomGroupingOptions,
@@ -711,58 +818,72 @@ pub fn random_compatible_groups<R: Rng>(
             }
             add_count(&mut diagnostics.classification_cells, cells)?;
             add_count(&mut diagnostics.pattern_checks, 1)?;
-            if let Some(physical) = execution.constraint.as_mut() {
-                for row in 0..samples.nrows() {
-                    if !inside.row(row).iter().any(|&member| member) {
-                        continue;
-                    }
-                    let residual = physical(samples.row(row))?;
-                    add_count(&mut diagnostics.constraint_evaluations, 1)?;
-                    if residual.iter().any(|value| value.is_nan()) {
-                        return Err(DesignOptError::Evaluation(
-                            "constraint_function must not contain NaN".into(),
-                        ));
-                    }
-                    if residual
-                        .iter()
-                        .any(|&value| value > options.feasibility_tolerance)
-                    {
-                        inside.row_mut(row).fill(false);
-                    }
-                }
-            }
+            // Visit the coverage levels from the highest member count down. The selection prefers the
+            // largest pattern, so a row whose member count is below the winning count cannot change the
+            // selected group or its witness. The physical callback therefore runs only for the rows of the
+            // visited levels, and the first level with a physically feasible row decides. A rejected row
+            // loses every membership, exactly as when every row is filtered before the patterns are counted.
+            let counts = (0..samples.nrows())
+                .map(|row| inside.row(row).iter().filter(|&&member| member).count())
+                .collect::<Vec<_>>();
+            let mut levels = counts
+                .iter()
+                .copied()
+                .filter(|&count| count > 0)
+                .collect::<Vec<_>>();
+            levels.sort_unstable_by(|a, b| b.cmp(a));
+            levels.dedup();
             let mut patterns: BTreeMap<Vec<usize>, (usize, f64, usize)> = BTreeMap::new();
-            for row in 0..samples.nrows() {
-                let members = (0..remaining.len())
-                    .filter(|&column| inside[[row, column]])
-                    .collect::<Vec<_>>();
-                if members.is_empty() {
-                    continue;
-                }
-                let ranking = match options.sample_ranking {
-                    SampleRanking::WorstCase => members
-                        .iter()
-                        .map(|&column| scores[[row, column]])
-                        .fold(f64::NEG_INFINITY, f64::max),
-                    SampleRanking::Cumulative => {
-                        let values = Array2::from_shape_vec(
-                            (1, members.len()),
-                            members
-                                .iter()
-                                .map(|&column| scores[[row, column]])
-                                .collect(),
-                        )
-                        .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
-                        -score_deficits(values.view(), None)?.1[0].abs()
+            for level in levels {
+                for row in (0..samples.nrows()).filter(|&row| counts[row] == level) {
+                    if let Some(physical) = execution.constraint.as_mut() {
+                        let residual = physical(samples.row(row))?;
+                        add_count(&mut diagnostics.constraint_evaluations, 1)?;
+                        if residual.iter().any(|value| value.is_nan()) {
+                            return Err(DesignOptError::Evaluation(
+                                "constraint_function must not contain NaN".into(),
+                            ));
+                        }
+                        if residual
+                            .iter()
+                            .any(|&value| value > options.feasibility_tolerance)
+                        {
+                            inside.row_mut(row).fill(false);
+                            continue;
+                        }
                     }
-                };
-                let entry = patterns.entry(members).or_insert((0, ranking, row));
-                add_count(&mut entry.0, 1)?;
-                if ranking < entry.1 {
-                    entry.1 = ranking;
-                    entry.2 = row;
+                    let members = (0..remaining.len())
+                        .filter(|&column| inside[[row, column]])
+                        .collect::<Vec<_>>();
+                    let ranking = match options.sample_ranking {
+                        SampleRanking::WorstCase => members
+                            .iter()
+                            .map(|&column| scores[[row, column]])
+                            .fold(f64::NEG_INFINITY, f64::max),
+                        SampleRanking::Cumulative => {
+                            let values = Array2::from_shape_vec(
+                                (1, members.len()),
+                                members
+                                    .iter()
+                                    .map(|&column| scores[[row, column]])
+                                    .collect(),
+                            )
+                            .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
+                            -score_deficits(values.view(), None)?.1[0].abs()
+                        }
+                    };
+                    let entry = patterns.entry(members).or_insert((0, ranking, row));
+                    add_count(&mut entry.0, 1)?;
+                    if ranking < entry.1 {
+                        entry.1 = ranking;
+                        entry.2 = row;
+                    }
+                }
+                if !patterns.is_empty() {
+                    break;
                 }
             }
+            // Every pattern of the decisive level has the same size, so the size test never decides here.
             let mut best: Option<(Vec<usize>, usize, f64, usize)> = None;
             for (members, (frequency, score, row)) in patterns {
                 if best.as_ref().is_none_or(|(previous, count, rank, _)| {

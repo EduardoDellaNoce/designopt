@@ -155,6 +155,121 @@ fn extreme_row_coefficients_give_no_false_decision() {
     assert!(empty.point.is_none());
 }
 
+/// Return a planar region of the unit square: a regular polygon of `sides` cuts around a center.
+fn polygon(center: [f64; 2], radius: f64, sides: usize) -> PlanarRegion {
+    let cuts = (0..sides)
+        .map(|k| {
+            let angle = 2.0 * std::f64::consts::PI * k as f64 / sides as f64;
+            let (sin, cos) = angle.sin_cos();
+            // The cut keeps the side toward the center: normal points inward.
+            PlanarCut::new(
+                Array1::from_vec(vec![center[0] + radius * cos, center[1] + radius * sin]),
+                Array1::from_vec(vec![-cos, -sin]),
+                Array1::ones(2),
+            )
+            .unwrap()
+        })
+        .collect();
+    PlanarRegion::new(square(), cuts).unwrap()
+}
+
+/// Many cuts are decided like few cuts: disjoint polygons are certified empty, and overlapping
+/// polygons give a witness inside both. It protects against a constraint-generation loop that stops
+/// before every row is met, or that drops a row from the certificate.
+#[test]
+fn many_cut_regions_are_decided_by_the_full_row_set() {
+    let left = polygon([0.3, 0.5], 0.15, 16);
+    let far = polygon([0.7, 0.5], 0.15, 16);
+    let near = polygon([0.5, 0.5], 0.15, 16);
+    let disjoint: [&dyn CandidateRegion; 2] = [&left, &far];
+    let empty = polyhedral_intersection(&disjoint, &square(), None, 0.0).unwrap();
+    assert_eq!(empty.number_rows, 32);
+    assert_eq!(empty.outcome, PolyhedralOutcome::Empty);
+    assert!(empty.certificate_residual.unwrap() < 0.0);
+    let overlapping: [&dyn CandidateRegion; 2] = [&left, &near];
+    let interior = polyhedral_intersection(&overlapping, &square(), None, 0.0).unwrap();
+    assert_eq!(interior.outcome, PolyhedralOutcome::Interior);
+    let point = interior.point.unwrap();
+    for region in overlapping {
+        let classified = region
+            .classify(point.view().insert_axis(ndarray::Axis(0)))
+            .unwrap();
+        assert!(classified.is_inside[0]);
+    }
+}
+
+/// The early test ends a search without the score search: a certificate for disjoint regions, and,
+/// with `WitnessBeforeScoreSearch`, the checked Chebyshev center for a thin overlap.
+/// It protects against an early test that still runs the score search, or that runs the program twice.
+#[test]
+fn early_linear_program_skips_the_score_search() {
+    let mut rng = ChaCha8Rng::seed_from_u64(4);
+    let right = half_plane([0.6, 0.5], [1.0, 0.0]);
+    let left = half_plane([0.4, 0.5], [-1.0, 0.0]);
+    let before = CommonDesignOptions {
+        linear_program_placement: LinearProgramPlacement::BeforeScoreSearch,
+        ..CommonDesignOptions::default()
+    };
+    let disjoint = find_common_design(&[&right, &left], &before, &mut rng, None, None).unwrap();
+    assert_eq!(disjoint.outcome, SearchOutcome::CertifiedInfeasible);
+    assert_eq!(
+        disjoint.reason,
+        CommonDesignReason::CertifiedEmptyLinearProgram
+    );
+    assert!(disjoint.search.is_none());
+    assert_eq!(disjoint.diagnostics.linear_program_tests, 1);
+    let thin_right = half_plane([0.5, 0.5], [1.0, 0.0]);
+    let thin_left = half_plane([0.5005, 0.5], [-1.0, 0.0]);
+    let witness_only = CommonDesignOptions {
+        linear_program_placement: LinearProgramPlacement::WitnessBeforeScoreSearch,
+        ..CommonDesignOptions::default()
+    };
+    let found = find_common_design(
+        &[&thin_right, &thin_left],
+        &witness_only,
+        &mut rng,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(found.outcome, SearchOutcome::Feasible);
+    assert_eq!(found.reason, CommonDesignReason::LinearProgramWitness);
+    assert!(found.search.is_none());
+    assert_eq!(found.diagnostics.linear_program_tests, 1);
+    let design = found.design.unwrap();
+    assert!(design[0] > 0.5 && design[0] < 0.5005);
+}
+
+/// A certificate whose multipliers lie on two of three regions also certifies those two regions, so
+/// their later request is pruned without a search. It protects against an empty core that is lost.
+#[test]
+fn certified_empty_core_prunes_its_later_request() {
+    let right = half_plane([0.6, 0.5], [1.0, 0.0]);
+    let left = half_plane([0.4, 0.5], [-1.0, 0.0]);
+    let upper = half_plane([0.5, 0.2], [0.0, 1.0]);
+    let regions: [&dyn CandidateRegion; 3] = [&right, &left, &upper];
+    let result = validate_component_commonality(
+        &regions,
+        Some(&[vec![true, true, true], vec![true, true, false]]),
+        &CommonDesignOptions::default(),
+        &GroupingOptions::default(),
+        &mut ChaCha8Rng::seed_from_u64(6),
+        &mut GroupingExecution::default(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.failed_patterns, vec![vec![true, true, true]]);
+    assert_eq!(result.number_pruned, 1);
+    assert_eq!(result.diagnostics.common_design_searches, 1);
+    assert!(
+        result
+            .subset_results
+            .iter()
+            .any(|subset| subset.members == vec![0, 1]
+                && subset.result.outcome == SearchOutcome::CertifiedInfeasible)
+    );
+}
+
 /// A corner region has no linear membership description, so the test does not apply and proves nothing.
 /// It protects against an emptiness proof for a region that the rows do not describe.
 #[test]

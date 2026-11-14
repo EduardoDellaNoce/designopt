@@ -315,6 +315,79 @@ fn finder_answer(outcome: SearchOutcome, design: Option<Array1<f64>>) -> CommonD
     }
 }
 
+/// Search misses are retried by default. With `reuse_search_misses`, a repeated missed group and a
+/// repeated missed assignment reuse their first answer as cache hits.
+/// It protects against a miss memo that is active by default, and against an option that reuses nothing.
+#[test]
+fn search_misses_are_reused_only_when_enabled()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let boxes = [
+        BoundingBoxRegion::new(bounds()?)?,
+        BoundingBoxRegion::new(bounds()?)?,
+        BoundingBoxRegion::new(bounds()?)?,
+        BoundingBoxRegion::new(bounds()?)?,
+    ];
+    let regions = boxes
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect::<Vec<_>>();
+    // Both assignments hold the group {0, 1}; the first one also holds {2, 3}. The last assignment is
+    // requested twice. Without reuse, the pairs are searched 2 + 1 + 1 times; with reuse, once each.
+    let assignments = [
+        AssignmentScheme::new(vec![0, 0, 1, 1])?,
+        AssignmentScheme::new(vec![0, 0, 1, 2])?,
+        AssignmentScheme::new(vec![0, 0, 1, 2])?,
+    ];
+    for reuse in [false, true] {
+        let pair_searches = Cell::new(0_usize);
+        let mut miss = |selected: &[&dyn CandidateRegion]| {
+            if selected.len() == 2 {
+                pair_searches.set(pair_searches.get() + 1);
+            }
+            Ok(finder_answer(SearchOutcome::SearchMiss, None))
+        };
+        let mut execution = FamilyExecution {
+            common: GroupingExecution {
+                finder: Some(&mut miss),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let options = FamilyOptimizationOptions {
+            continuous: ContinuousSearchOptions {
+                method: ContinuousSearchMethod::SequentialQuadraticProgramming,
+                maximum_iterations: 0,
+                ..Default::default()
+            },
+            reuse_search_misses: reuse,
+            ..Default::default()
+        };
+        // An unavailable cost leaves every assignment a search miss.
+        let result = optimize_product_family_with_execution(
+            FamilyGeometry::Components { regions: &regions },
+            Some(&assignments),
+            &options,
+            &mut ChaCha8Rng::seed_from_u64(1),
+            |_, _| Ok(f64::INFINITY),
+            None,
+            None,
+            &mut execution,
+        )?;
+        assert!(result.best.is_none());
+        assert!(result.assignment_results.is_empty());
+        if reuse {
+            assert_eq!(pair_searches.get(), 2);
+            assert_eq!(result.diagnostics.assignment_evaluations, 2);
+            assert_eq!(result.diagnostics.cache_hits, 2);
+        } else {
+            assert_eq!(pair_searches.get(), 4);
+            assert_eq!(result.diagnostics.assignment_evaluations, 3);
+            assert_eq!(result.diagnostics.cache_hits, 0);
+        }
+    }
+    Ok(())
+}
+
 /// An exhaustive witness miss continues to the cost solve; a certified subset prevents a containing search.
 #[test]
 fn exhaustive_cost_preparation_continues_after_misses_and_prunes_certified_supersets()

@@ -330,6 +330,9 @@ Additional leading path starts can change the traversal and nearby warm starts.
 Input-order traversal is also available.
 Ties prefer the earliest remaining input row.
 Positive and negative zero distances form the same tie.
+With several path starts and a built-in metric, each pair distance is computed once and reused by every start.
+The paths are the same, because a built-in metric returns the same value for the same pair.
+A custom distance callback can hold state, so it is called for every request.
 `CompensationOptions.distance` configures both path and nearby-start metrics.
 `CompensationDistancePolicy::Supplied` uses validated shared-core parameters without estimating new scales.
 Supported metrics include Euclidean, squared Euclidean, Manhattan, Chebyshev, Minkowski, cosine, correlation, standardized Euclidean, and Mahalanobis.
