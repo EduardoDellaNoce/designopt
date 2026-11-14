@@ -102,8 +102,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let settings = options::<LocalOptions>(args)?;
     let callbacks = Callbacks::new(context);
     let objective = args.callback("objective")?;
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
             super::support::derivative::<Array1<f64>>(
@@ -248,9 +251,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("progress", K::Any, "None"),
                 k("conjugacy_coefficient", K::Any, "None"),
                 k("line_search", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call.",
         solve,
     );
 }

@@ -104,6 +104,17 @@ Unknown values use `None`. Under `with_rejection`, positive infinity marks raw m
 `ConstrainedPatternSearchIteration` stores before/after designs, retained scalar/residuals/violation/feasibility,
 old and new mesh, poll completeness, evaluated-pair count, optional poll observations, acceptance, counts, and elapsed time.
 `ConstrainedPollEvaluation` stores each actual candidate and its original scalar/residuals, violation, feasibility, and selected flag.
+`ConstrainedPatternSearchOptions::skip_ruled_out_constraints` (default false) skips the constraint row of a candidate that its objective rules out.
+While the incumbent is feasible, a candidate replaces it only when the candidate is feasible and its objective is below `incumbent - objective_tolerance`.
+A candidate whose objective fails this test cannot be selected, so its residuals add no information to the selection.
+Its record then has no residuals, violation, or feasibility, and it still counts toward a complete poll.
+The selected designs stay the same while no budget binds. Constraint rows fall by up to about half near convergence.
+`rejected_evaluations` then misses residual rejections of skipped candidates, and a constraint error at a skipped candidate is not seen.
+
+With `complete_poll` and a callback that accepts row batches, the candidates of one poll that need a callback form one batch.
+The unconstrained search sends them in one objective call. The constrained search sends all objective rows, then all constraint rows.
+The admitted prefix fits the remaining budget, so a poll under a budget evaluates the same leading candidates as the row-by-row poll.
+The first-improvement poll stays row by row, because it stops at the first qualifying candidate by design.
 `ConstrainedPatternSearchProgressCallback` observes every attempted poll and can request `Stopped`.
 Progress observation works with retained history disabled. History thinning does not change counts or solver decisions.
 

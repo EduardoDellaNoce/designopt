@@ -34,6 +34,7 @@ fn physical_feasibility_precedes_objective_improvement() -> Result<()> {
         &bounds,
         &mut constraints,
         &ConstrainedPatternSearchOptions {
+            skip_ruled_out_constraints: false,
             search: PatternSearchOptions {
                 max_iterations: 200,
                 initial_mesh_size: 0.25,
@@ -84,6 +85,7 @@ fn complete_poll_ranks_the_sum_of_actual_tolerance_adjusted_residuals() -> Resul
         &bounds,
         &mut constraints,
         &ConstrainedPatternSearchOptions {
+            skip_ruled_out_constraints: false,
             search: PatternSearchOptions {
                 max_iterations: 1,
                 complete_poll: true,
@@ -98,8 +100,8 @@ fn complete_poll_ranks_the_sum_of_actual_tolerance_adjusted_residuals() -> Resul
         result.final_constraints.as_ref().unwrap().inequality[1],
         f64::NEG_INFINITY
     );
-    assert_eq!(result.history[0].poll_evaluations[0].violation, 7.5);
-    assert_eq!(result.history[0].poll_evaluations[1].violation, 8.5);
+    assert_eq!(result.history[0].poll_evaluations[0].violation, Some(7.5));
+    assert_eq!(result.history[0].poll_evaluations[1].violation, Some(8.5));
     assert!(!result.success && result.feasible == Some(false));
     Ok(())
 }
@@ -138,6 +140,7 @@ fn objective_rejection_stays_separate_from_physical_infeasibility() -> Result<()
             &bounds,
             &mut constraints,
             &ConstrainedPatternSearchOptions {
+                skip_ruled_out_constraints: false,
                 search: PatternSearchOptions {
                     mesh_tolerance: 0.1,
                     ..Default::default()
@@ -207,6 +210,7 @@ fn total_rows_preserve_unavailable_initial_data_and_incomplete_poll_evidence() -
             &bounds,
             &mut constraints,
             &ConstrainedPatternSearchOptions {
+                skip_ruled_out_constraints: false,
                 search: PatternSearchOptions {
                     max_evaluations: Some(cap),
                     complete_poll: true,
@@ -255,6 +259,7 @@ fn denied_trial_keeps_the_accepted_constraint_witness() -> Result<()> {
         &bounds,
         &mut constraints,
         &ConstrainedPatternSearchOptions {
+            skip_ruled_out_constraints: false,
             search: PatternSearchOptions {
                 max_evaluations: Some(5),
                 complete_poll: true,
@@ -314,6 +319,59 @@ fn physical_callback_failure_is_not_replaced_by_a_numerical_merit() -> Result<()
     );
     assert!(
         matches!(result,Err(DesignOptError::Evaluation(message)) if message=="physical work limit")
+    );
+    Ok(())
+}
+
+/// Skipping the constraint rows of ruled-out candidates keeps the polled path and saves rows.
+///
+/// Protects `skip_ruled_out_constraints`: the same selected designs, status, and objective work,
+/// fewer constraint rows, and poll records without residuals for the skipped candidates.
+#[test]
+fn ruled_out_candidates_skip_only_their_constraint_rows() -> Result<()> {
+    let bounds = DesignBox::new(array![-1.0, -1.0], array![1.0, 1.0])?;
+    let run = |skip: bool| -> Result<_> {
+        let mut objective =
+            |x: ArrayView1<'_, f64>| Ok((x[0] - 0.3).powi(2) + (x[1] - 0.4).powi(2));
+        let mut residuals = |x: ArrayView1<'_, f64>| {
+            ConstraintResiduals::new(array![x[0] + x[1] - 0.5], Array1::zeros(0))
+        };
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        pattern_search_with_constraints(
+            &mut objective,
+            array![0.0, 0.0].view(),
+            &bounds,
+            &mut constraints,
+            &ConstrainedPatternSearchOptions {
+                search: PatternSearchOptions {
+                    complete_poll: true,
+                    mesh_tolerance: 1e-4,
+                    ..Default::default()
+                },
+                skip_ruled_out_constraints: skip,
+            },
+            None,
+        )
+    };
+    let full = run(false)?;
+    let skipped = run(true)?;
+    assert_eq!(full.point, skipped.point);
+    assert_eq!(full.status, skipped.status);
+    assert_eq!(full.n_iterations, skipped.n_iterations);
+    assert_eq!(full.counts.objective, skipped.counts.objective);
+    assert!(skipped.counts.constraints < full.counts.constraints);
+    let records = skipped
+        .history
+        .iter()
+        .flat_map(|record| &record.poll_evaluations);
+    let without_residuals = records
+        .filter(|record| record.constraints.is_none())
+        .inspect(|record| assert!(record.violation.is_none() && record.feasible.is_none()))
+        .count();
+    assert_eq!(
+        without_residuals,
+        full.counts.constraints - skipped.counts.constraints
     );
     Ok(())
 }

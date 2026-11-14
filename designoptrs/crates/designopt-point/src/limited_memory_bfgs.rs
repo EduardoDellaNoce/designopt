@@ -279,7 +279,7 @@ pub(crate) fn limited_memory_bfgs_counted(
     validate_domain(initial_point, Some(bounds))?;
     calls.counts.analytic_gradient = gradient.as_ref().map(|_| 0);
     let mut current = initial_point.to_owned();
-    let initial_value = calls.evaluate(&current)?;
+    let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut current_gradient: Option<Array1<f64>> = None;
     let mut norm = None;
@@ -640,7 +640,7 @@ fn armijo_search(
         };
         let scalar = match observed {
             Some(value) => Some(value),
-            None => objective.evaluate(&endpoint)?,
+            None => objective.evaluate(endpoint.view())?,
         };
         let Some(scalar) = scalar else {
             outcome.budget_exhausted = true;

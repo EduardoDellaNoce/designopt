@@ -235,6 +235,9 @@ class PointOptimizationResult(TypedDict):
 
 DesignEvaluator: TypeAlias = Callable[[FloatArray], 'DesignEvaluation']
 Objective: TypeAlias = Callable[[FloatArray], float]
+# With vectorized=True, a point method passes one 2-D array with one design per row
+# and the objective returns a 1-D array with one value per row.
+VectorizedObjective: TypeAlias = Callable[[FloatArray], ArrayLike]
 Gradient: TypeAlias = Callable[[FloatArray], FloatArray]
 BoxProgress: TypeAlias = Callable[[BoxIteration], bool]
 PointProgress: TypeAlias = Callable[[PointIteration], bool]
@@ -2208,14 +2211,15 @@ class ConstrainedCallbacks(TypedDict, total=False):
 class ConstrainedPatternSearchOptions(TypedDict, total=False):
     """Control feasibility-first polling through one total callback-row budget in search."""
     search: PatternSearchOptions
+    skip_ruled_out_constraints: bool
 
 class ConstrainedPollEvaluation(TypedDict):
     """Retain actual native ConstrainedPollEvaluation physical evidence."""
     point: FloatArray
     objective_value: float
-    constraints: ConstraintResiduals
-    violation: float
-    feasible: bool
+    constraints: ConstraintResiduals | None
+    violation: float | None
+    feasible: bool | None
     accepted: bool
 
 class ConstrainedPatternSearchIteration(TypedDict):

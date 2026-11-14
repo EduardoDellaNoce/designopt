@@ -72,6 +72,35 @@ The gradient must differentiate the complete objective scalar.
 The objective and gradient must remain consistent throughout a solve.
 Mutable state is useful for counters, caches, and external numerical models.
 
+### Row-batch callbacks
+
+Solvers often hold several independent designs at once.
+Examples are a population generation, the probes of a finite-difference stencil, and a complete coordinate poll.
+By default, a solver still calls `evaluate` once per design, and each call is one counted callback batch.
+`Objective`, `MultiObjective`, and `ConstraintCallback` also have two optional methods.
+`accepts_row_batches` returns false by default. When it returns true, the solver sends each complete batch to `evaluate_rows` in one call.
+`evaluate_rows` receives one design per matrix row and returns one value, vector row, or residual record per row.
+This form is a row-batch callback.
+The adapters `RowBatchObjective`, `population::RowBatchMultiObjective`, and `constrained::RowBatchConstraints` wrap a closure of this form.
+
+The callback can then evaluate its rows in one vectorized model call or on threads of its own.
+The solvers themselves stay single-threaded. They admit the complete batch before the call and keep their budget rules.
+The designs, the random stream, and the accepted values stay the same for a deterministic model.
+`objective_batches` and `constraint_batches` count calls, so they fall to one per batch.
+The whole batch runs before the solver checks any value. A failing or nonfinite row no longer prevents the later rows of its batch.
+Constrained solvers evaluate all objective rows of a batch before all its constraint rows. A stateful callback sees this other order.
+An inner merit generation of a penalty method is admitted as a whole. Under a binding budget, its row counts can differ from the row-by-row path.
+
+| Solver work | Batch sent in one call |
+| --- | --- |
+| Differential evolution, particle swarm, genetic search, CMA-ES, direct sampling | Initialization, each generation, each sampling batch |
+| Pareto search | Initial population, each offspring batch |
+| Domain population methods | The same batches, objective channel and constraint channel |
+| Gradient, Hessian, and Jacobian sweeps | All probes of one stencil |
+| Nelder-Mead | Independent vertices of one step |
+| Pattern search with `complete_poll` | All candidates of one poll that need a callback |
+| Penalty and augmented Lagrangian inner solvers | One merit batch, sent on as one physical batch per channel |
+
 The starting vector must be finite and lie inside matching nonempty bounds.
 `PointBounds` permits negative-infinite lower endpoints and positive-infinite upper endpoints.
 NaN, inward infinities, and reversed intervals are invalid. Equal finite endpoints fix a coordinate.

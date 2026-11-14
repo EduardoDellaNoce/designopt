@@ -39,7 +39,7 @@ pub mod population;
 pub mod programming;
 pub mod scalarization;
 
-pub use evaluation::Objective;
+pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
 };

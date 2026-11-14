@@ -1,10 +1,9 @@
 //! Expose native population variation and stopping evidence without changing search policy.
 
 use super::{PyDesignBox, RealArray1, RealArray2, RealArrayDyn, callback_failure, native_error};
-use designopt_core::{DesignOptError, Result};
+use designopt_core::Result;
 use designopt_point::accounting::{EvaluationBudget, EvaluationLedger};
 use designopt_point::population::*;
-use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -568,7 +567,9 @@ pub(super) fn scalar_options(
 /// Return the best finite observation when available, exact counts, native termination,
 /// seed provenance, and optional variation evidence. Spread convergence does not prove
 /// stationarity or global optimality. Native seeds do not reproduce NumPy random draws.
-#[pyfunction(signature = (method, objective, bounds, *, initial=None, seed=0, options=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(signature = (method, objective, bounds, *, initial=None, seed=0, options=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python exposes independent initialization, randomness, controls, and observation."
@@ -585,6 +586,7 @@ fn optimize_population<'py>(
     velocity_sampling: Option<Bound<'py, PyAny>>,
     velocity_sampling_options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if !matches!(
         method,
@@ -607,19 +609,11 @@ fn optimize_population<'py>(
         velocity_sampling_options,
     )?;
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut observer = |record: &PopulationIteration| {
         let result = iteration_to_python(py, record)

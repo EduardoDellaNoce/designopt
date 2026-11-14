@@ -68,6 +68,11 @@ Point callbacks use `point.objective` and `point.constraints` for counted native
 A constraints callback returns a `ConstraintResiduals` object, a list `[inequality, equality]`,
 or a record with the keys `inequality` and `equality`.
 The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
+Point operations with an objective accept `vectorized=False` by default.
+With `vectorized=True`, the objective receives one real matrix with one design per row and returns one value per row.
+A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.
+The native solvers then send each complete independent batch in one call: a population generation, a derivative stencil, or a complete poll.
+This saves one host crossing per design. The counted rows stay the same; `objective_batches` and `constraint_batches` count calls.
 A denied probe returns None. The callback must immediately return None.
 The adapter restores the native denial before it parses a derivative or selected point.
 The custom method of moving asymptotes (MMA) solver receives objective, initial variables, bounds, and constraints.

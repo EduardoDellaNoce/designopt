@@ -103,5 +103,34 @@ class NativeConstrainedPatternBehavior(unittest.TestCase):
         np.testing.assert_array_equal(result["final_constraints"].inequality, [-1.0])
 
 
+    def test_ruled_out_candidates_skip_constraints_and_report_unavailable_residuals(self) -> None:
+        """A candidate that cannot beat the feasible incumbent gets no constraint call.
+
+        Protects skip_ruled_out_constraints: the same retained design with fewer residual calls,
+        and None residual evidence in the poll records of the skipped candidates.
+        """
+        def scalar(point: FloatArray) -> float:
+            """Return a bowl with its minimum inside the feasible half plane."""
+            return float((point[0] - 0.3) ** 2 + (point[1] - 0.4) ** 2)
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Require the coordinate sum to stay at most one half."""
+            return ConstraintResiduals([point[0] + point[1] - 0.5])
+
+        bounds = DesignBox([-1.0, -1.0], [1.0, 1.0])
+        search = {"complete_poll": True, "mesh_tolerance": 1e-4}
+        full = pattern_search_with_constraints(scalar, [0.0, 0.0], bounds, residuals,
+            inequality_tolerances=[1e-6], options={"search": search})
+        skipped = pattern_search_with_constraints(scalar, [0.0, 0.0], bounds, residuals,
+            inequality_tolerances=[1e-6], options={"search": search, "skip_ruled_out_constraints": True})
+        np.testing.assert_array_equal(skipped["point"], full["point"])
+        self.assertEqual(skipped["status"], full["status"])
+        self.assertEqual(skipped["counts"]["objective"], full["counts"]["objective"])
+        self.assertLess(skipped["counts"]["constraints"], full["counts"]["constraints"])
+        records = [record for poll in skipped["history"] for record in poll["poll_evaluations"]]
+        unavailable = [record for record in records if record["constraints"] is None]
+        self.assertTrue(unavailable)
+        self.assertTrue(all(record["violation"] is None and record["feasible"] is None for record in unavailable))
+
 if __name__ == "__main__":
     unittest.main()

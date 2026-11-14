@@ -85,8 +85,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_callback)
         .transpose()?;
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
             super::support::derivative::<Array1<f64>>(
@@ -132,9 +135,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("gradient", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Minimize a finite scalar with projected limited-memory BFGS. Gradient scopes expose point.objective(vector)->real. Return native diagnostics; convergence establishes local box stationarity only.",
+        "Minimize a finite scalar with projected limited-memory BFGS. Gradient scopes expose point.objective(vector)->real. Return native diagnostics; convergence establishes local box stationarity only. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call.",
         solve,
     );
 }

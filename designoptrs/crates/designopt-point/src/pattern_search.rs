@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use ndarray::{Array1, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1};
 use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
@@ -45,6 +45,7 @@ pub struct PatternSearchOptions {
     /// Required finite nonnegative objective decrease beyond the current scalar.
     pub objective_tolerance: f64,
     /// Evaluate every poll direction and select the best qualifying point.
+    /// An objective that accepts row batches then receives the candidates of one poll in one call.
     pub complete_poll: bool,
     /// Shuffle each poll. False uses lexicographic coordinate-point order.
     pub randomize_poll: bool,
@@ -276,7 +277,7 @@ pub(crate) fn pattern_search_counted(
     }
     let all_fixed = widths.iter().all(|&width| width == 0.0);
     let mut current = initial_point.to_owned();
-    let initial_value = calls.evaluate(&current)?;
+    let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut witness = initial_value
         .map(|scalar| ObservationWitness::new(current.clone(), Some(scalar), true, None))
@@ -320,6 +321,15 @@ pub(crate) fn pattern_search_counted(
             moves.shuffle(&mut generator);
         }
         let candidate_count = moves.len();
+        // A complete poll evaluates every candidate, so a row-batch objective receives the
+        // candidates that need a callback in one admitted batch. The loop below reads those
+        // values in poll order. A candidate after the batch uses the row-by-row call.
+        let mut batch_values = if options.complete_poll && calls.accepts_row_batches() {
+            complete_poll_values(calls, &current, &moves, &known, options.reuse_poll_values)?
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         let mut evaluations = Vec::new();
         let mut evaluated = 0;
         let mut reused = 0;
@@ -336,7 +346,11 @@ pub(crate) fn pattern_search_counted(
                 reused += 1;
                 stored
             } else {
-                let Some(observed) = calls.evaluate(&candidate)? else {
+                let observed = match batch_values.next() {
+                    Some(value) => Some(value),
+                    None => calls.evaluate(candidate.view())?,
+                };
+                let Some(observed) = observed else {
                     budget_exhausted = true;
                     break;
                 };
@@ -487,6 +501,44 @@ fn poll_moves(
     }
     minus.extend(plus.into_iter().rev());
     minus
+}
+
+/// Evaluate the leading candidates of a complete poll that need a callback as one row batch.
+///
+/// The inputs are the counted boundary, the incumbent, the poll moves in poll order, and the
+/// stored values. A candidate needs a callback when `reuse` is false or no value is stored for it.
+/// Admit as many of these candidates as the remaining allowance of the boundary holds, so a poll
+/// under a budget evaluates the same leading candidates as the row-by-row poll. Return one value per
+/// admitted candidate, in poll order. Return no values when the boundary denies the batch.
+/// The poll loop evaluates any later candidate row by row, which records a budget denial as before.
+fn complete_poll_values(
+    calls: &mut CountedObjective<'_>,
+    current: &Array1<f64>,
+    moves: &[(usize, f64)],
+    known: &HashMap<Vec<u64>, f64>,
+    reuse: bool,
+) -> Result<Vec<f64>> {
+    let mut rows = Vec::new();
+    for &(coordinate, value) in moves {
+        let mut candidate = current.clone();
+        candidate[coordinate] = value;
+        if !(reuse && known.contains_key(&design_key(&candidate))) {
+            rows.push(candidate);
+        }
+    }
+    let admitted = calls
+        .remaining()
+        .map_or(rows.len(), |rest| rest.min(rows.len()));
+    if admitted == 0 {
+        return Ok(Vec::new());
+    }
+    let mut points = Array2::zeros((admitted, current.len()));
+    for (mut target, row) in points.rows_mut().into_iter().zip(&rows) {
+        target.assign(row);
+    }
+    Ok(calls
+        .evaluate_batch(points.view())?
+        .map_or_else(Vec::new, |values| values.to_vec()))
 }
 
 /// Return the exact bit pattern of a design, the key of reused poll values.

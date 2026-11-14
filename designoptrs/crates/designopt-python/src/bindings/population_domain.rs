@@ -4,10 +4,10 @@ use super::constrained::PyConstraintResiduals;
 use super::{
     PyDesignBox, RealArray1, RealArray2, callback_failure, counts_to_python, native_error,
 };
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignBox, Result};
 use designopt_point::constrained::{ConstraintTolerances, NonlinearConstraints};
 use designopt_point::population::*;
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::ArrayView2;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -358,7 +358,10 @@ fn result_to_python<'py>(
 /// native status, and optional history. Objective spread alone cannot make an
 /// infeasible design successful. Explicit sweep sampling records outside-domain
 /// evidence independently of residual feasibility.
-#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None))]
+/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
+/// call; the objective returns one value (or objective row) per design and the constraints return
+/// a sequence with one ConstraintResiduals per row. Complete batches then form one call per channel.
+#[pyfunction(signature = (method, objective, bounds, *, initial=None, initial_mean=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, sampling=None, convergence=None, convergence_options=None, velocity_sampling=None, velocity_sampling_options=None, operators=None, direct=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Physical domain, model callbacks, variation, and diagnostics are independent public controls."
@@ -386,6 +389,7 @@ fn optimize_population_domain<'py>(
     operators: Option<&Bound<'py, PyDict>>,
     direct: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     if !matches!(
         method,
@@ -505,39 +509,25 @@ fn optimize_population_domain<'py>(
         if method == "sampling" { options } else { None },
     )?;
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
-    let mut residuals = |point: ArrayView1<'_, f64>| {
-        let result = constraints
-            .as_ref()
-            .expect("constraints supplied")
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| {
-                let residuals = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
-                Ok(residuals.inner.clone())
-            });
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
-    };
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized,
+        });
     let integer_variables = integer_variables.unwrap_or_default();
-    let mut nonlinear = if constraints.is_some() {
+    let mut nonlinear = if let Some(residuals) = residuals.as_mut() {
         Some(super::constrained::apply_nonfinite_policy(
             NonlinearConstraints::with_optional_tolerances(
-                &mut residuals,
+                residuals,
                 inequality_tolerances.map(|array| array.0),
                 equality_tolerances.map(|array| array.0),
             )
@@ -895,7 +885,10 @@ fn pareto_iteration_to_python<'py>(
 /// verification rejections/completeness, separate counts, domain policies, and
 /// optional history. Final-budget denial retains observed archive rows with unavailable qualification.
 /// Archive stall does not certify front completeness or global optimality.
-#[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None))]
+/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
+/// call; the objective returns one value (or objective row) per design and the constraints return
+/// a sequence with one ConstraintResiduals per row. Complete batches then form one call per channel.
+#[pyfunction(signature = (objective, bounds, *, initial=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, seed=0, options=None, feasibility=None, violation_ties=None, sampling=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Pareto ranking and physical-domain controls require independent inputs."
@@ -916,6 +909,7 @@ fn pareto_search_domain<'py>(
     violation_ties: Option<&Bound<'py, PyDict>>,
     sampling: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = super::population_extra::pareto_options(py, options)?;
     let feasibility = feasibility_options(feasibility)?;
@@ -970,39 +964,25 @@ fn pareto_search_domain<'py>(
         };
     }
     let errors = RefCell::new(None);
-    let mut vector = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| value.extract::<RealArray1>().map(|array| array.0))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut vector = super::point::PythonMultiObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
-    let mut residuals = |point: ArrayView1<'_, f64>| {
-        let result = constraints
-            .as_ref()
-            .expect("constraints supplied")
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| {
-                let value = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
-                Ok(value.inner.clone())
-            });
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
-    };
+    let mut residuals = constraints
+        .as_ref()
+        .map(|callable| super::point::PythonConstraints {
+            py,
+            callable,
+            errors: &errors,
+            vectorized,
+        });
     let integer_variables = integer_variables.unwrap_or_default();
-    let mut nonlinear = if constraints.is_some() {
+    let mut nonlinear = if let Some(residuals) = residuals.as_mut() {
         Some(super::constrained::apply_nonfinite_policy(
             NonlinearConstraints::with_optional_tolerances(
-                &mut residuals,
+                residuals,
                 inequality_tolerances.map(|array| array.0),
                 equality_tolerances.map(|array| array.0),
             )

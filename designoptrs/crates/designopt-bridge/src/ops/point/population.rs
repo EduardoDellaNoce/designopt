@@ -5,7 +5,7 @@ use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Regist
 use designopt_core::DesignBox;
 use designopt_point::population::*;
 use designopt_point::{EvaluationBudget, EvaluationLedger};
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -259,8 +259,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_callback)
         .transpose()?;
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut observer = |record: &PopulationIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -326,9 +329,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("velocity_sampling", K::Any, "None"),
                 k("velocity_sampling_options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload.",
+        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row.",
         solve,
     );
 }

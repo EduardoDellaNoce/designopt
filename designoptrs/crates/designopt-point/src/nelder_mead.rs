@@ -710,10 +710,17 @@ fn evaluate_vertices(
             calls.refresh_counts();
             return Ok(None);
         };
-        for point in points.rows() {
-            reservation.begin_constraints(1)?;
+        if callback.accepts_row_batches() {
+            // A row-batch residual callback evaluates all vertices in one call.
+            let records = callback.evaluate_channel(points.view(), &mut reservation);
             calls.refresh_counts();
-            residuals.push(Some(callback.evaluate(point)?));
+            residuals.extend(records?.into_iter().map(Some));
+        } else {
+            for point in points.rows() {
+                reservation.begin_constraints(1)?;
+                calls.refresh_counts();
+                residuals.push(Some(callback.evaluate(point)?));
+            }
         }
         calls.refresh_counts();
     } else {

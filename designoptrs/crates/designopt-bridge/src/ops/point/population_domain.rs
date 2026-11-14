@@ -8,9 +8,8 @@ use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallbackRef, ParamKind as K, Registry, Value,
 };
 use designopt_core::DesignBox;
-use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::population::*;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -216,21 +215,20 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         BruteForceOptions::default()
     };
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call::<f64>(objective, vec![point.value()], None);
-    let mut residual = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<ConstraintResiduals>(
-            constraints.expect("supplied constraints"),
-            vec![point.value()],
-            None,
-        )
+    let rows = vectorized(args)?;
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: rows,
     };
+    let mut residual = constraints.map(|callback| HostConstraints {
+        callbacks: &callbacks,
+        callback,
+        vectorized: rows,
+    });
     let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
-    let mut nonlinear = if constraints.is_some() {
-        Some(super::constrained::nonlinear_constraints(
-            args,
-            &mut residual,
-        )?)
+    let mut nonlinear = if let Some(residual) = residual.as_mut() {
+        Some(super::constrained::nonlinear_constraints(args, residual)?)
     } else {
         super::constrained::reject_unused_tolerances(args)?;
         None
@@ -431,22 +429,20 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_callback)
         .transpose()?;
     let callbacks = Callbacks::new(context);
-    let mut vector = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<Array1<f64>>(objective, vec![point.value()], None)
+    let rows = vectorized(args)?;
+    let mut vector = HostMultiObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: rows,
     };
-    let mut residual = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<ConstraintResiduals>(
-            constraints.expect("supplied constraints"),
-            vec![point.value()],
-            None,
-        )
-    };
+    let mut residual = constraints.map(|callback| HostConstraints {
+        callbacks: &callbacks,
+        callback,
+        vectorized: rows,
+    });
     let integer_variables = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
-    let mut nonlinear = if constraints.is_some() {
-        Some(super::constrained::nonlinear_constraints(
-            args,
-            &mut residual,
-        )?)
+    let mut nonlinear = if let Some(residual) = residual.as_mut() {
+        Some(super::constrained::nonlinear_constraints(args, residual)?)
     } else {
         super::constrained::reject_unused_tolerances(args)?;
         None
@@ -525,9 +521,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("operators", K::Any, "None"),
                 k("direct", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native scalar population methods with physical constraints and integer projection. Preserve objective-before-combined-constraint order, actual budgets, retained witnesses, unavailable qualification, and all histories. Custom convergence receives (state, options_record); custom samplers and operators receive native child seeds.",
+        "Run native scalar population methods with physical constraints and integer projection. Preserve objective-before-combined-constraint order, actual budgets, retained witnesses, unavailable qualification, and all histories. Custom convergence receives (state, options_record); custom samplers and operators receive native child seeds. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one value per row and the constraints return one residual reply per row.",
         solve,
     );
     add(
@@ -549,9 +546,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("violation_ties", K::Any, "None"),
                 k("sampling", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native constrained Pareto search. Return selected archive, observed archive, verification completeness/rejections, exact counts, physical-domain evidence, and retained selection diagnostics. No global-optimality certificate.",
+        "Run native constrained Pareto search. Return selected archive, observed archive, verification completeness/rejections, exact counts, physical-domain evidence, and retained selection diagnostics. No global-optimality certificate. With vectorized=True the objective and constraints receive one matrix of design rows per batch; the objective returns one objective row per design and the constraints return one residual reply per row.",
         pareto,
     );
 }

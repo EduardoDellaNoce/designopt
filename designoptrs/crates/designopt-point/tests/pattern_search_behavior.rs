@@ -157,6 +157,7 @@ fn reused_poll_values_keep_the_path_and_skip_repeated_designs() -> Result<()> {
             &bounds,
             &mut constraints,
             &ConstrainedPatternSearchOptions {
+                skip_ruled_out_constraints: false,
                 search: PatternSearchOptions {
                     reuse_poll_values: reuse,
                     ..Default::default()

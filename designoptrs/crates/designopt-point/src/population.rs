@@ -20,6 +20,7 @@ use rand::{Rng, RngCore};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
+use crate::evaluation::{call_objective_rows, objective_channel};
 pub use crate::hypervolume::HypervolumeTarget;
 use crate::hypervolume::pareto_hypervolume;
 use crate::{EvaluationCounts, Objective, OptimizationStatus};
@@ -496,19 +497,19 @@ pub fn differential_evolution(
                 }
                 evaluate[row] = trials.row(row) != starting.row(row);
             }
-            if !run.fits(evaluate.iter().filter(|&&x| x).count()) {
+            let changed: Vec<usize> = (0..n).filter(|&row| evaluate[row]).collect();
+            if !run.fits(changed.len()) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
             }
+            // The changed trials are independent, so they form one objective batch.
+            let values = run.evaluate_rows(trials.select(Axis(0), &changed).view())?;
             let mut accepted = vec![false; n];
-            for row in 0..n {
-                if evaluate[row] {
-                    let value = run.evaluate(trials.row(row))?;
-                    if better(value, state.objectives[row]) {
-                        state.points.row_mut(row).assign(&trials.row(row));
-                        state.objectives[row] = value;
-                        accepted[row] = true;
-                    }
+            for (&row, value) in changed.iter().zip(values) {
+                if better(value, state.objectives[row]) {
+                    state.points.row_mut(row).assign(&trials.row(row));
+                    state.objectives[row] = value;
+                    accepted[row] = true;
                 }
             }
             let details = options.population.history.algorithm_details.then(|| {
@@ -716,16 +717,15 @@ pub fn particle_swarm_with_velocity_sampling(
                 status = Some(PopulationStop::NumericalError);
                 break;
             }
-            let mut values = Vec::with_capacity(n);
+            // The moved particles are independent, so they form one objective batch.
+            let values = run.evaluate_rows(moved.view())?;
             let mut improved = vec![false; n];
             for (row, improved_row) in improved.iter_mut().enumerate() {
-                let value = run.evaluate(moved.row(row))?;
-                if better(value, personal.objectives[row]) {
+                if better(values[row], personal.objectives[row]) {
                     personal.points.row_mut(row).assign(&moved.row(row));
-                    personal.objectives[row] = value;
+                    personal.objectives[row] = values[row];
                     *improved_row = true;
                 }
-                values.push(value);
             }
             state = ScalarPopulation {
                 points: moved,
@@ -1276,21 +1276,25 @@ pub fn genetic_algorithm(
             // Reuse only generation-start observations. New duplicate siblings remain separate calls.
             let reused = matching_population_rows(&candidates, &starting, &changed);
             let evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
-            let required = changed
-                .iter()
-                .zip(&reused)
-                .filter(|(changed, known)| **changed && known.is_none())
-                .count();
-            if !run.fits(required) {
+            let fresh: Vec<usize> = (0..n)
+                .filter(|&row| changed[row] && reused[row].is_none())
+                .collect();
+            if !run.fits(fresh.len()) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
             }
+            // The new candidates are independent, so they form one objective batch.
+            let mut fresh_values = run
+                .evaluate_rows(candidates.select(Axis(0), &fresh).view())?
+                .into_iter();
             let mut accepted = vec![false; n];
             for row in 0..n {
                 let value = if let Some(known) = reused[row] {
                     previous_values[known]
                 } else if changed[row] {
-                    run.evaluate(candidates.row(row))?
+                    fresh_values
+                        .next()
+                        .expect("one fresh value per changed new candidate")
                 } else {
                     previous_values[row]
                 };
@@ -1662,11 +1666,8 @@ pub fn covariance_matrix_adaptation(
             status = PopulationStop::NumericalError;
             break;
         }
-        let values = points
-            .rows()
-            .into_iter()
-            .map(|row| run.evaluate(row))
-            .collect::<Result<Vec<_>>>()?;
+        // The sampled offspring are independent, so they form one objective batch.
+        let values = run.evaluate_rows(points.view())?;
         state = ScalarPopulation {
             points,
             objectives: values,
@@ -1962,9 +1963,10 @@ pub fn brute_force_sampling(
             status = PopulationStop::MaxEvaluations;
             break;
         }
-        for row in processed..end {
-            values.push(run.evaluate(candidates.row(row))?);
-        }
+        // The samples of one batch are independent, so they form one objective batch.
+        values.extend(
+            run.evaluate_rows(candidates.slice_axis(Axis(0), Slice::from(processed..end)))?,
+        );
         processed = end;
         iteration += 1;
         // The batch record holds every processed row. Copy them only when a record keeps them.
@@ -2504,14 +2506,15 @@ pub fn differential_evolution_with_callbacks(
                     status = stop;
                     break;
                 }
+                // The changed trials are independent, so they form one callback batch per channel.
+                let changed: Vec<usize> = (0..n).filter(|&row| evaluate[row]).collect();
+                let observed =
+                    run.evaluate_rows(problem, &domain, trials.select(Axis(0), &changed).view())?;
                 let mut accepted = vec![false; n];
-                for row in 0..n {
-                    if evaluate[row] {
-                        let trial = run.evaluate(problem, &domain, trials.row(row).to_owned())?;
-                        if candidate_better(&trial, &state[row]) {
-                            state[row] = trial;
-                            accepted[row] = true;
-                        }
+                for (&row, trial) in changed.iter().zip(observed) {
+                    if candidate_better(&trial, &state[row]) {
+                        state[row] = trial;
+                        accepted[row] = true;
                     }
                 }
                 let details = options.population.history.algorithm_details.then(|| {
@@ -2729,18 +2732,18 @@ pub fn brute_force_sampling_with_callbacks(
         let remaining = pair_count - processed;
         let count = batch.min(remaining);
         let end = processed + count;
-        let points = (processed..end)
-            .map(|row| {
-                if run.allow_outside {
-                    Ok(candidates.row(row).to_owned())
-                } else {
-                    domain.project(candidates.row(row), problem.bounds)
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut points = candidates
+            .slice_axis(Axis(0), Slice::from(processed..end))
+            .to_owned();
+        if !run.allow_outside {
+            for mut point in points.rows_mut() {
+                let projected = domain.project(point.view(), problem.bounds)?;
+                point.assign(&projected);
+            }
+        }
         // Reserve only the batch designs that need a call.
         let required = run
-            .reuse_flags(points.iter().map(|point| point.view()))
+            .reuse_flags(points.rows())
             .iter()
             .filter(|reused| !**reused)
             .count();
@@ -2748,9 +2751,8 @@ pub fn brute_force_sampling_with_callbacks(
             status = stop;
             break;
         }
-        for point in points {
-            state.push(run.evaluate(problem, &domain, point)?);
-        }
+        // The samples of one batch are independent, so they form one callback batch per channel.
+        state.extend(run.evaluate_rows(problem, &domain, points.view())?);
         processed = end;
         iteration += 1;
         if run.record(iteration, &state, None, &mut progress) {
@@ -3062,6 +3064,104 @@ impl<'options> PhysicalPopulationRun<'options> {
         }
         self.reserved_rows -= 1;
         self.counts = self.ledger.counts();
+        self.record_candidate(
+            point,
+            domain_feasible,
+            scalar,
+            (residuals, physical, violation),
+            key,
+        )
+    }
+
+    /// Evaluate the rows of one admitted batch and return one candidate per row, in row order.
+    ///
+    /// By default each row is one `evaluate` call. When the objective or the residual callback
+    /// accepts row batches, the rows that need callbacks are evaluated channel by channel instead:
+    /// all objective rows, then all constraint rows, or the reverse order under
+    /// `InfeasibleObjectiveEvaluation::Skip`. A row-batch callback receives its channel in one call.
+    /// A row equal to a stored or an earlier row reuses that candidate without a callback, as on
+    /// the row-by-row path. The new candidates then update the incumbents in row order.
+    fn evaluate_rows(
+        &mut self,
+        problem: &mut PopulationProblem<'_, '_>,
+        domain: &IntegerDomain,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<FeasiblePopulationCandidate>> {
+        let row_batches = problem.objective.accepts_row_batches()
+            || problem
+                .constraints
+                .as_ref()
+                .is_some_and(|constraints| constraints.accepts_row_batches());
+        if !row_batches {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(problem, domain, row.to_owned()))
+                .collect();
+        }
+        let (sources, fresh) = plan_batch_rows(self.observations.as_ref(), points);
+        if fresh.len() > self.reserved_rows {
+            return input_error("internal domain-solver reservation exceeded a callback cap");
+        }
+        let domain_feasible: Vec<bool> = fresh
+            .iter()
+            .map(|&row| domain.contains(points.row(row), problem.bounds))
+            .collect();
+        if !self.allow_outside && domain_feasible.contains(&false) {
+            return Err(DesignOptError::Numerical(
+                "a projected proposal failed domain verification".into(),
+            ));
+        }
+        let constraints_first =
+            self.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip;
+        let objective = &mut *problem.objective;
+        let (scalars, residuals) = evaluate_channels(
+            points.select(Axis(0), &fresh).view(),
+            problem.constraints.as_deref_mut(),
+            constraints_first,
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved"),
+            |rows, reservation| Ok(objective_channel(objective, rows, reservation)?.to_vec()),
+        )?;
+        self.reserved_rows -= fresh.len();
+        self.counts = self.ledger.counts();
+        let mut built = Vec::with_capacity(fresh.len());
+        for (((&row, feasible), scalar), residuals) in fresh
+            .iter()
+            .zip(domain_feasible)
+            .zip(scalars)
+            .zip(residuals)
+        {
+            let point = points.row(row).to_owned();
+            let key = self
+                .observations
+                .as_ref()
+                .map(|_| owned_design_key(point.view()));
+            built.push(self.record_candidate(point, feasible, scalar, residuals, key)?);
+        }
+        Ok(assemble_batch_rows(
+            sources,
+            built,
+            self.observations.as_ref(),
+            &mut self.reused,
+        ))
+    }
+
+    /// Classify one new objective value and residual set, store it, and update the incumbents.
+    ///
+    /// `residuals` holds the residual record, its physical feasibility, and its violation.
+    /// A nonfinite value that the policy does not accept is an evaluation error. Under
+    /// `reuse_equal_designs`, `key` stores the candidate for later equal designs.
+    fn record_candidate(
+        &mut self,
+        point: Array1<f64>,
+        domain_feasible: bool,
+        scalar: Option<f64>,
+        residuals: CheckedResiduals,
+        key: Option<Vec<u64>>,
+    ) -> Result<FeasiblePopulationCandidate> {
+        let (residuals, physical, violation) = residuals;
         let objective_value = match scalar {
             None => None,
             Some(scalar) if scalar.is_finite() => Some(scalar),
@@ -3263,6 +3363,170 @@ fn physical_violation(residuals: &ConstraintResiduals, tolerances: &ConstraintTo
         .fold(0.0, f64::max)
 }
 
+/// Hold one residual record, its physical feasibility, and its violation beyond the tolerances.
+type CheckedResiduals = (ConstraintResiduals, bool, f64);
+
+/// Name where one row of a domain batch takes its candidate on the row-batch path.
+enum BatchRow {
+    /// The stored candidate with this design key.
+    Stored(Vec<u64>),
+    /// The candidate of an earlier equal row of this batch, at this position among the new rows.
+    Repeat(usize),
+    /// A new candidate, at this position among the new rows.
+    New(usize),
+}
+
+/// Find the rows of a domain batch that need callbacks, as the row-by-row path finds them.
+///
+/// Without a store (`reuse_equal_designs` off), every row is new. With a store, a row equal to a
+/// stored design or to an earlier row of the batch reuses that candidate. Return the source of each
+/// row and the indices of the new rows, both in row order.
+fn plan_batch_rows<C>(
+    observations: Option<&HashMap<Vec<u64>, C>>,
+    points: ArrayView2<'_, f64>,
+) -> (Vec<BatchRow>, Vec<usize>) {
+    let mut sources = Vec::with_capacity(points.nrows());
+    let mut fresh = Vec::new();
+    let mut first = HashMap::new();
+    for (row, point) in points.rows().into_iter().enumerate() {
+        if let Some(observations) = observations {
+            let key = owned_design_key(point);
+            if observations.contains_key(&key) {
+                sources.push(BatchRow::Stored(key));
+                continue;
+            }
+            if let Some(&position) = first.get(&key) {
+                sources.push(BatchRow::Repeat(position));
+                continue;
+            }
+            first.insert(key, fresh.len());
+        }
+        sources.push(BatchRow::New(fresh.len()));
+        fresh.push(row);
+    }
+    (sources, fresh)
+}
+
+/// Return one candidate per batch row from the new candidates and the store.
+/// Add one to `reused` for each row that reuses a candidate without a callback.
+fn assemble_batch_rows<C: Clone>(
+    sources: Vec<BatchRow>,
+    built: Vec<C>,
+    observations: Option<&HashMap<Vec<u64>, C>>,
+    reused: &mut usize,
+) -> Vec<C> {
+    sources
+        .into_iter()
+        .map(|source| match source {
+            BatchRow::New(position) => built[position].clone(),
+            BatchRow::Repeat(position) => {
+                *reused += 1;
+                built[position].clone()
+            }
+            BatchRow::Stored(key) => {
+                *reused += 1;
+                observations
+                    .and_then(|observations| observations.get(&key))
+                    .expect("planned rows reuse stored candidates")
+                    .clone()
+            }
+        })
+        .collect()
+}
+
+/// Evaluate the new rows of one domain batch channel by channel, in the selected order.
+///
+/// Objective first: every row gets an objective output, then every row gets residuals.
+/// Constraints first: every row gets residuals, then only the physically feasible rows get an
+/// objective output. `objective` evaluates one channel of rows under the reservation.
+/// Return one optional objective output and one `(residuals, feasible, violation)` triple per row,
+/// in row order. Without constraints, each residual record is empty and feasible.
+fn evaluate_channels<T>(
+    points: ArrayView2<'_, f64>,
+    constraints: Option<&mut NonlinearConstraints<'_>>,
+    constraints_first: bool,
+    reservation: &mut EvaluationReservation,
+    mut objective: impl FnMut(ArrayView2<'_, f64>, &mut EvaluationReservation) -> Result<Vec<T>>,
+) -> Result<(Vec<Option<T>>, Vec<CheckedResiduals>)> {
+    let count = points.nrows();
+    let mut outputs: Vec<Option<T>> = (0..count).map(|_| None).collect();
+    if count == 0 {
+        return Ok((outputs, Vec::new()));
+    }
+    if !constraints_first {
+        outputs = objective(points, reservation)?
+            .into_iter()
+            .map(Some)
+            .collect();
+    }
+    let residuals = match constraints {
+        Some(constraints) => {
+            let records = constraints.evaluate_channel(points, reservation)?;
+            records
+                .into_iter()
+                .map(|residuals| {
+                    let feasible = residuals.feasible(&constraints.tolerances)?;
+                    let violation = physical_violation(&residuals, &constraints.tolerances);
+                    Ok((residuals, feasible, violation))
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+        None => (0..count)
+            .map(|_| {
+                Ok((
+                    ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))?,
+                    true,
+                    0.0,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?,
+    };
+    if constraints_first {
+        // The objective of a design that violates a residual is not needed.
+        let feasible: Vec<usize> = (0..count).filter(|&row| residuals[row].1).collect();
+        if !feasible.is_empty() {
+            let values = objective(points.select(Axis(0), &feasible).view(), reservation)?;
+            for (&row, value) in feasible.iter().zip(values) {
+                outputs[row] = Some(value);
+            }
+        }
+    }
+    Ok((outputs, residuals))
+}
+
+/// Invoke the vector objective at every row of an admitted reservation, in the form it selects.
+///
+/// A vector objective that accepts row batches receives a nonempty matrix in one call, which is one
+/// callback batch. Otherwise each row is one call and one batch. Return one unchecked vector per row.
+fn multiobjective_channel(
+    objective: &mut dyn MultiObjective,
+    points: ArrayView2<'_, f64>,
+    reservation: &mut EvaluationReservation,
+) -> Result<Vec<Array1<f64>>> {
+    if objective.accepts_row_batches() && points.nrows() > 0 {
+        reservation.begin_objective(points.nrows())?;
+        let values = objective.evaluate_rows(points)?;
+        if values.nrows() != points.nrows() {
+            return Err(DesignOptError::Evaluation(
+                "row-batch Pareto objective must return one row per design row".into(),
+            ));
+        }
+        return Ok(values
+            .rows()
+            .into_iter()
+            .map(|row| row.to_owned())
+            .collect());
+    }
+    points
+        .rows()
+        .into_iter()
+        .map(|point| {
+            reservation.begin_objective(1)?;
+            objective.evaluate(point)
+        })
+        .collect()
+}
+
 /// Prefer lower physical violation, then a lower finite scalar on an exact tie.
 fn violation_better(
     candidate: &FeasiblePopulationCandidate,
@@ -3436,9 +3700,8 @@ fn initialize_physical(
     if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
         return Ok((state, Some(stop)));
     }
-    for row in projected.rows() {
-        state.push(run.evaluate(problem, domain, row.to_owned())?);
-    }
+    // The initial rows are independent, so they form one callback batch per channel.
+    state.extend(run.evaluate_rows(problem, domain, projected.view())?);
     let stop = domain
         .is_fixed(problem.bounds)
         .then_some(FeasiblePopulationStop::FixedDomain);
@@ -3609,14 +3872,13 @@ pub fn particle_swarm_with_callbacks(
             break;
         }
         let mut improved = vec![false; n];
-        state.clear();
-        for row in 0..n {
-            let candidate = run.evaluate(problem, &domain, moved.row(row).to_owned())?;
-            if candidate_better(&candidate, &personal[row]) {
+        // The moved particles are independent, so they form one callback batch per channel.
+        state = run.evaluate_rows(problem, &domain, moved.view())?;
+        for (row, candidate) in state.iter().enumerate() {
+            if candidate_better(candidate, &personal[row]) {
                 personal[row] = candidate.clone();
                 improved[row] = true;
             }
-            state.push(candidate);
         }
         let details = options.population.history.algorithm_details.then(|| {
             PopulationDetails::ParticleSwarm {
@@ -3976,12 +4238,22 @@ pub fn genetic_algorithm_with_callbacks(
             status = stop;
             break;
         }
+        // The new candidates are independent, so they form one callback batch per channel.
+        let mut observed = run
+            .evaluate_rows(
+                problem,
+                &domain,
+                candidates.select(Axis(0), &pending).view(),
+            )?
+            .into_iter();
         let mut accepted = vec![false; n];
         for row in 0..n {
             let trial = if let Some(known) = reused[row] {
                 previous[known].clone()
             } else if changed[row] {
-                run.evaluate(problem, &domain, candidates.row(row).to_owned())?
+                observed
+                    .next()
+                    .expect("one observation per changed new candidate")
             } else {
                 previous[row].clone()
             };
@@ -4231,11 +4503,8 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             status = FeasiblePopulationStop::NumericalError;
             break;
         }
-        state = points
-            .rows()
-            .into_iter()
-            .map(|row| run.evaluate(problem, &domain, row.to_owned()))
-            .collect::<Result<Vec<_>>>()?;
+        // The sampled offspring are independent, so they form one callback batch per channel.
+        state = run.evaluate_rows(problem, &domain, points.view())?;
         let mut order: Vec<usize> = (0..n)
             .filter(|&i| state[i].objective_value.is_some_and(f64::is_finite))
             .collect();
@@ -4357,14 +4626,45 @@ pub fn covariance_matrix_adaptation_with_callbacks(
     Ok(run.finish(problem, initial_state, state, status))
 }
 
-/// Evaluate at least two minimization objectives at one finite bounded design.
+/// Evaluate at least two minimization objectives at one finite bounded design, or at a batch of rows.
 ///
 /// Return a vector with the same length at every invocation. No scalarization is performed.
 /// Implementations can hold mutable state and have no thread-safety requirement.
+/// The row-batch methods follow `Objective`: by default each design is one `evaluate` call.
 pub trait MultiObjective {
     /// Return the objective vector at point, or a typed callback failure.
     /// Nonfinite coordinates in the response follow ParetoSearchOptions::invalid_objective.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
+
+    /// Report whether Pareto search sends each initial population and offspring batch to
+    /// `evaluate_rows` in one call. The default `false` keeps one call and one counted batch per design.
+    /// With `true`, the whole batch runs before any vector is checked, as for `Objective`.
+    fn accepts_row_batches(&self) -> bool {
+        false
+    }
+
+    /// Return one objective vector per row of `points`, as one row of the output matrix.
+    ///
+    /// The default calls `evaluate` once per row and stops at the first error or at an unequal
+    /// vector length. Solvers call this method only when `accepts_row_batches` returns true, and
+    /// never with an empty matrix. Another output row count is an evaluation error.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        let mut rows = Vec::with_capacity(points.nrows());
+        for point in points.rows() {
+            rows.push(self.evaluate(point)?);
+        }
+        let width = rows.first().map_or(0, Array1::len);
+        let mut values = Array2::zeros((rows.len(), width));
+        for (mut target, row) in values.rows_mut().into_iter().zip(&rows) {
+            if row.len() != width {
+                return Err(DesignOptError::Evaluation(
+                    "Pareto objective must return a constant vector length".into(),
+                ));
+            }
+            target.assign(row);
+        }
+        Ok(values)
+    }
 }
 
 impl<F> MultiObjective for F
@@ -4373,6 +4673,51 @@ where
 {
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         self(point)
+    }
+}
+
+/// Use a closure that maps a matrix of design rows to a matrix of objective rows as a row-batch
+/// vector objective.
+///
+/// The closure receives one design per row and returns one objective vector per row, as the rows
+/// of its output. A single design arrives as a matrix with one row.
+pub struct RowBatchMultiObjective<F> {
+    callback: F,
+}
+
+impl<F> RowBatchMultiObjective<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>>,
+{
+    /// Own a mutable `(design rows) -> one objective row per design` closure.
+    pub fn new(callback: F) -> Self {
+        Self { callback }
+    }
+}
+
+impl<F> MultiObjective for RowBatchMultiObjective<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>>,
+{
+    /// Send `point` as a one-row matrix and return its only objective row.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+        let values = (self.callback)(point.insert_axis(Axis(0)))?;
+        if values.nrows() != 1 {
+            return Err(DesignOptError::Evaluation(
+                "row-batch Pareto objective must return one row per design row".into(),
+            ));
+        }
+        Ok(values.row(0).to_owned())
+    }
+
+    /// Accept complete row batches. This is the purpose of the adapter.
+    fn accepts_row_batches(&self) -> bool {
+        true
+    }
+
+    /// Send all rows to the closure in one call.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array2<f64>> {
+        (self.callback)(points)
     }
 }
 
@@ -4610,11 +4955,8 @@ pub fn pareto_search(
     let points = planned
         .slice_axis(Axis(0), Slice::from(..initial_count))
         .to_owned();
-    let values = points
-        .rows()
-        .into_iter()
-        .map(|row| calls.evaluate(row))
-        .collect::<Result<Vec<_>>>()?;
+    // The initial rows are independent, so they form one objective batch.
+    let values = calls.evaluate_rows(points.view())?;
     let mut state = MultiobjectivePopulation {
         points,
         objectives: values,
@@ -4696,11 +5038,8 @@ pub fn pareto_search(
                 status = PopulationStop::NumericalError;
                 break;
             }
-            let values = offspring
-                .rows()
-                .into_iter()
-                .map(|row| calls.evaluate(row))
-                .collect::<Result<Vec<_>>>()?;
+            // The offspring are independent, so they form one objective batch.
+            let values = calls.evaluate_rows(offspring.view())?;
             let children = MultiobjectivePopulation {
                 points: offspring,
                 objectives: values,
@@ -4906,8 +5245,7 @@ struct MultiobjectiveCalls<'a> {
 }
 
 impl MultiobjectiveCalls<'_> {
-    /// Evaluate one design and return its finite objective vector or an explicit invalid marker.
-    /// Admit all scalar objective callbacks in the next complete vector-objective batch.
+    /// Admit all objective rows of the next complete vector-objective batch.
     fn reserve_batch(&mut self, count: usize, limit: Option<usize>) -> bool {
         if self.ledger.exhausted() || count > rows_left(limit, self.ledger.counts().total()) {
             return false;
@@ -4922,6 +5260,7 @@ impl MultiobjectiveCalls<'_> {
         }
     }
 
+    /// Evaluate one admitted design and return its finite objective vector or an explicit invalid marker.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
         if self.reserved_rows == 0 {
             return input_error("vector objective batch was not admitted");
@@ -4934,7 +5273,43 @@ impl MultiobjectiveCalls<'_> {
         self.evaluations = self.ledger.counts().objective;
         let evaluated = self.objective.evaluate(point);
         self.evaluations = self.ledger.counts().objective;
-        let value = evaluated?;
+        self.accept(evaluated?)
+    }
+
+    /// Evaluate every row of one admitted batch and return one observation per row.
+    ///
+    /// By default each row is one `evaluate` call, and the first error stops the later rows.
+    /// A vector objective that accepts row batches receives the whole nonempty matrix in one
+    /// call, which is one counted objective batch. `accept` then checks each row in order.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<Option<Array1<f64>>>> {
+        if !self.objective.accepts_row_batches() || points.nrows() == 0 {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(row))
+                .collect();
+        }
+        if points.nrows() > self.reserved_rows {
+            return input_error("vector objective batch was not admitted");
+        }
+        let evaluated = multiobjective_channel(
+            self.objective,
+            points,
+            self.reservation
+                .as_mut()
+                .expect("vector objective batch was reserved"),
+        );
+        self.reserved_rows -= points.nrows();
+        self.evaluations = self.ledger.counts().objective;
+        evaluated?
+            .into_iter()
+            .map(|value| self.accept(value))
+            .collect()
+    }
+
+    /// Check the width of one returned objective vector and apply the nonfinite policy.
+    /// Return the finite vector, or None for a rejected nonfinite vector under `Reject`.
+    fn accept(&mut self, value: Array1<f64>) -> Result<Option<Array1<f64>>> {
         if value.len() < 2 || self.expected.is_some_and(|count| count != value.len()) {
             return Err(DesignOptError::Evaluation(
                 "Pareto objective must return at least two columns with a constant vector length"
@@ -5556,9 +5931,8 @@ pub fn pareto_search_with_callbacks(
     if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
         status = stop;
     } else {
-        for row in initial_plan.rows() {
-            state.push(run.evaluate(problem, &domain, row.to_owned())?);
-        }
+        // The initial rows are independent, so they form one callback batch per channel.
+        state = run.evaluate_rows(problem, &domain, initial_plan.view())?;
     }
     let initial_state = state.clone();
     let mut archive = Vec::new();
@@ -5627,11 +6001,8 @@ pub fn pareto_search_with_callbacks(
                     status = FeasiblePopulationStop::NumericalError;
                     break;
                 }
-                let offspring = children
-                    .rows()
-                    .into_iter()
-                    .map(|row| run.evaluate(problem, &domain, row.to_owned()))
-                    .collect::<Result<Vec<_>>>()?;
+                // The offspring are independent, so they form one callback batch per channel.
+                let offspring = run.evaluate_rows(problem, &domain, children.view())?;
                 let previous_size = archive.len();
                 let update = merge_physical_archive(&mut archive, &offspring, options)?;
                 let change = archive_change(previous_size, &update, &archive, archived_objectives);
@@ -6008,6 +6379,96 @@ impl<'a> PhysicalParetoRun<'a> {
         }
         self.reserved_rows -= 1;
         self.counts = self.ledger.counts();
+        self.record_candidate(
+            point,
+            domain_feasible,
+            values,
+            (residuals, physical, violation),
+            key,
+        )
+    }
+
+    /// Evaluate the rows of one admitted batch and return one candidate per row, in row order.
+    ///
+    /// The paths follow `PhysicalPopulationRun::evaluate_rows`: by default each row is one
+    /// `evaluate` call. When the vector objective or the residual callback accepts row batches,
+    /// the rows that need callbacks are evaluated channel by channel, in the configured order,
+    /// and a row-batch callback receives its channel in one call.
+    fn evaluate_rows(
+        &mut self,
+        problem: &mut ParetoProblem<'_, '_>,
+        domain: &IntegerDomain,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<FeasibleParetoCandidate>> {
+        let row_batches = problem.objective.accepts_row_batches()
+            || problem
+                .constraints
+                .as_ref()
+                .is_some_and(|constraints| constraints.accepts_row_batches());
+        if !row_batches {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(problem, domain, row.to_owned()))
+                .collect();
+        }
+        let (sources, fresh) = plan_batch_rows(self.observations.as_ref(), points);
+        if fresh.len() > self.reserved_rows {
+            return input_error("internal Pareto reservation exceeded a callback cap");
+        }
+        if fresh
+            .iter()
+            .any(|&row| !domain.contains(points.row(row), problem.bounds))
+        {
+            return Err(DesignOptError::Numerical(
+                "Pareto proposal failed projected-domain verification".into(),
+            ));
+        }
+        let constraints_first =
+            self.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip;
+        let objective = &mut *problem.objective;
+        let (vectors, residuals) = evaluate_channels(
+            points.select(Axis(0), &fresh).view(),
+            problem.constraints.as_deref_mut(),
+            constraints_first,
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved"),
+            |rows, reservation| multiobjective_channel(objective, rows, reservation),
+        )?;
+        self.reserved_rows -= fresh.len();
+        self.counts = self.ledger.counts();
+        let mut built = Vec::with_capacity(fresh.len());
+        for ((&row, values), residuals) in fresh.iter().zip(vectors).zip(residuals) {
+            let point = points.row(row).to_owned();
+            let key = self
+                .observations
+                .as_ref()
+                .map(|_| owned_design_key(point.view()));
+            built.push(self.record_candidate(point, true, values, residuals, key)?);
+        }
+        Ok(assemble_batch_rows(
+            sources,
+            built,
+            self.observations.as_ref(),
+            &mut self.reused,
+        ))
+    }
+
+    /// Check one new objective vector and residual set, store it, and update the incumbents.
+    ///
+    /// `residuals` holds the residual record, its physical feasibility, and its violation.
+    /// The vector must keep a stable length of at least two. A nonfinite vector is an error
+    /// unless the policy rejects it. Under `reuse_equal_designs`, `key` stores the candidate.
+    fn record_candidate(
+        &mut self,
+        point: Array1<f64>,
+        domain_feasible: bool,
+        values: Option<Array1<f64>>,
+        residuals: CheckedResiduals,
+        key: Option<Vec<u64>>,
+    ) -> Result<FeasibleParetoCandidate> {
+        let (residuals, physical, violation) = residuals;
         let objective_skipped = values.is_none();
         let objectives = match values {
             None => None,
@@ -6302,7 +6763,50 @@ impl<'a> ScalarRun<'a> {
         self.evaluations = self.ledger.counts().objective;
         let evaluated = self.objective.evaluate(point);
         self.evaluations = self.ledger.counts().objective;
-        let value = evaluated?;
+        self.accept(point, evaluated?)
+    }
+
+    /// Evaluate every row of one batch that `fits` admitted, and return one observation per row.
+    ///
+    /// The rows are independent designs, such as one generation. By default each row is one
+    /// `evaluate` call, and the first error stops the later rows. An objective that accepts row
+    /// batches receives the whole nonempty matrix in one call, which is one counted objective
+    /// batch. Either way, `accept` classifies the values and updates the incumbent in row order,
+    /// so a deterministic model gives the same observations on both paths.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<Option<f64>>> {
+        if !self.objective.accepts_row_batches() || points.nrows() == 0 {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(row))
+                .collect();
+        }
+        if points.nrows() > self.reserved_rows {
+            return input_error("internal objective reservation exceeded the call budget");
+        }
+        let evaluated = call_objective_rows(
+            self.objective,
+            points,
+            self.reservation
+                .as_mut()
+                .expect("complete operation was reserved"),
+        );
+        self.reserved_rows -= points.nrows();
+        self.evaluations = self.ledger.counts().objective;
+        let values = evaluated?;
+        points
+            .rows()
+            .into_iter()
+            .zip(values)
+            .map(|(row, value)| self.accept(row, value))
+            .collect()
+    }
+
+    /// Classify one returned objective value and keep the best finite observation.
+    ///
+    /// Return the finite value, an accepted positive-infinite merit, or None for a rejected
+    /// nonfinite value. A nonfinite value that the policy does not accept is an evaluation error.
+    fn accept(&mut self, point: ArrayView1<'_, f64>, value: f64) -> Result<Option<f64>> {
         if !value.is_finite() {
             if self.options.invalid_objective != InvalidObjectivePolicy::Reject
                 && !(self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity
@@ -6458,11 +6962,8 @@ fn initialize(
             objectives: Vec::new(),
         });
     }
-    let objectives = points
-        .rows()
-        .into_iter()
-        .map(|row| run.evaluate(row))
-        .collect::<Result<Vec<_>>>()?;
+    // The initial rows are independent, so they form one objective batch.
+    let objectives = run.evaluate_rows(points.view())?;
     Ok(ScalarPopulation { points, objectives })
 }
 

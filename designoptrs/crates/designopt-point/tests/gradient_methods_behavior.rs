@@ -5,11 +5,11 @@
 
 use designopt_core::Result;
 use designopt_point::OptimizationStatus;
-use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
     GradientCallbacks, GradientMethod, LocalOptions, conjugate_gradient, modified_newton,
     quasi_newton, steepest_descent,
 };
+use designopt_point::{PointBounds, RowBatchObjective};
 use ndarray::{ArrayView1, array};
 
 /// All four distinct direction methods solve an anisotropic bounded quadratic with analytic derivatives.
@@ -181,5 +181,46 @@ fn small_nonzero_derivative_does_not_pass_a_stricter_stationarity_tolerance() ->
     assert!(!result.success);
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
     assert_eq!(result.projected_gradient_norm, Some(1e-17));
+    Ok(())
+}
+
+/// A row-batch objective receives each finite-difference stencil in one call.
+///
+/// Protects the row-batch path of the counted derivative sweeps: the same iterates and objective
+/// rows as the scalar callback, with fewer counted objective batches.
+#[test]
+fn row_batch_objective_receives_each_gradient_stencil_in_one_call() -> Result<()> {
+    let bounds = PointBounds::new(array![-3.0, -3.0, -3.0], array![3.0, 3.0, 3.0])?;
+    let bowl =
+        |x: ArrayView1<'_, f64>| (x[0] - 1.0).powi(2) + 2.0 * x[1].powi(2) + (x[2] + 0.5).powi(4);
+    let mut scalar = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(bowl(x)) };
+    let options = LocalOptions::default();
+    let expected = quasi_newton(
+        &mut scalar,
+        array![0.5, 0.5, 0.5].view(),
+        &bounds,
+        &options,
+        GradientCallbacks::default(),
+    )?;
+    let mut rows = RowBatchObjective::new(|points: ndarray::ArrayView2<'_, f64>| {
+        Ok(points
+            .rows()
+            .into_iter()
+            .map(bowl)
+            .collect::<ndarray::Array1<f64>>())
+    });
+    let result = quasi_newton(
+        &mut rows,
+        array![0.5, 0.5, 0.5].view(),
+        &bounds,
+        &options,
+        GradientCallbacks::default(),
+    )?;
+    assert_eq!(result.point, expected.point);
+    assert_eq!(result.counts.objective, expected.counts.objective);
+    assert_eq!(result.counts.gradient, expected.counts.gradient);
+    // One batch per stencil, against one batch per probe row for the scalar callback.
+    assert!(result.counts.objective_batches < expected.counts.objective_batches);
+    assert_eq!(expected.counts.objective_batches, expected.counts.objective);
     Ok(())
 }

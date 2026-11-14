@@ -15,7 +15,7 @@ use rand_chacha::ChaCha8Rng;
 
 use super::{PatternSearchOptions, design_key, poll_moves};
 use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
-use crate::evaluation::validate_point;
+use crate::evaluation::{objective_channel, validate_point};
 use crate::{
     EvaluationBudget, EvaluationCounts, EvaluationLedger, Objective, ObservationWitness,
     OptimizationStatus, PointBounds, QualificationEvidence, qualify_result,
@@ -26,9 +26,20 @@ use crate::{
 pub struct ConstrainedPatternSearchOptions {
     /// Coordinate mesh, total callback-row cap, poll order, and history controls.
     pub search: PatternSearchOptions,
+    /// Skip the constraint row of a poll candidate that its objective already rules out. False is the default.
+    ///
+    /// While the incumbent is feasible, a candidate replaces it only when the candidate is feasible
+    /// and its objective is below `incumbent - objective_tolerance`. A candidate whose objective
+    /// fails this test cannot be selected, whatever its residuals are. With this switch, such a
+    /// candidate gets no constraint callback, and its poll record has no residuals, violation, or
+    /// feasibility. The selected designs stay the same while no budget binds. Tradeoff: constraint
+    /// counts fall by up to about half near convergence, so budget stops come later.
+    /// `rejected_evaluations` then misses residual rejections of skipped candidates, a constraint
+    /// error at a skipped candidate is not seen, and `reuse_poll_values` stores no skipped candidate.
+    pub skip_ruled_out_constraints: bool,
 }
 
-/// Retain one actual objective/residual pair for an evaluated physical design.
+/// Retain one actual objective/residual pair, or one ruling-out objective, for an evaluated physical design.
 #[derive(Clone, Debug)]
 pub struct ConstrainedPollEvaluation {
     /// Actual finite bounded callback design.
@@ -36,11 +47,14 @@ pub struct ConstrainedPollEvaluation {
     /// Original scalar; positive infinity explicitly rejects the observation.
     pub objective_value: f64,
     /// Original signed residuals, including inactive or rejecting infinities.
-    pub constraints: ConstraintResiduals,
+    /// None when `skip_ruled_out_constraints` skipped the constraint row of this candidate.
+    pub constraints: Option<ConstraintResiduals>,
     /// Sum of violation excesses beyond physical tolerances; rejection uses positive infinity.
-    pub violation: f64,
+    /// None when the constraint row was skipped.
+    pub violation: Option<f64>,
     /// True only for a nonrejected observation meeting physical residual tolerances.
-    pub feasible: bool,
+    /// None when the constraint row was skipped.
+    pub feasible: Option<bool>,
     /// True only for the single retained poll candidate.
     pub accepted: bool,
 }
@@ -69,7 +83,8 @@ pub struct ConstrainedPatternSearchIteration {
     /// True only if every distinct nonzero bounded coordinate candidate was evaluated.
     pub poll_complete: bool,
     /// Candidates of this poll with an objective/residual pair, independent of retention.
-    /// Pairs reused by `reuse_poll_values` count.
+    /// Pairs reused by `reuse_poll_values` count. Candidates whose objective alone ruled them out
+    /// under `skip_ruled_out_constraints` also count, because the poll examined them completely.
     pub n_poll_evaluations: usize,
     /// Number of those pairs that `reuse_poll_values` reused without callbacks.
     pub n_reused_values: usize,
@@ -138,6 +153,24 @@ struct Observation {
     witness: ObservationWitness,
 }
 
+/// Name the result of one evaluated poll candidate.
+#[derive(Clone)]
+enum Polled {
+    /// A complete objective/residual observation.
+    Observed(Observation),
+    /// An objective that cannot beat the feasible incumbent. Its constraint row was skipped.
+    RuledOut(f64),
+}
+
+/// Copy candidate designs into a matrix with one design per row, in order.
+fn rows_matrix(points: &[Array1<f64>]) -> ndarray::Array2<f64> {
+    let mut matrix = ndarray::Array2::zeros((points.len(), points[0].len()));
+    for (mut target, point) in matrix.rows_mut().into_iter().zip(points) {
+        target.assign(point);
+    }
+    matrix
+}
+
 /// Count actual physical callbacks in target order: objective admission, then combined residual admission.
 struct PollCalls<'a, 'c> {
     objective: &'a mut dyn Objective,
@@ -152,8 +185,17 @@ impl PollCalls<'_, '_> {
         self.ledger.exhausted() || self.ledger.remaining() == Some(0)
     }
 
+    /// Report whether either physical callback accepts row batches.
+    fn accepts_row_batches(&self) -> bool {
+        self.objective.accepts_row_batches() || self.constraints.accepts_row_batches()
+    }
+
     /// Return an actual paired observation, None at a cap, or an explicit callback/data error.
-    fn evaluate(&mut self, point: &Array1<f64>) -> Result<Option<Observation>> {
+    ///
+    /// `cutoff` is the objective that a candidate must stay below to beat a feasible incumbent.
+    /// A candidate whose objective is not below it cannot be selected, so its constraint row is
+    /// skipped and only its objective returns. `None` always evaluates the constraints.
+    fn evaluate(&mut self, point: &Array1<f64>, cutoff: Option<f64>) -> Result<Option<Polled>> {
         if self.exhausted() {
             return Ok(None);
         }
@@ -163,11 +205,87 @@ impl PollCalls<'_, '_> {
         objective_reservation.begin_objective(1)?;
         let objective = self.objective.evaluate(point.view())?;
         let objective = self.constraints.checked_objective(objective)?;
+        if self.ruled_out(objective, cutoff) {
+            return Ok(Some(Polled::RuledOut(objective)));
+        }
         let Ok(mut constraint_reservation) = self.ledger.reserve(0, 1) else {
             return Ok(None);
         };
         constraint_reservation.begin_constraints(1)?;
         let constraints = self.constraints.evaluate(point.view())?;
+        self.observe(point, objective, constraints)
+            .map(|observation| Some(Polled::Observed(observation)))
+    }
+
+    /// Return whether `cutoff` rules out an objective, and count an objective rejection then.
+    /// A ruled-out candidate has no constraint row, so only its objective can reject it.
+    fn ruled_out(&mut self, objective: f64, cutoff: Option<f64>) -> bool {
+        // Neither value is NaN: the objective passed its check, and a feasible incumbent is finite.
+        let ruled_out = cutoff.is_some_and(|cutoff| objective >= cutoff);
+        self.rejected += usize::from(ruled_out && objective == f64::INFINITY);
+        ruled_out
+    }
+
+    /// Return the results of independent poll candidates, channel by channel.
+    ///
+    /// Admit all objective rows and evaluate them. Then admit and evaluate the constraint rows of
+    /// the candidates that `cutoff` does not rule out. A row-batch callback receives its channel in
+    /// one call. Return no results when either admission fails; charged objective work stays
+    /// counted, as for one candidate.
+    fn evaluate_rows(
+        &mut self,
+        points: &[Array1<f64>],
+        cutoff: Option<f64>,
+    ) -> Result<Vec<Polled>> {
+        if points.is_empty() || self.exhausted() {
+            return Ok(Vec::new());
+        }
+        let matrix = rows_matrix(points);
+        let Ok(mut objective_reservation) = self.ledger.reserve(points.len(), 0) else {
+            return Ok(Vec::new());
+        };
+        let objectives =
+            objective_channel(self.objective, matrix.view(), &mut objective_reservation)?;
+        let objectives = objectives
+            .iter()
+            .map(|&value| self.constraints.checked_objective(value))
+            .collect::<Result<Vec<_>>>()?;
+        let kept: Vec<usize> = (0..points.len())
+            .filter(|&row| !self.ruled_out(objectives[row], cutoff))
+            .collect();
+        let Ok(mut constraint_reservation) = self.ledger.reserve(0, kept.len()) else {
+            return Ok(Vec::new());
+        };
+        let mut residuals = self
+            .constraints
+            .evaluate_channel(
+                matrix.select(ndarray::Axis(0), &kept).view(),
+                &mut constraint_reservation,
+            )?
+            .into_iter();
+        let mut results = Vec::with_capacity(points.len());
+        for (row, (point, objective)) in points.iter().zip(objectives).enumerate() {
+            if kept.binary_search(&row).is_err() {
+                results.push(Polled::RuledOut(objective));
+                continue;
+            }
+            let constraints = residuals.next().expect("one residual record per kept row");
+            results.push(Polled::Observed(self.observe(
+                point,
+                objective,
+                constraints,
+            )?));
+        }
+        Ok(results)
+    }
+
+    /// Classify one objective/residual pair: rejection, physical feasibility, and violation.
+    fn observe(
+        &mut self,
+        point: &Array1<f64>,
+        objective: f64,
+        constraints: ConstraintResiduals,
+    ) -> Result<Observation> {
         let rejected = objective == f64::INFINITY
             || constraints.inequality.iter().any(|&c| c == f64::INFINITY)
             || constraints.equality.iter().any(|h| !h.is_finite());
@@ -196,7 +314,7 @@ impl PollCalls<'_, '_> {
                 "sum of physical constraint violations exceeded the finite supported range".into(),
             ));
         }
-        Ok(Some(Observation {
+        Ok(Observation {
             witness: ObservationWitness::new(
                 point.clone(),
                 Some(objective),
@@ -207,8 +325,39 @@ impl PollCalls<'_, '_> {
             constraints,
             violation,
             feasible,
-        }))
+        })
     }
+}
+
+/// Evaluate the leading candidates of a complete poll that need callbacks as paired row batches.
+///
+/// A candidate needs callbacks when `reuse` is false or no observation is stored for it. Each
+/// candidate needs at most one objective row and one constraint row, so admit as many candidates
+/// as half the remaining rows hold. The row-by-row poll evaluates the same leading candidates
+/// completely. Return one result per admitted candidate, in poll order. The poll loop evaluates any
+/// later candidate row by row, which records the budget stop and any partial objective work as before.
+fn complete_poll_observations(
+    calls: &mut PollCalls<'_, '_>,
+    current: &Array1<f64>,
+    moves: &[(usize, f64)],
+    known: &HashMap<Vec<u64>, Observation>,
+    reuse: bool,
+    cutoff: Option<f64>,
+) -> Result<Vec<Polled>> {
+    let mut points = Vec::new();
+    for &(coordinate, value) in moves {
+        let mut candidate = current.clone();
+        candidate[coordinate] = value;
+        if !(reuse && known.contains_key(&design_key(&candidate))) {
+            points.push(candidate);
+        }
+    }
+    let admitted = calls
+        .ledger
+        .remaining()
+        .map_or(points.len(), |rest| (rest / 2).min(points.len()));
+    points.truncate(admitted);
+    calls.evaluate_rows(&points, cutoff)
 }
 
 /// Compare actual physical feasibility first, then tolerance-adjusted violation and objective.
@@ -239,6 +388,8 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
 /// Return actual retained objective/residual evidence, separate counts, geometric status, time, and optional history.
 /// Admit the objective row before the combined residual row. A later denial preserves charged objective work.
 /// A denied trial retains the preceding accepted witness. Errors propagate without replacement merits.
+/// With `complete_poll` and a callback that accepts row batches, all objective rows of a poll are
+/// evaluated before all its constraint rows. A stateful callback then sees this other order.
 ///
 /// A feasible observation beats an infeasible observation. Otherwise compare actual violation beyond each source tolerance,
 /// then the objective for close infeasible violations. Qualify against the incumbent once before complete-poll ranking.
@@ -284,7 +435,12 @@ pub fn pattern_search_with_constraints(
         rejected: 0,
     };
     let mut current = initial_point.to_owned();
-    let initial = calls.evaluate(&current)?;
+    // The initial point has no incumbent, so its constraint row is always evaluated.
+    let initial = match calls.evaluate(&current, None)? {
+        Some(Polled::Observed(observation)) => Some(observation),
+        Some(Polled::RuledOut(_)) => unreachable!("no cutoff rules out the initial point"),
+        None => None,
+    };
     let mut observation = initial.clone();
     let mut mesh = search.initial_mesh_size;
     let mut n_iterations = 0;
@@ -327,6 +483,25 @@ pub fn pattern_search_with_constraints(
             moves.shuffle(&mut generator);
         }
         let candidate_count = moves.len();
+        // A candidate whose objective is not below this cutoff cannot beat the feasible incumbent.
+        let cutoff = (options.skip_ruled_out_constraints && incumbent.feasible)
+            .then_some(incumbent.objective - search.objective_tolerance);
+        // A complete poll evaluates every candidate. With a row-batch callback, the candidates that
+        // need callbacks form one objective batch and then one constraint batch. The loop reads
+        // those observations in poll order. A candidate after the batch uses the row-by-row call.
+        let mut batch_observations = if search.complete_poll && calls.accepts_row_batches() {
+            complete_poll_observations(
+                &mut calls,
+                &current,
+                &moves,
+                &known,
+                search.reuse_poll_values,
+                cutoff,
+            )?
+        } else {
+            Vec::new()
+        }
+        .into_iter();
         let mut evaluated = 0;
         let mut reused = 0;
         let mut selected = incumbent.clone();
@@ -341,27 +516,48 @@ pub fn pattern_search_with_constraints(
                 .reuse_poll_values
                 .then(|| design_key(&candidate_point));
             let stored = key.as_ref().and_then(|key| known.get(key).cloned());
-            let candidate = if let Some(stored) = stored {
+            let polled = if let Some(stored) = stored {
                 reused += 1;
-                stored
+                Polled::Observed(stored)
             } else {
-                let Some(observed) = calls.evaluate(&candidate_point)? else {
+                let observed = match batch_observations.next() {
+                    Some(observed) => Some(observed),
+                    None => calls.evaluate(&candidate_point, cutoff)?,
+                };
+                let Some(observed) = observed else {
                     budget = true;
                     break;
                 };
-                if let Some(key) = key {
-                    known.insert(key, observed.clone());
+                if let (Some(key), Polled::Observed(observation)) = (key, &observed) {
+                    known.insert(key, observation.clone());
                 }
                 observed
             };
             evaluated += 1;
+            let candidate = match polled {
+                Polled::Observed(candidate) => candidate,
+                Polled::RuledOut(objective) => {
+                    // The objective alone shows that this candidate cannot be selected.
+                    if diagnostics {
+                        evaluations.push(ConstrainedPollEvaluation {
+                            point: candidate_point,
+                            objective_value: objective,
+                            constraints: None,
+                            violation: None,
+                            feasible: None,
+                            accepted: false,
+                        });
+                    }
+                    continue;
+                }
+            };
             if diagnostics {
                 evaluations.push(ConstrainedPollEvaluation {
                     point: candidate_point.clone(),
                     objective_value: candidate.objective,
-                    constraints: candidate.constraints.clone(),
-                    violation: candidate.violation,
-                    feasible: candidate.feasible,
+                    constraints: Some(candidate.constraints.clone()),
+                    violation: Some(candidate.violation),
+                    feasible: Some(candidate.feasible),
                     accepted: false,
                 });
             }

@@ -1,7 +1,7 @@
 //! Bind native local gradient methods without conflating progress stops and stationarity.
 
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
-use designopt_core::{DesignOptError, Result};
+use designopt_core::Result;
 use designopt_point::gradient_methods::{
     GradientCallbacks, GradientIteration, GradientMethod, GradientOptimizationResult, LocalOptions,
     conjugate_gradient, conjugate_gradient_with_line_search, modified_newton,
@@ -319,7 +319,9 @@ pub(super) fn result_to_python<'py>(
 /// yield receives a counted objective scalar through send. Return a dictionary
 /// with step_size, converged, and optional iterations. Native code independently
 /// rejects a false converged flag and reuses the last matching accepted observation.
-#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(signature = (method, objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, convergence=None, progress=None, conjugacy_coefficient=None, line_search=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python keyword callbacks expose each distinct native mathematical control."
@@ -337,6 +339,7 @@ fn optimize_gradient<'py>(
     progress: Option<Bound<'py, PyAny>>,
     conjugacy_coefficient: Option<Bound<'py, PyAny>>,
     line_search: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let selected = match method {
         "steepest-descent" => GradientMethod::SteepestDescent,
@@ -362,19 +365,11 @@ fn optimize_gradient<'py>(
     let settings = local_options(options)?;
     let bounds = super::extract_point_bounds(bounds)?;
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut derivative = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {

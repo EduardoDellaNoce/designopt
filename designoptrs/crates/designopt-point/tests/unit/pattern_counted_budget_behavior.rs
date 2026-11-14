@@ -43,7 +43,7 @@ fn transformed_pattern_counts_its_own_boundary_and_keeps_physical_work_separate(
         }
         Ok(Some(values))
     };
-    let mut calls = CountedObjective::transformed(&mut merit, ledger.clone(), Some(1));
+    let mut calls = CountedObjective::transformed(&mut merit, ledger.clone(), Some(1), false);
     let result = pattern_search_counted(
         &mut calls,
         array![0.0].view(),

@@ -295,5 +295,34 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertIs(progress_error.exception, sentinel)
 
 
+    def test_vectorized_objective_receives_one_matrix_per_generation(self) -> None:
+        """A vectorized objective gives the scalar result with one call per complete generation.
+
+        Protects the vectorized switch: one Python call per initialization or generation, one
+        counted objective batch per call, and the same designs and values as the scalar objective.
+        """
+        received: list[tuple[int, ...]] = []
+
+        def scalar(point: FloatArray) -> float:
+            """Return a smooth bowl with its minimum at (0.3, -0.2)."""
+            return float((point[0] - 0.3) ** 2 + (point[1] + 0.2) ** 2)
+
+        def rows(points: FloatArray) -> FloatArray:
+            """Return the bowl value of each design row and record the array shape."""
+            received.append(points.shape)
+            return (points[:, 0] - 0.3) ** 2 + (points[:, 1] + 0.2) ** 2
+
+        bounds = DesignBox([-1.0, -1.0], [1.0, 1.0])
+        options = {"population": {"population_size": 6, "max_iterations": 4}}
+        expected = optimize_population("particle-swarm", scalar, bounds, seed=3, options=options)
+        result = optimize_population("particle-swarm", rows, bounds, seed=3, options=options,
+            vectorized=True)
+        self.assertEqual(received, [(6, 2)] * 5)
+        np.testing.assert_array_equal(result["point"], expected["point"])
+        self.assertEqual(result["objective_value"], expected["objective_value"])
+        self.assertEqual(result["counts"]["objective"], 30)
+        self.assertEqual(result["counts"]["objective_batches"], 5)
+        self.assertEqual(expected["counts"]["objective_batches"], 30)
+
 if __name__ == "__main__":
     unittest.main()

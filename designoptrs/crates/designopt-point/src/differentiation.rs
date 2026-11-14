@@ -433,7 +433,7 @@ fn center_value(
         Some(_) => Err(DesignOptError::InvalidInput(
             "value_at_point must be finite".into(),
         )),
-        None => calls.evaluate(point)?.ok_or_else(|| {
+        None => calls.evaluate(point.view())?.ok_or_else(|| {
             DesignOptError::Numerical("unexpected unlimited center budget stop".into())
         }),
     }

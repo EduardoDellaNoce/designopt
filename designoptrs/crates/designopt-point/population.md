@@ -82,6 +82,10 @@ An optional clone-shared `EvaluationLedger` joins nested calls. None starts an i
 The local `max_evaluations` cap still applies.
 Counts distinguish objective rows, constraint rows, and actual callback batches.
 Generation-based methods reserve their complete next evaluation batch before invoking the callback.
+A callback whose `accepts_row_batches` returns true receives each admitted batch in one `evaluate_rows` call.
+The batches are the initialization, each generation, and each sampling batch. Domain methods send one batch per channel.
+Acceptance then reads the values in row order, so the designs, the random stream, and the selections stay the same.
+`objective_batches` and `constraint_batches` then count one batch per call.
 They can leave unused budget when a complete generation does not fit.
 Differential evolution reserves only changed trials. Genetic search reserves only novel selected rows.
 A shared-ledger denial remains sticky. Public status reports the budget stop and preserves `solver_status`.

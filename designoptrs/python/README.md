@@ -383,6 +383,9 @@ Choose `differential-evolution`, `particle-swarm`, or `genetic-algorithm` explic
 Each method preserves its native defaults. Optional initial rows must be finite and box feasible.
 Missing rows use uniform sampling by default. Nested `population` controls permit randomized Latin hypercube sampling instead.
 Native ChaCha8 seeds replay native runs. They do not reproduce NumPy draws or change NumPy's global random state.
+With `vectorized=True`, the objective receives one 2-D array per generation, with one design per row, and returns one value per row.
+This gives the same designs and values with one Python call per generation instead of one per design.
+`OPTIMIZATION_INTERFACES.md` lists the other point methods with this switch.
 
 Differential evolution excludes each target from three distinct donors and clips the full-factor donor.
 Default binomial crossover includes one forced donor coordinate. Unchanged projected trials reuse their observations.

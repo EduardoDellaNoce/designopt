@@ -297,7 +297,7 @@ pub fn trust_region(
         typical_x: &options.typical_x,
         differences: options.hessian_differences,
     };
-    let initial_value = calls.evaluate(&current)?;
+    let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut gradient: Option<Array1<f64>> = None;
     let mut hessian: Option<Array2<f64>> = None;
@@ -417,7 +417,7 @@ pub fn trust_region(
         }
         displacement = &trial - &current;
         let predicted = model_reduction(g, h, &displacement);
-        let Some(scalar) = calls.evaluate(&trial)? else {
+        let Some(scalar) = calls.evaluate(trial.view())? else {
             status = OptimizationStatus::MaxEvaluations;
             break;
         };

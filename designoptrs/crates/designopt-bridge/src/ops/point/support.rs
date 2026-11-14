@@ -589,6 +589,181 @@ impl Callbacks {
     }
 }
 
+/// Read the optional `vectorized` switch of a point operation. Omitted or None is false.
+pub(super) fn vectorized(args: &Args) -> BridgeResult<bool> {
+    Ok(optional::<bool>(args, "vectorized")?.unwrap_or(false))
+}
+
+/// Adapt a host objective to the native scalar objective, one design or one matrix per call.
+///
+/// With `vectorized` false, each call passes one design vector and reads one real scalar.
+/// With `vectorized` true, each call passes one real matrix with one design per row and reads
+/// one real vector with one value per row. This is a vectorized objective. The native solvers then
+/// send each complete batch of independent designs in one call: a population generation, a
+/// derivative stencil, or a complete poll. A single design arrives as a one-row matrix.
+pub(super) struct HostObjective<'a> {
+    pub callbacks: &'a Callbacks,
+    pub callback: &'a CallbackRef,
+    pub vectorized: bool,
+}
+
+impl designopt_point::Objective for HostObjective<'_> {
+    /// Return the host scalar of one design. A vectorized host receives a one-row matrix.
+    fn evaluate(&mut self, point: ndarray::ArrayView1<'_, f64>) -> designopt_core::Result<f64> {
+        if !self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![point.value()], None);
+        }
+        let values = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+        match values.as_slice() {
+            Some([value]) => Ok(*value),
+            _ => Err(DesignOptError::Evaluation(
+                "vectorized objective must return one value per design row".into(),
+            )),
+        }
+    }
+
+    /// Accept complete row batches only for a vectorized host.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Send all rows to a vectorized host in one call, or call a scalar host once per row.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Array1<f64>> {
+        if self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![points.value()], None);
+        }
+        points
+            .rows()
+            .into_iter()
+            .map(|row| self.evaluate(row))
+            .collect()
+    }
+}
+
+/// Adapt a host vector objective to the native Pareto objective, one design or one matrix per call.
+///
+/// With `vectorized` true, each call passes one real matrix with one design per row and reads
+/// one real matrix with one objective vector per row. A single design arrives as a one-row matrix.
+pub(super) struct HostMultiObjective<'a> {
+    pub callbacks: &'a Callbacks,
+    pub callback: &'a CallbackRef,
+    pub vectorized: bool,
+}
+
+impl designopt_point::population::MultiObjective for HostMultiObjective<'_> {
+    /// Return the host objective vector of one design. A vectorized host receives a one-row matrix.
+    fn evaluate(
+        &mut self,
+        point: ndarray::ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<Array1<f64>> {
+        if !self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![point.value()], None);
+        }
+        let values = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+        if values.nrows() != 1 {
+            return Err(DesignOptError::Evaluation(
+                "vectorized Pareto objective must return one row per design row".into(),
+            ));
+        }
+        Ok(values.row(0).to_owned())
+    }
+
+    /// Accept complete row batches only for a vectorized host.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Send all rows to a vectorized host in one call, or call a vector host once per row.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<ndarray::Array2<f64>> {
+        if self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![points.value()], None);
+        }
+        let rows = points
+            .rows()
+            .into_iter()
+            .map(|row| self.evaluate(row))
+            .collect::<designopt_core::Result<Vec<_>>>()?;
+        let width = rows.first().map_or(0, Array1::len);
+        let mut values = ndarray::Array2::zeros((rows.len(), width));
+        for (mut target, row) in values.rows_mut().into_iter().zip(&rows) {
+            if row.len() != width {
+                return Err(DesignOptError::Evaluation(
+                    "Pareto objective must return a constant vector length".into(),
+                ));
+            }
+            target.assign(row);
+        }
+        Ok(values)
+    }
+}
+
+/// Adapt a host residual callback to the native constraint callback, one design or one matrix per call.
+///
+/// With `vectorized` true, each call passes one real matrix with one design per row and reads a
+/// list with one residual reply per row. Each reply has a form that the scalar callback accepts.
+pub(super) struct HostConstraints<'a> {
+    pub callbacks: &'a Callbacks,
+    pub callback: &'a CallbackRef,
+    pub vectorized: bool,
+}
+
+impl designopt_point::constrained::ConstraintCallback for HostConstraints<'_> {
+    /// Return the host residuals of one design. A vectorized host receives a one-row matrix.
+    fn evaluate(
+        &mut self,
+        point: ndarray::ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<designopt_point::constrained::ConstraintResiduals> {
+        if !self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![point.value()], None);
+        }
+        let mut records = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+        if records.len() != 1 {
+            return Err(DesignOptError::Evaluation(
+                "vectorized constraints must return one residual reply per design row".into(),
+            ));
+        }
+        Ok(records.remove(0))
+    }
+
+    /// Accept complete row batches only for a vectorized host.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Send all rows to a vectorized host in one call, or call a scalar host once per row.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Vec<designopt_point::constrained::ConstraintResiduals>> {
+        if self.vectorized {
+            return self
+                .callbacks
+                .call(self.callback, vec![points.value()], None);
+        }
+        points
+            .rows()
+            .into_iter()
+            .map(|row| self.evaluate(row))
+            .collect()
+    }
+}
+
 /// Service one counted scalar probe through the exact native objective supplied by a solver.
 pub(super) struct ScalarServices<'a> {
     pub objective: &'a mut dyn designopt_point::Objective,

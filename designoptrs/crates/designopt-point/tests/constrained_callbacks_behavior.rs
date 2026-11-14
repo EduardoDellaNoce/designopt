@@ -10,16 +10,17 @@ use designopt_point::constrained::{
     ConstrainedInnerResult, ConstrainedOptions, ConstraintJacobians, ConstraintResiduals,
     ConstraintTolerances, ContextConstraintJacobian, CustomInnerResult, FeasibleStartOptions,
     MmaSubproblem, MmaSubproblemContext, MmaSubproblemOptions, MmaSubproblemSelection,
-    NonlinearConstraints, PenaltyOptions, SequentialOptions, augmented_lagrangian_with_callbacks,
-    feasible_start_with_callbacks, mma_subproblem, penalty_barrier_with_callbacks,
-    sequential_linear_programming_with_callbacks, sequential_quadratic_programming_with_callbacks,
+    NonlinearConstraints, PenaltyOptions, RowBatchConstraints, SequentialOptions,
+    augmented_lagrangian_with_callbacks, feasible_start_with_callbacks, mma_subproblem,
+    penalty_barrier_with_callbacks, sequential_linear_programming_with_callbacks,
+    sequential_quadratic_programming_with_callbacks,
 };
 use designopt_point::differentiation::ObjectiveHessian;
 use designopt_point::programming::{
     ActiveSetOptions, LinearProgram, QuadraticProgram, SimplexOptions, solve_linear_program,
     solve_quadratic_program,
 };
-use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus};
+use designopt_point::{Objective, ObjectiveGradient, OptimizationStatus, RowBatchObjective};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
 /// Analytic providers receive the actual scalar and residual models during construction and endpoint verification.
@@ -616,5 +617,62 @@ fn standalone_reciprocal_models_reach_known_minima_and_reject_false_custom_succe
     assert_eq!(unconstrained.success, Some(true));
     assert!(unconstrained.point[0].abs() < 1e-9);
     assert!(unconstrained.artificial_variables.is_empty());
+    Ok(())
+}
+
+/// Row-batch objective and residual callbacks receive each SQP derivative stencil in one call per channel.
+///
+/// Protects the row-batch path of the constrained model channels: the same design, status, and
+/// rows as scalar callbacks, with fewer counted objective and constraint batches.
+#[test]
+fn row_batch_callbacks_receive_each_sqp_stencil_in_one_call_per_channel() -> Result<()> {
+    let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+    let goal = |x: ArrayView1<'_, f64>| (x[0] - 1.0).powi(2) + (x[1] - 1.0).powi(2);
+    let limit = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![x[0] + x[1] - 1.0], Array1::zeros(0))
+    };
+    let options = SequentialOptions::default();
+    let mut scalar = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(goal(x)) };
+    let mut residual = |x: ArrayView1<'_, f64>| limit(x);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residual, ConstraintTolerances::uniform(1, 0, 1e-8)?)?;
+    let expected = sequential_quadratic_programming_with_callbacks(
+        &mut scalar,
+        array![0.0, 0.0].view(),
+        &bounds,
+        &mut constraints,
+        &options,
+        &mut ConstrainedCallbacks::default(),
+        None,
+    )?;
+    let mut rows = RowBatchObjective::new(|points: ndarray::ArrayView2<'_, f64>| {
+        Ok(points.rows().into_iter().map(goal).collect::<Array1<f64>>())
+    });
+    let mut residual_rows = RowBatchConstraints::new(|points: ndarray::ArrayView2<'_, f64>| {
+        points
+            .rows()
+            .into_iter()
+            .map(limit)
+            .collect::<Result<Vec<_>>>()
+    });
+    let mut constraints = NonlinearConstraints::new(
+        &mut residual_rows,
+        ConstraintTolerances::uniform(1, 0, 1e-8)?,
+    )?;
+    let result = sequential_quadratic_programming_with_callbacks(
+        &mut rows,
+        array![0.0, 0.0].view(),
+        &bounds,
+        &mut constraints,
+        &options,
+        &mut ConstrainedCallbacks::default(),
+        None,
+    )?;
+    assert_eq!(result.point, expected.point);
+    assert_eq!(result.status, expected.status);
+    assert_eq!(result.counts.objective, expected.counts.objective);
+    assert_eq!(result.counts.constraints, expected.counts.constraints);
+    assert!(result.counts.objective_batches < expected.counts.objective_batches);
+    assert!(result.counts.constraint_batches < expected.counts.constraint_batches);
     Ok(())
 }

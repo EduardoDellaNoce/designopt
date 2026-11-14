@@ -3,7 +3,7 @@
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, Param, ParamKind as K, Registry, Value};
 use designopt_point::population::*;
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
@@ -64,8 +64,11 @@ fn covariance(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let seed = optional(args, "seed")?.unwrap_or(0);
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut observer = |record: &PopulationIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -97,8 +100,11 @@ fn brute(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let seed = optional(args, "seed")?.unwrap_or(0);
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut observer = |record: &PopulationIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -130,8 +136,10 @@ fn pareto(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let seed = optional(args, "seed")?.unwrap_or(0);
     let callbacks = Callbacks::new(context);
-    let mut vector = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<Array1<f64>>(objective, vec![point.value()], None)
+    let mut vector = HostMultiObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
     };
     let mut observer = |record: &ParetoIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
@@ -175,9 +183,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("seed", K::UInt, "0"),
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native full-covariance adaptation with mirrored or clipped repair. Return actual counts and optional distribution diagnostics. Small scale/spread does not prove stationarity.",
+        "Run native full-covariance adaptation with mirrored or clipped repair. Return actual counts and optional distribution diagnostics. Small scale/spread does not prove stationarity. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row.",
         covariance,
     );
     add(
@@ -191,9 +200,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("seed", K::UInt, "0"),
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native direct sampling with square-root batch defaults, optional threshold, and explicit exhaustion status.",
+        "Run native direct sampling with square-root batch defaults, optional threshold, and explicit exhaustion status. With vectorized=True the objective receives one matrix of design rows per batch and returns one value per row.",
         brute,
     );
     add(
@@ -207,9 +217,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("seed", K::UInt, "0"),
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native nondominated population search for vector minimization. Return observed archive, qualification availability, counts, and optional rank/crowding diagnostics. No global-optimality claim.",
+        "Run native nondominated population search for vector minimization. Return observed archive, qualification availability, counts, and optional rank/crowding diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design.",
         pareto,
     );
     add(

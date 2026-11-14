@@ -803,6 +803,7 @@ impl FamilyContinuousOptimizer for AssignmentCostSearch {
             bounds,
             &mut constraints,
             &ConstrainedPatternSearchOptions {
+                skip_ruled_out_constraints: false,
                 search: PatternSearchOptions {
                     max_iterations: self.polls_per_coordinate * dimension.max(1),
                     max_evaluations: None,
@@ -1648,6 +1649,7 @@ fn propeller_recovery(
         &problem.design_space,
         &mut constraints,
         &ConstrainedPatternSearchOptions {
+            skip_ruled_out_constraints: false,
             search: PatternSearchOptions {
                 max_iterations: 100 * dimension,
                 max_evaluations: Some(options.recovery_maximum_evaluations),
@@ -2303,6 +2305,7 @@ pub fn independent_designs(
                             &problem.design_space,
                             &mut constraints,
                             &ConstrainedPatternSearchOptions {
+                                skip_ruled_out_constraints: false,
                                 search: PatternSearchOptions {
                                     max_iterations: 100 * dimension,
                                     max_evaluations: options.individual_maximum_evaluations,

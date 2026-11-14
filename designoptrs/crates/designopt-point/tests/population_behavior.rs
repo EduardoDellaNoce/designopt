@@ -7,8 +7,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_point::OptimizationStatus;
 use designopt_point::population::*;
+use designopt_point::{OptimizationStatus, RowBatchObjective};
 use ndarray::{Array1, Array2, ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -848,4 +848,54 @@ fn covariance_adaptation_tests_convergence_before_numerical_range() {
     .unwrap();
     assert_eq!(result.status, PopulationStop::SamplingSpread);
     assert!(result.success);
+}
+
+/// A row-batch objective receives each generation in one call and gives the scalar search result.
+///
+/// Protects the optional row-batch path of the population methods: the same designs, values, and
+/// random stream as the scalar callback, with one counted objective batch per generation.
+#[test]
+fn row_batch_objective_receives_each_generation_in_one_call() {
+    let bounds = square_bounds();
+    let options = DifferentialEvolutionOptions {
+        population: PopulationOptions {
+            population_size: 6,
+            max_iterations: 5,
+            population_tolerance: None,
+            ..PopulationOptions::default()
+        },
+        ..DifferentialEvolutionOptions::default()
+    };
+    let bowl = |x: ArrayView1<'_, f64>| (x[0] - 0.2).powi(2) + (x[1] + 0.1).powi(2);
+    let mut scalar = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok(bowl(x)) };
+    let expected = differential_evolution(
+        &mut scalar,
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(4),
+        &options,
+        None,
+    )
+    .unwrap();
+    let mut calls = 0;
+    let mut rows = RowBatchObjective::new(|points: ndarray::ArrayView2<'_, f64>| {
+        calls += 1;
+        Ok(points.rows().into_iter().map(bowl).collect::<Array1<f64>>())
+    });
+    let result = differential_evolution(
+        &mut rows,
+        &bounds,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(4),
+        &options,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.point, expected.point);
+    assert_eq!(result.objective_value, expected.objective_value);
+    assert_eq!(result.counts.objective, expected.counts.objective);
+    // Initialization and five generations; each generation evaluates only its changed trials.
+    assert_eq!(calls, 6);
+    assert_eq!(result.counts.objective_batches, 6);
+    assert_eq!(expected.counts.objective_batches, expected.counts.objective);
 }

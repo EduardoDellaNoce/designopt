@@ -43,6 +43,11 @@ A caught denial remains visible to the enclosing solver.
 Separate objective and constraint counts describe actual work; they are not separate budgets.
 Explicit derivative batches admit all objective probes before all constraint probes.
 Native scalar providers each count as one actual callback batch.
+An objective or residual callback that accepts row batches receives each admitted channel batch in one call instead.
+That covers every derivative stencil, each inner differential-evolution generation, and each complete inner poll.
+The merit boundaries then send complete batches too. An inner generation is admitted as a whole,
+so under a binding budget its row counts can differ from the row-by-row path.
+The denial still ends the outer solve at the same accepted design, so the outer status and design stay the same.
 The nested solver counts merit rows in its own diagnostics, without charging another physical row.
 Its own merit limit stays separate from the shared physical row limit.
 The convergence callback's final tolerance argument defaults to `common.objective_tolerance`.

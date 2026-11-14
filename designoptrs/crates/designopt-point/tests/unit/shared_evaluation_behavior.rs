@@ -79,7 +79,7 @@ fn transformed_batch_preserves_target_channel_order_and_separate_count_scopes() 
             }
             Ok(Some(points.column(0).to_owned()))
         };
-        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), Some(10));
+        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), Some(10), false);
         calls.counts.gradient = 2;
         calls.counts.hessian = 1;
         calls.counts.subproblems = 3;
@@ -121,11 +121,11 @@ fn transformed_own_limit_is_independent_from_shared_physical_capacity() {
             batch_sizes.push(points.nrows());
             Ok(Some(points.column(0).to_owned()))
         };
-        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), Some(2));
+        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), Some(2), false);
         assert_eq!(calls.remaining(), Some(2));
         assert_eq!(
             calls
-                .evaluate(&array![0.25])
+                .evaluate(array![0.25].view())
                 .expect("one-row merit callback"),
             Some(0.25)
         );
@@ -138,7 +138,7 @@ fn transformed_own_limit_is_independent_from_shared_physical_capacity() {
         assert_eq!(calls.remaining(), Some(1));
         assert_eq!(
             calls
-                .evaluate(&array![0.5])
+                .evaluate(array![0.5].view())
                 .expect("remaining merit row fits"),
             Some(0.5)
         );
@@ -166,17 +166,17 @@ fn transformed_reserved_calls_reject_and_callback_errors_keep_inner_counts() {
             invocations += 1;
             Err(DesignOptError::Evaluation("original merit failure".into()))
         };
-        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), None);
+        let mut calls = CountedObjective::transformed(&mut merit, shared.clone(), None, false);
         assert_eq!(calls.remaining(), None);
         assert!(matches!(
-            calls.evaluate_reserved(&array![0.5], &mut reservation),
+            calls.evaluate_reserved(array![0.5].view(), &mut reservation),
             Err(DesignOptError::InvalidInput(_))
         ));
         assert_eq!(calls.refresh_counts().objective, 0);
         drop(reservation);
         assert_eq!(shared.remaining(), Some(1));
         let error = calls
-            .evaluate(&array![0.5])
+            .evaluate(array![0.5].view())
             .expect_err("preserve callback failure");
         assert_eq!(
             error,

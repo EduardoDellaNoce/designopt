@@ -3,7 +3,6 @@
 use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::Result;
 use designopt_point::population::*;
-use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -250,7 +249,13 @@ pub(super) fn pareto_options(
 /// Return the best verified observation, exact counts, native status, seed, and
 /// optional distribution history. Small sampling scale and spread do not certify
 /// stationarity. Native random seeds do not reproduce NumPy random draws.
-#[pyfunction(name = "covariance_matrix_adaptation", signature = (objective, initial_mean, bounds, *, seed=0, options=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(name = "covariance_matrix_adaptation", signature = (objective, initial_mean, bounds, *, seed=0, options=None, progress=None, vectorized=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python exposes the objective, its row form, controls, and observation separately."
+)]
 fn py_covariance_matrix_adaptation<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -259,15 +264,15 @@ fn py_covariance_matrix_adaptation<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = covariance_options(py, options)?;
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut observer = |record: &PopulationIteration| {
         let observed = super::population::iteration_to_python(py, record)
@@ -319,7 +324,13 @@ fn py_covariance_matrix_adaptation<'py>(
 /// Return the best finite observation, native status, exact counts, seed, and
 /// optional samples. Explicit rows cannot bypass the hard budget. A threshold
 /// hit is successful sampling completion; it does not establish optimality.
-#[pyfunction(name = "brute_force_sampling", signature = (objective, bounds, *, points=None, seed=0, options=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(name = "brute_force_sampling", signature = (objective, bounds, *, points=None, seed=0, options=None, progress=None, vectorized=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python exposes the objective, its row form, controls, and observation separately."
+)]
 fn py_brute_force_sampling<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -328,15 +339,15 @@ fn py_brute_force_sampling<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = brute_options(py, options)?;
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut observer = |record: &PopulationIteration| {
         let observed = super::population::iteration_to_python(py, record)
@@ -442,7 +453,13 @@ fn pareto_iteration_to_python<'py>(
 /// Return finite nondominated archive rows, optional populations, exact counts,
 /// status, seed, and elapsed seconds. Archive stall does not prove front completeness.
 /// Dominance tolerance and archive change use raw objective units.
-#[pyfunction(name = "pareto_search", signature = (objective, bounds, *, initial=None, seed=0, options=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 2-D array with one objective row per design; complete batches then form one call.
+#[pyfunction(name = "pareto_search", signature = (objective, bounds, *, initial=None, seed=0, options=None, progress=None, vectorized=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python exposes the objective, its row form, controls, and observation separately."
+)]
 fn py_pareto_search<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -451,15 +468,15 @@ fn py_pareto_search<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = pareto_options(py, options)?;
     let errors = RefCell::new(None);
-    let mut vector = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| value.extract::<RealArray1>().map(|array| array.0))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let mut vector = super::point::PythonMultiObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut observer = |record: &ParetoIteration| {
         let observed = pareto_iteration_to_python(py, record)

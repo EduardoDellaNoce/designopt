@@ -4,7 +4,6 @@ use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::{
     PatternSearchIteration, PatternSearchOptions, PatternSearchResult, pattern_search,
 };
-use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -160,7 +159,13 @@ pub(super) fn result_to_python<'py>(
 /// the default first-improvement policy.
 /// max_evaluations caps actual objective plus nonlinear-constraint rows. A denied
 /// initial observation returns feasible=None. solver_status preserves algorithm termination.
-#[pyfunction(name = "pattern_search", signature = (objective, initial_point, bounds, *, options=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(name = "pattern_search", signature = (objective, initial_point, bounds, *, options=None, progress=None, vectorized=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python exposes the objective, its row form, controls, and observation separately."
+)]
 fn py_pattern_search<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -168,15 +173,15 @@ fn py_pattern_search<'py>(
     bounds: &PyDesignBox,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let options = options_from_python(options, PatternSearchOptions::default())?;
     let errors = RefCell::new(None);
-    let mut objective_callback = |point: ArrayView1<'_, f64>| match objective
-        .call1((point.to_owned().into_pyarray(py),))
-        .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-    {
-        Ok(value) => Ok(value),
-        Err(error) => callback_failure(&errors, error),
+    let mut objective_callback = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut progress_callback = |record: &PatternSearchIteration| {
         let observed = iteration_to_python(py, record)

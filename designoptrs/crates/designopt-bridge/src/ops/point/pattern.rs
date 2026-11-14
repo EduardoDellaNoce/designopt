@@ -3,7 +3,7 @@
 use super::support::*;
 use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::*;
-use ndarray::{Array1, ArrayView1};
+use ndarray::Array1;
 
 option_record!(PatternSearchOptions, "pattern-search" { max_iterations, max_evaluations,
     initial_mesh_size, mesh_expansion, mesh_contraction, mesh_tolerance, objective_tolerance,
@@ -75,8 +75,11 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_callback)
         .transpose()?;
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: vectorized(args)?,
+    };
     let mut observer = |record: &PatternSearchIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -110,9 +113,10 @@ pub(super) fn register(registry: &mut Registry) {
                 p("bounds", K::Object),
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll finite box coordinates without derivatives. Complete polling can cost more and change the solution path. Native status and unavailable initial evidence remain explicit.",
+        "Poll finite box coordinates without derivatives. Complete polling can cost more and change the solution path. Native status and unavailable initial evidence remain explicit. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; a complete poll then forms one call.",
         solve,
     );
 }

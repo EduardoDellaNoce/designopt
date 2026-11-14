@@ -9,14 +9,49 @@ use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::{EvaluationCounts, PointBounds};
 
-/// Evaluate one scalar objective at one finite design vector.
+/// Evaluate one scalar objective at one finite design vector, or at a batch of design rows.
 ///
-/// Implementations can hold mutable state. Each call evaluates one design.
+/// Implementations can hold mutable state. Each `evaluate` call evaluates one design.
 /// Return an error for callback failure. The selected method defines its accepted scalar domain.
 /// Smooth local methods require finite values. Other methods explicitly document rejection and invalid-observation signals.
+///
+/// # Row batches
+///
+/// A solver often holds several independent designs at once: a population generation, the probes
+/// of a finite-difference stencil, or a complete coordinate poll. By default the solver still calls
+/// `evaluate` once per design, and each call is one counted objective batch with one row.
+/// An implementation that returns true from `accepts_row_batches` receives each such batch in one
+/// `evaluate_rows` call instead. That call is one counted objective batch with all its rows.
+/// The callback can then evaluate the rows in one vectorized model call or on threads of its own.
+/// This is a row-batch callback. The solvers stay single-threaded and keep their admission rules.
 pub trait Objective {
     /// Evaluate `point`, with one finite coordinate per design dimension, and return its scalar.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64>;
+
+    /// Report whether solvers send complete batches of independent designs to `evaluate_rows`.
+    ///
+    /// The default `false` keeps one `evaluate` call and one counted objective batch per design.
+    /// With `true`, the designs, the random stream, and the accepted values stay the same for a
+    /// deterministic model. The batch counts (`objective_batches`) fall to one per batch. The whole
+    /// batch runs before the solver checks any value, so a failing or nonfinite row no longer
+    /// prevents the later rows of its batch, and those rows stay counted.
+    fn accepts_row_batches(&self) -> bool {
+        false
+    }
+
+    /// Evaluate each row of `points` as one design and return one scalar per row, in row order.
+    ///
+    /// Each row has one finite coordinate per design dimension. The default calls `evaluate` once
+    /// per row and stops at the first error. Solvers call this method only when
+    /// `accepts_row_batches` returns true, and they never send an empty matrix.
+    /// A returned vector with another length is an evaluation error at the solver boundary.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        let mut values = Array1::zeros(points.nrows());
+        for (value, point) in values.iter_mut().zip(points.rows()) {
+            *value = self.evaluate(point)?;
+        }
+        Ok(values)
+    }
 }
 
 impl<F> Objective for F
@@ -29,11 +64,101 @@ where
     }
 }
 
+/// Use a closure that evaluates a matrix of design rows as an objective that accepts row batches.
+///
+/// The closure receives one design per row and returns one scalar per row, in row order.
+/// Solvers send each complete batch of independent designs in one call. A single design, such as
+/// a starting point, arrives as a matrix with one row. So the closure has one contract for every call.
+pub struct RowBatchObjective<F> {
+    callback: F,
+}
+
+impl<F> RowBatchObjective<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>>,
+{
+    /// Own a mutable `(design rows) -> one scalar per row` closure.
+    pub fn new(callback: F) -> Self {
+        Self { callback }
+    }
+}
+
+impl<F> Objective for RowBatchObjective<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Array1<f64>>,
+{
+    /// Send `point` as a one-row matrix and return its only scalar.
+    /// Return an evaluation error when the closure does not return exactly one value.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
+        let values = (self.callback)(point.insert_axis(Axis(0)))?;
+        match values.as_slice() {
+            Some([value]) => Ok(*value),
+            _ => Err(DesignOptError::Evaluation(
+                "row-batch objective must return one value per design row".into(),
+            )),
+        }
+    }
+
+    /// Accept complete row batches. This is the purpose of the adapter.
+    fn accepts_row_batches(&self) -> bool {
+        true
+    }
+
+    /// Send all rows to the closure in one call.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        (self.callback)(points)
+    }
+}
+
+/// Invoke one row-batch objective call for every row of an admitted reservation.
+///
+/// The input is a nonempty matrix of design rows whose objective rows `reservation` holds.
+/// Record one objective callback batch with all rows directly before the call. A callback that
+/// fails still consumed all its rows. The output has one value per row, in row order.
+/// Return an evaluation error for another length. Values are not checked for finiteness here,
+/// because each solver applies its own nonfinite policy to each row.
+pub(crate) fn call_objective_rows(
+    objective: &mut dyn Objective,
+    points: ArrayView2<'_, f64>,
+    reservation: &mut EvaluationReservation,
+) -> Result<Array1<f64>> {
+    reservation.begin_objective(points.nrows())?;
+    let values = objective.evaluate_rows(points)?;
+    if values.len() != points.nrows() {
+        return Err(DesignOptError::Evaluation(
+            "row-batch objective must return one value per design row".into(),
+        ));
+    }
+    Ok(values)
+}
+
 /// Evaluate finite transformed scalars for design rows through their physical callback coordinator.
 /// Return one scalar per row, or `None` when the shared ledger denied a physical channel batch.
 /// The closure owns physical admission and invocation order. This boundary never reserves physical rows.
 pub(crate) type TransformedBatch<'a> =
     dyn FnMut(ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>> + 'a;
+
+/// Invoke the objective at every row of an admitted reservation, in the form the objective selects.
+///
+/// An objective that accepts row batches receives a nonempty matrix in one call, which is one
+/// callback batch. Otherwise each row is one call and one batch, and the first error stops the
+/// later rows. Return one unchecked value per row, in row order. Use this helper only where a
+/// solver already evaluates a complete batch before it reads any value.
+pub(crate) fn objective_channel(
+    objective: &mut dyn Objective,
+    points: ArrayView2<'_, f64>,
+    reservation: &mut EvaluationReservation,
+) -> Result<Array1<f64>> {
+    if objective.accepts_row_batches() && points.nrows() > 0 {
+        return call_objective_rows(objective, points, reservation);
+    }
+    let mut values = Array1::zeros(points.nrows());
+    for (value, point) in values.iter_mut().zip(points.rows()) {
+        reservation.begin_objective(1)?;
+        *value = objective.evaluate(point)?;
+    }
+    Ok(values)
+}
 
 /// Select the accounting boundary without changing the physical user objective interface.
 enum ScalarSource<'a> {
@@ -44,6 +169,8 @@ enum ScalarSource<'a> {
         evaluate: &'a mut TransformedBatch<'a>,
         rows: usize,
         batches: usize,
+        /// True when the physical callbacks behind the closure accept row batches.
+        row_batches: bool,
     },
 }
 
@@ -81,21 +208,37 @@ impl<'a> CountedObjective<'a> {
     /// The callback accepts design rows and returns matching finite scalars or a physical budget denial.
     /// It owns objective-batch admission followed by constraint-batch admission through the model coordinator.
     /// `own_merit_limit` limits rows sent to this closure; it never marks the shared ledger denied.
+    /// `row_batches` is true when the physical callbacks behind the closure accept row batches.
+    /// Only then do inner solvers send complete merit batches where they otherwise send single rows.
     /// The inner result counts merit rows and batches. The outer result reads physical ledger counts.
     pub(crate) fn transformed(
         evaluate: &'a mut TransformedBatch<'a>,
         shared_ledger: EvaluationLedger,
         own_merit_limit: Option<usize>,
+        row_batches: bool,
     ) -> Self {
         Self {
             source: ScalarSource::Transformed {
                 evaluate,
                 rows: 0,
                 batches: 0,
+                row_batches,
             },
             limit: own_merit_limit,
             counts: EvaluationCounts::default(),
             ledger: shared_ledger,
+        }
+    }
+
+    /// Report whether solvers should send complete independent batches through `evaluate_batch`.
+    ///
+    /// A physical source follows `Objective::accepts_row_batches` of its callback. A transformed
+    /// source follows the physical callbacks behind its closure. The default false keeps the
+    /// single-row order of every solver, so the counts and the callback order stay unchanged.
+    pub(crate) fn accepts_row_batches(&self) -> bool {
+        match &self.source {
+            ScalarSource::Physical(objective) => objective.accepts_row_batches(),
+            ScalarSource::Transformed { row_batches, .. } => *row_batches,
         }
     }
 
@@ -140,10 +283,11 @@ impl<'a> CountedObjective<'a> {
 
     /// Evaluate one finite scalar. A transformed source invokes its batch closure with exactly one design row.
     /// Return `None` for own-limit or physical-channel denial. Started callbacks stay counted when they fail.
-    pub(crate) fn evaluate(&mut self, point: &Array1<f64>) -> Result<Option<f64>> {
+    /// The design is borrowed, so no copy is made for the callback.
+    pub(crate) fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Option<f64>> {
         if matches!(&self.source, ScalarSource::Transformed { .. }) {
             return self
-                .evaluate_batch(point.view().insert_axis(Axis(0)))
+                .evaluate_batch(point.insert_axis(Axis(0)))
                 .map(|values| values.map(|values| values[0]));
         }
         let Ok(mut reservation) = self.ledger.reserve(1, 0) else {
@@ -158,7 +302,7 @@ impl<'a> CountedObjective<'a> {
     /// A transformed source rejects this path before consuming rows because its closure owns physical admission.
     pub(crate) fn evaluate_reserved(
         &mut self,
-        point: &Array1<f64>,
+        point: ArrayView1<'_, f64>,
         reservation: &mut EvaluationReservation,
     ) -> Result<f64> {
         if matches!(&self.source, ScalarSource::Transformed { .. }) {
@@ -174,7 +318,7 @@ impl<'a> CountedObjective<'a> {
         reservation.begin_objective(1)?;
         self.refresh_counts();
         let evaluated = match &mut self.source {
-            ScalarSource::Physical(objective) => objective.evaluate(point.view()),
+            ScalarSource::Physical(objective) => objective.evaluate(point),
             ScalarSource::Transformed { .. } => {
                 unreachable!("transformed sources were rejected before admission")
             }
@@ -191,7 +335,10 @@ impl<'a> CountedObjective<'a> {
 
     /// Evaluate a complete design matrix in the selected callback scope and return matching finite scalar rows.
     ///
-    /// Physical sources admit all objective rows before invoking the native scalar callback once per row.
+    /// Physical sources admit all objective rows before the first callback. A callback that accepts
+    /// row batches then receives the nonempty matrix in one call, recorded as one objective batch.
+    /// Otherwise the scalar callback runs once per row, and the first error stops the later rows.
+    /// On the row-batch path the whole batch runs before any value is checked.
     /// Transformed sources check only their own merit limit, then call the batch closure once without physical reservation.
     /// The closure admits physical objective rows before physical constraint rows; late denial keeps invoked work charged.
     /// Count transformed rows/batches when the closure starts, including errors or returned physical denial.
@@ -204,6 +351,7 @@ impl<'a> CountedObjective<'a> {
             evaluate,
             rows,
             batches,
+            ..
         } = &mut self.source
         {
             let row_count = points.nrows();
@@ -238,9 +386,23 @@ impl<'a> CountedObjective<'a> {
             self.refresh_counts();
             return Ok(None);
         };
+        if self.accepts_row_batches() && points.nrows() > 0 {
+            let ScalarSource::Physical(objective) = &mut self.source else {
+                unreachable!("transformed sources returned above")
+            };
+            let evaluated = call_objective_rows(*objective, points, &mut reservation);
+            self.refresh_counts();
+            let values = evaluated?;
+            if values.iter().any(|value| !value.is_finite()) {
+                return Err(DesignOptError::Evaluation(
+                    "objective must return a finite scalar".into(),
+                ));
+            }
+            return Ok(Some(values));
+        }
         let mut values = Array1::zeros(points.nrows());
         for (index, point) in points.rows().into_iter().enumerate() {
-            values[index] = self.evaluate_reserved(&point.to_owned(), &mut reservation)?;
+            values[index] = self.evaluate_reserved(point, &mut reservation)?;
         }
         Ok(Some(values))
     }
@@ -279,8 +441,32 @@ impl Objective for CountedScalar<'_, '_> {
                 "scalar callback probes require matching finite coordinates".into(),
             ));
         }
-        match self.calls.evaluate(&point.to_owned())? {
+        match self.calls.evaluate(point)? {
             Some(value) => Ok(value),
+            None => {
+                self.exhausted = true;
+                Err(DesignOptError::Evaluation(
+                    "scalar callback probe exceeded the shared callback-row budget".into(),
+                ))
+            }
+        }
+    }
+
+    /// Pass row batches on only when the counted callback scope accepts them.
+    fn accepts_row_batches(&self) -> bool {
+        self.calls.accepts_row_batches()
+    }
+
+    /// Check every row as `evaluate` does, then admit and evaluate the rows as one counted batch.
+    /// A denied batch invokes nothing and returns the shared-budget error.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        if points.ncols() != self.dimension || points.iter().any(|x| !x.is_finite()) {
+            return Err(DesignOptError::InvalidInput(
+                "scalar callback probes require matching finite coordinates".into(),
+            ));
+        }
+        match self.calls.evaluate_batch(points)? {
+            Some(values) => Ok(values),
             None => {
                 self.exhausted = true;
                 Err(DesignOptError::Evaluation(

@@ -4,7 +4,6 @@ use super::constrained::PyConstraintResiduals;
 use super::{PyDesignBox, RealArray1, callback_failure, counts_to_python, native_error};
 use designopt_point::constrained::NonlinearConstraints;
 use designopt_point::*;
-use ndarray::ArrayView1;
 use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -12,6 +11,8 @@ use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
 /// Copy every original-model ConstrainedPollEvaluation field with owned arrays and exact native counts.
+/// A candidate whose constraint row `skip_ruled_out_constraints` skipped has constraints,
+/// violation, and feasible set to None.
 fn poll_to_python<'py>(
     py: Python<'py>,
     record: &ConstrainedPollEvaluation,
@@ -21,9 +22,12 @@ fn poll_to_python<'py>(
     item.set_item("objective_value", record.objective_value)?;
     item.set_item(
         "constraints",
-        PyConstraintResiduals {
-            inner: record.constraints.clone(),
-        },
+        record
+            .constraints
+            .as_ref()
+            .map(|residuals| PyConstraintResiduals {
+                inner: residuals.clone(),
+            }),
     )?;
     item.set_item("violation", record.violation)?;
     item.set_item("feasible", record.feasible)?;
@@ -131,7 +135,10 @@ fn result_to_python<'py>(
 /// Returned residuals describe retained observations; no fresh final pair is implied.
 /// Objective admission precedes residual admission. A later denial keeps charged objective rows.
 /// Missing initial residual evidence returns feasible=None. solver_status preserves the loop stop.
-#[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None))]
+/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
+/// call; the objective returns one value per row and the constraints return a sequence with one
+/// ConstraintResiduals per row. Complete batches then form one call per channel.
+#[pyfunction(name = "pattern_search_with_constraints", signature = (objective, initial_point, bounds, constraints, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Physical residuals, domain, search controls, and progress are separate inputs."
@@ -147,6 +154,7 @@ fn py_pattern_search_with_constraints<'py>(
     equality_tolerances: Option<RealArray1>,
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let mut settings = ConstrainedPatternSearchOptions::default();
     if let Some(dictionary) = options {
@@ -159,6 +167,9 @@ fn py_pattern_search_with_constraints<'py>(
                         settings.search,
                     )?
                 }
+                "skip_ruled_out_constraints" => {
+                    settings.skip_ruled_out_constraints = super::scalars::checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown constrained pattern-search option: {name}"
@@ -168,31 +179,17 @@ fn py_pattern_search_with_constraints<'py>(
         }
     }
     let errors = RefCell::new(None);
-    let mut scalar = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(designopt_core::DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
-    let mut residuals = |point: ArrayView1<'_, f64>| {
-        let result = constraints
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| {
-                let value = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
-                Ok(value.inner.clone())
-            });
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut residuals = super::point::PythonConstraints {
+        py,
+        callable: &constraints,
+        errors: &errors,
+        vectorized,
     };
     let mut nonlinear = super::constrained::apply_nonfinite_policy(
         NonlinearConstraints::with_optional_tolerances(

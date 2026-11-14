@@ -598,7 +598,7 @@ fn local_solve_counted(
     let mut current = initial_point.to_owned();
     calls.counts.analytic_gradient = callbacks.gradient.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
-    let initial_value = calls.evaluate(&current)?;
+    let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut norm = None;
     let mut scale: Option<f64> = None;
@@ -890,7 +890,7 @@ fn local_solve_counted(
         } else if endpoint == search.point && search.objective_value.is_some() {
             search.objective_value.expect("known endpoint")
         } else {
-            let Some(value) = calls.evaluate(&endpoint)? else {
+            let Some(value) = calls.evaluate(endpoint.view())? else {
                 status = OptimizationStatus::MaxEvaluations;
                 break;
             };

@@ -2,11 +2,13 @@
 
 use super::support::*;
 use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
-use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::*;
-use ndarray::{Array1, ArrayView1};
+use ndarray::Array1;
 
-option_record!(ConstrainedPatternSearchOptions, "constrained pattern-search" { search });
+option_record!(ConstrainedPatternSearchOptions, "constrained pattern-search" {
+    search,
+    skip_ruled_out_constraints
+});
 value_record!(ConstrainedPollEvaluation {
     point,
     objective_value,
@@ -65,10 +67,16 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map(Value::as_callback)
         .transpose()?;
     let callbacks = Callbacks::new(context);
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call(objective, vec![point.value()], None);
-    let mut residual = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<ConstraintResiduals>(constraints, vec![point.value()], None)
+    let rows = vectorized(args)?;
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: rows,
+    };
+    let mut residual = HostConstraints {
+        callbacks: &callbacks,
+        callback: constraints,
+        vectorized: rows,
     };
     let mut nonlinear = super::constrained::nonlinear_constraints(args, &mut residual)?;
     let mut observer = |record: &ConstrainedPatternSearchIteration| {
@@ -102,9 +110,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("equality_tolerances", K::Any, "None"),
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll physical objective then combined constraints. The native ledger preserves partial admission, feasible=None, solver_status, and each retained observation.",
+        "Poll physical objective then combined constraints. The native ledger preserves partial admission, feasible=None, solver_status, and each retained observation. With vectorized=True the objective and constraints receive one matrix of design rows per call; a complete poll then forms one objective call and one constraint call.",
         solve,
     );
 }

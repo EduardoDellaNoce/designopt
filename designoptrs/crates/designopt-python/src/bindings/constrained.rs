@@ -740,7 +740,10 @@ pub(super) fn result_to_python<'py>(
 /// Optional callbacks select original derivative providers and native policy hooks.
 /// Derivative and inner generators use counted owned-point request protocols.
 /// Native code independently verifies custom endpoints and physical first-order evidence.
-#[pyfunction(signature = (method, objective, constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, callbacks=None))]
+/// With vectorized=True the objective and constraints receive one 2-D array of design rows per
+/// call; the objective returns one value per row and the constraints return a sequence with one
+/// ConstraintResiduals per row. Complete batches then form one call per channel.
+#[pyfunction(signature = (method, objective, constraints, initial_point, bounds, *, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, options=None, progress=None, callbacks=None, vectorized=false))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python inputs separate physical residual families, budgets, and model callbacks."
@@ -758,6 +761,7 @@ fn optimize_constrained<'py>(
     options: Option<&Bound<'py, PyDict>>,
     progress: Option<Bound<'py, PyAny>>,
     callbacks: Option<&Bound<'py, PyDict>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = extract_point_bounds(bounds)?;
     let errors = Rc::new(RefCell::new(None));
@@ -852,36 +856,17 @@ fn optimize_constrained<'py>(
             }
         }
     }
-    let mut scalar = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut scalar = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: errors.as_ref(),
+        vectorized,
     };
-    let mut residuals = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        let result = constraints
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| {
-                let result = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
-                Ok(result.inner.clone())
-            });
-        match result {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut residuals = super::point::PythonConstraints {
+        py,
+        callable: &constraints,
+        errors: errors.as_ref(),
+        vectorized,
     };
     let mut observer = |record: &ConstrainedIteration| {
         if errors.borrow().is_some() {

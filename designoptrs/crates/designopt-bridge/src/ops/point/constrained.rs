@@ -564,10 +564,16 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .optional("progress")
         .map(Value::as_callback)
         .transpose()?;
-    let mut scalar =
-        |point: ArrayView1<'_, f64>| callbacks.call::<f64>(objective, vec![point.value()], None);
-    let mut residual = |point: ArrayView1<'_, f64>| {
-        callbacks.call::<ConstraintResiduals>(constraint, vec![point.value()], None)
+    let rows = vectorized(args)?;
+    let mut scalar = HostObjective {
+        callbacks: &callbacks,
+        callback: objective,
+        vectorized: rows,
+    };
+    let mut residual = HostConstraints {
+        callbacks: &callbacks,
+        callback: constraint,
+        vectorized: rows,
     };
     let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
     let mut observer = |record: &ConstrainedIteration| {
@@ -709,9 +715,10 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("progress", K::Any, "None"),
                 k("callbacks", K::Any, "None"),
+                k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel.",
         solve,
     );
     add(

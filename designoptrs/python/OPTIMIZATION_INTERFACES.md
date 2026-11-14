@@ -109,6 +109,35 @@ A denied required endpoint check gives no success or known feasibility.
 Accepted witnesses attach values/residuals to an actual observation, including repeated or noisy coordinates.
 Coincident coordinates alone do not prove shared observation identity.
 
+## Vectorized objectives and constraints
+
+The keyword `vectorized=False` is the default of every point method below.
+Each objective call then receives one 1-D design, and each call is one counted objective batch.
+With `vectorized=True`, each call receives one 2-D float64 array with one design per row.
+The objective returns a 1-D array with one value per row.
+A Pareto objective returns a 2-D array with one objective row per design.
+A constraints callback returns a sequence with one `ConstraintResiduals` per row.
+A single design, such as a starting point, arrives as an array with one row.
+
+The native solvers then send each complete batch of independent designs in one call.
+A batch is one population initialization or generation, one sampling batch, one finite-difference stencil, or one complete coordinate poll.
+Constrained methods evaluate the objective rows of a batch before its constraint rows.
+The ledger admits the complete batch before the call, and `objective_batches` and `constraint_batches` count calls, not rows.
+The designs, the random stream, and the accepted values stay the same for a deterministic model.
+The whole batch runs before any value is checked, so a failing or nonfinite row does not prevent the later rows of its batch.
+Under a binding budget, an inner merit generation is admitted or denied as a whole, so its row counts can differ from the default.
+The gain is fewer Python calls: a generation of `n` designs is one call instead of `n` calls.
+A vectorized callable can also evaluate its rows with NumPy or with threads of its own.
+
+| Function | Batched work with `vectorized=True` |
+| --- | --- |
+| `optimize_population`, `covariance_matrix_adaptation`, `brute_force_sampling` | Initialization, generations, sampling batches |
+| `pareto_search` | Initial population and offspring |
+| `optimize_population_domain`, `pareto_search_domain` | The same batches, for the objective and the constraints |
+| `optimize_gradient`, `limited_memory_bfgs` | Finite-difference gradient and Hessian stencils |
+| `pattern_search`, `pattern_search_with_constraints` | Complete polls (`complete_poll=True`) |
+| `optimize_constrained` | Derivative stencils, inner differential-evolution generations, and complete inner polls |
+
 ## Scalarization
 
 Registration: declare `mod scalarization;` and call `scalarization::register(module)?`.
@@ -613,13 +642,13 @@ class ParetoResult(TypedDict):
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
 
-def covariance_matrix_adaptation(objective: Callable[[FloatArray], float], initial_mean: ArrayLike, bounds: DesignBox, *, seed: int=0, options: CovarianceMatrixAdaptationOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None) -> PopulationResult:
+def covariance_matrix_adaptation(objective: Callable[[FloatArray], float] | VectorizedObjective, initial_mean: ArrayLike, bounds: DesignBox, *, seed: int=0, options: CovarianceMatrixAdaptationOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None, vectorized: bool=False) -> PopulationResult:
     ...
 
-def brute_force_sampling(objective: Callable[[FloatArray], float], bounds: DesignBox, *, points: ArrayLike | None=None, seed: int=0, options: BruteForceOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None) -> PopulationResult:
+def brute_force_sampling(objective: Callable[[FloatArray], float] | VectorizedObjective, bounds: DesignBox, *, points: ArrayLike | None=None, seed: int=0, options: BruteForceOptions | None=None, progress: Callable[[PopulationIteration], bool] | None=None, vectorized: bool=False) -> PopulationResult:
     ...
 
-def pareto_search(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, seed: int=0, options: ParetoSearchOptions | None=None, progress: Callable[[ParetoIteration], bool] | None=None) -> ParetoResult:
+def pareto_search(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, seed: int=0, options: ParetoSearchOptions | None=None, progress: Callable[[ParetoIteration], bool] | None=None, vectorized: bool=False) -> ParetoResult:
     ...
 
 def nondominated_mask(objectives: ArrayLike, tolerance: float=0.0) -> BoolArray:
@@ -780,10 +809,10 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
 
-def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float], bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None) -> FeasiblePopulationResult:
+def optimize_population_domain(method: ScalarDomainMethod, objective: Callable[[FloatArray], float] | VectorizedObjective, bounds: DesignBox, *, initial: ArrayLike | None=None, initial_mean: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: DomainPopulationOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, sampling: PopulationSampler | None=None, convergence: Callable[[PopulationConvergenceState], bool] | PopulationConvergenceCallback[ConvergenceOptionT] | None=None, convergence_options: dict[str, ConvergenceOptionT] | None=None, velocity_sampling: PopulationVelocitySampler[VelocityOptionT] | None=None, velocity_sampling_options: dict[str, VelocityOptionT] | None=None, operators: GeneticOperators | None=None, direct: DirectSamplingOptions | None=None, progress: Callable[[FeasiblePopulationIteration], bool] | None=None, vectorized: bool=False) -> FeasiblePopulationResult:
     ...
 
-def pareto_search_domain(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: ParetoSearchOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, violation_ties: ParetoViolationTies | None=None, sampling: PopulationSampler | None=None, progress: Callable[[FeasibleParetoIteration], bool] | None=None) -> FeasibleParetoResult:
+def pareto_search_domain(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBox, *, initial: ArrayLike | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, integer_variables: list[int] | None=None, seed: int=0, options: ParetoSearchOptions | None=None, feasibility: PopulationFeasibilityOptions | None=None, violation_ties: ParetoViolationTies | None=None, sampling: PopulationSampler | None=None, progress: Callable[[FeasibleParetoIteration], bool] | None=None, vectorized: bool=False) -> FeasibleParetoResult:
     ...
 ```
 
@@ -1269,10 +1298,10 @@ No new module registration is needed. Update the three existing function signatu
 The ScalarDerivativeProvider alias is defined in the next section.
 
 ```python
-def limited_memory_bfgs(objective: Objective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None) -> PointOptimizationResult:
+def limited_memory_bfgs(objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LimitedMemoryBfgsOptions | None=None, gradient: ScalarDerivativeProvider | None=None, progress: PointProgress | None=None, vectorized: bool=False) -> PointOptimizationResult:
     ...
 
-def optimize_gradient(method: GradientMethod, objective: Objective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None) -> GradientOptimizationResult:
+def optimize_gradient(method: GradientMethod, objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None, vectorized: bool=False) -> GradientOptimizationResult:
     ...
 ```
 
@@ -1366,7 +1395,7 @@ class MmaSubproblem:
     def equality_gradients(self) -> FloatArray:
         ...
 
-def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float], constraints: Callable[[FloatArray], ConstraintResiduals], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | AugmentedLagrangianOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None) -> ConstrainedOptimizationResult:
+def optimize_constrained(method: ConstrainedMethod, objective: Callable[[FloatArray], float] | VectorizedObjective, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedOptions | AugmentedLagrangianOptions | SequentialOptions | MovingAsymptotesOptions | None=None, progress: Callable[[ConstrainedIteration], bool] | None=None, callbacks: ConstrainedCallbacks | None=None, vectorized: bool=False) -> ConstrainedOptimizationResult:
     ...
 
 def mma_subproblem(problem: MmaSubproblem, *, options: MmaSubproblemOptions | None=None, solver: MmaSubproblemSolver | None=None) -> MmaSubproblemResult:
@@ -1437,13 +1466,14 @@ Registration: declare `mod pattern_constraints;` and call `pattern_constraints::
 ```python
 class ConstrainedPatternSearchOptions(TypedDict, total=False):
     search: PatternSearchOptions
+    skip_ruled_out_constraints: bool
 
 class ConstrainedPollEvaluation(TypedDict):
     point: FloatArray
     objective_value: float
-    constraints: ConstraintResiduals
-    violation: float
-    feasible: bool
+    constraints: ConstraintResiduals | None
+    violation: float | None
+    feasible: bool | None
     accepted: bool
 
 class ConstrainedPatternSearchIteration(TypedDict):
@@ -1483,7 +1513,7 @@ class ConstrainedPatternSearchResult(TypedDict):
     elapsed_seconds: float
     history: list[ConstrainedPatternSearchIteration]
 
-def pattern_search_with_constraints(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: DesignBox, constraints: Callable[[FloatArray], ConstraintResiduals], *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedPatternSearchOptions | None=None, progress: Callable[[ConstrainedPatternSearchIteration], bool] | None=None) -> ConstrainedPatternSearchResult:
+def pattern_search_with_constraints(objective: Callable[[FloatArray], float] | VectorizedObjective, initial_point: ArrayLike, bounds: DesignBox, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]], *, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: ConstrainedPatternSearchOptions | None=None, progress: Callable[[ConstrainedPatternSearchIteration], bool] | None=None, vectorized: bool=False) -> ConstrainedPatternSearchResult:
     ...
 ```
 
@@ -1498,6 +1528,11 @@ Callbacks receive owned point copies. Progress receives copied physical poll rec
 All counts come from invoked objective and residual callbacks, independently of history retention.
 Geometric convergence requires physical feasibility for success and does not certify stationarity.
 Returned final_constraints describe the retained observation. They do not imply a new final callback pair.
+`skip_ruled_out_constraints=True` skips the constraint row of a candidate whose objective cannot beat a feasible incumbent.
+The default is False. Such a candidate cannot be selected, whatever its residuals are.
+Its poll record has `constraints`, `violation`, and `feasible` set to None, and it still counts toward a complete poll.
+The selected designs stay the same while no budget binds. Constraint counts fall, so budget stops come later.
+`rejected_evaluations` misses residual rejections of skipped candidates, and a constraint error at a skipped candidate is not seen.
 
 ## Native optimization utilities
 

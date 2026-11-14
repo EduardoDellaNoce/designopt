@@ -314,7 +314,7 @@ pub fn golden_section_search(
     let mut calls = CountedObjective::new(objective, None);
     let value = match starting_value {
         Some(value) => value,
-        None => calls.evaluate(&start)?.expect("unlimited objective"),
+        None => calls.evaluate(start.view())?.expect("unlimited objective"),
     };
     let domain = LineDomain {
         start: &start,
@@ -361,7 +361,7 @@ pub fn backtracking_search(
     let mut calls = CountedObjective::new(objective, None);
     let value = match starting_value {
         Some(value) => value,
-        None => calls.evaluate(&start)?.expect("unlimited objective"),
+        None => calls.evaluate(start.view())?.expect("unlimited objective"),
     };
     let domain = LineDomain {
         start: &start,
@@ -438,8 +438,8 @@ fn line_slope(
     if near == *domain.start || far == near {
         return Ok(None);
     }
-    let near_value = calls.evaluate(&near)?.expect("unlimited objective");
-    let far_value = calls.evaluate(&far)?.expect("unlimited objective");
+    let near_value = calls.evaluate(near.view())?.expect("unlimited objective");
+    let far_value = calls.evaluate(far.view())?.expect("unlimited objective");
     Ok(Some(
         (4.0 * (near_value - value) - (far_value - value)) / (2.0 * step),
     ))
@@ -652,7 +652,7 @@ impl SearchTrace {
         iteration: usize,
         interval: (f64, f64),
     ) -> Result<Option<f64>> {
-        let Some(value) = calls.evaluate(&domain.point(step))? else {
+        let Some(value) = calls.evaluate(domain.point(step).view())? else {
             return Ok(None);
         };
         self.n_evaluations += 1;

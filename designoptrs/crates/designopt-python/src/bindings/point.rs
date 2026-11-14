@@ -1,5 +1,6 @@
 //! Bind projected limited-memory BFGS without retaining Python array borrows.
 
+use super::constrained::PyConstraintResiduals;
 use super::{RealArray1, callback_failure, native_error};
 use designopt_point::{
     Gradient, LimitedMemoryBfgsIteration, LimitedMemoryBfgsOptions, LineSearchResult, Objective,
@@ -233,7 +234,13 @@ pub(super) fn result_to_python<'py>(
 /// termination, counts, optional stationarity, elapsed seconds, and optional
 /// history. Only status "converged" gives local first-order box stationarity.
 /// Feasibility refers to box bounds. Global optimality is not certified.
-#[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None))]
+/// With vectorized=True the objective receives one 2-D array of design rows per call and
+/// returns a 1-D array with one value per row; complete batches then form one call.
+#[pyfunction(name = "limited_memory_bfgs", signature = (objective, initial_point, bounds, *, options=None, gradient=None, progress=None, vectorized=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Python exposes the objective, its row form, controls, and observation separately."
+)]
 fn py_limited_memory_bfgs<'py>(
     py: Python<'py>,
     objective: Bound<'py, PyAny>,
@@ -242,25 +249,18 @@ fn py_limited_memory_bfgs<'py>(
     options: Option<&Bound<'py, PyDict>>,
     gradient: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let bounds = super::extract_point_bounds(bounds)?;
     let options = options_from_python(options, LimitedMemoryBfgsOptions::default())?;
     let copied_initial_point = initial_point.as_array().to_owned();
     drop(initial_point);
     let errors = RefCell::new(None);
-    let mut objective_callback = |point: ArrayView1<'_, f64>| {
-        if errors.borrow().is_some() {
-            return Err(designopt_core::DesignOptError::Evaluation(
-                "Python callback already failed".into(),
-            ));
-        }
-        match objective
-            .call1((point.to_owned().into_pyarray(py),))
-            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
-        {
-            Ok(value) => Ok(value),
-            Err(error) => callback_failure(&errors, error),
-        }
+    let mut objective_callback = super::point::PythonObjective {
+        py,
+        callable: &objective,
+        errors: &errors,
+        vectorized,
     };
     let mut gradient_callback = ObjectiveGradient::new(
         |objective: &mut dyn Objective, point: ArrayView1<'_, f64>| {
@@ -317,6 +317,234 @@ fn py_limited_memory_bfgs<'py>(
         return Err(error);
     }
     result_to_python(py, &result.map_err(native_error)?)
+}
+
+/// Return the native error of a call after an earlier Python callback failure.
+fn already_failed<T>() -> designopt_core::Result<T> {
+    Err(designopt_core::DesignOptError::Evaluation(
+        "Python callback already failed".into(),
+    ))
+}
+
+/// Adapt a Python objective to the native scalar objective, one design or one matrix per call.
+///
+/// With `vectorized` false, each call passes one copied 1-D design and reads one real scalar.
+/// With `vectorized` true, each call passes one copied 2-D array with one design per row and
+/// reads a 1-D real array with one value per row. This is a vectorized objective. The native
+/// solvers then send each complete batch of independent designs in one call: a population
+/// generation, a derivative stencil, or a complete poll. A single design arrives as a one-row
+/// array. The first Python exception is kept in `errors`; later calls do not call Python again.
+pub(super) struct PythonObjective<'a, 'py> {
+    pub(super) py: Python<'py>,
+    pub(super) callable: &'a Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
+    pub(super) vectorized: bool,
+}
+
+impl Objective for PythonObjective<'_, '_> {
+    /// Return the Python scalar of one design. A vectorized callable receives a one-row array.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> designopt_core::Result<f64> {
+        if self.vectorized {
+            let values = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+            return match values.as_slice() {
+                Some([value]) => Ok(*value),
+                _ => Err(designopt_core::DesignOptError::Evaluation(
+                    "vectorized objective must return one value per design row".into(),
+                )),
+            };
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        match self
+            .callable
+            .call1((point.to_owned().into_pyarray(self.py),))
+            .and_then(|value| super::scalars::checked_extract::<f64>(&value))
+        {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+
+    /// Accept complete row batches only for a vectorized callable.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Pass all rows to a vectorized callable in one call, or call a scalar callable once per row.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<ndarray::Array1<f64>> {
+        if !self.vectorized {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(row))
+                .collect();
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        match self
+            .callable
+            .call1((points.to_owned().into_pyarray(self.py),))
+            .and_then(|value| value.extract::<RealArray1>())
+        {
+            Ok(values) => Ok(values.0),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+}
+
+/// Adapt a Python vector objective to the native Pareto objective, one design or one matrix per call.
+///
+/// With `vectorized` true, each call passes one copied 2-D array with one design per row and
+/// reads a 2-D real array with one objective vector per row. A single design arrives as a one-row array.
+pub(super) struct PythonMultiObjective<'a, 'py> {
+    pub(super) py: Python<'py>,
+    pub(super) callable: &'a Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
+    pub(super) vectorized: bool,
+}
+
+impl designopt_point::population::MultiObjective for PythonMultiObjective<'_, '_> {
+    /// Return the Python objective vector of one design. A vectorized callable receives a one-row array.
+    fn evaluate(
+        &mut self,
+        point: ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<ndarray::Array1<f64>> {
+        if self.vectorized {
+            let values = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+            if values.nrows() != 1 {
+                return Err(designopt_core::DesignOptError::Evaluation(
+                    "vectorized Pareto objective must return one row per design row".into(),
+                ));
+            }
+            return Ok(values.row(0).to_owned());
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        match self
+            .callable
+            .call1((point.to_owned().into_pyarray(self.py),))
+            .and_then(|value| value.extract::<RealArray1>())
+        {
+            Ok(values) => Ok(values.0),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+
+    /// Accept complete row batches only for a vectorized callable.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Pass all rows to a vectorized callable in one call. A row-by-row callable is never batched.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<ndarray::Array2<f64>> {
+        if !self.vectorized {
+            return Err(designopt_core::DesignOptError::InvalidInput(
+                "row batches require a vectorized Pareto objective".into(),
+            ));
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        match self
+            .callable
+            .call1((points.to_owned().into_pyarray(self.py),))
+            .and_then(|value| value.extract::<super::RealArray2>())
+        {
+            Ok(values) => Ok(values.0),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+}
+
+/// Adapt a Python residual callable to the native constraint callback, one design or one matrix per call.
+///
+/// Each call returns `ConstraintResiduals`. With `vectorized` true, each call passes one copied
+/// 2-D array with one design per row and reads a sequence with one `ConstraintResiduals` per row.
+pub(super) struct PythonConstraints<'a, 'py> {
+    pub(super) py: Python<'py>,
+    pub(super) callable: &'a Bound<'py, PyAny>,
+    pub(super) errors: &'a RefCell<Option<PyErr>>,
+    pub(super) vectorized: bool,
+}
+
+impl designopt_point::constrained::ConstraintCallback for PythonConstraints<'_, '_> {
+    /// Return the Python residuals of one design. A vectorized callable receives a one-row array.
+    fn evaluate(
+        &mut self,
+        point: ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<designopt_point::constrained::ConstraintResiduals> {
+        if self.vectorized {
+            let mut records = self.evaluate_rows(point.insert_axis(ndarray::Axis(0)))?;
+            if records.len() != 1 {
+                return Err(designopt_core::DesignOptError::Evaluation(
+                    "vectorized constraints must return one residual record per design row".into(),
+                ));
+            }
+            return Ok(records.remove(0));
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        let result = self
+            .callable
+            .call1((point.to_owned().into_pyarray(self.py),))
+            .and_then(|value| {
+                let result = value.extract::<PyRef<'_, PyConstraintResiduals>>()?;
+                Ok(result.inner.clone())
+            });
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
+
+    /// Accept complete row batches only for a vectorized callable.
+    fn accepts_row_batches(&self) -> bool {
+        self.vectorized
+    }
+
+    /// Pass all rows to a vectorized callable in one call, or call a scalar callable once per row.
+    fn evaluate_rows(
+        &mut self,
+        points: ndarray::ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Vec<designopt_point::constrained::ConstraintResiduals>> {
+        if !self.vectorized {
+            return points
+                .rows()
+                .into_iter()
+                .map(|row| self.evaluate(row))
+                .collect();
+        }
+        if self.errors.borrow().is_some() {
+            return already_failed();
+        }
+        let result = self
+            .callable
+            .call1((points.to_owned().into_pyarray(self.py),))
+            .and_then(|value| {
+                value
+                    .try_iter()?
+                    .map(|item| {
+                        let item = item?;
+                        let record = item.extract::<PyRef<'_, PyConstraintResiduals>>()?;
+                        Ok(record.inner.clone())
+                    })
+                    .collect::<PyResult<Vec<_>>>()
+            });
+        match result {
+            Ok(records) => Ok(records),
+            Err(error) => callback_failure(self.errors, error),
+        }
+    }
 }
 
 /// Register point workflows and their native default controls in the extension.

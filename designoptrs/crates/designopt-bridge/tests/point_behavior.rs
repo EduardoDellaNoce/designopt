@@ -530,3 +530,93 @@ fn mma_custom_solver_preserves_unknown_success_and_diagnostics() {
         .unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
 }
+
+/// Return the row sums of squares of one design matrix, and record each received row count.
+struct RowObjective {
+    rows: Rc<std::cell::RefCell<Vec<usize>>>,
+}
+impl HostCallback for RowObjective {
+    /// Accept one real matrix with one design per row and return one squared norm per row.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        assert_eq!(shape.len(), 2, "a vectorized objective receives a matrix");
+        self.rows.borrow_mut().push(shape[0]);
+        let values: Vec<f64> = data
+            .chunks(shape[1])
+            .map(|row| row.iter().map(|value| value * value).sum())
+            .collect();
+        Ok(vector(&values))
+    }
+}
+
+/// A vectorized objective receives one matrix per generation and gives the scalar search result.
+///
+/// Protects the `vectorized` switch of `optimize_population`: one host call per complete batch,
+/// one counted objective batch per call, and the same designs and values as the scalar host.
+#[test]
+fn vectorized_population_objective_receives_one_matrix_per_generation() {
+    let registry = Registry::standard();
+    let box_object = || {
+        Value::Object(
+            registry
+                .new_object(
+                    "DesignBox",
+                    &arguments(vec![vector(&[-2.0, -2.0]), vector(&[2.0, 2.0])], vec![]),
+                )
+                .unwrap()
+                .object,
+        )
+    };
+    let options = Value::Record(vec![(
+        "population".into(),
+        Value::Record(vec![
+            ("population_size".into(), Value::UInt(8)),
+            ("max_iterations".into(), Value::UInt(3)),
+        ]),
+    )]);
+    let run = |callback: Value, vectorized: bool| {
+        registry
+            .call(
+                "optimize_population",
+                &arguments(
+                    vec![Value::Text("particle-swarm".into()), callback, box_object()],
+                    vec![
+                        ("seed", Value::UInt(7)),
+                        ("options", options.clone()),
+                        ("vectorized", Value::Bool(vectorized)),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value
+    };
+    let scalar_calls = Rc::new(Cell::new(0));
+    let scalar = run(
+        Value::Callback(CallbackCell::new(Objective {
+            calls: Rc::clone(&scalar_calls),
+            fail: false,
+        })),
+        false,
+    );
+    let rows = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let batched = run(
+        Value::Callback(CallbackCell::new(RowObjective {
+            rows: Rc::clone(&rows),
+        })),
+        true,
+    );
+    // Initialization and three generations, each with all eight particles.
+    assert_eq!(*rows.borrow(), vec![8, 8, 8, 8]);
+    assert_eq!(scalar_calls.get(), 32);
+    assert_eq!(
+        required(&scalar, "point").as_real_array().unwrap(),
+        required(&batched, "point").as_real_array().unwrap()
+    );
+    assert_eq!(
+        required(&scalar, "objective_value").as_real().unwrap(),
+        required(&batched, "objective_value").as_real().unwrap()
+    );
+    let counts = required(&batched, "counts");
+    assert_eq!(required(counts, "objective").as_uint().unwrap(), 32);
+    assert_eq!(required(counts, "objective_batches").as_uint().unwrap(), 4);
+}

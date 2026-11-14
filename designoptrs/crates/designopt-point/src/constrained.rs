@@ -20,7 +20,8 @@ use crate::differentiation::{
     BfgsUpdateRecord, CoordinateControl, Hessian, calculate_hessian, damped_bfgs_hessian_update,
 };
 use crate::evaluation::{
-    CountedObjective, CountedScalar, box_feasible, projected_gradient_norm, validate_point,
+    CountedObjective, CountedScalar, box_feasible, call_objective_rows, projected_gradient_norm,
+    validate_point,
 };
 use crate::gradient_methods::{
     GradientCallbacks, GradientOptimizationResult, LocalOptions, quasi_newton_counted,
@@ -201,12 +202,36 @@ impl ConstraintTolerances {
     }
 }
 
-/// Evaluate inequality and equality residual vectors at one finite bounded design.
+/// Evaluate inequality and equality residual vectors at one finite bounded design, or at a batch of rows.
 ///
 /// Implementations can hold mutable state. Return an error for a failed model evaluation.
+/// The row-batch methods follow `Objective`: by default each design is one `evaluate` call.
 pub trait ConstraintCallback {
     /// Return physical residuals with the lengths specified by `ConstraintTolerances`.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals>;
+
+    /// Report whether solvers send complete batches of independent designs to `evaluate_rows`.
+    ///
+    /// The default `false` keeps one `evaluate` call and one counted constraint batch per design.
+    /// With `true`, a derivative stencil, a population batch, or a complete poll is one call and one
+    /// counted constraint batch (`constraint_batches`). The whole batch runs before any residual is
+    /// checked, so a failing row no longer prevents the later rows of its batch.
+    fn accepts_row_batches(&self) -> bool {
+        false
+    }
+
+    /// Return the residuals of each row of `points`, one record per row, in row order.
+    ///
+    /// The default calls `evaluate` once per row and stops at the first error. Solvers call this
+    /// method only when `accepts_row_batches` returns true, and never with an empty matrix.
+    /// Another record count is an evaluation error at the solver boundary.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<ConstraintResiduals>> {
+        points
+            .rows()
+            .into_iter()
+            .map(|row| self.evaluate(row))
+            .collect()
+    }
 }
 
 impl<F> ConstraintCallback for F
@@ -216,6 +241,50 @@ where
     /// Invoke the mutable residual callback at the supplied design.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
         self(point)
+    }
+}
+
+/// Use a closure that evaluates a matrix of design rows as a row-batch residual callback.
+///
+/// The closure receives one design per row and returns one residual record per row, in row order.
+/// A single design arrives as a matrix with one row.
+pub struct RowBatchConstraints<F> {
+    callback: F,
+}
+
+impl<F> RowBatchConstraints<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Vec<ConstraintResiduals>>,
+{
+    /// Own a mutable `(design rows) -> one residual record per row` closure.
+    pub fn new(callback: F) -> Self {
+        Self { callback }
+    }
+}
+
+impl<F> ConstraintCallback for RowBatchConstraints<F>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<Vec<ConstraintResiduals>>,
+{
+    /// Send `point` as a one-row matrix and return its only residual record.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+        let mut residuals = (self.callback)(point.insert_axis(Axis(0)))?;
+        if residuals.len() != 1 {
+            return Err(DesignOptError::Evaluation(
+                "row-batch constraints must return one residual record per design row".into(),
+            ));
+        }
+        Ok(residuals.remove(0))
+    }
+
+    /// Accept complete row batches. This is the purpose of the adapter.
+    fn accepts_row_batches(&self) -> bool {
+        true
+    }
+
+    /// Send all rows to the closure in one call.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Vec<ConstraintResiduals>> {
+        (self.callback)(points)
     }
 }
 
@@ -584,6 +653,65 @@ impl<'a> NonlinearConstraints<'a> {
             ));
         }
         let residuals = self.callback.evaluate(point)?;
+        self.checked_residuals(residuals)
+    }
+
+    /// Report whether the bound callback accepts complete row batches.
+    pub fn accepts_row_batches(&self) -> bool {
+        self.callback.accepts_row_batches()
+    }
+
+    /// Evaluate every row of a nonempty finite design matrix in one row-batch callback call.
+    ///
+    /// Each record is validated in row order as `evaluate` validates one record. The first record
+    /// also sizes an omitted tolerance. Return an evaluation error when the callback does not return
+    /// one record per row. This standalone call has no budget. Solver-owned calls add the accounting.
+    /// Call it only when `accepts_row_batches` is true; otherwise use `evaluate` for each row.
+    pub fn evaluate_rows(
+        &mut self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Vec<ConstraintResiduals>> {
+        if points.ncols() == 0 || points.iter().any(|x| !x.is_finite()) {
+            return Err(DesignOptError::InvalidInput(
+                "constraint input must be a nonempty finite design".into(),
+            ));
+        }
+        let records = self.callback.evaluate_rows(points)?;
+        if records.len() != points.nrows() {
+            return Err(DesignOptError::Evaluation(
+                "row-batch constraints must return one residual record per design row".into(),
+            ));
+        }
+        records
+            .into_iter()
+            .map(|residuals| self.checked_residuals(residuals))
+            .collect()
+    }
+
+    /// Evaluate every row of an admitted reservation, in the form the callback selects.
+    ///
+    /// A callback that accepts row batches receives a nonempty matrix in one call, which is one
+    /// constraint callback batch. Otherwise each row is one call and one batch, and the first error
+    /// stops the later rows. Each record is validated as `evaluate` validates it.
+    pub(crate) fn evaluate_channel(
+        &mut self,
+        points: ArrayView2<'_, f64>,
+        reservation: &mut crate::EvaluationReservation,
+    ) -> Result<Vec<ConstraintResiduals>> {
+        if self.accepts_row_batches() && points.nrows() > 0 {
+            reservation.begin_constraints(points.nrows())?;
+            return self.evaluate_rows(points);
+        }
+        let mut records = Vec::with_capacity(points.nrows());
+        for point in points.rows() {
+            reservation.begin_constraints(1)?;
+            records.push(self.evaluate(point)?);
+        }
+        Ok(records)
+    }
+
+    /// Size an omitted tolerance from the first record, then check its widths and nonfinite values.
+    fn checked_residuals(&mut self, residuals: ConstraintResiduals) -> Result<ConstraintResiduals> {
         if self.rows_pending {
             if residuals.inequality.is_empty() && residuals.equality.is_empty() {
                 return Err(DesignOptError::InvalidInput(
@@ -762,13 +890,7 @@ impl ConstrainedInnerSolver {
                 let mut generator =
                     ChaCha8Rng::seed_from_u64(settings.seed.wrapping_add(stream as u64));
                 let initial = point.insert_axis(Axis(0));
-                let mut merit = |x: ArrayView1<'_, f64>| -> Result<f64> {
-                    counted.evaluate(&x.to_owned())?.ok_or_else(|| {
-                        DesignOptError::Evaluation(
-                            "inner merit evaluation exhausted its physical budget".into(),
-                        )
-                    })
-                };
+                let mut merit = MeritObjective { counted };
                 let result = differential_evolution(
                     &mut merit,
                     &finite,
@@ -804,6 +926,41 @@ impl ConstrainedInnerSolver {
             }
         }
     }
+}
+
+/// Present a counted merit boundary as the objective of the inner differential evolution.
+///
+/// A physical budget denial is an evaluation error, which the enclosing solver reads from the
+/// shared ledger. The merit accepts row batches only when the physical callbacks accept them,
+/// so a generation is then one merit batch and one physical batch per channel.
+struct MeritObjective<'a, 'b> {
+    counted: &'a mut CountedObjective<'b>,
+}
+
+impl Objective for MeritObjective<'_, '_> {
+    /// Return the finite merit of one design.
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
+        self.counted
+            .evaluate(point)?
+            .ok_or_else(merit_budget_exhausted)
+    }
+
+    /// Follow the row-batch choice of the physical callbacks.
+    fn accepts_row_batches(&self) -> bool {
+        self.counted.accepts_row_batches()
+    }
+
+    /// Return the finite merits of one complete generation, sent as one merit batch.
+    fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
+        self.counted
+            .evaluate_batch(points)?
+            .ok_or_else(merit_budget_exhausted)
+    }
+}
+
+/// Describe a physical budget denial inside an inner merit evaluation.
+fn merit_budget_exhausted() -> DesignOptError {
+    DesignOptError::Evaluation("inner merit evaluation exhausted its physical budget".into())
 }
 
 /// Retain the actual inner method's termination and optional detailed history.
@@ -1377,13 +1534,32 @@ impl ModelCalls<'_, '_> {
         self.rejected += usize::from(values.rejected());
         Ok(Some(values))
     }
+    /// Report whether either physical callback accepts row batches.
+    /// Only then do merit boundaries and polls send complete batches where they otherwise send one row.
+    fn accepts_row_batches(&self) -> bool {
+        self.objective.accepts_row_batches() || self.constraints.accepts_row_batches()
+    }
+
     /// Admit a whole objective channel batch before its first scalar callback.
-    /// Native scalar providers each produce one actual callback batch.
+    ///
+    /// A scalar objective is one callback batch per row, and the first error stops the later rows.
+    /// An objective that accepts row batches receives the nonempty matrix in one call, which is one
+    /// callback batch. Each value then passes the nonfinite policy in row order.
     fn objective_batch(&mut self, points: ArrayView2<'_, f64>) -> Result<Option<Array1<f64>>> {
         let Ok(mut reservation) = self.ledger.reserve(points.nrows(), 0) else {
             self.refresh();
             return Ok(None);
         };
+        if self.objective.accepts_row_batches() && points.nrows() > 0 {
+            let evaluated = call_objective_rows(self.objective, points, &mut reservation);
+            self.refresh();
+            let mut values = evaluated?;
+            for value in &mut values {
+                *value = self.constraints.checked_objective(*value)?;
+                self.rejected += usize::from(*value == f64::INFINITY);
+            }
+            return Ok(Some(values));
+        }
         let mut values = Array1::zeros(points.nrows());
         for (index, point) in points.rows().into_iter().enumerate() {
             reservation.begin_objective(1)?;
@@ -1397,6 +1573,9 @@ impl ModelCalls<'_, '_> {
     }
 
     /// Admit a whole residual channel batch before its first combined provider invocation.
+    ///
+    /// A residual callback that accepts row batches receives the nonempty matrix in one call, which
+    /// is one callback batch. Otherwise each row is one call and one batch.
     fn constraint_batch(
         &mut self,
         points: ArrayView2<'_, f64>,
@@ -1405,6 +1584,13 @@ impl ModelCalls<'_, '_> {
             self.refresh();
             return Ok(None);
         };
+        if self.constraints.accepts_row_batches() && points.nrows() > 0 {
+            reservation.begin_constraints(points.nrows())?;
+            self.refresh();
+            let values = self.constraints.evaluate_rows(points)?;
+            self.rejected += values.iter().filter(|values| values.rejected()).count();
+            return Ok(Some(values));
+        }
         let mut values = Vec::with_capacity(points.nrows());
         for point in points.rows() {
             reservation.begin_constraints(1)?;
@@ -1543,6 +1729,7 @@ fn scalar_callback<T>(
         (provider(&mut scalar), false)
     } else {
         let shared = calls.ledger.clone();
+        let row_batches = calls.accepts_row_batches();
         let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
             for point in points.rows() {
                 validate_point(point, bounds)?;
@@ -1561,7 +1748,7 @@ fn scalar_callback<T>(
             }
             Ok(Some(scalars))
         };
-        let mut counted = CountedObjective::transformed(&mut batch, shared, None);
+        let mut counted = CountedObjective::transformed(&mut batch, shared, None, row_batches);
         let mut protected = CountedScalar::new(&mut counted, bounds.dimension());
         let result = provider(&mut protected);
         (result, protected.exhausted())
@@ -1789,6 +1976,7 @@ fn inner_solve(
     }
     let analytic = callbacks.gradient.is_some() || callbacks.jacobian.is_some();
     let shared = calls.ledger.clone();
+    let row_batches = calls.accepts_row_batches();
     let calls_cell = std::cell::RefCell::new(calls);
     let callbacks_cell = std::cell::RefCell::new(callbacks);
     let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
@@ -1807,7 +1995,8 @@ fn inner_solve(
         }
         Ok(Some(scalars))
     };
-    let mut counted = CountedObjective::transformed(&mut batch, shared, solver.merit_row_limit());
+    let mut counted =
+        CountedObjective::transformed(&mut batch, shared, solver.merit_row_limit(), row_batches);
     let unavailable_derivatives = std::cell::Cell::new(false);
     let derivative_step = solver.gradient_step_mut().map_or_else(
         || crate::differentiation::DEFAULT_GRADIENT_STEP.into(),
@@ -3258,6 +3447,7 @@ pub fn feasible_start_with_callbacks(
         };
         counts.subproblems += 1;
         let mut found = false;
+        let row_batches = constraints.accepts_row_batches();
         let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
             for point in points.rows() {
                 validate_point(point, bounds)?;
@@ -3265,10 +3455,22 @@ pub fn feasible_start_with_callbacks(
             let Ok(mut reservation) = ledger.reserve(0, points.nrows()) else {
                 return Ok(None);
             };
+            // A row-batch residual callback evaluates the admitted rows in one call before scoring.
+            let mut evaluated = if row_batches && points.nrows() > 0 {
+                reservation.begin_constraints(points.nrows())?;
+                Some(constraints.evaluate_rows(points)?.into_iter())
+            } else {
+                None
+            };
             let mut scalars = Array1::zeros(points.nrows());
             for (index, x) in points.rows().into_iter().enumerate() {
-                reservation.begin_constraints(1)?;
-                let residuals = constraints.evaluate(x)?;
+                let residuals = match evaluated.as_mut() {
+                    Some(records) => records.next().expect("one residual record per row"),
+                    None => {
+                        reservation.begin_constraints(1)?;
+                        constraints.evaluate(x)?
+                    }
+                };
                 let raw =
                     recovery_score(&residuals, &constraints.tolerances, options.strict_margin);
                 if raw < best_score {
@@ -3285,6 +3487,7 @@ pub fn feasible_start_with_callbacks(
             &mut batch,
             ledger.clone(),
             options.inner_solver.merit_row_limit(),
+            row_batches,
         );
         let result = if let Some(provider) = callbacks.inner_optimizer.as_deref_mut() {
             let mut protected = CountedScalar::new(&mut counted, bounds.dimension());
@@ -4538,6 +4741,7 @@ fn sqp_hessian(
             center
         };
         let shared = calls.ledger.clone();
+        let row_batches = calls.accepts_row_batches();
         let mut probe_rejected = false;
         let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
             let values = if matches!(context, ScalarContext::Objective) {
@@ -4562,7 +4766,7 @@ fn sqp_hessian(
             }
             Ok(values)
         };
-        let mut counted = CountedObjective::transformed(&mut batch, shared, None);
+        let mut counted = CountedObjective::transformed(&mut batch, shared, None, row_batches);
         let matrix = calculate_hessian(
             &mut counted,
             &value.point,
