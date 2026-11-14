@@ -222,6 +222,21 @@ fn statistics(
         .zip(requested)
         .filter(|(a, b)| **a && **b)
         .count();
+    counted_statistics(bounds, inside_count, viable_count, residual, measure)
+}
+
+/// Return the ranking statistics `(measure, viable count, residual count)` of a box from its row counts.
+///
+/// Inputs: the box, the count of rows inside it, and the viable and requested subsets of these rows.
+/// The useful fraction is `viable_count / inside_count` in `[0, 1]`, or zero for an empty box.
+/// The measure must return a finite nonnegative value; other values return a numerical error.
+fn counted_statistics(
+    bounds: &DesignBox,
+    inside_count: usize,
+    viable_count: usize,
+    residual: usize,
+    measure: &BoxMeasure<'_>,
+) -> Result<(f64, usize, usize)> {
     let fraction = if inside_count == 0 {
         0.0
     } else {
@@ -232,6 +247,88 @@ fn statistics(
         viable_count,
         residual,
     ))
+}
+
+/// One face move that can remove a target row: the new bound and the rows that the moved box keeps.
+struct FaceMove {
+    /// New coordinate of the moved face.
+    bound: f64,
+    /// Rows inside the box after the move.
+    inside: usize,
+    /// Viable rows inside the box after the move.
+    viable: usize,
+    /// Requested exclusion rows inside the box after the move.
+    requested: usize,
+}
+
+/// Find the lower-face and upper-face moves of every dimension for one target row, with their row counts.
+///
+/// Inputs: finite row-major samples, aligned viable and requested flags, the indices of the rows inside
+/// the current box, the target row, and the slack in `[0, 1]`.
+/// Output: one `[lower face, upper face]` pair per dimension, in dimension order.
+///
+/// Pass 1 finds, in each dimension, the nearest viable inside coordinates at or above and at or below the
+/// target coordinate (`f64::total_cmp` order). The lower face moves to `target*slack + above*(1-slack)`,
+/// and the upper face to `target*slack + below*(1-slack)`. Without such a coordinate, or with slack 1,
+/// the face moves to the target coordinate.
+/// Pass 2 counts, for every face, the inside rows that the moved face keeps, and their viable and requested subsets.
+/// These counts equal the counts of a trial mask `inside && coordinate test`, so two passes over the inside rows
+/// replace one mask and three counting passes per face.
+fn face_moves(
+    samples: ArrayView2<'_, f64>,
+    viable: ArrayView1<'_, bool>,
+    requested: &[bool],
+    inside_rows: &[usize],
+    target: usize,
+    slack: f64,
+) -> Vec<[FaceMove; 2]> {
+    let remove = samples.row(target);
+    let dimension = samples.ncols();
+    let mut above: Vec<Option<f64>> = vec![None; dimension];
+    let mut below: Vec<Option<f64>> = vec![None; dimension];
+    for &i in inside_rows.iter().filter(|&&i| viable[i]) {
+        for (axis, &value) in samples.row(i).iter().enumerate() {
+            if value >= remove[axis] && above[axis].is_none_or(|old| value.total_cmp(&old).is_lt())
+            {
+                above[axis] = Some(value);
+            }
+            if value <= remove[axis] && below[axis].is_none_or(|old| value.total_cmp(&old).is_ge())
+            {
+                below[axis] = Some(value);
+            }
+        }
+    }
+    let new_bound = |axis: usize, closest: Option<f64>| match closest {
+        Some(value) if slack < 1.0 => remove[axis] * slack + value * (1.0 - slack),
+        _ => remove[axis],
+    };
+    let mut moves: Vec<[FaceMove; 2]> = (0..dimension)
+        .map(|axis| {
+            [above[axis], below[axis]].map(|closest| FaceMove {
+                bound: new_bound(axis, closest),
+                inside: 0,
+                viable: 0,
+                requested: 0,
+            })
+        })
+        .collect();
+    for &i in inside_rows {
+        let (is_viable, is_requested) = (usize::from(viable[i]), usize::from(requested[i]));
+        for (axis, &value) in samples.row(i).iter().enumerate() {
+            let [lower, upper] = &mut moves[axis];
+            if value >= lower.bound {
+                lower.inside += 1;
+                lower.viable += is_viable;
+                lower.requested += is_requested;
+            }
+            if value <= upper.bound {
+                upper.inside += 1;
+                upper.viable += is_viable;
+                upper.requested += is_requested;
+            }
+        }
+    }
+    moves
 }
 
 /// Prefer greater measure, then fewer residual exclusions, then more viable rows. Exact ties keep the first candidate.
@@ -401,26 +498,22 @@ pub fn trim_box_with_measure(
                 if !inside[*remove_index] {
                     continue;
                 }
-                let mut chosen: Option<(DesignBox, Vec<bool>)> = None;
+                let inside_rows: Vec<usize> = (0..samples.nrows()).filter(|&i| inside[i]).collect();
+                let moves = face_moves(
+                    samples,
+                    viable,
+                    &requested,
+                    &inside_rows,
+                    *remove_index,
+                    options.slack,
+                );
+                // The selected face, with its dimension, its side (true for the lower face), and its new bound.
+                let mut chosen: Option<(DesignBox, usize, bool, f64)> = None;
                 let mut chosen_stats = (f64::NEG_INFINITY, 0, usize::MAX);
                 // This order defines deterministic ties: dimension first, then lower face before upper face.
-                for dimension in 0..samples.ncols() {
-                    let remove = samples[[*remove_index, dimension]];
-                    let greater = (0..samples.nrows())
-                        .filter(|i| inside[*i] && viable[*i] && samples[[*i, dimension]] >= remove)
-                        .map(|i| samples[[i, dimension]])
-                        .min_by(f64::total_cmp);
-                    let lesser = (0..samples.nrows())
-                        .filter(|i| inside[*i] && viable[*i] && samples[[*i, dimension]] <= remove)
-                        .map(|i| samples[[i, dimension]])
-                        .max_by(f64::total_cmp);
-                    for (lower_face, closest) in [(true, greater), (false, lesser)] {
-                        let new_bound = match closest {
-                            Some(value) if options.slack < 1.0 => {
-                                remove * options.slack + value * (1.0 - options.slack)
-                            }
-                            _ => remove,
-                        };
+                for (dimension, faces) in moves.iter().enumerate() {
+                    for (lower_face, face) in [(true, &faces[0]), (false, &faces[1])] {
+                        let new_bound = face.bound;
                         if anchor.is_some_and(|i| {
                             if lower_face {
                                 samples[[i, dimension]] < new_bound
@@ -441,27 +534,33 @@ pub fn trim_box_with_measure(
                             continue;
                         }
                         let trial = DesignBox::new(lower, upper)?;
-                        let trial_inside: Vec<bool> = inside
-                            .iter()
-                            .enumerate()
-                            .map(|(i, flag)| {
-                                *flag
-                                    && if lower_face {
-                                        samples[[i, dimension]] >= new_bound
-                                    } else {
-                                        samples[[i, dimension]] <= new_bound
-                                    }
-                            })
-                            .collect();
-                        let trial_stats =
-                            statistics(&trial, &trial_inside, viable, &requested, measure)?;
+                        let trial_stats = counted_statistics(
+                            &trial,
+                            face.inside,
+                            face.viable,
+                            face.requested,
+                            measure,
+                        )?;
                         if better(trial_stats, chosen_stats) {
-                            chosen = Some((trial, trial_inside));
+                            chosen = Some((trial, dimension, lower_face, new_bound));
                             chosen_stats = trial_stats;
                         }
                     }
                 }
-                if let Some((bounds, mask)) = chosen {
+                if let Some((bounds, dimension, lower_face, new_bound)) = chosen {
+                    // Only the selected face needs its membership mask.
+                    let mask: Vec<bool> = inside
+                        .iter()
+                        .enumerate()
+                        .map(|(i, flag)| {
+                            *flag
+                                && if lower_face {
+                                    samples[[i, dimension]] >= new_bound
+                                } else {
+                                    samples[[i, dimension]] <= new_bound
+                                }
+                        })
+                        .collect();
                     if record {
                         for (index, was_inside) in inside.iter().enumerate() {
                             if *was_inside && !mask[index] {
@@ -605,7 +704,26 @@ pub fn make_box_lean(
                     continue;
                 }
                 let trial = DesignBox::new(lower, upper)?;
-                let mask = trial.contains(samples)?;
+                // The trial differs from the current box in one bound. A bound that stays inside the current
+                // interval only removes rows, so the trial keeps exactly the inside rows that pass the one
+                // coordinate test. A rounded bound outside the interval could admit outside rows, so it tests every row.
+                let tightens = if lower_face {
+                    new_bound >= current.lower()[dimension]
+                } else {
+                    new_bound <= current.upper()[dimension]
+                };
+                let mask = if tightens {
+                    Array1::from_shape_fn(samples.nrows(), |i| {
+                        inside[i]
+                            && if lower_face {
+                                samples[[i, dimension]] >= new_bound
+                            } else {
+                                samples[[i, dimension]] <= new_bound
+                            }
+                    })
+                } else {
+                    trial.contains(samples)?
+                };
                 if mask
                     .iter()
                     .zip(keep)

@@ -601,7 +601,6 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                         }
                     }
                 }
-                last_valid = Some((samples.clone(), labels.clone()));
             }
             let geometry_change = if phase == OptimizationPhase::Exploration
                 && !rollback
@@ -676,6 +675,11 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 labels: options.save_labels.then(|| labels.clone()),
                 trimming,
             };
+            // The last batch without a rollback feeds final leanness and the useful-witness test.
+            // The record holds its own copies, so the batch moves here without another copy.
+            if !rollback {
+                last_valid = Some((samples, labels));
+            }
             total_iterations += 1;
 
             let requested_stop = callbacks

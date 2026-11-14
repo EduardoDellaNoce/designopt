@@ -29,7 +29,7 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::Serialize;
-use std::time::Instant;
+use std::{collections::HashSet, time::Instant};
 
 /// A complete disjoint partition of zero-based full-design column indices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -593,11 +593,14 @@ pub fn sample_component_shapes_with_sampler(
 ) -> Result<RegionSamplingResult> {
     validate_regions(regions, layout, None)?;
     let start = Instant::now();
-    let groups = [
-        shape_evidence(regions, Some(true))?,
-        shape_evidence(regions, Some(false))?,
-    ];
-    let boundary = shape_evidence(regions, None)?;
+    // Simple reads the inside and the outside shape rows. Advanced reads all shape rows.
+    let selection: &[Option<bool>] = if shape_type == ComponentShapeType::Simple {
+        &[Some(true), Some(false)]
+    } else {
+        &[None]
+    };
+    let groups = shape_evidence(regions, selection)?;
+    let boundary = &groups[0];
     let requested = if shape_type == ComponentShapeType::Simple {
         groups
             .iter()
@@ -800,7 +803,8 @@ pub struct ComponentLeannessResult {
     pub shortcut_trials: usize,
     /// Proposals rejected because their hull trial's inside rows cannot span a full-dimensional hull.
     /// Their geometry has zero measure. They are not unavailable trials, and they keep the search complete.
-    /// Leanness has no repeated-mask skip, so each repeated proposal counts.
+    /// A box or hull proposal that repeats the removal mask of an earlier proposal for the same target and
+    /// component runs no trial, so it adds to no count: trial, shortcut, unavailable, rank-deficient, or applied cut.
     pub rank_deficient_trials: usize,
     /// Planar and corner components whose accepted cuts applied in one combined update after the last exclusion.
     pub combined_updates: usize,
@@ -852,6 +856,9 @@ pub struct ComponentLeannessResult {
 /// A proposal whose hull update is rank-deficient (its inside rows cannot span a full-dimensional hull) is rejected
 /// and counted in `rank_deficient_trials`. It has zero measure, so it is not unavailable, and the search stays complete.
 /// Other unavailable proposal updates are dropped, counted in `unavailable_trials`, and make the search incomplete.
+/// Repeated masks: a box or hull trial depends only on the retained labels, and equal removal masks retain equal labels.
+/// A proposal that repeats an earlier mask of the same target and component would repeat that trial and its safety
+/// decision. Its cut would add nothing to the combined refit, which uses only the retained labels, so leanness skips it.
 /// The guarantee concerns supplied protected rows. It does not certify unsampled performance.
 pub fn make_components_lean(
     regions: &[Region],
@@ -952,8 +959,9 @@ pub fn make_components_lean_with_ordering(
         ));
     }
     let order = orders.into_iter().next().unwrap_or_default();
+    // Every complete exclusion sequence sets the final regions, so the template holds none.
     let template = ComponentLeannessResult {
-        candidate_regions: starting.clone(),
+        candidate_regions: Vec::new(),
         is_inside: initial_inside,
         protected_rows: protected.iter().filter(|v| **v).count(),
         residual_removals: 0,
@@ -972,8 +980,13 @@ pub fn make_components_lean_with_ordering(
         diagnostics: options.retain_diagnostics.then(Vec::new),
         elapsed_seconds: 0.0,
     };
+    let local_points: Vec<Array2<f64>> = layout
+        .indices
+        .iter()
+        .map(|indices| data.samples.select(Axis(1), indices))
+        .collect();
     let setup = LeannessSetup {
-        layout,
+        local_points: &local_points,
         data,
         options,
         starting: &starting,
@@ -1017,7 +1030,8 @@ impl LeannessUpdateTotals {
 
 /// Shared inputs of one leanness exclusion sequence, which can run twice: combined, then per exclusion.
 struct LeannessSetup<'a> {
-    layout: &'a ComponentLayout,
+    /// Local coordinates of every row, one matrix per component. The rows do not change during leanness.
+    local_points: &'a [Array2<f64>],
     data: &'a ComponentTrimData,
     options: &'a ComponentTrimmingOptions,
     /// Refreshed starting regions. Exact-mask components apply their accepted cuts to these regions.
@@ -1040,7 +1054,7 @@ fn run_leanness_exclusions(
     combine_exact: bool,
 ) -> Result<(ComponentLeannessResult, bool)> {
     let LeannessSetup {
-        layout,
+        local_points,
         data,
         options,
         starting,
@@ -1063,7 +1077,7 @@ fn run_leanness_exclusions(
             if !membership[component][target] {
                 continue;
             }
-            let local_all = data.samples.select(Axis(1), &layout.indices[component]);
+            let local_all = &local_points[component];
             let indices: Vec<usize> = (0..rows).filter(|&i| membership[component][i]).collect();
             let position = indices.iter().position(|&i| i == target).ok_or_else(|| {
                 DesignOptError::Numerical("leanness target lost local alignment".into())
@@ -1087,10 +1101,54 @@ fn run_leanness_exclusions(
             };
             // A planar or corner mask gives the membership exactly. Other regions need a helper or a trial.
             let exact = current[component].has_exact_proposal_masks();
+            if exact && combine_exact {
+                // The safety rule on the masks themselves: a safe proposal removes at least one unprotected
+                // member and no protected member. A mask removes exactly its member rows, so this is the row
+                // rule below without building the rows of each proposal.
+                let mut retained = membership[component].clone();
+                let mut safe_count = 0usize;
+                for proposal in proposals {
+                    if !proposal.removal[position] {
+                        continue;
+                    }
+                    let removes_unprotected =
+                        (0..indices.len()).any(|j| proposal.removal[j] && !keep[j]);
+                    let removes_protected =
+                        (0..indices.len()).any(|j| proposal.removal[j] && keep[j]);
+                    if !removes_unprotected || removes_protected {
+                        continue;
+                    }
+                    for (j, &row) in indices.iter().enumerate() {
+                        retained[row] &= !proposal.removal[j];
+                    }
+                    accepted_cuts[component].push(proposal.cut);
+                    safe_count += 1;
+                }
+                if safe_count == 0 {
+                    continue;
+                }
+                // The masks give the exact membership. The cuts apply once, after the last exclusion.
+                membership[component] = retained;
+                pending[component] = true;
+                result.is_inside = intersect_membership(&membership, rows);
+                result.cuts_applied += safe_count;
+                continue;
+            }
             let members = membership[component].clone();
             let mut trials: Vec<LeannessTrial> = Vec::new();
+            // A box or hull trial refits the retained labels, and equal removal masks give equal labels.
+            // A repeated mask therefore repeats the outcome of its first proposal, so leanness skips it before its trial.
+            // A provider can give a different outcome for each call, so dynamic regions keep every trial.
+            let skips_repeated_masks = matches!(
+                current[component],
+                Region::BoundingBox(_) | Region::ConvexHull(_)
+            );
+            let mut tried_masks: HashSet<Array1<bool>> = HashSet::new();
             for proposal in proposals {
                 if !proposal.removal[position] {
+                    continue;
+                }
+                if skips_repeated_masks && !tried_masks.insert(proposal.removal.clone()) {
                     continue;
                 }
                 let mut labels = members.clone();
@@ -1181,15 +1239,6 @@ fn run_leanness_exclusions(
             let retained = Array1::from_shape_fn(rows, |i| {
                 members[i] && safe.iter().all(|trial| trial.membership[i])
             });
-            if exact && combine_exact {
-                // The masks give the exact membership. The cuts apply once, after the last exclusion.
-                membership[component] = retained;
-                accepted_cuts[component].extend(safe.iter().map(|trial| trial.cut.clone()));
-                pending[component] = true;
-                result.is_inside = intersect_membership(&membership, rows);
-                result.cuts_applied += safe.len();
-                continue;
-            }
             let source = if exact {
                 &starting[component]
             } else {
@@ -1308,7 +1357,7 @@ fn run_leanness_exclusions(
         if !pending[component] {
             continue;
         }
-        let local_all = data.samples.select(Axis(1), &layout.indices[component]);
+        let local_all = &local_points[component];
         result.candidates_evaluated += 1;
         result.combined_updates += 1;
         let updated = match starting[component].apply_trimmings(
@@ -2776,14 +2825,14 @@ fn run_components(
                 if options.reuse_previous_samples {
                     previous_evaluated = Some(considered.clone());
                 }
-                last_trimming_data = Some(considered.clone());
+                let considered = &*last_trimming_data.insert(considered);
                 if options.apply_leanness == LeannessPolicy::Always {
                     let stage = Instant::now();
                     let lean = apply_component_leanness(
                         &mut regions,
                         &mut measures,
                         layout,
-                        &considered,
+                        considered,
                         &options.trimming,
                         rng,
                         callbacks
@@ -2811,7 +2860,7 @@ fn run_components(
                 }
             } else {
                 let stage = Instant::now();
-                let prepared = prepare_component_evidence(
+                let mut prepared = prepare_component_evidence(
                     phase,
                     sampled.samples.view(),
                     &labels,
@@ -2863,10 +2912,14 @@ fn run_components(
                 };
                 timings.trim = stage.elapsed().as_secs_f64();
                 // Shape and padding rows exist only during this trim. Leanness and later iterations use evaluated rows.
-                last_trimming_data = Some(prepared.considered.clone());
+                let considered = prepared
+                    .considered
+                    .take()
+                    .expect("prepared evidence holds its evaluated rows");
                 if phase == OptimizationPhase::Consolidation && options.reuse_previous_samples {
-                    previous_evaluated = Some(prepared.considered.clone());
+                    previous_evaluated = Some(considered.clone());
                 }
+                let considered = &*last_trimming_data.insert(considered);
                 // A dropped proposal keeps the trim and blocks convergence. The regions and the evidence stay valid, so leanness still runs.
                 geometry_status = geometry_status.or(selected.geometry_status);
                 let trimmed_measures = match strategy_component_measures {
@@ -2888,7 +2941,7 @@ fn run_components(
                                 &mut regions,
                                 &mut measures,
                                 layout,
-                                &prepared.considered,
+                                considered,
                                 &options.trimming,
                                 rng,
                                 callbacks
@@ -3307,7 +3360,8 @@ pub fn adapt_component_growth_with(
 /// Assembled evaluated and auxiliary evidence for one completed preparation request.
 struct PreparedComponentEvidence {
     data: ComponentTrimData,
-    considered: ComponentTrimData,
+    /// Evaluated rows of this iteration, reused rows included. The run takes them once for leanness and later iterations.
+    considered: Option<ComponentTrimData>,
     shapes: Array2<f64>,
     padding_used: usize,
     reused: usize,
@@ -3384,7 +3438,7 @@ fn prepare_component_evidence(
     let mut result = PreparedComponentEvidence {
         reused: considered.samples.nrows() - samples.nrows(),
         data: considered.clone(),
-        considered,
+        considered: Some(considered),
         shapes: Array2::zeros((0, layout.dimension)),
         padding_used: 0,
         sampler_proposals: 0,
@@ -3487,40 +3541,57 @@ fn append_rows(first: &Array2<f64>, second: ArrayView2<'_, f64>) -> Result<Array
         .map_err(|error| DesignOptError::InvalidInput(error.to_string()))
 }
 
-/// Copy unique eligible inside/outside shape rows from each region in stable lexicographic coordinate order.
-/// Only retained shape evidence inside the current proposal box can become synthetic full-design evidence.
-fn shape_evidence(regions: &[Region], inside: Option<bool>) -> Result<Vec<Array2<f64>>> {
-    let mut groups = Vec::new();
+/// Copy unique eligible shape rows from each region in stable lexicographic coordinate order.
+///
+/// Input: the regions and the requested row groups. `Some(true)` selects inside shape rows, `Some(false)`
+/// outside shape rows, and `None` all shape rows. Output: one entry per requested group, in request
+/// order, and in each entry one matrix per region. Only retained shape evidence inside the current
+/// proposal box can become synthetic full-design evidence.
+/// Each group keeps the first row of every set of equal rows. Equal means equal coordinates under `==`,
+/// so the two signed zeros are equal. A set of row keys finds a repeat in one lookup: the keys are the
+/// coordinate bit patterns with negative zero mapped to positive zero. All groups fill in one pass over the evidence.
+fn shape_evidence(regions: &[Region], groups: &[Option<bool>]) -> Result<Vec<Vec<Array2<f64>>>> {
+    let mut grouped: Vec<Vec<Array2<f64>>> = vec![Vec::with_capacity(regions.len()); groups.len()];
     for region in regions {
-        let mut rows: Vec<Array1<f64>> = Vec::new();
+        let mut rows: Vec<Vec<Array1<f64>>> = vec![Vec::new(); groups.len()];
+        let mut seen: Vec<HashSet<Vec<u64>>> = vec![HashSet::new(); groups.len()];
         if let Some(definition) = region.definition() {
             let eligible = region
                 .sampling_box()
                 .contains(definition.samples().view())?;
             for (i, row) in definition.samples().rows().into_iter().enumerate() {
-                if definition.is_shape()[i]
-                    && inside.is_none_or(|inside| definition.is_inside()[i] == inside)
-                    && eligible[i]
-                    && !rows.iter().any(|old| old.view() == row)
-                {
-                    rows.push(row.to_owned());
+                if !definition.is_shape()[i] || !eligible[i] {
+                    continue;
+                }
+                let key: Vec<u64> = row
+                    .iter()
+                    .map(|&value| if value == 0.0 { 0 } else { value.to_bits() })
+                    .collect();
+                for (group, inside) in groups.iter().enumerate() {
+                    if inside.is_none_or(|inside| definition.is_inside()[i] == inside)
+                        && seen[group].insert(key.clone())
+                    {
+                        rows[group].push(row.to_owned());
+                    }
                 }
             }
         }
-        rows.sort_by(|a, b| {
-            a.iter()
-                .zip(b)
-                .map(|(x, y)| x.total_cmp(y))
-                .find(|order| !order.is_eq())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let mut points = Array2::zeros((rows.len(), region.bounds().dimension()));
-        for (i, row) in rows.iter().enumerate() {
-            points.row_mut(i).assign(row);
+        for (group, mut rows) in rows.into_iter().enumerate() {
+            rows.sort_by(|a, b| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| x.total_cmp(y))
+                    .find(|order| !order.is_eq())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut points = Array2::zeros((rows.len(), region.bounds().dimension()));
+            for (i, row) in rows.iter().enumerate() {
+                points.row_mut(i).assign(row);
+            }
+            grouped[group].push(points);
         }
-        groups.push(points);
     }
-    Ok(groups)
+    Ok(grouped)
 }
 
 /// Validate finite full-design trimming rows and aligned masks/scores. Infinite scores are valid; NaN is not.

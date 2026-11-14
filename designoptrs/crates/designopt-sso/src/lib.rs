@@ -15,7 +15,10 @@ pub mod components;
 pub mod family;
 pub mod purity;
 
-pub use purity::{PurityRegion, SolutionSpacePurityEstimate, estimate_solution_space_purity};
+pub use purity::{
+    PurityRegion, SolutionSpacePurityEstimate, estimate_solution_space_purity,
+    estimate_solution_space_purity_with_sampling,
+};
 
 pub use models::*;
 pub use trimming::{

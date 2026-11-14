@@ -75,11 +75,45 @@ pub struct SolutionSpacePurityEstimate {
 /// Limits: purity is a volume fraction, so a thin bad layer at the boundary gets few draws. The
 /// binomial model of the interval assumes independent uniform draws and fixed labels. Rejection
 /// draws are independent and uniform when each component sampling box contains its region.
+///
+/// `estimate_solution_space_purity_with_sampling` sets other sampler limits.
 pub fn estimate_solution_space_purity(
     evaluator: &mut impl DesignEvaluator,
     region: PurityRegion<'_>,
     sample_count: usize,
     rng: &mut impl Rng,
+) -> Result<Option<SolutionSpacePurityEstimate>> {
+    estimate_solution_space_purity_with_sampling(
+        evaluator,
+        region,
+        sample_count,
+        rng,
+        &RegionSamplingOptions::default(),
+    )
+}
+
+/// Estimate purity as `estimate_solution_space_purity` does, with caller-set limits of the component sampler.
+///
+/// Inputs: the inputs of `estimate_solution_space_purity`, and the sampler options of each component
+/// region. A component draws its `sample_count` rows with `sample_region` and these options. The
+/// sampler fields `maximum_proposals` and `maximum_batches` bound the membership rows that one
+/// component tests, and `batch_size` bounds the proposal rows of one batch. A box region draws
+/// directly and ignores these options. `RegionSamplingOptions::default()` gives the results of
+/// `estimate_solution_space_purity`.
+///
+/// Theory: with acceptance share `p` of the sampling box, one component tests about
+/// `sample_count / p` rows. A region of very small share can reach the default limit of
+/// `1000 * sample_count` rows. A caller with a large validation count can set a lower proposal cap,
+/// so that such a region stops early. The cap only ends the sampling earlier: the estimate then
+/// reports the limit in `sampling_termination`, `draw_count = 0`, and no evaluator call.
+/// Another batch size or cap changes how many random numbers the sampler consumes, so the draws
+/// of a seeded run change with it.
+pub fn estimate_solution_space_purity_with_sampling(
+    evaluator: &mut impl DesignEvaluator,
+    region: PurityRegion<'_>,
+    sample_count: usize,
+    rng: &mut impl Rng,
+    sampling: &RegionSamplingOptions,
 ) -> Result<Option<SolutionSpacePurityEstimate>> {
     if let PurityRegion::Components { regions, layout } = &region
         && (regions.len() != layout.indices().len()
@@ -101,12 +135,7 @@ pub fn estimate_solution_space_purity(
         PurityRegion::Components { regions, layout } => {
             let mut designs = Array2::zeros((sample_count, layout.dimension()));
             for (candidate, indices) in regions.iter().zip(layout.indices()) {
-                match sample_region(
-                    candidate,
-                    sample_count,
-                    rng,
-                    &RegionSamplingOptions::default(),
-                ) {
+                match sample_region(candidate, sample_count, rng, sampling) {
                     Ok(draws) => {
                         proposal_count += draws.attempted_count;
                         for (local, &global) in indices.iter().enumerate() {

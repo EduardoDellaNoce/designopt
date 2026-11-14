@@ -29,7 +29,7 @@ It is not an unavailable trial, so it keeps the search complete and gives no geo
 Only a `Degenerate` trial failure is tested, because the rank test of a hull fit gives that status.
 A degenerate failure on full-rank rows, such as a construction tolerance, stays unavailable.
 The rule applies to trials that rank a proposal. Proposal generation, evidence refresh, and the update of a selected proposal keep their failures.
-The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness does not skip repeated masks, so each repeated leanness trial counts. `shortcut_trials` follows the same rule.
+The counts count executed trial attempts. Trimming skips a repeated retained mask before its trial, so the repeat adds to no count; a custom cut ranker turns that skip off. Leanness skips a repeated box or hull removal mask of the same target and component before its trial in the same way, so the repeat adds to no count and no applied cut. `shortcut_trials` follows the same rule.
 On the `component_hull_4d` benchmark case, every unavailable trial was rank-deficient: it kept 1 or 2 of about
 100 inside rows of a 2-variable component. Seed 1 ended with the geometry-unavailable status before this rule.
 
@@ -437,6 +437,8 @@ Changing ranking can select different geometry. It does not make the greedy sear
 The default count rankings request no trial measures.
 Diagnostic measure access builds and measures the concrete trial on first use, then reuses that observation.
 The cache belongs to one proposal or pass. It never crosses changed geometry or callback invocations.
+Without custom rankers and dynamic regions, the built-in `ViableThenMeasure` ranking shares the pass geometry and the
+peer-component measures among the proposals of one target step, because the pass state does not change within the step.
 Selection applies an actual final update and validates it. An available trial cannot replace an unavailable final update.
 Pass rankers can inspect read-only `ComponentPassDiagnostic.regions` and `cuts`.
 Each `ComponentPassCut` retains the actual selected `RegionCut`, component, target row, and optional anchor.

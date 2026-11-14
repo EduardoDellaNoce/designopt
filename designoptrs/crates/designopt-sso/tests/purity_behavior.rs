@@ -5,10 +5,13 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_regions::{
-    BoundingBoxRegion, CandidateRegion, PlanarCut, PlanarRegion, Region, RegionSamplingTermination,
+    BoundingBoxRegion, CandidateRegion, PlanarCut, PlanarRegion, Region, RegionSamplingOptions,
+    RegionSamplingTermination,
 };
 use designopt_sso::components::ComponentLayout;
-use designopt_sso::purity::{PurityRegion, estimate_solution_space_purity};
+use designopt_sso::purity::{
+    PurityRegion, estimate_solution_space_purity, estimate_solution_space_purity_with_sampling,
+};
 use ndarray::{Array1, Array2, ArrayView2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
@@ -152,6 +155,52 @@ fn unsampleable_component_gives_no_draws_and_no_purity() -> Result<()> {
     assert_eq!(
         result.sampling_termination,
         RegionSamplingTermination::BatchLimit
+    );
+    Ok(())
+}
+
+/// A caller-set proposal cap stops the sampling of an unsampleable component at that cap.
+/// It protects against purity validation that ignores the caller's sampler limits and tests
+/// `1000 * sample_count` rows before it reports the unavailable estimate.
+#[test]
+fn caller_proposal_cap_bounds_component_purity_sampling() -> Result<()> {
+    let unit = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0])?;
+    // Two opposite cuts keep only the line x + y = 1, which uniform proposals never hit.
+    let line = Region::Planar(
+        PlanarRegion::new(
+            unit,
+            vec![
+                PlanarCut::new(array![0.5, 0.5], array![1.0, 1.0], array![1.0, 1.0]).unwrap(),
+                PlanarCut::new(array![0.5, 0.5], array![-1.0, -1.0], array![1.0, 1.0]).unwrap(),
+            ],
+        )
+        .unwrap(),
+    );
+    let layout = ComponentLayout::new(vec![vec![0, 1]], 2)?;
+    let mut forbidden = |_rows: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
+        panic!("an unsampleable region must not be evaluated")
+    };
+    let sampling = RegionSamplingOptions {
+        maximum_proposals: Some(40),
+        ..RegionSamplingOptions::default()
+    };
+    let result = estimate_solution_space_purity_with_sampling(
+        &mut forbidden,
+        PurityRegion::Components {
+            regions: &[line],
+            layout: &layout,
+        },
+        4,
+        &mut ChaCha8Rng::seed_from_u64(3),
+        &sampling,
+    )?
+    .unwrap();
+    assert_eq!(result.draw_count, 0);
+    assert!(result.empirical_purity.is_none() && result.purity_interval.is_none());
+    assert!(result.proposal_count <= 40);
+    assert_eq!(
+        result.sampling_termination,
+        RegionSamplingTermination::ProposalLimit
     );
     Ok(())
 }
