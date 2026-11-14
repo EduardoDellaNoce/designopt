@@ -6,14 +6,16 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::base::{check_work, projection_rounding_factor, unavailable, validate_points};
+use crate::base::{
+    check_work, finite_row_key, projection_rounding_factor, unavailable, validate_points,
+};
 use crate::{
     CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
     RegionResult,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 /// Sample-reference search used for planar trimming.
 /// Restricted modes can miss cuts that preserve more evidence or region measure.
@@ -182,17 +184,16 @@ pub fn planar_trimming_candidates_with_tolerance(
         ));
     }
     // `prepare_planar_cuts` checks finite rows of the cut width, so each row passes the checks of `PlanarCut::deficit`.
-    // The mask therefore uses the same prevalidated projection with the cut direction formed once per cut.
+    // The mask therefore uses the same prevalidated projection with the stored cut direction.
     prepare_planar_cuts(samples, target, keep, options)?
         .into_iter()
         .map(|cut| {
-            let direction = cut.direction();
             let removal = Array1::from_iter(
                 samples
                     .rows()
                     .into_iter()
                     .map(|row| {
-                        cut.deficit_prevalidated(row, direction.view(), tolerance)
+                        cut.deficit_prevalidated(row, tolerance)
                             .map(|value| value > 0.0)
                     })
                     .collect::<RegionResult<Vec<_>>>()?,
@@ -266,6 +267,10 @@ fn prepare_planar_cuts(
         (remove[j] - samples[[i, j]]) / scale[j]
     });
     let mut normals: Vec<Array1<f64>> = Vec::new();
+    // Each normal is finite, so its key is the bit pattern of each coordinate, with negative zero
+    // mapped to positive zero. Two keys are equal exactly when the vectors compare equal with `==`,
+    // so the set keeps the first occurrence of each normal, as a linear search of `normals` does.
+    let mut seen: HashSet<Vec<u64>> = HashSet::new();
     for reference in references
         .iter()
         .map(|&i| samples.row(i))
@@ -283,7 +288,7 @@ fn prepare_planar_cuts(
             continue;
         }
         normal /= norm;
-        if !normals.contains(&normal) {
+        if seen.insert(finite_row_key(normal.view())) {
             normals.push(normal);
         }
     }
@@ -292,21 +297,25 @@ fn prepare_planar_cuts(
     if samples.ncols() == 1 {
         normals.sort_by(|first, second| first[0].total_cmp(&second[0]));
     }
+    // The eligibility allowance of planar membership is `K * eps * sum(|a_j * n_j|)` for the scaled
+    // displacement `a` of a row and the unit normal `n`, with `K = max(10, d + 2)`. Each `|n_j|` is at
+    // most one, and floating-point products and sums are monotone, so this allowance is at most
+    // `K * eps * sum(|a_j|)`, formed with the same sum order. That row bound needs no normal, so it is formed once.
+    // Twice this bound leaves room for the rounding of the unit normal, whose entries can exceed one by an ulp.
+    let factor = projection_rounding_factor(samples.ncols()) * f64::EPSILON;
+    let row_bounds: Vec<f64> = displacements
+        .rows()
+        .into_iter()
+        .map(|displacement| 2.0 * (factor * displacement.iter().map(|a| a.abs()).sum::<f64>()))
+        .collect();
     let mut proposals = Vec::new();
     for normal in normals {
-        let mut projections = Vec::with_capacity(samples.nrows());
-        let mut allowances = Vec::with_capacity(samples.nrows());
-        for displacement in displacements.rows() {
-            // The allowance of planar membership: K * eps times the term magnitudes, K = max(10, d + 2).
-            allowances.push(options.tolerance.unwrap_or_else(|| {
-                projection_rounding_factor(displacement.len())
-                    * f64::EPSILON
-                    * displacement
-                        .iter()
-                        .zip(&normal)
-                        .map(|(a, b)| (a * b).abs())
-                        .sum::<f64>()
-            }));
+        // A row limits the plane when `projection - allowance <= 0`, which holds exactly when
+        // `projection <= allowance`. The allowance is never negative, so a nonpositive projection is always
+        // eligible, and a projection above the row bound never is. Only the rows between these limits need
+        // the exact allowance. Every projection still gets its finite check.
+        let mut available = f64::INFINITY;
+        for (i, displacement) in displacements.rows().into_iter().enumerate() {
             let projection = displacement.dot(&normal);
             if !projection.is_finite() {
                 return Err(unavailable(
@@ -314,13 +323,24 @@ fn prepare_planar_cuts(
                     "planar trimming projection overflowed",
                 ));
             }
-            projections.push(projection);
-        }
-
-        let mut available = f64::INFINITY;
-        for (i, &projection) in projections.iter().enumerate() {
-            let shifted = projection - allowances[i];
-            if shifted <= 0.0 && (!options.consider_only_keep_in_slack || keep[i]) {
+            if options.consider_only_keep_in_slack && !keep[i] {
+                continue;
+            }
+            let eligible = match options.tolerance {
+                Some(tolerance) => projection - tolerance <= 0.0,
+                None if projection <= 0.0 => true,
+                None if projection > row_bounds[i] => false,
+                None => {
+                    let allowance = factor
+                        * displacement
+                            .iter()
+                            .zip(&normal)
+                            .map(|(a, b)| (a * b).abs())
+                            .sum::<f64>();
+                    projection - allowance <= 0.0
+                }
+            };
+            if eligible {
                 available = available.min((-projection).max(0.0));
             }
         }
@@ -348,16 +368,28 @@ pub fn corner_removal_candidates(
     keep: ArrayView1<'_, bool>,
     options: &CornerTrimmingOptions,
 ) -> RegionResult<Vec<TrimmingProposal>> {
-    prepare_corner_cuts(samples, target, keep, options)?
-        .into_iter()
+    let cuts = prepare_corner_cuts(samples, target, keep, options)?;
+    // `prepare_corner_cuts` validates finite rows of the cut width. The mask needs only the sign of each
+    // deficit, and for finite values `x - a > 0` exactly when `x > a`. A difference can overflow only
+    // when a value exceeds `f64::MAX / 2` in magnitude, so below that range the comparison `removes`
+    // gives the same labels as `deficit` and can raise no error. Larger values keep the `deficit` path,
+    // which reports the overflow as before.
+    let limit = f64::MAX / 2.0;
+    let is_moderate = |value: &f64| value.abs() <= limit;
+    let samples_are_moderate = samples.iter().all(is_moderate);
+    cuts.into_iter()
         .map(|cut| {
-            let removal = Array1::from_iter(
-                samples
-                    .rows()
-                    .into_iter()
-                    .map(|row| cut.deficit(row).map(|value| value > 0.0))
-                    .collect::<RegionResult<Vec<_>>>()?,
-            );
+            let removal = if samples_are_moderate && cut.anchor().iter().all(is_moderate) {
+                Array1::from_iter(samples.rows().into_iter().map(|row| cut.removes(row)))
+            } else {
+                Array1::from_iter(
+                    samples
+                        .rows()
+                        .into_iter()
+                        .map(|row| cut.deficit(row).map(|value| value > 0.0))
+                        .collect::<RegionResult<Vec<_>>>()?,
+                )
+            };
             Ok(TrimmingProposal {
                 removal,
                 cut: RegionCut::Corner(cut),
@@ -415,7 +447,21 @@ fn prepare_corner_cuts(
             upper[j] = upper[j].max(row[j]);
         }
     }
+    // The scaled difference `(row - target) / scale` does not depend on the orientation, so it is formed once.
+    // An orientation only flips signs, and `(-x) / s` equals `-(x / s)` exactly in floating point, so each
+    // signed distance below has the bits of `(row - target) * sign / scale`. Every orientation checks the same
+    // magnitudes, so one finite check before the orientation loop raises the same error as the first orientation.
+    let scaled = Array2::from_shape_fn(samples.dim(), |(i, j)| {
+        (samples[[i, j]] - target_row[j]) / scale[j]
+    });
+    if scaled.iter().any(|v| !v.is_finite()) {
+        return Err(unavailable(
+            GeometryStatus::ArithmeticUnavailable,
+            "corner trimming distance overflowed",
+        ));
+    }
     let mut proposals = Vec::new();
+    let mut distance = vec![0.0; dimension];
     for candidate in 0..count {
         let direction = Array1::from_shape_fn(dimension, |j| {
             if options.corners_to_test == CornerSearch::All {
@@ -432,13 +478,9 @@ fn prepare_corner_cuts(
                 target_row[j] - lower[j]
             }
         });
-        for (i, row) in samples.rows().into_iter().enumerate() {
-            let distance = (&row - &target_row) * &sign / &scale;
-            if distance.iter().any(|v| !v.is_finite()) {
-                return Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "corner trimming distance overflowed",
-                ));
+        for (i, row) in scaled.rows().into_iter().enumerate() {
+            for j in 0..dimension {
+                distance[j] = if direction[j] { -row[j] } else { row[j] };
             }
             let mut limiting = 0;
             for j in 1..dimension {

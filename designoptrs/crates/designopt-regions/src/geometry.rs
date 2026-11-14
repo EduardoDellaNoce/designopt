@@ -89,6 +89,8 @@ fn rounded_vertices(vertices: ConvexVertices, digits: u32) -> RegionResult<Conve
 /// Calculate directed L-infinity distance between rounded convex vertex descriptions using barycentric linear programs.
 /// Nonnegative weights sum to one. Reconstruct the selected point with rational arithmetic before reporting separation.
 /// This preserves small nonzero residuals that a tolerant linear-program objective can round to zero.
+/// A source vertex that equals an exact target vertex has distance exactly zero and gets no program.
+/// `work.solves` counts the programs that ran.
 fn directed_vertex_distance(
     source: &ConvexVertices,
     target: &ConvexVertices,
@@ -142,6 +144,12 @@ fn directed_vertex_distance(
     };
     let mut largest = 0.0_f64;
     for (index, point) in source.points.rows().into_iter().enumerate() {
+        // A source vertex that is also an exact target vertex lies in the target hull, so its distance is
+        // exactly zero and it needs no program. Both exact row lists are sorted, so a binary search finds it.
+        // A program would report the same zero up to the rounding of its weights.
+        if target.nominal.binary_search(&source.nominal[index]).is_ok() {
+            continue;
+        }
         for j in 0..dimension {
             program.constraints.inequality_rhs[2 * j] = point[j];
             program.constraints.inequality_rhs[2 * j + 1] = -point[j];
@@ -164,13 +172,17 @@ fn directed_vertex_distance(
                 "rounded convex distance lacks an optimality certificate",
             ));
         }
-        let weights: Vec<BigRational> = result
+        // Negative weights count as zero. A zero weight adds nothing to an exact sum, so only the positive
+        // weights enter the rational reconstruction. A simplex vertex has at most `2 * dimension + 1` of them.
+        let weights: Vec<(usize, BigRational)> = result
             .point
             .iter()
             .take(vertices)
-            .map(|value| exact_float(value.max(0.0)))
+            .enumerate()
+            .filter(|(_, value)| value.max(0.0) > 0.0)
+            .map(|(vertex, value)| (vertex, exact_float(*value)))
             .collect();
-        let total: BigRational = weights.iter().cloned().sum();
+        let total: BigRational = weights.iter().map(|(_, weight)| weight).sum();
         if total <= exact_float(0.0) {
             return Err(unavailable(
                 GeometryStatus::ArithmeticUnavailable,
@@ -181,8 +193,7 @@ fn directed_vertex_distance(
         for j in 0..dimension {
             let fitted: BigRational = weights
                 .iter()
-                .enumerate()
-                .map(|(vertex, weight)| weight * &target.nominal[vertex][j])
+                .map(|(vertex, weight)| weight * &target.nominal[*vertex][j])
                 .sum::<BigRational>()
                 / &total;
             distance = distance.max((&source.nominal[index][j] - fitted).abs());
@@ -219,9 +230,11 @@ pub struct GeometryComparisonEvidence {
     pub status: Option<GeometryStatus>,
     /// Comparison definition, including the explicit empty-set convention.
     pub metric: GeometryMetric,
-    /// Planned convex-distance solves, including both directions when symmetric.
+    /// Planned convex-distance solves, one per source vertex in each direction, including both directions when symmetric.
+    /// `maximum_linear_programs` caps this planned count before any solve.
     pub planned_linear_programs: usize,
-    /// Actual solver calls, including an unsuccessful last call.
+    /// Actual solver calls, including an unsuccessful last call. A source vertex that is also an exact target vertex
+    /// has distance zero and needs no call, so this count can be below the planned count.
     pub linear_programs: usize,
     /// Actual completed simplex pivots.
     pub linear_program_iterations: usize,
@@ -755,6 +768,29 @@ fn convex_vertices(
             .collect();
         return ConvexVertices::new(vertices, polytope.bounds.dimension());
     }
+    // A planar region keeps the exact vertices of its last description. The rows depend only on the domain,
+    // the envelope, and the cuts, so equal keys give the same rows. A reuse runs the work checks again and
+    // adds the stored intersection count, so the limits and `geometry_cells` are those of a new enumeration.
+    let planar = match region {
+        Region::Planar(planar) => Some(planar),
+        _ => None,
+    };
+    if let Some(planar) = planar
+        && let Some(cached) = planar.vertex_cache().borrow().as_ref()
+        && cached.bounds == *planar.bounds()
+        && Some(&cached.envelope) == planar.membership_box()
+        && cached.cuts.as_slice() == planar.cuts()
+    {
+        check_work(
+            cached.count,
+            policy.maximum_combinations,
+            "exact planar reconstruction and model validation",
+        )?;
+        check_matrix_allocation(cached.count, polytope.bounds.dimension())?;
+        work.cells = work.cells.saturating_add(cached.cells);
+        return ConvexVertices::new(cached.rows.clone(), polytope.bounds.dimension());
+    }
+    let cells_before = work.cells;
     let nominal = &polytope.nominal;
     let projected = ExactPolytope {
         lower: polytope
@@ -815,6 +851,20 @@ fn convex_vertices(
         {
             return Err(model_conversion_error());
         }
+    }
+    if let Some(planar) = planar
+        && let Some(envelope) = planar.membership_box()
+    {
+        planar
+            .vertex_cache()
+            .replace(Some(Box::new(crate::cuts::PlanarVertexCache {
+                bounds: planar.bounds().clone(),
+                envelope: envelope.clone(),
+                cuts: planar.cuts().to_vec(),
+                rows: vertices.clone(),
+                count,
+                cells: work.cells.saturating_sub(cells_before),
+            })));
     }
     ConvexVertices::new(vertices, polytope.bounds.dimension())
 }

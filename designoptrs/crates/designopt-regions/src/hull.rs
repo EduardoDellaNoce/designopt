@@ -171,10 +171,8 @@ impl ConvexHullRegion {
                 )
             })?;
         for face in &facets {
-            let matrix = DMatrix::from_fn(dimension, dimension, |row, col| {
-                scaled[[face.vertices[col], row]] - interior[row]
-            });
-            let cone = matrix.determinant().abs() / factorial;
+            let entry = |row: usize, col: usize| scaled[[face.vertices[col], row]] - interior[row];
+            let cone = cone_determinant(dimension, entry).abs() / factorial;
             if !cone.is_finite() || cone == 0.0 {
                 return Err(unavailable(
                     GeometryStatus::ArithmeticUnavailable,
@@ -328,9 +326,14 @@ impl CandidateRegion for ConvexHullRegion {
     fn definition(&self) -> Option<&RegionDefinition> {
         self.definition.as_ref()
     }
+    /// Classify rows against the facet planes and the domain. Without variant scoring the labels and the
+    /// largest deficit are folded per row, so no rows-by-facets matrix is formed (see `classify_folded`).
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         if !self.fitted {
             return classify_box(&self.envelope, samples);
+        }
+        if !self.options.scoring.enabled {
+            return self.classify_folded(samples);
         }
         let deficits = self.facet_deficits(samples, None)?;
         let (inside, score) = self.options.scoring.score(deficits.view())?;
@@ -641,6 +644,28 @@ fn extreme_points(
     extreme
 }
 
+/// Return the determinant of the square matrix whose entry `(row, col)` is `entry(row, col)`.
+///
+/// Up to three coordinates the determinant uses the closed forms of `nalgebra`, with the same products and
+/// the same order, so the value has the same bits without a matrix allocation: `m11 * m22 - m21 * m12` for two
+/// coordinates, and the expansion along the first row for three. Larger matrices use an LU factorization.
+fn cone_determinant(dimension: usize, entry: impl Fn(usize, usize) -> f64) -> f64 {
+    match dimension {
+        1 => entry(0, 0),
+        2 => entry(0, 0) * entry(1, 1) - entry(1, 0) * entry(0, 1),
+        3 => {
+            let (m11, m12, m13) = (entry(0, 0), entry(0, 1), entry(0, 2));
+            let (m21, m22, m23) = (entry(1, 0), entry(1, 1), entry(1, 2));
+            let (m31, m32, m33) = (entry(2, 0), entry(2, 1), entry(2, 2));
+            let minor_m12_m23 = m22 * m33 - m32 * m23;
+            let minor_m11_m23 = m21 * m33 - m31 * m23;
+            let minor_m11_m22 = m21 * m32 - m31 * m22;
+            m11 * minor_m12_m23 - m12 * minor_m11_m23 + m13 * minor_m11_m22
+        }
+        _ => DMatrix::from_fn(dimension, dimension, entry).determinant(),
+    }
+}
+
 /// Convert a measure in evidence-box coordinates to a physical measure by a direct product.
 /// A logarithm sum replaces the product only when the product in this order overflows or underflows.
 fn physical_measure(scaled_measure: f64, spans: ArrayView1<'_, f64>) -> f64 {
@@ -707,8 +732,63 @@ fn initial_simplex(points: ArrayView2<'_, f64>, tolerance: f64) -> RegionResult<
     Ok(chosen)
 }
 
+/// Return the unit normal of a facet from its unit edge rows in two or three coordinates, or None.
+///
+/// Inputs: the `dimension x dimension` edge matrix of `make_facet`, whose first `dimension - 1` rows are unit
+/// edges and whose last row is zero, and the rank tolerance. Output: a unit null direction, a `Degenerate` error,
+/// or None, which selects the singular-value decomposition of `make_facet`.
+///
+/// Two coordinates: the single edge `e` has the singular value `|e| = 1`, so the rank test always passes, and
+/// the null direction is the perpendicular `(-e_1, e_0)`. Three coordinates: the edges `a` and `b` give the
+/// null direction `a x b / |a x b|`. With `s = |a x b|`, the smallest nonzero singular value of the two unit
+/// edges is `s / sqrt(1 + sqrt(1 - s^2))`, which is about `s / sqrt(2)` for nearly parallel edges.
+/// This estimate and a computed singular value both carry rounding errors of a few `eps`. When the estimate is
+/// within `64 * eps` of the tolerance, the decision is left to the decomposition, so the rank decision and its
+/// `Degenerate` status are those of the decomposition. The normal itself can differ from the decomposition by
+/// rounding, which can move labels of points on a facet plane. Larger dimensions return None.
+fn closed_form_normal(
+    matrix: &DMatrix<f64>,
+    dimension: usize,
+    tolerance: f64,
+) -> RegionResult<Option<Array1<f64>>> {
+    match dimension {
+        2 => Ok(Some(Array1::from_vec(vec![
+            -matrix[(0, 1)],
+            matrix[(0, 0)],
+        ]))),
+        3 => {
+            let (a, b) = (matrix.row(0), matrix.row(1));
+            let cross = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            let length = cross.iter().fold(0.0_f64, |norm, value| norm.hypot(*value));
+            if !length.is_finite() {
+                return Ok(None);
+            }
+            let smallest = length / (1.0 + (1.0 - length * length).max(0.0).sqrt()).sqrt();
+            let band = 64.0 * f64::EPSILON;
+            if (smallest - tolerance).abs() <= band {
+                return Ok(None);
+            }
+            if smallest < tolerance {
+                return Err(unavailable(
+                    GeometryStatus::Degenerate,
+                    "a hull horizon facet lacks reliable affine rank",
+                ));
+            }
+            Ok(Some(Array1::from_iter(
+                cross.iter().map(|value| value / length),
+            )))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Build an outward supporting plane through `dimension` independent points.
-/// Use a singular-value decomposition to obtain its null direction and orient it away from `interior`.
+/// Obtain its null direction in closed form in two and three coordinates (see `closed_form_normal`),
+/// and otherwise from a singular-value decomposition. Orient it away from `interior`.
 fn make_facet(
     points: ArrayView2<'_, f64>,
     mut vertices: Vec<usize>,
@@ -746,20 +826,25 @@ fn make_facet(
                 matrix[(row, column)] = matrix[(row, column)] / scale / norm;
             }
         }
-        let decomposition = matrix.svd(false, true);
-        if decomposition.singular_values[dimension - 2] <= tolerance {
-            return Err(unavailable(
-                GeometryStatus::Degenerate,
-                "a hull horizon facet lacks reliable affine rank",
-            ));
+        match closed_form_normal(&matrix, dimension, tolerance)? {
+            Some(normal) => normal,
+            None => {
+                let decomposition = matrix.svd(false, true);
+                if decomposition.singular_values[dimension - 2] <= tolerance {
+                    return Err(unavailable(
+                        GeometryStatus::Degenerate,
+                        "a hull horizon facet lacks reliable affine rank",
+                    ));
+                }
+                let vt = decomposition.v_t.ok_or_else(|| {
+                    unavailable(
+                        GeometryStatus::ArithmeticUnavailable,
+                        "facet singular vectors are unavailable",
+                    )
+                })?;
+                Array1::from_iter((0..dimension).map(|j| vt[(dimension - 1, j)]))
+            }
         }
-        let vt = decomposition.v_t.ok_or_else(|| {
-            unavailable(
-                GeometryStatus::ArithmeticUnavailable,
-                "facet singular vectors are unavailable",
-            )
-        })?;
-        Array1::from_iter((0..dimension).map(|j| vt[(dimension - 1, j)]))
     };
     let mut offset = normal.dot(&origin);
     let projection = normal.dot(&interior) - offset;

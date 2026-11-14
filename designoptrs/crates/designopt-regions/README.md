@@ -115,11 +115,18 @@ The hard membership box and plotting envelope remain unchanged.
 `redundancy_neighbor_count`, default 24, permits local complete proofs when the full corner partition is too large.
 Zero disables local proofs. Estimated overlap chooses neighbors but never proves deletion.
 
+Corner updates without cuts keep the sampling box of their source when its face search stopped at no cap.
+Such a box is the smallest box of the region, so a new search would return it again.
+
 Planar `sampling_box()` moves one box face per cut when every cut is axis-aligned.
 Other cuts use one linear program per bound. The program results retain their optima.
+Each bound program runs by constraint generation: it starts with the box rows and adds only the cut rows that its
+minimizer violates. A subset minimum is a lower bound of the full minimum, so the box still contains the region.
 A narrowing update reuses an old bound exactly when its optimum satisfies every cut added since its solve.
-A redundancy removal keeps the optima, except with a positive tolerance, where it can enlarge the shifted region,
-and under the witness rule, where it can enlarge the nominal region. Those removals solve every bound program again.
+A redundancy removal keeps the optima, except with a positive tolerance, where any removal can enlarge the shifted region,
+and under the witness rule, where a removal of the witness pass can enlarge the nominal region.
+Those removals solve every bound program again.
+Growth moves each stored redundancy witness with its plane. The next detailed pass checks the witness before it trusts it.
 Plane-direction growth without a clipped kept anchor sets the box to the grown envelope and needs no program.
 Proposal rounding never decides geometric membership.
 
@@ -229,7 +236,10 @@ The tolerance follows the coordinate scales, so strongly different units can rej
 Facets are built in the coordinates of the evidence box, because a hull does not change under that scaling.
 Construction tolerances are therefore relative to the evidence, and small evidence in a large domain stays available.
 The construction tolerance is `128 * eps * d^1.5`. Evidence thinner than this relative width is unavailable, also where the rank test passes.
-The implementation uses a singular-value decomposition to find each facet normal.
+In two and three coordinates each facet normal has a closed form: the perpendicular of the unit edge, or the cross
+product of the two unit edges. Its rank test uses the edge angle and leaves values near the tolerance to a
+singular-value decomposition, so the `Degenerate` decision is that of the decomposition.
+More coordinates use a singular-value decomposition to find each facet normal.
 Rank-deficient evidence, unreliable facets, and failed consistency checks return unavailable geometry.
 The implementation never substitutes a bounding box for a hull.
 Nearly degenerate evidence can be unavailable in double precision.
@@ -330,6 +340,9 @@ Its accepted rows are independent uniform region samples when the proposal box c
 The default limit is 1000 batches, and the default batch holds the requested row count, as in DesignOptPy.
 There is no default proposal cap. An empty region therefore ends after at most `1000 * count` proposals.
 Each batch is bounded by the requested count, the optional batch size, and the remaining proposal allowance.
+`adaptive_batch_size`, default false, sizes each later batch by the rows still missing and the observed acceptance.
+The returned rows stay the same, because both rules keep the first accepted rows of one proposal stream.
+The generator advances less, so later draws of the caller and the work counts differ.
 An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
 It holds the limit and the work counts, so a caller can charge that work. It does not prove that the region is empty.
 A request with every limit disabled does not end for an empty region.
@@ -416,6 +429,10 @@ No complete path infers geometry from sampled volume equality.
 `GeometryWorkPolicy` defaults to 100,000 live hull facets, 100,000 exact geometry cells, and one million planar boundary combinations.
 `maximum_facets` has no DesignOptPy counterpart. It exists because allocation is the real hazard of a high-dimensional hull.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
+A source vertex that is also an exact target vertex has distance zero and solves no program, so `linear_programs`
+can stay below `planned_linear_programs`.
+A planar region keeps the exact vertices of its last comparison, keyed by its envelope and cuts. A clone with the same
+key reuses them, runs the work checks again, and adds the stored cell count to `geometry_cells`.
 `maximum_linear_program_iterations` defaults to `None`, which uses `10 * (rows + variables)` pivots, so a larger program can use more pivots.
 A floor of 1000 pivots applies, because Bland's rule can need more pivots than the dual simplex method.
 Rounded box descriptions use no corner reconstruction cells.

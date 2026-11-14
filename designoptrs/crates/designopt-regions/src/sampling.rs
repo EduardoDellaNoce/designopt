@@ -29,6 +29,25 @@ pub struct RegionSamplingOptions {
     pub maximum_batches: Option<usize>,
     /// Positive maximum proposal rows per batch. Default None, so one batch holds the requested row count.
     pub batch_size: Option<usize>,
+    /// Size each rejection batch after the first by the rows still missing. Default false.
+    ///
+    /// False: every batch holds `min(count, batch_size, remaining proposals)` rows, as in DesignOptPy.
+    /// True: a batch after the first that follows at least one accepted row holds
+    /// `ceil(1.25 * missing * proposals / accepted)` rows, at least `missing` and at most the default batch size.
+    /// `missing` is the count of rows still needed, and `proposals / accepted` is the inverse of the observed
+    /// acceptance fraction. The factor 1.25 makes a short batch less likely.
+    ///
+    /// Theory: rows after the last needed accepted row are discarded, so a full late batch at a high acceptance
+    /// fraction labels many rows for nothing. At fraction 0.9 and 1000 rows, the second full batch labels
+    /// 1000 rows to find about 100. A batch sized by the need labels about 140 rows instead.
+    /// Every batch draws its rows one after another from the same generator and the same proposal box, so the
+    /// batches only cut one proposal stream at other places. Both modes keep the first accepted rows of that
+    /// stream, so the returned samples and padding rows are the same.
+    /// Tradeoff: the generator advances less, so later draws of the caller from the same generator differ, and a
+    /// seeded run that continues with that generator changes. `attempted_count`, `batches`, and the history also
+    /// differ. A short batch needs one more batch, so the batch count can grow, and `maximum_batches` can stop
+    /// a request that the default would complete.
+    pub adaptive_batch_size: bool,
     /// Maximum rejected rows retained as padding. Zero avoids their storage.
     pub maximum_padding: usize,
     /// Retain cumulative acceptance/work history when true.
@@ -43,6 +62,7 @@ impl Default for RegionSamplingOptions {
             maximum_proposals: None,
             maximum_batches: Some(1000),
             batch_size: None,
+            adaptive_batch_size: false,
             maximum_padding: 0,
             retain_history: false,
         }
@@ -143,6 +163,7 @@ pub fn sample_region(
 ///
 /// Require a positive batch size and a proposal box containing every accepted point.
 /// The result holds exactly `count` rows. Each batch holds `min(count, batch_size, remaining proposals)` rows.
+/// With `adaptive_batch_size`, a later batch is sized by the rows still missing instead (see that option).
 /// Rows after the last needed accepted row are unused, so they do not become padding.
 /// An exhausted limit returns `RegionError::SamplingLimit` and no partial sample, because a partial sample would not have the requested size.
 /// Such an error does not prove that the region is empty. It holds the limit and the work counts, so a caller can charge that work.
@@ -203,11 +224,13 @@ pub fn sample_rejection<R: CandidateRegion + ?Sized>(
         let remaining = options
             .maximum_proposals
             .map_or(usize::MAX, |cap| cap - proposals);
-        let batch_count = options
-            .batch_size
-            .unwrap_or(count)
-            .min(count)
-            .min(remaining);
+        let full_batch = options.batch_size.unwrap_or(count).min(count);
+        let batch_count = if options.adaptive_batch_size && accepted > 0 {
+            need_sized_batch(count - accepted, proposals, accepted, full_batch)
+        } else {
+            full_batch
+        }
+        .min(remaining);
         let points = sample_box(region.sampling_box(), batch_count, rng)?;
         let labels = region.inside_labels(points.view())?;
         proposals = proposals
@@ -336,10 +359,8 @@ pub fn sample_hit_and_run(
             return Ok(result);
         }
         result.attempted_count += 1;
-        if !region
-            .classify(point.view().insert_axis(Axis(0)))?
-            .is_inside[0]
-        {
+        // `inside_labels` gives the labels and the errors of `classify` without the scores.
+        if !region.inside_labels(point.view().insert_axis(Axis(0)))?[0] {
             return Err(RegionError::InvalidInput(
                 "explicit hit-and-run seed lies outside the region".into(),
             ));
@@ -373,6 +394,7 @@ pub fn sample_hit_and_run(
             maximum_proposals: Some(available),
             maximum_batches: None,
             batch_size: None,
+            adaptive_batch_size: false,
             maximum_padding: 0,
             retain_history: false,
         };
@@ -472,10 +494,7 @@ pub fn sample_hit_and_run(
             let t = (selected.0 + distance).clamp(selected.0, selected.1);
             let proposal = &current + &(&direction * t);
             result.attempted_count += 1;
-            if region
-                .classify(proposal.view().insert_axis(Axis(0)))?
-                .is_inside[0]
-            {
+            if region.inside_labels(proposal.view().insert_axis(Axis(0)))?[0] {
                 current = proposal;
                 completed = true;
                 break;
@@ -719,15 +738,23 @@ pub fn wilson_interval(accepted: usize, count: usize, confidence: f64) -> Region
     let tail = (1.0 - confidence) / 2.0;
     let mut lower = 0.0;
     let mut upper = 10.0;
+    let mut converged = None;
     for _ in 0..80 {
         let middle = (lower + upper) / 2.0;
+        // A midpoint equal to an endpoint means the interval has no float between its ends. Each later
+        // step then keeps or collapses the interval onto that midpoint, so the final midpoint is this one.
+        // Stopping here returns the same quantile with fewer tail evaluations.
+        if middle == lower || middle == upper {
+            converged = Some(middle);
+            break;
+        }
         if normal_upper_tail(middle) > tail {
             lower = middle
         } else {
             upper = middle
         }
     }
-    let z = (lower + upper) / 2.0;
+    let z = converged.unwrap_or((lower + upper) / 2.0);
     let n = count as f64;
     let fraction = accepted as f64 / n;
     let z2 = z * z;
@@ -850,12 +877,15 @@ fn line_intervals(
             }
         }
         Region::Planar(planar) => {
+            // The chain point passed membership, so it is finite, and the stored tolerance is validated.
+            // The checks of `PlanarCut::deficit` therefore hold, and the stored direction needs no copy.
+            let tolerance = Some(planar.options().tolerance.unwrap_or(0.0));
             for cut in planar.cuts() {
                 clip(
                     &mut low,
                     &mut high,
-                    cut.deficit(point, Some(planar.options().tolerance.unwrap_or(0.0)))?,
-                    -cut.direction().dot(&direction),
+                    cut.deficit_prevalidated(point, tolerance)?,
+                    -cut.scaled_direction().dot(&direction),
                 );
             }
         }
@@ -909,6 +939,17 @@ fn line_intervals(
         }
     }
     Ok(intervals)
+}
+
+/// Return the batch size of `RegionSamplingOptions::adaptive_batch_size` after at least one accepted row.
+///
+/// Inputs: the `missing` rows still needed, the `proposals` and `accepted` rows so far (`accepted > 0`),
+/// and the default batch size `full_batch`. Output: `ceil(1.25 * missing * proposals / accepted)`, at least
+/// `missing` and at most `full_batch`. The ratio `proposals / accepted` estimates the proposals per accepted row.
+fn need_sized_batch(missing: usize, proposals: usize, accepted: usize, full_batch: usize) -> usize {
+    let estimate = (1.25 * missing as f64 * proposals as f64 / accepted as f64).ceil();
+    // The cast saturates for a value beyond the range of usize, and the cap then applies.
+    (estimate as usize).max(missing).min(full_batch)
 }
 
 /// Convert a flat finite row buffer into a sample-major matrix of known positive width.

@@ -4,8 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows, unavailable,
-    validate_contained, validate_domain, validate_points,
+    checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows,
+    merge_sorted_labeled_rows, unavailable, validate_contained, validate_domain, validate_points,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
@@ -25,6 +25,10 @@ pub struct BoundingBoxRegion {
     // An evidence-free trial has fitted geometry. A new domain has no fit to seed an update.
     #[serde(skip)]
     has_fitted_box: bool,
+    /// True when the evidence rows are sorted by `compare_rows` without equal rows, as a full update leaves them.
+    /// The next full update then sorts only its new rows and merges the two sorted lists in one pass.
+    #[serde(skip)]
+    evidence_is_sorted: bool,
 }
 
 impl BoundingBoxRegion {
@@ -36,6 +40,7 @@ impl BoundingBoxRegion {
             bounds,
             definition: None,
             has_fitted_box: false,
+            evidence_is_sorted: false,
         })
     }
 
@@ -48,6 +53,7 @@ impl BoundingBoxRegion {
             candidate,
             definition: None,
             has_fitted_box: true,
+            evidence_is_sorted: false,
         }
         .with_evidence(evidence.view())
     }
@@ -69,6 +75,7 @@ impl BoundingBoxRegion {
             candidate,
             definition: Some(definition),
             has_fitted_box: true,
+            evidence_is_sorted: false,
         })
     }
 
@@ -84,6 +91,7 @@ impl BoundingBoxRegion {
         validate_points(samples, self.bounds.dimension())?;
         let labels = self.candidate.contains(samples)?;
         self.definition = Some(box_definition(samples.to_owned(), labels, &self.candidate)?);
+        self.evidence_is_sorted = false;
         Ok(self)
     }
 
@@ -130,6 +138,7 @@ impl BoundingBoxRegion {
                 candidate,
                 definition: None,
                 has_fitted_box: true,
+                evidence_is_sorted: false,
             });
         }
         let (points, labels) = self.merged_evidence(samples, retained)?;
@@ -145,11 +154,14 @@ impl BoundingBoxRegion {
         } else {
             Some(box_definition(points, labels, &candidate)?)
         };
+        // The merged rows are sorted and unique, so a later full update can merge into them.
+        let evidence_is_sorted = definition.is_some();
         Ok(Self {
             bounds: self.bounds.clone(),
             candidate,
             definition,
             has_fitted_box: true,
+            evidence_is_sorted,
         })
     }
 
@@ -220,7 +232,12 @@ impl BoundingBoxRegion {
             }
         }
         // Equal coordinates include either sign of zero. The latest row supplies the label and the coordinate bits.
-        merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
+        // Evidence of a full update is sorted and unique already, so only the new rows need a sort.
+        if self.evidence_is_sorted && self.definition.is_some() {
+            merge_sorted_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
+        } else {
+            merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
+        }
     }
 }
 
@@ -345,6 +362,7 @@ impl CandidateRegion for BoundingBoxRegion {
             candidate,
             definition,
             has_fitted_box: self.has_fitted_box,
+            evidence_is_sorted: false,
         })
     }
 }

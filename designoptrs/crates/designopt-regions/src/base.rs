@@ -690,6 +690,18 @@ pub(crate) fn equal_rows(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>
     first.iter().zip(second).all(|(left, right)| left == right)
 }
 
+/// Return a hash key of a row of finite values: the bit pattern of each value, with negative zero
+/// mapped to positive zero.
+///
+/// For finite values, two keys are equal exactly when `equal_rows` holds, because `==` differs from
+/// bit equality only for the two zeros (and for NaN, which a finite row does not hold). A hash set of
+/// these keys therefore finds an equal row with one lookup instead of one comparison per stored row.
+pub(crate) fn finite_row_key(row: ArrayView1<'_, f64>) -> Vec<u64> {
+    row.iter()
+        .map(|value| if *value == 0.0 { 0 } else { value.to_bits() })
+        .collect()
+}
+
 /// Return row indices in sorted order, with the last row of each group of equal coordinates.
 /// The sort is stable, so the last row is the latest row in the input order.
 pub(crate) fn sorted_unique_last_rows(points: ArrayView2<'_, f64>) -> Vec<usize> {
@@ -721,6 +733,63 @@ pub(crate) fn merge_labeled_rows(
     Ok((
         points.select(Axis(0), &unique),
         merged.select(Axis(0), &unique),
+    ))
+}
+
+/// Return the result of `merge_labeled_rows` when the prior rows are already sorted and unique.
+///
+/// Inputs: prior finite rows sorted by `compare_rows` without two equal rows, their labels, and new finite rows
+/// of the same width with their labels. Output: the sorted unique rows of both tables and their labels.
+/// The new rows are sorted alone with the stable rule of `sorted_unique_last_rows`. One linear pass then merges
+/// the two sorted lists. At equal rows the new row wins, because it comes later in the joined input order,
+/// so the rows, their coordinate bits (also the sign of a zero), and their labels equal those of the full sort.
+/// The work is `O(N log N + M + N)` row comparisons for `M` prior and `N` new rows, instead of
+/// `O((M + N) log(M + N))`.
+pub(crate) fn merge_sorted_labeled_rows(
+    prior: ArrayView2<'_, f64>,
+    prior_labels: ArrayView1<'_, bool>,
+    samples: ArrayView2<'_, f64>,
+    labels: ArrayView1<'_, bool>,
+) -> RegionResult<(Array2<f64>, Array1<bool>)> {
+    if prior.ncols() != samples.ncols()
+        || prior.nrows() != prior_labels.len()
+        || samples.nrows() != labels.len()
+    {
+        return Err(RegionError::InvalidInput(
+            "merged rows need one width and one label per row".into(),
+        ));
+    }
+    let new_order = sorted_unique_last_rows(samples);
+    let mut values: Vec<f64> =
+        Vec::with_capacity((prior.nrows() + new_order.len()) * prior.ncols());
+    let mut merged_labels: Vec<bool> = Vec::with_capacity(prior.nrows() + new_order.len());
+    let (mut old, mut new) = (0, 0);
+    while old < prior.nrows() || new < new_order.len() {
+        let order = if old == prior.nrows() {
+            Ordering::Greater
+        } else if new == new_order.len() {
+            Ordering::Less
+        } else {
+            compare_rows(prior.row(old), samples.row(new_order[new]))
+        };
+        if order == Ordering::Less {
+            values.extend(prior.row(old).iter().copied());
+            merged_labels.push(prior_labels[old]);
+            old += 1;
+        } else {
+            // An equal prior row is replaced by the later new row.
+            if order == Ordering::Equal {
+                old += 1;
+            }
+            values.extend(samples.row(new_order[new]).iter().copied());
+            merged_labels.push(labels[new_order[new]]);
+            new += 1;
+        }
+    }
+    Ok((
+        Array2::from_shape_vec((merged_labels.len(), prior.ncols()), values)
+            .map_err(|error| RegionError::InvalidInput(error.to_string()))?,
+        Array1::from_vec(merged_labels),
     ))
 }
 

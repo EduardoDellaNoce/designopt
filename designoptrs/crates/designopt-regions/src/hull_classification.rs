@@ -5,7 +5,8 @@
 
 use super::ConvexHullRegion;
 use crate::base::{
-    merge_labeled_rows, projection_rounding_factor, unavailable, validate_domain, validate_points,
+    compare_rows, merge_labeled_rows, projection_rounding_factor, unavailable, validate_domain,
+    validate_points,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
@@ -69,6 +70,18 @@ impl HullRegionOptions {
         }
         Ok(())
     }
+}
+
+/// Row-independent parts of one facet-deficit query, prepared once per query.
+struct DeficitTerms {
+    /// Explicit nonnegative tolerance, or None for the automatic allowance.
+    tolerance: Option<f64>,
+    /// Domain widths, which divide coordinate differences in normalized fit coordinates.
+    widths: Array1<f64>,
+    /// Per-facet span `sum(extent_j * |normal_j|)` of the automatic allowance. Empty with a tolerance.
+    spans: Vec<f64>,
+    /// Allowance factor `K = max(10, d + 2)` in units in the last place.
+    factor: f64,
 }
 
 impl ConvexHullRegion {
@@ -204,11 +217,34 @@ impl ConvexHullRegion {
     /// Return tolerance-adjusted facet deficits for finite matching-width query rows.
     /// Explicit tolerance bypasses all automatic allowance construction. None uses the stored tolerance or local allowances.
     /// Positive deficits reject a point. Pending box geometry has no facet matrix and returns an error.
+    /// The output has one row per query row and one column per facet. Each entry is `facet_deficit`.
     pub fn facet_deficits(
         &self,
         samples: ArrayView2<'_, f64>,
         tolerance: Option<f64>,
     ) -> RegionResult<Array2<f64>> {
+        let terms = self.deficit_terms(samples, tolerance)?;
+        let mut result = Array2::zeros((samples.nrows(), self.facets.len()));
+        for (i, point) in samples.rows().into_iter().enumerate() {
+            for facet in 0..self.facets.len() {
+                result[[i, facet]] = self.facet_deficit(point, facet, &terms)?;
+            }
+        }
+        Ok(result)
+    }
+
+    /// Validate a deficit query and prepare the parts of the allowance that do not depend on the row.
+    ///
+    /// Inputs: finite query rows of the domain width and an optional finite nonnegative tolerance.
+    /// None selects the stored tolerance, and then the automatic allowance. Errors: invalid rows or
+    /// tolerance return `InvalidInput`, and a pending hull returns `CapabilityUnavailable`.
+    /// For the automatic allowance, the output holds the coordinate extent of the hull vertices and,
+    /// per facet, the span `sum(extent_j * |normal_j|)`, summed in coordinate order as before.
+    fn deficit_terms(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        tolerance: Option<f64>,
+    ) -> RegionResult<DeficitTerms> {
         validate_points(samples, self.bounds.dimension())?;
         let tolerance = tolerance.or(self.options.classification_tolerance);
         if tolerance.is_some_and(|value| !value.is_finite() || value < 0.0) {
@@ -222,11 +258,13 @@ impl ConvexHullRegion {
                 "pending hull box has no fitted facets",
             ));
         }
+        let dimension = self.bounds.dimension();
         let widths = self.bounds.lengths();
-        let mut extent = Array1::zeros(self.bounds.dimension());
+        let mut spans = Vec::new();
         if tolerance.is_none() {
             // Extreme points attain each coordinate range, so the vertices give the range of all hull points.
-            for j in 0..extent.len() {
+            let mut extent = Array1::zeros(dimension);
+            for j in 0..dimension {
                 let column = self.vertices.column(j);
                 extent[j] = column.iter().copied().fold(f64::NEG_INFINITY, f64::max)
                     - column.iter().copied().fold(f64::INFINITY, f64::min);
@@ -234,64 +272,120 @@ impl ConvexHullRegion {
                     extent[j] /= widths[j];
                 }
             }
-        }
-        let mut result = Array2::zeros((samples.nrows(), self.facets.len()));
-        for (i, point) in samples.rows().into_iter().enumerate() {
-            for facet in 0..self.facets.len() {
-                let projection = self.local_projection(point, facet, widths.view())?;
-                let allowance = if let Some(value) = tolerance {
-                    value
-                } else {
-                    let mut magnitude = 0.0;
+            spans = (0..self.facets.len())
+                .map(|facet| {
                     let mut span = 0.0;
-                    for j in 0..point.len() {
-                        let difference = point[j] - self.classification_references[[facet, j]];
-                        let difference = if self.options.normalize_variables {
-                            difference / widths[j]
-                        } else {
-                            difference
-                        };
-                        let normal = self.classification_normals[[facet, j]].abs();
-                        magnitude += difference.abs() * normal;
-                        span += extent[j] * normal;
+                    for j in 0..dimension {
+                        span += extent[j] * self.classification_normals[[facet, j]].abs();
                     }
-                    let scale = magnitude.max(span).max(f64::MIN_POSITIVE);
-                    // K units in the last place, K = max(10, d + 2): the allowance grows with the
-                    // coordinate count as the forward error bound of the projection sum does.
-                    let allowance =
-                        projection_rounding_factor(point.len()) * (scale.next_up() - scale);
-                    if !magnitude.is_finite() || !span.is_finite() || !allowance.is_finite() {
-                        return Err(unavailable(
-                            GeometryStatus::ArithmeticUnavailable,
-                            "hull rounding allowance is not finite; use an explicit tolerance",
-                        ));
-                    }
-                    allowance
-                };
-                let deficit = projection - self.classification_offsets[facet] - allowance;
-                if !deficit.is_finite() {
-                    return Err(unavailable(
-                        GeometryStatus::ArithmeticUnavailable,
-                        "hull facet deficit is not finite",
-                    ));
-                }
-                result[[i, facet]] = deficit;
+                    span
+                })
+                .collect();
+        }
+        Ok(DeficitTerms {
+            tolerance,
+            widths,
+            spans,
+            factor: projection_rounding_factor(dimension),
+        })
+    }
+
+    /// Return the tolerance-adjusted deficit of one validated query row against one facet.
+    ///
+    /// The projection is `sum(difference_j * normal_j)` in the fit coordinates, from the facet reference point.
+    /// The automatic allowance is `K` units in the last place of `max(magnitude, span, MIN_POSITIVE)`, with
+    /// `K = max(10, d + 2)`, the magnitude `sum(|difference_j| * |normal_j|)`, and the span of `deficit_terms`.
+    /// The allowance grows with the coordinate count as the forward error bound of the projection sum does.
+    /// The projection and the magnitude share one coordinate loop. Each keeps its own sum in coordinate order,
+    /// so both values have the bits of separate loops. Errors come in this order: a projection that is not
+    /// finite, an allowance that is not finite, and a deficit that is not finite (all `ArithmeticUnavailable`).
+    fn facet_deficit(
+        &self,
+        point: ArrayView1<'_, f64>,
+        facet: usize,
+        terms: &DeficitTerms,
+    ) -> RegionResult<f64> {
+        let mut projection = 0.0;
+        let mut magnitude = 0.0;
+        for j in 0..point.len() {
+            let difference = point[j] - self.classification_references[[facet, j]];
+            let difference = if self.options.normalize_variables {
+                difference / terms.widths[j]
+            } else {
+                difference
+            };
+            let normal = self.classification_normals[[facet, j]];
+            projection += difference * normal;
+            magnitude += difference.abs() * normal.abs();
+        }
+        if !projection.is_finite() {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "hull facet projection is not finite",
+            ));
+        }
+        let allowance = if let Some(value) = terms.tolerance {
+            value
+        } else {
+            let span = terms.spans[facet];
+            let scale = magnitude.max(span).max(f64::MIN_POSITIVE);
+            let allowance = terms.factor * (scale.next_up() - scale);
+            if !magnitude.is_finite() || !span.is_finite() || !allowance.is_finite() {
+                return Err(unavailable(
+                    GeometryStatus::ArithmeticUnavailable,
+                    "hull rounding allowance is not finite; use an explicit tolerance",
+                ));
             }
+            allowance
+        };
+        let deficit = projection - self.classification_offsets[facet] - allowance;
+        if !deficit.is_finite() {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "hull facet deficit is not finite",
+            ));
+        }
+        Ok(deficit)
+    }
+
+    /// Classify finite query rows of a fitted hull without the rows-by-facets deficit matrix.
+    ///
+    /// Inputs: finite rows of the domain width. Output: one label and one score per row, equal to those of
+    /// `classify`. This path applies without variant scoring: a row is inside every facet when all its deficits
+    /// are at most zero, and its facet score is its largest deficit. Both are folded per row in facet order,
+    /// as `RegionScoringOptions::score` does with the matrix. The deficits of every row come first and the box
+    /// test second, as in the matrix path, so the first error is the same.
+    pub(super) fn classify_folded(
+        &self,
+        samples: ArrayView2<'_, f64>,
+    ) -> RegionResult<crate::RegionClassification> {
+        let terms = self.deficit_terms(samples, None)?;
+        let mut inside = Vec::with_capacity(samples.nrows());
+        let mut largest = Vec::with_capacity(samples.nrows());
+        let mut deficits = Vec::with_capacity(self.facets.len());
+        for point in samples.rows() {
+            deficits.clear();
+            for facet in 0..self.facets.len() {
+                deficits.push(self.facet_deficit(point, facet, &terms)?);
+            }
+            // The expressions of `RegionScoringOptions::score`, so a tie of the two zeros keeps its sign.
+            inside.push(deficits.iter().all(|value| *value <= 0.0));
+            largest.push(deficits.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        }
+        let mut result = crate::base::classify_box(&self.bounds, samples)?;
+        for i in 0..samples.nrows() {
+            result.is_inside[i] &= inside[i];
+            result.score[i] = result.score[i].max(largest[i]);
         }
         Ok(result)
     }
     /// Return prior labeled rows for a refit. A pending positive-width seed contributes its complete box corners.
     fn refit_prior(&self) -> RegionResult<(Array2<f64>, Array1<bool>)> {
-        let mut rows: Vec<Vec<f64>> = Vec::new();
+        let dimension = self.bounds.dimension();
+        let mut values: Vec<f64> = Vec::new();
         let mut labels = Vec::new();
         if let Some(definition) = &self.definition {
-            rows.extend(
-                definition
-                    .samples()
-                    .rows()
-                    .into_iter()
-                    .map(|row| row.to_vec()),
-            );
+            values.extend(definition.samples().iter().copied());
             labels.extend(definition.is_inside().iter().copied());
         }
         if !self.fitted
@@ -313,15 +407,13 @@ impl ConvexHullRegion {
                 ));
             }
             let corners = crate::box_corners(&self.envelope)?;
-            rows.extend(corners.rows().into_iter().map(|row| row.to_vec()));
+            values.extend(corners.iter().copied());
             labels.extend(std::iter::repeat_n(true, corners.nrows()));
         }
+        // Both tables iterate in row-major order, so the flat buffer holds whole rows in order.
         Ok((
-            Array2::from_shape_vec(
-                (rows.len(), self.bounds.dimension()),
-                rows.into_iter().flatten().collect(),
-            )
-            .map_err(|error| RegionError::InvalidInput(error.to_string()))?,
+            Array2::from_shape_vec((labels.len(), dimension), values)
+                .map_err(|error| RegionError::InvalidInput(error.to_string()))?,
             Array1::from_vec(labels),
         ))
     }
@@ -381,8 +473,17 @@ impl ConvexHullRegion {
         if prior.nrows() == 0 {
             return Ok(None);
         }
+        // Find each prior inside row among the trial rows by binary search over the sorted trial rows.
+        // `compare_rows` returns `Equal` exactly for rows equal under `==`, so the search answers the same
+        // question as a scan of every trial row, with `(P + S) log S` row comparisons instead of `P * S`.
+        let mut order: Vec<usize> = (0..samples.nrows()).collect();
+        order.sort_by(|&first, &second| compare_rows(samples.row(first), samples.row(second)));
         for (row, inside) in prior.rows().into_iter().zip(&prior_labels) {
-            if *inside && !samples.rows().into_iter().any(|point| point == row) {
+            if *inside
+                && order
+                    .binary_search_by(|&index| compare_rows(samples.row(index), row))
+                    .is_err()
+            {
                 return Ok(None);
             }
         }
@@ -493,6 +594,8 @@ impl ConvexHullRegion {
     /// The prior rows are the definition rows and the corners of a pending box. When prior rows exist and
     /// the new labels are mixed, a fresh hull of the new inside rows restricts the prior inside rows: a prior
     /// row stays inside only when that hull accepts it. The fresh fit is the preliminary fit of a mixed-label update.
+    /// Only the prior rows labeled inside are classified, because the restriction cannot change another label.
+    /// An arithmetic failure of a prior row labeled outside is therefore not raised.
     /// The merge then sorts the unique rows, and the latest label wins at a duplicate row.
     /// A failure of the preliminary fit returns its error.
     fn refit_evidence(
@@ -516,9 +619,16 @@ impl ConvexHullRegion {
                 policy,
                 self.options.clone(),
             )?;
-            let allowed = fresh.classify(prior.view())?.is_inside;
-            for (i, value) in prior_labels.iter_mut().enumerate() {
-                *value &= allowed[i];
+            // The restriction can only clear a label, so only the prior rows still labeled inside are classified.
+            // Each row is classified on its own, so their labels equal those of a classification of all rows.
+            let candidates: Vec<usize> = (0..prior_labels.len())
+                .filter(|&i| prior_labels[i])
+                .collect();
+            if !candidates.is_empty() {
+                let allowed = fresh.inside_labels(prior.select(Axis(0), &candidates).view())?;
+                for (position, &i) in candidates.iter().enumerate() {
+                    prior_labels[i] = allowed[position];
+                }
             }
         }
         merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
