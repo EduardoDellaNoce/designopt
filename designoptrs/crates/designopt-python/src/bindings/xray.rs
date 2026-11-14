@@ -771,14 +771,25 @@ pub(super) fn projection_to_python<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     item.set_item("pair", projection.pair)?;
-    item.set_item("samples", projection.samples.to_owned().into_pyarray(py))?;
+    item.set_item(
+        "samples",
+        projection.samples.as_ref().to_owned().into_pyarray(py),
+    )?;
     item.set_item(
         "performance_deficit",
-        projection.performance_deficit.to_owned().into_pyarray(py),
+        projection
+            .performance_deficit
+            .as_ref()
+            .to_owned()
+            .into_pyarray(py),
     )?;
     item.set_item(
         "physical_deficit",
-        projection.physical_deficit.to_owned().into_pyarray(py),
+        projection
+            .physical_deficit
+            .as_ref()
+            .to_owned()
+            .into_pyarray(py),
     )?;
     item.set_item(
         "performance_active",
@@ -788,18 +799,18 @@ pub(super) fn projection_to_python<'py>(
         "performance_measure",
         projection
             .performance_measure
-            .as_ref()
+            .as_deref()
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
     item.set_item(
         "physical_measure",
         projection
             .physical_measure
-            .as_ref()
+            .as_deref()
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
     let channels = PyDict::new(py);
-    for (name, channel) in &projection.numeric_channels {
+    for (name, channel) in projection.numeric_channels.iter() {
         channels.set_item(name, numeric_channel_to_python(py, channel)?)?;
     }
     item.set_item("numeric_channels", &channels)?;
@@ -820,32 +831,29 @@ pub(super) fn projection_to_python<'py>(
         combined.into_any()
     };
     item.set_item("evaluator_output", output)?;
-    item.set_item("score", projection.score.to_owned().into_pyarray(py))?;
+    item.set_item("score", projection.score.to_vec().into_pyarray(py))?;
     item.set_item(
         "is_good_performance",
-        projection.is_good_performance.to_owned().into_pyarray(py),
+        projection.is_good_performance.to_vec().into_pyarray(py),
     )?;
     item.set_item(
         "is_physically_feasible",
-        projection
-            .is_physically_feasible
-            .to_owned()
-            .into_pyarray(py),
+        projection.is_physically_feasible.to_vec().into_pyarray(py),
     )?;
     item.set_item(
         "is_acceptable",
-        projection.is_acceptable.to_owned().into_pyarray(py),
+        projection.is_acceptable.to_vec().into_pyarray(py),
     )?;
-    item.set_item(
-        "is_useful",
-        projection.is_useful.to_owned().into_pyarray(py),
-    )?;
+    item.set_item("is_useful", projection.is_useful.to_vec().into_pyarray(py))?;
     item.set_item(
         "model_rejected",
-        projection.model_rejected.to_owned().into_pyarray(py),
+        projection.model_rejected.to_vec().into_pyarray(py),
     )?;
-    item.set_item("violated_requirement", &projection.violated_requirement)?;
-    item.set_item("source_indices", &projection.source_indices)?;
+    item.set_item(
+        "violated_requirement",
+        projection.violated_requirement.as_slice(),
+    )?;
+    item.set_item("source_indices", projection.source_indices.as_deref())?;
     Ok(item)
 }
 
@@ -954,6 +962,8 @@ pub(super) fn projection_result_to_python<'py>(
     item.set_item("evaluation_batches", result.evaluation_batches)?;
     item.set_item("sampling", metadata_to_python(py, &result.sampling)?)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;
+    // None for a model run or a stored selection; a record of the model run for a relabel.
+    item.set_item("relabel", metadata_to_python(py, &result.relabel)?)?;
     Ok(item)
 }
 

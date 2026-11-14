@@ -49,6 +49,9 @@ pub fn crash_registry() -> designopt_xray::Result<EvaluatorRegistry> {
             })
         }),
     )?;
+    // The crash model returns raw measures, which the limits do not change, so a limit edit
+    // can relabel the retained samples without a model call.
+    registry.declare_limit_independent_measures(CRASH_EVALUATOR_ID)?;
     Ok(registry)
 }
 

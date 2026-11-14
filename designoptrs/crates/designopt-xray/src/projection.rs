@@ -16,38 +16,54 @@ use ndarray::{Array2, ArrayView1, Axis, Slice};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, time::Instant};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 /// One aligned two-variable projection. Primary deficits retain the raw normalized model output.
 /// Only labels, scores, and markers use performance activation. Every physical deficit remains mandatory.
+///
+/// Every row-aligned array is a shared, read-only value (`Arc`). A clone of a projection copies
+/// pointers, not rows. So a pair that reuses the samples of its transposed pair, stored panels
+/// with the same eligible rows, and a relabeled result share one copy of each unchanged array.
+/// `Arc::ptr_eq` tells whether two projections share an array. `Arc::make_mut` gives a private
+/// copy to change. The serialized form holds the values, so sharing never changes a written record.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Projection {
     pub pair: [usize; 2],
-    #[serde(with = "crate::wire::matrix")]
-    pub samples: Array2<f64>,
-    #[serde(with = "crate::wire::matrix")]
-    pub performance_deficit: Array2<f64>,
-    #[serde(with = "crate::wire::matrix")]
-    pub physical_deficit: Array2<f64>,
+    #[serde(with = "crate::wire::shared_matrix")]
+    pub samples: Arc<Array2<f64>>,
+    #[serde(with = "crate::wire::shared_matrix")]
+    pub performance_deficit: Arc<Array2<f64>>,
+    #[serde(with = "crate::wire::shared_matrix")]
+    pub physical_deficit: Arc<Array2<f64>>,
     pub performance_active: Vec<bool>,
-    pub numeric_channels: BTreeMap<String, NumericChannel>,
+    #[serde(with = "crate::wire::shared")]
+    pub numeric_channels: Arc<BTreeMap<String, NumericChannel>>,
     pub chunk_lengths: Vec<usize>,
-    pub batch_metadata: Vec<EvaluatorMetadata>,
-    #[serde(with = "crate::wire::optional_matrix")]
-    pub performance_measure: Option<Array2<f64>>,
-    #[serde(with = "crate::wire::optional_matrix")]
-    pub physical_measure: Option<Array2<f64>>,
-    #[serde(with = "crate::wire::vector")]
-    pub score: Vec<f64>,
-    pub is_good_performance: Vec<bool>,
-    pub is_physically_feasible: Vec<bool>,
-    pub is_acceptable: Vec<bool>,
-    pub is_useful: Vec<bool>,
-    pub model_rejected: Vec<bool>,
+    #[serde(with = "crate::wire::shared")]
+    pub batch_metadata: Arc<Vec<EvaluatorMetadata>>,
+    #[serde(with = "crate::wire::shared_optional_matrix")]
+    pub performance_measure: Option<Arc<Array2<f64>>>,
+    #[serde(with = "crate::wire::shared_optional_matrix")]
+    pub physical_measure: Option<Arc<Array2<f64>>>,
+    #[serde(with = "crate::wire::shared_vector")]
+    pub score: Arc<Vec<f64>>,
+    #[serde(with = "crate::wire::shared")]
+    pub is_good_performance: Arc<Vec<bool>>,
+    #[serde(with = "crate::wire::shared")]
+    pub is_physically_feasible: Arc<Vec<bool>>,
+    #[serde(with = "crate::wire::shared")]
+    pub is_acceptable: Arc<Vec<bool>>,
+    #[serde(with = "crate::wire::shared")]
+    pub is_useful: Arc<Vec<bool>>,
+    #[serde(with = "crate::wire::shared")]
+    pub model_rejected: Arc<Vec<bool>>,
     /// Zero-based violated performance column. None means no ordinary violation or model rejection.
-    pub violated_requirement: Vec<Option<usize>>,
+    #[serde(with = "crate::wire::shared")]
+    pub violated_requirement: Arc<Vec<Option<usize>>>,
     /// Original stored row indices, or None for newly sampled model rows.
-    pub source_indices: Option<Vec<usize>>,
+    /// A record without this field reads as None, as for a plain optional field.
+    #[serde(default, with = "crate::wire::shared_optional")]
+    pub source_indices: Option<Arc<Vec<usize>>>,
 }
 
 /// Complete projections with declared producing inputs, resolved work, native seed, timing, and exact call count.
@@ -62,6 +78,11 @@ pub struct ProjectionResult {
     pub evaluation_batches: usize,
     pub sampling: SamplingDiagnostics,
     pub elapsed_seconds: f64,
+    /// None for a model run or a stored selection. Some for labels that `relabel_projections`
+    /// computed again from an earlier model run: the record names that run. A record without
+    /// this field reads as None, and None is not written, so other records keep their form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relabel: Option<crate::RelabelRecord>,
 }
 
 /// Compute every configured pair using uniform sampling and bounded evaluator batches.
@@ -90,9 +111,10 @@ pub fn compute_projections<E: XRayEvaluator + ?Sized>(
 /// Compute projections with an explicitly supplied native sampling policy and copied declared options.
 /// The mixed box uses outer bounds for displayed coordinates and selected solution bounds for every hidden coordinate.
 /// The pairs come from `XRayConfig::projection_pairs`. With `reuse_samples_of_equivalent_pairs`, a pair
-/// whose two variables an earlier pair already holds in the swapped axis order copies the samples and
+/// whose two variables an earlier pair already holds in the swapped axis order shares the samples and
 /// evaluations of that pair and only swaps its axes; it calls neither the sampler nor the model.
-/// Both pairs have the same sampling box, so the copy is a valid draw for both.
+/// Both pairs have the same sampling box, so the shared draw is valid for both. The pair copies
+/// pointers to the shared arrays, not their rows.
 /// Validate the complete returned sample shape, finite coordinates, and membership before the first model call for each pair.
 /// Record actual sampler calls and optional reported predictor work. Unknown predictor work remains unavailable.
 /// Stored domains invoke neither collaborator and use their source-aware projection path.
@@ -127,6 +149,7 @@ pub fn compute_projections_with_sampler<
     for (&pair, source) in pairs.iter().zip(&sources) {
         control.check()?;
         if let Some(&source) = source.as_ref() {
+            // A clone shares every row-aligned array of the source pair.
             let mut copy = projections[source].clone();
             copy.pair = pair;
             projections.push(copy);
@@ -252,54 +275,31 @@ pub fn compute_projections_with_sampler<
             }
             batches += 1;
         }
-        // The labels need an owned evaluation, and the projection keeps the raw deficits, so this
-        // makes one copy of each deficit matrix. The raw deficits come from evaluations, which
-        // reject NaN, so a separate NaN check of the raw matrices could never fail.
-        let effective = masked_deficits(&raw_p, &raw_f, config)?;
-        let labels = label_evaluation(&effective, config.requirement_space)?;
-        let rejected: Vec<bool> = (0..n)
-            .map(|r| {
-                raw_p
-                    .row(r)
-                    .iter()
-                    .chain(raw_f.row(r).iter())
-                    .any(|&x| x == f64::INFINITY)
-            })
-            .collect();
-        let violated = (0..n)
-            .map(|r| {
-                if rejected[r] || labels.is_good_performance[r] {
-                    return None;
-                }
-                marked_requirement(
-                    effective.performance_deficit().row(r),
-                    config.marker_criterion,
-                    &mut rng,
-                )
-            })
-            .collect();
+        // The raw deficits come from evaluations, which reject NaN, so a separate NaN check of
+        // the raw matrices could never fail.
+        let labels = label_panel(&raw_p, &raw_f, config, &mut rng)?;
         projections.push(Projection {
             pair,
-            samples,
-            performance_deficit: raw_p,
-            physical_deficit: raw_f,
+            samples: Arc::new(samples),
+            performance_deficit: Arc::new(raw_p),
+            physical_deficit: Arc::new(raw_f),
             performance_active: config
                 .quantities
                 .iter()
                 .map(|quantity| quantity.active)
                 .collect(),
-            numeric_channels,
+            numeric_channels: Arc::new(numeric_channels),
             chunk_lengths,
-            batch_metadata,
-            performance_measure: measure_p,
-            physical_measure: measure_f,
-            score: labels.score.to_vec(),
-            is_good_performance: labels.is_good_performance.to_vec(),
-            is_physically_feasible: labels.is_physically_feasible.to_vec(),
-            is_acceptable: labels.is_acceptable.to_vec(),
-            is_useful: labels.is_useful.to_vec(),
-            model_rejected: rejected,
-            violated_requirement: violated,
+            batch_metadata: Arc::new(batch_metadata),
+            performance_measure: measure_p.map(Arc::new),
+            physical_measure: measure_f.map(Arc::new),
+            score: labels.score,
+            is_good_performance: labels.is_good_performance,
+            is_physically_feasible: labels.is_physically_feasible,
+            is_acceptable: labels.is_acceptable,
+            is_useful: labels.is_useful,
+            model_rejected: labels.model_rejected,
+            violated_requirement: labels.violated_requirement,
             source_indices: None,
         });
         control.advance(0, 1, 0)?;
@@ -318,6 +318,70 @@ pub fn compute_projections_with_sampler<
         evaluation_batches: batches,
         sampling,
         elapsed_seconds: start.elapsed().as_secs_f64(),
+        relabel: None,
+    })
+}
+
+/// The labels, scores, rejection flags, and markers of one model panel.
+pub(crate) struct PanelLabels {
+    pub(crate) score: Arc<Vec<f64>>,
+    pub(crate) is_good_performance: Arc<Vec<bool>>,
+    pub(crate) is_physically_feasible: Arc<Vec<bool>>,
+    pub(crate) is_acceptable: Arc<Vec<bool>>,
+    pub(crate) is_useful: Arc<Vec<bool>>,
+    pub(crate) model_rejected: Arc<Vec<bool>>,
+    pub(crate) violated_requirement: Arc<Vec<Option<usize>>>,
+}
+
+/// Label the rows of one model panel from its raw deficits and the current configuration.
+///
+/// Input: aligned raw performance and physical deficits without NaN, and the generator of the
+/// Random marker criterion. Output: the labels of `label_evaluation` on the effective deficits
+/// (inactive finite performance deficits masked to negative infinity), the rejection flag of each
+/// row (some raw deficit is positive infinity), and the marker of each bad row that is not rejected.
+/// The Random criterion draws one value per marked row, in row order. Worst draws nothing.
+/// `compute_projections` and `relabel_projections` both use this function, so a relabel computes
+/// the labels with the same steps as a model run.
+pub(crate) fn label_panel(
+    raw_p: &Array2<f64>,
+    raw_f: &Array2<f64>,
+    config: &XRayConfig,
+    rng: &mut impl Rng,
+) -> Result<PanelLabels> {
+    let n = raw_p.nrows();
+    // The labels need an owned evaluation, and the projection keeps the raw deficits, so this
+    // makes one copy of each deficit matrix.
+    let effective = masked_deficits(raw_p, raw_f, config)?;
+    let labels = label_evaluation(&effective, config.requirement_space)?;
+    let rejected: Vec<bool> = (0..n)
+        .map(|r| {
+            raw_p
+                .row(r)
+                .iter()
+                .chain(raw_f.row(r).iter())
+                .any(|&x| x == f64::INFINITY)
+        })
+        .collect();
+    let violated = (0..n)
+        .map(|r| {
+            if rejected[r] || labels.is_good_performance[r] {
+                return None;
+            }
+            marked_requirement(
+                effective.performance_deficit().row(r),
+                config.marker_criterion,
+                rng,
+            )
+        })
+        .collect();
+    Ok(PanelLabels {
+        score: Arc::new(labels.score.to_vec()),
+        is_good_performance: Arc::new(labels.is_good_performance.to_vec()),
+        is_physically_feasible: Arc::new(labels.is_physically_feasible.to_vec()),
+        is_acceptable: Arc::new(labels.is_acceptable.to_vec()),
+        is_useful: Arc::new(labels.is_useful.to_vec()),
+        model_rejected: Arc::new(rejected),
+        violated_requirement: Arc::new(violated),
     })
 }
 
@@ -411,6 +475,8 @@ pub(crate) fn numeric_layout(
 }
 
 /// Count the bytes of the declared retained numeric channels with checked integer arithmetic.
+/// The count is rows times bytes per row. It counts each panel row, also where panels share one
+/// array, so it can exceed the memory that the shared arrays use.
 pub(crate) fn retained_numeric_bytes(
     layout: &[NumericChannelLayout],
     rows: usize,

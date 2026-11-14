@@ -107,59 +107,13 @@ impl XRaySession {
             .projection_result
             .as_ref()
             .expect("current projections exist");
-        let projection = result.projections.get(projection_index).ok_or_else(|| {
-            XRayError::InvalidInput("projection index outside retained evidence".into())
-        })?;
-        let config = self.domain.config();
-        let [a, b] = projection.pair;
-        let va = &config.variables[a];
-        let vb = &config.variables[b];
-        let points = Array2::from_shape_fn((projection.samples.nrows(), 2), |(r, c)| {
-            projection.samples[(r, projection.pair[c])]
-        });
-        // One point per row and layer, layer by layer, so later layers draw on top of earlier ones.
-        let mut layered_points = Vec::new();
-        let mut colors = Vec::new();
-        for layer in SampleLayer::DRAWING_ORDER {
-            for row in 0..points.nrows() {
-                if let Some(color) = layer.color(projection, row, config) {
-                    layered_points.push([points[(row, 0)], points[(row, 1)]]);
-                    colors.push(color);
-                }
-            }
-        }
-        let points =
-            Array2::from_shape_fn((layered_points.len(), 2), |(r, c)| layered_points[r][c]);
-        let boxes = [BoxOverlay {
-            lower: [va.box_lower, vb.box_lower],
-            upper: [va.box_upper, vb.box_upper],
-            color: [100, 190, 255],
-        }];
-        let options = PlotOptions {
-            title: format!(
-                "{} × {} — {} evidence",
-                va.label(),
-                vb.label(),
-                if config.sample_data.is_some() {
-                    "stored observation"
-                } else {
-                    "sampled"
-                }
-            ),
-            x_label: va.label(),
-            y_label: vb.label(),
+        projection_svg_of(
+            self.domain.config(),
+            result,
+            projection_index,
             width,
             height,
-            x_limits: Some((va.lower, va.upper)),
-            y_limits: Some((vb.lower, vb.upper)),
-            max_points: points.nrows().saturating_add(boxes.len()).max(1),
-        };
-        Ok(scatter_svg_colored_with_boxes(
-            points.view(),
-            &colors,
-            &boxes,
-            &options,
-        )?)
+        )
     }
 
     /// Encode current projections as a quoted CSV table with full designs, labels, deficits, and available raw measures.
@@ -172,110 +126,7 @@ impl XRaySession {
             .projection_result
             .as_ref()
             .expect("current projections exist");
-        let config = self.domain.config();
-        let raw_p = result
-            .projections
-            .first()
-            .is_some_and(|p| p.performance_measure.is_some());
-        let raw_f = result
-            .projections
-            .first()
-            .is_some_and(|p| p.physical_measure.is_some());
-        let mut header = vec![
-            "projection".into(),
-            "sample".into(),
-            "x_variable".into(),
-            "y_variable".into(),
-        ];
-        header.extend(
-            config
-                .variables
-                .iter()
-                .map(|v| format!("design:{}", v.name)),
-        );
-        header.extend(
-            [
-                "good_performance",
-                "physically_feasible",
-                "acceptable",
-                "useful",
-                "model_rejected",
-                "violated_requirement",
-                "score",
-            ]
-            .into_iter()
-            .map(str::to_owned),
-        );
-        for (prefix, quantities) in [
-            ("performance_deficit", &config.quantities),
-            ("physical_deficit", &config.physical_quantities),
-        ] {
-            header.extend(quantities.iter().map(|q| format!("{prefix}:{}", q.name)));
-        }
-        if raw_p {
-            header.extend(
-                config
-                    .quantities
-                    .iter()
-                    .map(|q| format!("performance_measure:{}", q.name)),
-            );
-        }
-        if raw_f {
-            header.extend(
-                config
-                    .physical_quantities
-                    .iter()
-                    .map(|q| format!("physical_measure:{}", q.name)),
-            );
-        }
-        let mut bytes = Vec::new();
-        append_csv_row(&mut bytes, &header);
-        // A name is the same on every row, so each name is made spreadsheet-safe once.
-        let quantity_names: Vec<String> = config
-            .quantities
-            .iter()
-            .map(|quantity| spreadsheet_safe(&quantity.name))
-            .collect();
-        for (i, p) in result.projections.iter().enumerate() {
-            let x_name = spreadsheet_safe(&config.variables[p.pair[0]].name);
-            let y_name = spreadsheet_safe(&config.variables[p.pair[1]].name);
-            for r in 0..p.samples.nrows() {
-                let mut row = CsvRow::new(&mut bytes);
-                row.value(i);
-                row.value(r);
-                row.text(&x_name);
-                row.text(&y_name);
-                for value in p.samples.row(r) {
-                    row.value(value);
-                }
-                for flag in [
-                    p.is_good_performance[r],
-                    p.is_physically_feasible[r],
-                    p.is_acceptable[r],
-                    p.is_useful[r],
-                    p.model_rejected[r],
-                ] {
-                    row.value(flag);
-                }
-                row.text(p.violated_requirement[r].map_or("", |q| quantity_names[q].as_str()));
-                row.value(p.score[r]);
-                for channel in [&p.performance_deficit, &p.physical_deficit] {
-                    for value in channel.row(r) {
-                        row.value(value);
-                    }
-                }
-                for channel in [&p.performance_measure, &p.physical_measure]
-                    .into_iter()
-                    .flatten()
-                {
-                    for value in channel.row(r) {
-                        row.value(value);
-                    }
-                }
-                row.end();
-            }
-        }
-        Ok(bytes)
+        Ok(results_csv_of(self.domain.config(), result))
     }
 
     /// Encode a versioned current session. Reject stale projection or optimization evidence rather than mixing inputs.
@@ -286,7 +137,7 @@ impl XRaySession {
         {
             return Err(XRayError::StaleResult);
         }
-        let archive = SessionArchiveRef {
+        session_json_of(&SessionArchiveRef {
             schema_version: 4,
             configuration: self.domain.config(),
             projections: self.projection_result.as_ref(),
@@ -294,9 +145,33 @@ impl XRaySession {
             optimization_configuration: self.optimization_configuration.as_ref(),
             projection_freshness: self.projections_configuration_status()?,
             optimization_freshness: self.optimization_configuration_status()?,
-        };
-        serde_json::to_vec_pretty(&archive)
-            .map_err(|error| XRayError::InvalidInput(error.to_string()))
+        })
+    }
+
+    /// Copy the evidence of one bundle export: the current configuration, the projections, the
+    /// optimization evidence without its detailed native arrays, and both freshness records.
+    ///
+    /// The freshness checks run here, once for the whole bundle, with the errors of `results_csv`
+    /// and `session_json`. The projection arrays are shared, not copied (see `Projection`), so the
+    /// copy costs no pass over the rows. The copy describes the session at this moment; later edits
+    /// do not change it. `BundleEvidence::write` then builds and writes the files, on any thread.
+    pub fn bundle_evidence(&self) -> Result<BundleEvidence> {
+        if !self.projections_current()
+            || (self.optimization_result.is_some() && !self.optimization_current())
+        {
+            return Err(XRayError::StaleResult);
+        }
+        Ok(BundleEvidence {
+            projection_freshness: self.projections_configuration_status()?,
+            optimization_freshness: self.optimization_configuration_status()?,
+            configuration: self.domain.config().clone(),
+            projections: self
+                .projection_result
+                .clone()
+                .expect("current projections exist"),
+            optimization: self.optimization_result.as_ref().map(portable_optimization),
+            optimization_configuration: self.optimization_configuration.clone(),
+        })
     }
 
     /// Restore a version 4 session from bounded JSON bytes with a fresh process-local identity and no executable model.
@@ -439,20 +314,56 @@ impl XRaySession {
 
     /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
     /// Publish a complete staged directory through one rename. Existing paths are never overwritten.
+    /// The freshness checks run once for the whole bundle, in `bundle_evidence`.
     pub fn export_bundle(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
+        self.bundle_evidence()?.write(path)
+    }
+}
+
+/// The evidence of one bundle export, copied by `XRaySession::bundle_evidence` at one moment.
+///
+/// It holds the current configuration, the projection result with shared arrays, the portable
+/// optimization evidence, and both freshness records. It owns its values and is `Send`, so a
+/// worker thread can write it while the window goes on. The written files equal those that
+/// `export_bundle` writes for the session at the moment of the copy.
+pub struct BundleEvidence {
+    configuration: XRayConfig,
+    projections: ProjectionResult,
+    optimization: Option<OptimizationResult>,
+    optimization_configuration: Option<ConfigurationStamp>,
+    projection_freshness: ConfigurationStatus,
+    optimization_freshness: ConfigurationStatus,
+}
+
+impl BundleEvidence {
+    /// Create a new export directory containing CSV, versioned session JSON, and one SVG per pair.
+    /// Build every file in memory first, then fill an owned staging directory and publish it
+    /// through one rename. Existing paths are never overwritten; a failure removes the staging
+    /// directory. Return the paths of the published files.
+    pub fn write(&self, path: impl AsRef<Path>) -> Result<Vec<PathBuf>> {
         let path = path.as_ref();
         let mut files = vec![
-            ("results.csv".to_owned(), self.results_csv()?),
-            ("session.json".to_owned(), self.session_json()?),
+            (
+                "results.csv".to_owned(),
+                results_csv_of(&self.configuration, &self.projections),
+            ),
+            (
+                "session.json".to_owned(),
+                session_json_of(&SessionArchiveRef {
+                    schema_version: 4,
+                    configuration: &self.configuration,
+                    projections: Some(&self.projections),
+                    optimization: self.optimization.as_ref(),
+                    optimization_configuration: self.optimization_configuration.as_ref(),
+                    projection_freshness: self.projection_freshness.clone(),
+                    optimization_freshness: self.optimization_freshness.clone(),
+                })?,
+            ),
         ];
-        let count = self
-            .projection_result
-            .as_ref()
-            .expect("CSV export requires current evidence")
-            .projections
-            .len();
-        for i in 0..count {
-            let svg = self.projection_svg(i, 900, 600)?.svg.into_bytes();
+        for i in 0..self.projections.projections.len() {
+            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 600)?
+                .svg
+                .into_bytes();
             files.push((format!("projection-{}.svg", i + 1), svg));
         }
         if path.exists() {
@@ -496,6 +407,205 @@ impl XRaySession {
         let created = publish?;
         Ok(created)
     }
+}
+
+/// Copy optimization evidence without its detailed native arrays, which portable JSON omits.
+fn portable_optimization(result: &OptimizationResult) -> OptimizationResult {
+    OptimizationResult {
+        producing_configuration: result.producing_configuration.clone(),
+        configuration: result.configuration.clone(),
+        candidate_lower: result.candidate_lower.clone(),
+        candidate_upper: result.candidate_upper.clone(),
+        options: result.options.clone(),
+        seed: result.seed,
+        random_algorithm: result.random_algorithm.clone(),
+        evaluated_rows: result.evaluated_rows,
+        evaluation_batches: result.evaluation_batches,
+        n_iterations: result.n_iterations,
+        termination_reason: result.termination_reason,
+        final_measure: result.final_measure,
+        elapsed_seconds: result.elapsed_seconds,
+        iteration_history: result.iteration_history.clone(),
+        diagnostics: None,
+    }
+}
+
+/// Render projection `projection_index` of `result` as a self-contained SVG with the display
+/// fields of `config`: category colors, axis labels, and the solution rectangle.
+/// Input: a record that describes `config` numerically. Return an error for an invalid panel
+/// index or plotting resource limits. No freshness check runs here.
+fn projection_svg_of(
+    config: &XRayConfig,
+    result: &ProjectionResult,
+    projection_index: usize,
+    width: u32,
+    height: u32,
+) -> Result<SvgPlot> {
+    let projection = result.projections.get(projection_index).ok_or_else(|| {
+        XRayError::InvalidInput("projection index outside retained evidence".into())
+    })?;
+    let [a, b] = projection.pair;
+    let va = &config.variables[a];
+    let vb = &config.variables[b];
+    let points = Array2::from_shape_fn((projection.samples.nrows(), 2), |(r, c)| {
+        projection.samples[(r, projection.pair[c])]
+    });
+    // One point per row and layer, layer by layer, so later layers draw on top of earlier ones.
+    let mut layered_points = Vec::new();
+    let mut colors = Vec::new();
+    for layer in SampleLayer::DRAWING_ORDER {
+        for row in 0..points.nrows() {
+            if let Some(color) = layer.color(projection, row, config) {
+                layered_points.push([points[(row, 0)], points[(row, 1)]]);
+                colors.push(color);
+            }
+        }
+    }
+    let points = Array2::from_shape_fn((layered_points.len(), 2), |(r, c)| layered_points[r][c]);
+    let boxes = [BoxOverlay {
+        lower: [va.box_lower, vb.box_lower],
+        upper: [va.box_upper, vb.box_upper],
+        color: [100, 190, 255],
+    }];
+    let options = PlotOptions {
+        title: format!(
+            "{} × {} — {} evidence",
+            va.label(),
+            vb.label(),
+            if config.sample_data.is_some() {
+                "stored observation"
+            } else {
+                "sampled"
+            }
+        ),
+        x_label: va.label(),
+        y_label: vb.label(),
+        width,
+        height,
+        x_limits: Some((va.lower, va.upper)),
+        y_limits: Some((vb.lower, vb.upper)),
+        max_points: points.nrows().saturating_add(boxes.len()).max(1),
+    };
+    Ok(scatter_svg_colored_with_boxes(
+        points.view(),
+        &colors,
+        &boxes,
+        &options,
+    )?)
+}
+
+/// Encode the projections of `result` as a quoted CSV table with the names of `config`: full
+/// designs, labels, deficits, and available raw measures. Header names include quantity names
+/// and channel type. Signed infinity remains explicit text. No freshness check runs here.
+fn results_csv_of(config: &XRayConfig, result: &ProjectionResult) -> Vec<u8> {
+    let raw_p = result
+        .projections
+        .first()
+        .is_some_and(|p| p.performance_measure.is_some());
+    let raw_f = result
+        .projections
+        .first()
+        .is_some_and(|p| p.physical_measure.is_some());
+    let mut header = vec![
+        "projection".into(),
+        "sample".into(),
+        "x_variable".into(),
+        "y_variable".into(),
+    ];
+    header.extend(
+        config
+            .variables
+            .iter()
+            .map(|v| format!("design:{}", v.name)),
+    );
+    header.extend(
+        [
+            "good_performance",
+            "physically_feasible",
+            "acceptable",
+            "useful",
+            "model_rejected",
+            "violated_requirement",
+            "score",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    for (prefix, quantities) in [
+        ("performance_deficit", &config.quantities),
+        ("physical_deficit", &config.physical_quantities),
+    ] {
+        header.extend(quantities.iter().map(|q| format!("{prefix}:{}", q.name)));
+    }
+    if raw_p {
+        header.extend(
+            config
+                .quantities
+                .iter()
+                .map(|q| format!("performance_measure:{}", q.name)),
+        );
+    }
+    if raw_f {
+        header.extend(
+            config
+                .physical_quantities
+                .iter()
+                .map(|q| format!("physical_measure:{}", q.name)),
+        );
+    }
+    let mut bytes = Vec::new();
+    append_csv_row(&mut bytes, &header);
+    // A name is the same on every row, so each name is made spreadsheet-safe once.
+    let quantity_names: Vec<String> = config
+        .quantities
+        .iter()
+        .map(|quantity| spreadsheet_safe(&quantity.name))
+        .collect();
+    for (i, p) in result.projections.iter().enumerate() {
+        let x_name = spreadsheet_safe(&config.variables[p.pair[0]].name);
+        let y_name = spreadsheet_safe(&config.variables[p.pair[1]].name);
+        for r in 0..p.samples.nrows() {
+            let mut row = CsvRow::new(&mut bytes);
+            row.value(i);
+            row.value(r);
+            row.text(&x_name);
+            row.text(&y_name);
+            for value in p.samples.row(r) {
+                row.value(value);
+            }
+            for flag in [
+                p.is_good_performance[r],
+                p.is_physically_feasible[r],
+                p.is_acceptable[r],
+                p.is_useful[r],
+                p.model_rejected[r],
+            ] {
+                row.value(flag);
+            }
+            row.text(p.violated_requirement[r].map_or("", |q| quantity_names[q].as_str()));
+            row.value(p.score[r]);
+            for channel in [&p.performance_deficit, &p.physical_deficit] {
+                for value in channel.row(r) {
+                    row.value(value);
+                }
+            }
+            for channel in [&p.performance_measure, &p.physical_measure]
+                .into_iter()
+                .flatten()
+            {
+                for value in channel.row(r) {
+                    row.value(value);
+                }
+            }
+            row.end();
+        }
+    }
+    bytes
+}
+
+/// Serialize one session archive as pretty JSON. No freshness check runs here.
+fn session_json_of(archive: &SessionArchiveRef<'_>) -> Result<Vec<u8>> {
+    serde_json::to_vec_pretty(archive).map_err(|error| XRayError::InvalidInput(error.to_string()))
 }
 
 /// Write validated bytes exclusively to a fresh file; remove only the file this call created after write failure.

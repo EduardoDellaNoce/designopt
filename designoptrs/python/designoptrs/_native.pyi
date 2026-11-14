@@ -2143,6 +2143,17 @@ class XRaySession(Generic[MetadataT]):
         """Use checked native inputs and return copied evidence for compute_optimization."""
         ...
 
+    def relabel_projections(self, *, scope: Literal['labels', 'labels-and-limits']='labels', seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
+        """Relabel the retained model projections for the current inputs without a sampler or model call.
+
+        ``labels`` admits activation, requirement-space, marker-criterion, and optimization-option edits.
+        ``labels-and-limits`` also admits limit edits and converts deficits again from the retained raw
+        measures. Use it only for an evaluator whose raw measures do not depend on the limits.
+        The evidence keeps the samples, seed, and counts of the earlier model run, and ``relabel`` names it.
+        Commit the candidate with ``commit``. Another edit, or stored observations, raise ValueError.
+        """
+        ...
+
     def commit(self, result: CheckedXRayResult[MetadataT]) -> None:
         """Use checked native inputs and return copied evidence for commit."""
         ...
@@ -3156,8 +3167,12 @@ class CandidateSliceData:
         """Render retained geometry; camera settings apply to three-dimensional slices."""
         ...
 
-def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000) -> CandidateSliceData:
-    """Sample one to three displayed coordinates within an explicit envelope under checked grid and batch limits."""
+def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000, coarse_grid_stride: int | None=None) -> CandidateSliceData:
+    """Sample one to three displayed coordinates within an explicit envelope under checked grid and batch limits.
+
+    ``coarse_grid_stride=None`` classifies every grid node. A positive stride classifies every stride-th node first and
+    refines only cells near a label change, so it queries fewer designs but can miss a feature smaller than a coarse cell.
+    """
     ...
 
 def ackley(points: ArrayLike, *, a: float=20.0, b: float=0.2, c: float=6.283185307179586) -> FloatArray:

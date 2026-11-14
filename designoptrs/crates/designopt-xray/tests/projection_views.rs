@@ -58,10 +58,12 @@ fn matrix_view_orders_rows_by_vertical_variable_and_reuses_equivalent_pairs() {
         result.projections[0].performance_deficit
     );
     let mut contradictory = result.clone();
-    contradictory.projections[2]
-        .performance_measure
-        .as_mut()
-        .unwrap()[(0, 0)] += 1.0;
+    std::sync::Arc::make_mut(
+        contradictory.projections[2]
+            .performance_measure
+            .as_mut()
+            .unwrap(),
+    )[(0, 0)] += 1.0;
     assert!(session.commit_projections(contradictory).is_err());
     session.commit_projections(result).unwrap();
 

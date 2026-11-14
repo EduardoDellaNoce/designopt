@@ -4,9 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{
-    EvaluatorRegistry, OptimizationResult, ProjectionResult, Result, SamplingDiagnostics,
-    SamplingOutcome, StoredTrimResult, XRayDomain, XRayError, compute_optimization,
-    compute_projections_with_sampler,
+    EvaluatorRegistry, OptimizationResult, ProjectionResult, RelabelScope, Result,
+    SamplingDiagnostics, SamplingOutcome, StoredTrimResult, XRayDomain, XRayError,
+    compute_optimization, compute_projections_with_sampler, relabel_projections,
 };
 use std::{
     sync::{
@@ -111,11 +111,14 @@ impl JobControl {
     }
 }
 
-/// Select a complete projection refresh or box solution space optimization.
+/// Select a complete projection refresh, box solution space optimization, or a relabel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobKind {
     Projections,
     Optimization,
+    /// A relabel of retained model projections (see `relabel_projections`). No sampler or model
+    /// runs. `XRayWorker::start_relabel` starts it; `XRayWorker::start` rejects it.
+    Relabel,
 }
 
 /// A complete worker result. The live session must still verify its producing configuration.
@@ -190,7 +193,36 @@ impl XRayWorker {
         registry: &EvaluatorRegistry,
         seed: u64,
     ) -> Result<()> {
-        self.start_job(kind, domain, registry, seed, false)
+        if kind == JobKind::Relabel {
+            return Err(XRayError::InvalidInput(
+                "a relabel needs retained projections; use start_relabel".into(),
+            ));
+        }
+        self.start_job(kind, domain, registry, seed, false, None)
+    }
+
+    /// Start a relabel of `previous` for the current inputs of a copied domain (see
+    /// `relabel_projections`). The job calls neither the sampler nor the model.
+    ///
+    /// The worker also runs `check_projection_record` on the result, as `start_with_checked_records`
+    /// does, and returns a failed check as its error. An inadmissible edit fails in the worker with
+    /// the error of `relabel_scope`. `previous` is a cheap copy: its arrays are shared.
+    pub fn start_relabel(
+        &mut self,
+        domain: &XRayDomain,
+        registry: &EvaluatorRegistry,
+        previous: ProjectionResult,
+        scope: RelabelScope,
+        seed: u64,
+    ) -> Result<()> {
+        self.start_job(
+            JobKind::Relabel,
+            domain,
+            registry,
+            seed,
+            true,
+            Some((Box::new(previous), scope)),
+        )
     }
 
     /// Start a job as `start` does. A projection job also runs `check_projection_record` on its
@@ -205,10 +237,11 @@ impl XRayWorker {
         registry: &EvaluatorRegistry,
         seed: u64,
     ) -> Result<()> {
-        self.start_job(kind, domain, registry, seed, true)
+        self.start_job(kind, domain, registry, seed, true, None)
     }
 
     /// Start a job; `checked_records` selects the record check of a projection result in the worker.
+    /// `relabel` holds the retained projections and the scope of a relabel job.
     fn start_job(
         &mut self,
         kind: JobKind,
@@ -216,6 +249,7 @@ impl XRayWorker {
         registry: &EvaluatorRegistry,
         seed: u64,
         checked_records: bool,
+        relabel: Option<(Box<ProjectionResult>, RelabelScope)>,
     ) -> Result<()> {
         if self.is_busy() {
             return Err(XRayError::Worker(
@@ -244,13 +278,20 @@ impl XRayWorker {
                     Ok(JobResult::Projections(Box::new(result)))
                 };
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Some((previous, scope)) = &relabel {
+                        return projections(relabel_projections(
+                            &domain,
+                            previous,
+                            *scope,
+                            seed,
+                            &worker_control,
+                        ));
+                    }
                     if domain.config().sample_data.is_some() {
                         return match kind {
-                            JobKind::Projections => projections(crate::compute_stored_projections(
-                                &domain,
-                                seed,
-                                &worker_control,
-                            )),
+                            JobKind::Projections | JobKind::Relabel => projections(
+                                crate::compute_stored_projections(&domain, seed, &worker_control),
+                            ),
                             JobKind::Optimization => {
                                 crate::compute_stored_trim(&domain, seed, &worker_control)
                                     .map(|result| JobResult::StoredTrim(Box::new(result)))
@@ -259,7 +300,7 @@ impl XRayWorker {
                     }
                     let mut evaluator = registry.create_for_domain(&domain)?;
                     match kind {
-                        JobKind::Projections => {
+                        JobKind::Projections | JobKind::Relabel => {
                             let mut sampler = registry.samplers.create_for_domain(&domain)?;
                             projections(compute_projections_with_sampler(
                                 &domain,

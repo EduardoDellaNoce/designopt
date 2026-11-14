@@ -281,6 +281,8 @@ enum ModelFactory {
 struct RegistryEntry {
     version: String,
     factory: ModelFactory,
+    /// The model declared limit-independent raw measures (see `declare_limit_independent_measures`).
+    limit_independent_measures: bool,
 }
 
 /// An explicit registry of compiled Rust evaluators. Registration never loads source code or Python modules.
@@ -311,6 +313,7 @@ impl EvaluatorRegistry {
             RegistryEntry {
                 version,
                 factory: ModelFactory::Plain(factory),
+                limit_independent_measures: false,
             },
         );
         Ok(())
@@ -337,9 +340,28 @@ impl EvaluatorRegistry {
             RegistryEntry {
                 version,
                 factory: ModelFactory::Declared { inputs, factory },
+                limit_independent_measures: false,
             },
         );
         Ok(())
+    }
+    /// Declare that the registered model `id` returns raw measures that do not depend on the
+    /// quantity limits, and deficits that equal the limit conversion of `MeasuresEvaluator`.
+    /// A `MeasuresEvaluator` meets both conditions. The declaration permits
+    /// `RelabelScope::LabelsAndLimits` for this model, so a limit edit can relabel the retained
+    /// samples without a model call. Return an error for an unregistered ID.
+    pub fn declare_limit_independent_measures(&mut self, id: &str) -> Result<()> {
+        let entry = self.entries.get_mut(id).ok_or_else(|| {
+            XRayError::InvalidInput(format!("Rust evaluator '{id}' is not registered"))
+        })?;
+        entry.limit_independent_measures = true;
+        Ok(())
+    }
+    /// Return whether the model of `config` declared limit-independent raw measures.
+    /// An unregistered model or a version mismatch gives false.
+    pub fn limit_independent_measures(&self, config: &XRayConfig) -> bool {
+        self.entry(config)
+            .is_ok_and(|entry| entry.limit_independent_measures)
     }
     /// Attach the selected compiled model's live input observer to the owning domain. No model evaluation occurs.
     /// Plain factories preserve explicitly attached live observers but do not certify imported input records.

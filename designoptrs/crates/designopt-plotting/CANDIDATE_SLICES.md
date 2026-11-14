@@ -38,6 +38,26 @@ The default three-dimensional grid has 1,030,301 queried nodes.
 Batching changes memory and timing, not the intended geometry.
 This requires each row's classification to be independent of other rows in its batch.
 
+## Coarse-to-fine classification
+
+`CandidatePlotOptions::coarse_grid_stride` defaults to `None`.
+`None` classifies every node of the grid.
+`Some(s)` with a positive `s` selects coarse-to-fine classification in four steps:
+
+1. The classifier labels the coarse grid: every `s`-th position on each axis and the last position.
+2. A coarse cell whose corner labels differ contains a label change. It and its neighbor cells are marked.
+3. The classifier labels every other node of the marked cells.
+4. Each remaining node takes the common label of its coarse cell.
+   Its score is the multilinear interpolant of the corner scores.
+
+Two adjacent unmarked cells share a corner, so they have the same label.
+The interpolated scores never exceed the largest corner magnitude, so the contour border does not change.
+For a region that is large compared with a coarse cell, the geometry equals that of the full grid.
+A disk at the default 2D step and `s = 8` needs 73,892 instead of 1,002,001 classifier rows.
+A hole, an island, or a thin feature inside cells with equal corner labels is missed.
+This reduces thoroughness, so the option is off by default.
+The grid cap still applies to the full grid, because every node keeps a label.
+
 `CandidateSliceData` records the actual query count and callback count.
 It stores intervals in one dimension, filled triangles in two, and indexed triangles in three.
 The Python wrapper exposes copied geometry and an `svg` method.

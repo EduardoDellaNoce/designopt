@@ -186,8 +186,14 @@ fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     };
     let control = JobControl::new(30.0).unwrap();
     let result = compute_projections(&domain, &mut forbidden, 7, &control).unwrap();
-    assert_eq!(result.projections[0].source_indices, Some(vec![0, 1, 4]));
-    assert_eq!(result.projections[1].source_indices, Some(vec![0, 2, 4]));
+    assert_eq!(
+        result.projections[0].source_indices.as_deref(),
+        Some(&vec![0, 1, 4])
+    );
+    assert_eq!(
+        result.projections[1].source_indices.as_deref(),
+        Some(&vec![0, 2, 4])
+    );
     assert_eq!(result.projections[2].samples.dim(), (0, 3));
     assert_eq!(result.evaluation_batches, 0);
     assert_eq!(result.sampling.calls, 0);
@@ -212,14 +218,16 @@ fn stored_projections_keep_variable_panel_counts_and_zero_model_work() {
     .unwrap();
     assert!(restored.projections_current());
     assert_eq!(
-        restored.projection_result().unwrap().projections[0].source_indices,
-        Some(vec![0, 1, 4])
+        restored.projection_result().unwrap().projections[0]
+            .source_indices
+            .as_deref(),
+        Some(&vec![0, 1, 4])
     );
     assert!(restored.projection_svg(2, 500, 400).is_ok());
     assert!(restored.select_nearest(2, 0.0, 0.0).is_err());
     let mut tampered =
         compute_stored_projections(&restored.domain, 7, &JobControl::new(30.0).unwrap()).unwrap();
-    tampered.projections[0].samples[(0, 0)] += 0.1;
+    std::sync::Arc::make_mut(&mut tampered.projections[0].samples)[(0, 0)] += 0.1;
     assert!(restored.commit_projections(tampered).is_err());
     let mut worker = designopt_xray::XRayWorker::default();
     worker
@@ -370,8 +378,8 @@ fn positive_infinity_rejects_a_row_in_a_column_without_an_upper_limit() {
     let projections =
         compute_stored_projections(&domain, 0, &JobControl::new(30.0).unwrap()).unwrap();
     let panel = &projections.projections[0];
-    assert_eq!(panel.model_rejected, vec![false, true]);
-    assert_eq!(panel.is_good_performance, vec![true, false]);
+    assert_eq!(*panel.model_rejected, vec![false, true]);
+    assert_eq!(*panel.is_good_performance, vec![true, false]);
     let trimmed = trim_stored_box(&domain, None, 0).unwrap();
     assert_eq!(trimmed.total_valid_rows, 1);
 }

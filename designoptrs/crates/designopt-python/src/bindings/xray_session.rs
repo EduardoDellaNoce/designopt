@@ -8,9 +8,9 @@ use super::xray::{
 use super::{PyDesignBox, PyDesignEvaluation, RealArray2};
 use designopt_xray::{
     InputProvider, InputSnapshot, JobControl, JobProgress, JobResult, OptimizationResult,
-    PredictionWork, ProjectionSampler, ProjectionSampling, SamplingOutcome, XRayConfig, XRayDomain,
-    XRayError, XRayEvaluation, XRayEvaluator, XRaySession, compute_optimization,
-    compute_projections, compute_projections_with_sampler,
+    PredictionWork, ProjectionSampler, ProjectionSampling, RelabelScope, SamplingOutcome,
+    XRayConfig, XRayDomain, XRayError, XRayEvaluation, XRayEvaluator, XRaySession,
+    compute_optimization, compute_projections, compute_projections_with_sampler,
 };
 use ndarray::ArrayView2;
 use numpy::IntoPyArray;
@@ -1023,6 +1023,50 @@ impl PyXRaySession {
         let result = result.map_err(xray_error)?;
         Ok(PyCheckedXRayResult {
             inner: JobResult::Optimization(Box::new(result)),
+            progress: Some(control.progress().map_err(xray_error)?),
+        })
+    }
+
+    /// Relabel the retained model projections for the current inputs without a sampler or model call.
+    ///
+    /// `scope` is "labels" (activation, requirement space, marker criterion, and optimization
+    /// options) or "labels-and-limits" (also quantity limits; the deficits of a group with changed
+    /// limits are converted again from the retained raw measures). Pass "labels-and-limits" only for
+    /// an evaluator whose raw measures do not depend on the limits. Return a checked candidate that
+    /// keeps the samples, seed, and counts of the earlier model run; `evidence["relabel"]` names that
+    /// run. Commit it with `commit`. Missing projections or another edit raise ValueError.
+    #[pyo3(signature = (*, scope="labels", seed=0, control=None, maximum_seconds=None))]
+    fn relabel_projections(
+        &self,
+        scope: &str,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+        control: Option<&PyXRayJobControl>,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] maximum_seconds: Option<f64>,
+    ) -> PyResult<PyCheckedXRayResult> {
+        let scope = match scope {
+            "labels" => RelabelScope::Labels,
+            "labels-and-limits" => RelabelScope::LabelsAndLimits,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "relabel scope must be labels or labels-and-limits",
+                ));
+            }
+        };
+        take_error(&self.errors)?;
+        let previous = self.inner.projection_result().ok_or_else(|| {
+            PyValueError::new_err("relabel needs retained projections; commit projections first")
+        })?;
+        let (control, _) = control_for(&self.inner.domain, control, maximum_seconds)?;
+        let result = designopt_xray::relabel_projections(
+            &self.inner.domain,
+            previous,
+            scope,
+            seed,
+            &control,
+        );
+        take_error(&self.errors)?;
+        Ok(PyCheckedXRayResult {
+            inner: JobResult::Projections(Box::new(result.map_err(xray_error)?)),
             progress: Some(control.progress().map_err(xray_error)?),
         })
     }

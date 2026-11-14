@@ -20,7 +20,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
     time::Instant,
 };
@@ -580,6 +580,8 @@ pub(crate) fn stored_deficits(
 /// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
 /// The stored values are scanned once by `XRayConfig::validate`. The later steps read the
 /// validated observations directly and copy no raw measure that the result does not keep.
+/// Panels with the same eligible rows share one set of arrays (see `Projection`), so each
+/// distinct row list is copied once. The values of every panel are those of a separate copy.
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -621,15 +623,34 @@ pub fn compute_stored_projections(
         })
         .collect();
     let pairs = config.projection_pairs();
-    let mut projections = Vec::with_capacity(pairs.len());
-    for (&pair, rows) in pairs.iter().zip(pair_rows) {
+    let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
+    // Panels with the same eligible rows hold the same values, so they share one set of arrays.
+    // With the default box equal to the design space, every row is eligible in every panel,
+    // and all panels share one copy of the observations instead of one copy per pair.
+    let mut first_panel_of_rows: HashMap<Arc<Vec<usize>>, usize> = HashMap::new();
+    for (panel, (&pair, rows)) in pairs.iter().zip(pair_rows).enumerate() {
         control.check()?;
-        let select_flags = |flags: &[bool]| rows.iter().map(|index| flags[*index]).collect();
+        if let Some(&earlier) = first_panel_of_rows.get(&rows) {
+            let mut shared = projections[earlier].clone();
+            shared.pair = pair;
+            projections.push(shared);
+            control.advance(0, 1, 0)?;
+            continue;
+        }
+        let rows = Arc::new(rows);
+        let select_flags =
+            |flags: &[bool]| Arc::new(rows.iter().map(|index| flags[*index]).collect());
         projections.push(Projection {
             pair,
-            samples: select_rows(data.columns.design_samples.view(), &rows),
-            performance_deficit: select_rows(deficits.performance_deficit().view(), &rows),
-            physical_deficit: select_rows(deficits.physical_feasibility_deficit().view(), &rows),
+            samples: Arc::new(select_rows(data.columns.design_samples.view(), &rows)),
+            performance_deficit: Arc::new(select_rows(
+                deficits.performance_deficit().view(),
+                &rows,
+            )),
+            physical_deficit: Arc::new(select_rows(
+                deficits.physical_feasibility_deficit().view(),
+                &rows,
+            )),
             performance_active: config
                 .quantities
                 .iter()
@@ -637,31 +658,35 @@ pub fn compute_stored_projections(
                 .collect(),
             numeric_channels: Default::default(),
             chunk_lengths: vec![],
-            batch_metadata: vec![],
+            batch_metadata: Default::default(),
             performance_measure: config
                 .retain_raw_measures
-                .then(|| select_rows(data.columns.performance_measures.view(), &rows)),
+                .then(|| Arc::new(select_rows(data.columns.performance_measures.view(), &rows))),
             physical_measure: config
                 .retain_raw_measures
-                .then(|| select_rows(data.columns.physical_measures.view(), &rows)),
-            score: rows.iter().map(|index| labels.score[*index]).collect(),
-            is_good_performance: rows
-                .iter()
-                .map(|index| labels.is_good_performance[*index])
-                .collect(),
-            is_physically_feasible: rows
-                .iter()
-                .map(|index| labels.is_physically_feasible[*index])
-                .collect(),
-            is_acceptable: rows
-                .iter()
-                .map(|index| labels.is_acceptable[*index])
-                .collect(),
-            is_useful: rows.iter().map(|index| labels.is_useful[*index]).collect(),
+                .then(|| Arc::new(select_rows(data.columns.physical_measures.view(), &rows))),
+            score: Arc::new(rows.iter().map(|index| labels.score[*index]).collect()),
+            is_good_performance: Arc::new(
+                rows.iter()
+                    .map(|index| labels.is_good_performance[*index])
+                    .collect(),
+            ),
+            is_physically_feasible: Arc::new(
+                rows.iter()
+                    .map(|index| labels.is_physically_feasible[*index])
+                    .collect(),
+            ),
+            is_acceptable: Arc::new(
+                rows.iter()
+                    .map(|index| labels.is_acceptable[*index])
+                    .collect(),
+            ),
+            is_useful: Arc::new(rows.iter().map(|index| labels.is_useful[*index]).collect()),
             model_rejected: select_flags(&rejected),
-            violated_requirement: rows.iter().map(|index| violated[*index]).collect(),
-            source_indices: Some(rows),
+            violated_requirement: Arc::new(rows.iter().map(|index| violated[*index]).collect()),
+            source_indices: Some(Arc::clone(&rows)),
         });
+        first_panel_of_rows.insert(rows, panel);
         control.advance(0, 1, 0)?;
     }
     plan.numeric_channel_layout = crate::projection::numeric_layout(
@@ -691,6 +716,7 @@ pub fn compute_stored_projections(
         evaluation_batches: 0,
         sampling: SamplingDiagnostics::default(),
         elapsed_seconds: start.elapsed().as_secs_f64(),
+        relabel: None,
     })
 }
 

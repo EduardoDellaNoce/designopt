@@ -50,6 +50,20 @@ class CandidateSliceCallbacks(unittest.TestCase):
         self.assertIs(context.exception, sentinel)
         self.assertEqual(calls, 1)
 
+    def test_coarse_grid_stride_queries_fewer_nodes_with_the_same_disk(self) -> None:
+        """A coarse grid stride keeps the triangles of a large disk and queries fewer designs; the default queries every node."""
+        box = DesignBox([0.0, 0.0], [1.0, 1.0])
+
+        def classify(samples: FloatArray) -> tuple[NDArray[np.bool_], FloatArray]:
+            """Return the signed squared-radius score of a disk of radius 0.3."""
+            score = np.sum((samples - 0.5) ** 2, axis=1) - 0.09
+            return score <= 0.0, score
+
+        full = candidate_slice(box, box, [0, 1], [np.nan, np.nan], classify, step_size=0.002)
+        coarse = candidate_slice(box, box, [0, 1], [np.nan, np.nan], classify, step_size=0.002, coarse_grid_stride=8)
+        self.assertEqual(full.query_count, 501 * 501)
+        self.assertLess(2 * coarse.query_count, full.query_count)
+        np.testing.assert_array_equal(np.asarray(coarse.filled_triangles), np.asarray(full.filled_triangles))
 
 if __name__ == "__main__":
     unittest.main()

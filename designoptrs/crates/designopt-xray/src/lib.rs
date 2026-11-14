@@ -12,6 +12,7 @@ mod export;
 mod inputs;
 mod jobs;
 mod projection;
+mod relabel;
 mod sampling;
 mod session;
 mod stored;
@@ -30,6 +31,7 @@ pub(crate) use export::{INFEASIBLE_COLOR, REJECTED_COLOR, SampleLayer, VALID_COL
 pub use inputs::{ConfigurationStatus, InputProvider, InputSnapshot};
 pub use jobs::*;
 pub use projection::*;
+pub use relabel::*;
 pub use sampling::*;
 pub use session::*;
 pub use stored::*;

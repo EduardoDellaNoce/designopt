@@ -111,7 +111,7 @@ from pathlib import Path
 
 XRayJsonValue: TypeAlias = None | bool | int | float | str | list['XRayJsonValue'] | dict[str, 'XRayJsonValue']
 
-XRayJobKind: TypeAlias = Literal['projections', 'optimization']
+XRayJobKind: TypeAlias = Literal['projections', 'optimization', 'relabel']
 
 class XRayResourceLimits(TypedDict, total=False):
     maximum_wall_time_seconds: float
@@ -159,6 +159,12 @@ class XRayProgress(TypedDict):
     elapsed_seconds: float
     sampling: XRaySamplingDiagnostics
 
+class XRayRelabelRecord(TypedDict):
+    scope: Literal['labels', 'labels-and-limits']
+    seed: int
+    model_numerical_configuration: str
+    model_elapsed_seconds: float
+
 class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     projections: list[XRayProjection[MetadataT]]
     configuration_json: str
@@ -169,6 +175,7 @@ class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     evaluation_batches: int
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
+    relabel: XRayRelabelRecord | None
     progress: XRayProgress
 
 class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
@@ -182,6 +189,7 @@ class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
     evaluation_batches: int
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
+    relabel: XRayRelabelRecord | None
     progress: XRayProgress | None
 
 class XRayOptimizationWorkPlan(TypedDict):
@@ -484,6 +492,9 @@ class XRaySession(Generic[MetadataT]):
     def compute_optimization(self, *, seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
         ...
 
+    def relabel_projections(self, *, scope: Literal['labels', 'labels-and-limits']='labels', seed: int=0, control: XRayJobControl | None=None, maximum_seconds: float | None=None) -> CheckedXRayResult[MetadataT]:
+        ...
+
     def commit(self, result: CheckedXRayResult[MetadataT]) -> None:
         ...
 
@@ -674,6 +685,19 @@ It ignores display-only changes through native comparison rules.
 Rejected commits preserve all existing evidence.
 Optimization commit installs the candidate box and retains its accepted configuration separately.
 Previous projections become historical when their numerical inputs no longer match.
+
+`relabel_projections` computes the labels of the retained model projections again.
+It calls neither the sampler nor the model.
+Scope `labels` admits edits of performance activation, the requirement space, the marker criterion,
+and the optimization options. The retained raw deficits stay valid for these edits.
+Scope `labels-and-limits` also admits limit edits.
+It converts the deficits of a group with changed limits again from the retained raw measures.
+Use it only for an evaluator whose raw measures do not depend on the limits.
+Any other edit, such as a bound, pair, parameter, or batch size, raises `ValueError`.
+The candidate keeps the samples, seed, work plan, sampling diagnostics, and `evaluation_batches` of the model run.
+Its `relabel` record names that run; `elapsed_seconds` is the relabel time.
+`seed` drives only the Random marker criterion.
+Commit the candidate with `commit()`, as any projection candidate.
 
 Selection copies a cached full design and cached response channels.
 It performs no model evaluation.

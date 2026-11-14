@@ -355,6 +355,17 @@ Closing the application requests cancellation and detaches the worker without wa
 The operating system ends remaining process threads when the application exits.
 No partial, cancelled, or over-deadline candidate is committed.
 
+`relabel_projections` computes the labels of retained model projections again without a model call.
+`relabel_scope` tells whether the edits since the retained result admit it.
+Activation, requirement-space, marker-criterion, and optimization-option edits need no declaration.
+Limit edits need `RelabelScope::LabelsAndLimits`. It converts the retained raw measures again.
+`EvaluatorRegistry::declare_limit_independent_measures` marks a compiled model whose raw measures
+do not depend on the limits. The demo and crash models declare it.
+`XRayWorker::start_relabel` runs a relabel as a job of kind `JobKind::Relabel`.
+The result keeps the samples, seed, and evaluation counts of its model run, and `relabel` names that run.
+In the window, Update Plot relabels only when the option in the Quantities of Interest tab is on.
+The option is off by default. A bound, pair, or parameter edit always draws new samples.
+
 ## Native controls
 
 The left side holds the tabs. The right side shows the projections. The lower row holds the commands and shows the outcome of the last operation.
@@ -554,6 +565,13 @@ Diagnostic archives have a 16 MiB manifest cap and use the configured output/mem
 The GUI has a separate diagnostic archive path and export button.
 `export_bundle` writes CSV, JSON, and one SVG per pair into a new folder.
 It removes files from a failed bundle operation. X-Ray no longer imposes an encoded-output byte cap.
+It checks freshness once per bundle, in `bundle_evidence`, which copies the evidence.
+The copy shares the projection arrays, so it costs no pass over the rows.
+`BundleEvidence::write` formats and writes the files, and any thread can call it.
+The window saves this way on a separate thread, so it keeps drawing frames during a save.
+`Save completed` appears when that thread ends; a write failure appears as an error.
+Edits during the write do not change the written files. One save runs at a time.
+Closing the window waits for a running save to end.
 Current projections are required for tables and SVG.
 Combined sessions also require any retained optimization evidence to be current.
 

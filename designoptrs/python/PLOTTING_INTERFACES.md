@@ -274,7 +274,7 @@ class CandidateSliceData:
     def svg(self, *, options: PlotOptions | None=None, camera: Camera3d | None=None) -> SvgPlot:
         ...
 
-def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000) -> CandidateSliceData:
+def candidate_slice(bounds: DesignBox, plot_envelope: DesignBox, dimensions: Sequence[int], fixed_variables: ArrayLike, classifier: CandidateSliceClassifier, *, step_size: float | None=None, maximum_grid_points: int | None=2000000, membership_batch_size: int | None=10000, coarse_grid_stride: int | None=None) -> CandidateSliceData:
     ...
 ```
 
@@ -283,6 +283,15 @@ Each axis has `ceil(1/step_size)+1` queried nodes, including both endpoints.
 The default queried-node cap is 2,000,000; membership batches default to 10,000.
 Either keyword can be `None`. Planning rejects unrepresentable counts before allocation.
 Synthetic outside layers do not consume queried-node allowance.
+
+`coarse_grid_stride=None`, the default, classifies every grid node.
+A positive stride `s` selects coarse-to-fine classification.
+The classifier first labels every `s`-th node on each axis and the last node.
+Coarse cells whose corner labels differ, and their neighbor cells, are classified at every node.
+Every other node takes its cell label and an interpolated corner score.
+This queries far fewer designs: about 74,000 instead of 1,002,001 for a disk at the default 2D step and `s=8`.
+The tradeoff is thoroughness: a hole, island, or thin feature inside cells with equal corner labels is missed.
+`query_count` and `classification_batches` report the actual classifier work.
 
 One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle connectivity.
 Three dimensions subdivide each cell into six tetrahedra.

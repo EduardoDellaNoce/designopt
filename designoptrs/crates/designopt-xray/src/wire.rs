@@ -270,28 +270,6 @@ impl Serialize for Number {
     }
 }
 
-/// Serde support for an optional numerical matrix.
-pub(crate) mod optional_matrix {
-    use super::*;
-    #[derive(Serialize, Deserialize)]
-    struct Wrapped(#[serde(with = "super::matrix")] Array2<f64>);
-    #[derive(Serialize)]
-    struct WrappedRef<'a>(#[serde(with = "super::matrix")] &'a Array2<f64>);
-    /// Serialize an optional aligned channel, retaining missing and zero-column states separately.
-    pub fn serialize<S: Serializer>(
-        value: &Option<Array2<f64>>,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        value.as_ref().map(WrappedRef).serialize(serializer)
-    }
-    /// Deserialize a missing or fully shaped channel.
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> std::result::Result<Option<Array2<f64>>, D::Error> {
-        Ok(Option::<Wrapped>::deserialize(deserializer)?.map(|x| x.0))
-    }
-}
-
 /// Serde support for score vectors containing signed infinity.
 pub(crate) mod vector {
     use super::*;
@@ -307,6 +285,105 @@ pub(crate) mod vector {
         deserializer: D,
     ) -> std::result::Result<Vec<f64>, D::Error> {
         Values::deserialize(deserializer)?.into_numbers()
+    }
+}
+
+/// Serde support for a shared, read-only value. The serialized form is the form of the value
+/// itself, so sharing never changes a written record. A read value is new and shared by no other value.
+pub(crate) mod shared {
+    use super::*;
+    /// Serialize the shared value as the value itself.
+    pub fn serialize<S: Serializer, T: Serialize>(
+        value: &Arc<T>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        T::serialize(value, serializer)
+    }
+    /// Deserialize one value into a new shared value.
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Arc<T>, D::Error> {
+        T::deserialize(deserializer).map(Arc::new)
+    }
+}
+
+/// Serde support for an optional shared value. The serialized form is that of the optional value.
+pub(crate) mod shared_optional {
+    use super::*;
+    /// Serialize a missing value or the shared value itself.
+    pub fn serialize<S: Serializer, T: Serialize>(
+        value: &Option<Arc<T>>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        value.as_deref().serialize(serializer)
+    }
+    /// Deserialize a missing value or one value into a new shared value.
+    pub fn deserialize<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Arc<T>>, D::Error> {
+        Ok(Option::<T>::deserialize(deserializer)?.map(Arc::new))
+    }
+}
+
+/// Serde support for a shared matrix, with the form of `matrix`.
+pub(crate) mod shared_matrix {
+    use super::*;
+    /// Serialize the shared matrix as `matrix` serializes a matrix.
+    pub fn serialize<S: Serializer>(
+        value: &Arc<Array2<f64>>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        super::matrix::serialize(value, serializer)
+    }
+    /// Deserialize a matrix as `matrix` does, into a new shared matrix.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Arc<Array2<f64>>, D::Error> {
+        super::matrix::deserialize(deserializer).map(Arc::new)
+    }
+}
+
+/// Serde support for an optional shared matrix. A missing matrix is JSON null; a present matrix
+/// has the form of `matrix`, so missing and zero-column states stay separate.
+pub(crate) mod shared_optional_matrix {
+    use super::*;
+    #[derive(Deserialize)]
+    struct Wrapped(#[serde(with = "super::matrix")] Array2<f64>);
+    #[derive(Serialize)]
+    struct WrappedRef<'a>(#[serde(with = "super::matrix")] &'a Array2<f64>);
+    /// Serialize a missing channel as null and a present channel as `matrix` does.
+    pub fn serialize<S: Serializer>(
+        value: &Option<Arc<Array2<f64>>>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        value
+            .as_ref()
+            .map(|matrix| WrappedRef(matrix))
+            .serialize(serializer)
+    }
+    /// Deserialize a missing or fully shaped channel into a new shared matrix.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Option<Arc<Array2<f64>>>, D::Error> {
+        Ok(Option::<Wrapped>::deserialize(deserializer)?.map(|x| Arc::new(x.0)))
+    }
+}
+
+/// Serde support for a shared score vector, with the form of `vector`.
+pub(crate) mod shared_vector {
+    use super::*;
+    /// Serialize the shared vector as `vector` serializes a vector.
+    pub fn serialize<S: Serializer>(
+        value: &Arc<Vec<f64>>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        super::vector::serialize(value, serializer)
+    }
+    /// Deserialize a vector as `vector` does, into a new shared vector.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Arc<Vec<f64>>, D::Error> {
+        super::vector::deserialize(deserializer).map(Arc::new)
     }
 }
 

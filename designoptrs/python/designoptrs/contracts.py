@@ -4867,7 +4867,7 @@ class TrussPlotOptions(TypedDict, total=False):
     response_limits: tuple[float, float] | None
     camera: Camera3d | None
 XRayJsonValue: TypeAlias = None | bool | int | float | str | list['XRayJsonValue'] | dict[str, 'XRayJsonValue']
-XRayJobKind: TypeAlias = Literal['projections', 'optimization']
+XRayJobKind: TypeAlias = Literal['projections', 'optimization', 'relabel']
 
 class XRayResourceLimits(TypedDict, total=False):
     """Set the cooperative job deadline; input and archive byte limits use separate policies."""
@@ -4923,6 +4923,17 @@ class XRayProgress(TypedDict):
     elapsed_seconds: float
     sampling: XRaySamplingDiagnostics
 
+class XRayRelabelRecord(TypedDict):
+    """Name the model run whose samples a relabeled projection result keeps.
+
+    ``scope`` is the widest edit class used. ``seed`` drives only Random markers.
+    ``model_numerical_configuration`` and ``model_elapsed_seconds`` describe the model run.
+    """
+    scope: Literal['labels', 'labels-and-limits']
+    seed: int
+    model_numerical_configuration: str
+    model_elapsed_seconds: float
+
 class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     """Describe checked native fields for XRayProjectionResult."""
     projections: list[XRayProjection[MetadataT]]
@@ -4934,6 +4945,7 @@ class XRayProjectionResult(TypedDict, Generic[MetadataT]):
     evaluation_batches: int
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
+    relabel: XRayRelabelRecord | None
     progress: XRayProgress
 
 class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
@@ -4948,6 +4960,7 @@ class XRayProjectionEvidence(TypedDict, Generic[MetadataT]):
     evaluation_batches: int
     sampling: XRaySamplingDiagnostics
     elapsed_seconds: float
+    relabel: XRayRelabelRecord | None
     progress: XRayProgress | None
 
 class XRayOptimizationWorkPlan(TypedDict):

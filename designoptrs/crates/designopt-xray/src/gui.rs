@@ -30,7 +30,11 @@ use egui::{
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
+    thread::JoinHandle,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -945,6 +949,28 @@ struct RunningJob {
 /// Design-space and box bounds of every variable: lower, box lower, box upper, and upper.
 type Bounds = Vec<[f64; 4]>;
 
+/// A bundle export that a separate thread writes, so the window keeps drawing frames.
+///
+/// The thread writes a `BundleEvidence` copy, so edits during the write do not change the files.
+/// The thread is separate from the job worker, so a save and an update can run together.
+/// Dropping the job waits for the write to end, so a closing window leaves no staging folder.
+struct ExportJob {
+    /// The folder that the save creates.
+    folder: PathBuf,
+    /// The outcome of `BundleEvidence::write`, sent once by the thread.
+    receiver: Receiver<Result<Vec<PathBuf>>>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for ExportJob {
+    /// Wait for the write thread to end. A finished thread ends at once.
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// One change of the plot order or the axes of one projection pair, at a list position.
 #[derive(Clone, Copy)]
 enum PairAction {
@@ -1168,6 +1194,11 @@ pub struct XRayApp {
     save_root: String,
     input_path: String,
     diagnostic_path: String,
+    /// Update Plot relabels the shown model samples when only activation, labels, or (for a model
+    /// that declares limit-independent measures) limits changed. Default: false.
+    relabel_retained_samples: bool,
+    /// The save that a separate thread writes, or `None` when no save runs.
+    export: Option<ExportJob>,
     displayed_panels: usize,
     displayed_samples: usize,
     displayed_columns: usize,
@@ -1282,6 +1313,8 @@ impl XRayApp {
             save_root: "RESULTS/XRay".into(),
             input_path: String::new(),
             diagnostic_path: "optimization.xray.zip".into(),
+            relabel_retained_samples: false,
+            export: None,
             displayed_panels: 0,
             displayed_samples: 0,
             displayed_columns: 0,
@@ -1339,6 +1372,31 @@ impl XRayApp {
     /// Return the text of the status field: the outcome of the last operation.
     pub fn status_text(&self) -> &str {
         &self.status
+    }
+    /// Choose whether Update Plot relabels the shown model samples without a model call when the
+    /// inputs changed only in activation, the requirement space, the marker criterion, the
+    /// optimization options, or, for a model that declares limit-independent measures, the limits.
+    ///
+    /// Default: false, so Update Plot always draws new samples and calls the model. With true, an
+    /// admitted edit keeps the earlier samples, seed, and evaluation counts, and the status names
+    /// the relabel; any other edit still draws new samples (see `relabel_projections`).
+    pub fn set_relabel_retained_samples(&mut self, relabel: bool) {
+        self.relabel_retained_samples = relabel;
+    }
+    /// Set the folder below which Save writes each new `XRay-<time>` folder.
+    pub fn set_save_root(&mut self, root: impl Into<String>) {
+        self.save_root = root.into();
+    }
+    /// Start Save, as the Save button and key S do: one SVG per projection, the results table,
+    /// and the session, written by a separate thread to a new folder. `poll_jobs` reports the
+    /// outcome in the status field. Return an error for evidence that is not current or for a
+    /// save that still runs; the window then keeps its retained evidence.
+    pub fn save(&mut self) -> Result<()> {
+        self.save_bundle()
+    }
+    /// Return whether a save still runs on its thread.
+    pub fn is_saving(&self) -> bool {
+        self.export.is_some()
     }
     /// Return the complete notice about input changes, or an empty text before the first frame.
     /// The command row shows a short form of this notice and the complete text on hover.
@@ -1484,6 +1542,7 @@ impl XRayApp {
     /// Poll once without waiting and commit only complete results with matching producing configuration.
     /// Recoverable failures retain earlier evidence and become available through `last_error`.
     pub fn poll_jobs(&mut self) {
+        self.poll_save();
         let Some((answer, checked_records)) = self.worker.poll_with_checked_records() else {
             return;
         };
@@ -1494,7 +1553,12 @@ impl XRayApp {
         let commit = answer.and_then(|answer| match answer {
             JobResult::Projections(result) => {
                 let count = result.projections.len();
-                let text = if result.work_plan.evaluation_count == 0 {
+                let text = if result.relabel.is_some() {
+                    format!(
+                        "Plot relabeled: {count} projections of the shown samples in {}. No model ran; the samples and model evaluation counts are those of the earlier update.",
+                        duration_text(result.elapsed_seconds)
+                    )
+                } else if result.work_plan.evaluation_count == 0 {
                     format!(
                         "Plot updated: {count} projections of stored rows in {}. No model ran.",
                         duration_text(result.elapsed_seconds)
@@ -1607,7 +1671,7 @@ impl XRayApp {
         if self.native_window && self.placed_monitor != Some(self.session.domain.config().monitor) {
             self.place_on_monitor(ctx);
         }
-        if self.worker.is_busy() {
+        if self.worker.is_busy() || self.export.is_some() {
             ctx.request_repaint_after(Duration::from_millis(50));
         }
         let busy = self.worker.is_busy();
@@ -2741,6 +2805,15 @@ impl XRayApp {
                     duration_text(elapsed)
                 ),
             ),
+            JobKind::Relabel => (
+                Some(job.completed_pairs as f32 / running.pairs.max(1) as f32),
+                format!(
+                    "Relabeling the shown samples: {} of {} projections complete; {}",
+                    job.completed_pairs,
+                    running.pairs,
+                    duration_text(elapsed)
+                ),
+            ),
         })
     }
     /// Draw a short form of the notice about input changes. The complete notice appears on hover.
@@ -3421,6 +3494,21 @@ impl XRayApp {
             ui,
             "A design is good when it meets every active requirement. -Inf removes the lower limit, and Inf removes the upper limit. A color changes only the display.",
         );
+        if !self.is_stored() {
+            let edits_text = if self
+                .registry
+                .limit_independent_measures(self.session.domain.config())
+            {
+                "activation or limit"
+            } else {
+                "activation"
+            };
+            ui.checkbox(
+                &mut self.relabel_retained_samples,
+                format!("Update Plot relabels the shown samples after {edits_text} edits"),
+            )
+            .on_hover_text("No model call: the plots keep the earlier samples, seed, and model evaluation counts, with new labels for the current requirements. A bound, pair, or parameter edit still draws new samples. Off by default.");
+        }
         let config = self.session.domain.config();
         let groups = [
             (false, config.quantities.clone()),
@@ -4237,7 +4325,7 @@ impl XRayApp {
             copied_feedback(ui, &response, response.clicked());
             if ui
                 .add_enabled(
-                    self.projections_fresh(),
+                    self.projections_fresh() && self.export.is_none(),
                     egui::Button::new(
                         RichText::new("Save figures and data").strong().color(Color32::WHITE),
                     )
@@ -4246,7 +4334,7 @@ impl XRayApp {
                     .min_size(Vec2::new(0.0, 28.0)),
                 )
                 .on_hover_text("Write one SVG figure per projection, the results table (CSV), and the session (JSON) to a new folder. Shortcut: S.")
-                .on_disabled_hover_text("Saving needs samples that describe the current inputs. Press Update Plot first.")
+                .on_disabled_hover_text("Saving needs samples that describe the current inputs, and no save that still runs. Press Update Plot first.")
                 .clicked()
             {
                 let answer = self.save_bundle();
@@ -5133,6 +5221,9 @@ impl XRayApp {
         let child_seed = self
             .seed
             .wrapping_add(self.sequence.wrapping_mul(0x9e3779b97f4a7c15));
+        if kind == JobKind::Projections && self.start_relabel(child_seed)? {
+            return Ok(());
+        }
         let config = self.session.domain.config();
         let pairs = config.projection_pairs().len();
         let stored = config.sample_data.is_some();
@@ -5169,9 +5260,44 @@ impl XRayApp {
         let text = match kind {
             JobKind::Projections => "Updating projections",
             JobKind::Optimization => "Optimizing",
+            JobKind::Relabel => "Relabeling the shown samples",
         };
         self.set_status(text, Severity::Normal);
         Ok(())
+    }
+    /// Start a relabel of the shown model samples when the option is on and the edits admit one.
+    /// Return true when the relabel job started. False means that Update Plot draws new samples.
+    /// Samples that still describe the current inputs are drawn again, as without the option.
+    fn start_relabel(&mut self, seed: u64) -> Result<bool> {
+        let Some(previous) = self.session.projection_result() else {
+            return Ok(false);
+        };
+        let domain = &self.session.domain;
+        if !self.relabel_retained_samples
+            || domain.config().sample_data.is_some()
+            || self.session.projections_current()
+        {
+            return Ok(false);
+        }
+        let allow_limits = self.registry.limit_independent_measures(domain.config());
+        let Ok(scope) = crate::relabel_scope(domain, previous, allow_limits) else {
+            return Ok(false);
+        };
+        // The clone shares every array of the retained projections.
+        let previous = previous.clone();
+        let pairs = previous.projections.len();
+        self.worker
+            .start_relabel(domain, &self.registry, previous, scope, seed)?;
+        self.running = Some(RunningJob {
+            kind: JobKind::Relabel,
+            pairs,
+            rows: 0,
+            iterations: 0,
+        });
+        self.sequence = self.sequence.wrapping_add(1);
+        self.last_error = None;
+        self.set_status("Relabeling the shown samples", Severity::Normal);
+        Ok(true)
     }
     /// Store a recoverable failure without erasing retained numerical evidence.
     fn record_error(&mut self, error: XRayError) {
@@ -5232,7 +5358,17 @@ impl XRayApp {
         }
     }
     /// Save current evidence to a new timestamped folder below the save path.
+    ///
+    /// This thread checks freshness once and copies the evidence (`XRaySession::bundle_evidence`);
+    /// the copy shares the projection arrays. A separate thread then formats the table, the session,
+    /// and the figures and writes the folder, so the window keeps drawing frames. `poll_save`
+    /// reports `Save completed` or the write error when the thread ends.
     fn save_bundle(&mut self) -> Result<()> {
+        if self.export.is_some() {
+            return Err(XRayError::Worker(
+                "a save still runs; wait for Save completed".into(),
+            ));
+        }
         let suffix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |x| x.as_millis());
@@ -5241,16 +5377,47 @@ impl XRayApp {
             XRayError::InvalidInput(format!("cannot create {}: {error}", root.display()))
         })?;
         let folder = root.join(format!("XRay-{suffix}"));
-        let files = self.session.export_bundle(&folder)?;
-        self.set_status(
-            format!(
-                "Save completed: {} files in {}",
-                files.len(),
-                folder.display()
-            ),
-            Severity::Normal,
-        );
+        let evidence = self.session.bundle_evidence()?;
+        let (sender, receiver) = mpsc::channel();
+        let target = folder.clone();
+        let handle = std::thread::Builder::new()
+            .name("designopt-xray-save".into())
+            .spawn(move || {
+                let _ = sender.send(evidence.write(&target));
+            })
+            .map_err(|error| XRayError::Worker(error.to_string()))?;
+        self.set_status(format!("Saving to {}", folder.display()), Severity::Normal);
+        self.export = Some(ExportJob {
+            folder,
+            receiver,
+            handle: Some(handle),
+        });
         Ok(())
+    }
+    /// Report the outcome of a finished save without waiting. Do nothing while the save runs.
+    fn poll_save(&mut self) {
+        let Some(job) = &self.export else {
+            return;
+        };
+        let answer = match job.receiver.try_recv() {
+            Ok(answer) => answer,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(XRayError::Worker(
+                "the save thread stopped without a result".into(),
+            )),
+        };
+        let job = self.export.take().expect("a save job was just inspected");
+        match answer {
+            Ok(files) => self.set_status(
+                format!(
+                    "Save completed: {} files in {}",
+                    files.len(),
+                    job.folder.display()
+                ),
+                Severity::Normal,
+            ),
+            Err(error) => self.record_error(error),
+        }
     }
     /// Load JSON evidence or workbook inputs using only an already compiled evaluator registry.
     fn open_input(&mut self) -> Result<()> {
@@ -5573,6 +5740,7 @@ impl XRayApp {
             // shown samples in the header is not read as the count of the job.
             let what = match self.running.as_ref().map(|job| job.kind) {
                 Some(JobKind::Optimization) => "Optimizing the box.".to_owned(),
+                Some(JobKind::Relabel) => "Relabeling the shown samples.".to_owned(),
                 _ if !stored => format!(
                     "Updating the projections to {} samples each.",
                     self.session.domain.config().samples_per_pair

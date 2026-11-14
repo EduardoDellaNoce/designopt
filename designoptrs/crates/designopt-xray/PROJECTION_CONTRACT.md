@@ -49,6 +49,44 @@ It does not need a second model evaluation.
 Native marker indices remain zero-based `Option<usize>` values.
 `None` means no ordinary violation or a model-rejected row.
 
+## Shared arrays
+
+Every row-aligned array of a `Projection` is a shared, read-only value (`Arc`).
+A clone of a projection copies pointers, not rows.
+A pair that reuses the samples of its transposed pair shares all arrays of that pair.
+Stored panels with the same eligible rows share one set of arrays.
+With the default box equal to the design space, all stored panels share one copy of the observations.
+A relabel shares the samples, raw measures, numeric channels, and batch metadata of its model run.
+`Arc::make_mut` gives a private copy to change.
+The serialized form writes the values, so sharing does not change a session file.
+`validate_projections` checks the arrays of a shared panel once.
+It still checks the pair, the row count, the eligible rows, and the sample bounds of every panel.
+`retained_numeric_bytes` counts each panel row, so it can exceed the memory of shared arrays.
+
+## Relabel without a model call
+
+`relabel_projections` computes the labels of retained model projections again for the current inputs.
+It calls neither the sampler nor the model.
+`RelabelScope::Labels` admits edits of performance activation, the requirement space, the marker criterion,
+and the optimization options.
+The engine applies activation after the model call, so the retained raw deficits stay valid.
+`RelabelScope::LabelsAndLimits` also admits limit edits.
+It converts the deficits of a group with changed limits again from the retained raw measures.
+This needs an evaluator whose raw measures do not depend on the limits,
+and whose deficits equal the limit conversion of `MeasuresEvaluator`.
+`EvaluatorRegistry::declare_limit_independent_measures` records this property for a compiled model.
+`relabel_scope` names the reason when no relabel applies:
+a bound, pair, parameter, sampler, or batch-size edit, a changed declared input, or stored observations.
+
+A relabeled `ProjectionResult` keeps the samples, seed, work plan, sampling diagnostics,
+and `evaluation_batches` of its model run.
+Its `relabel` record names that run and its elapsed time.
+`elapsed_seconds` is the relabel time.
+With the Worst marker criterion, the labels equal those of a model run that draws the same samples.
+The Random criterion draws its markers from the relabel seed.
+`validate_projections` checks that the recorded model run differs only in the inputs of the recorded scope.
+A result without a relabel writes no `relabel` field, so other session files keep their form.
+
 ## Counts and retained evidence
 
 `XRayWorkPlan` stores exact pairs, rows, and panel counts.

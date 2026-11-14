@@ -1,6 +1,7 @@
 """Protect captured XRay inputs, native commits, copied evidence, and bounded headless persistence."""
 
 from collections.abc import Mapping
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -122,6 +123,37 @@ class NativeXRaySessionBehavior(unittest.TestCase):
         self.assertEqual(model.calls, 2)
         with self.assertRaises(TypeError):
             session.commit(evidence)  # type: ignore[arg-type]
+
+    def test_relabel_after_an_activation_edit_keeps_samples_and_calls_no_model(self) -> None:
+        """An activation edit relabels the committed samples without a model call; a bound edit is refused."""
+        model = _DeclaredEvaluator(0.25)
+        session = XRaySession(_domain(), model)
+        first = session.compute_projections(seed=17)
+        session.commit(first)
+        calls = model.calls
+        config = json.loads(session.domain.configuration_json)
+        config["quantities"][0]["active"] = False
+        session.replace_configuration_json(json.dumps(config))
+        self.assertFalse(session.projections_current)
+        candidate = session.relabel_projections()
+        self.assertEqual(model.calls, calls)
+        evidence = candidate.evidence
+        first_evidence = first.evidence
+        assert evidence["kind"] == "projections" and first_evidence["kind"] == "projections"
+        relabel = evidence["relabel"]
+        assert relabel is not None
+        self.assertEqual(relabel["scope"], "labels")
+        self.assertEqual(evidence["evaluation_batches"], first_evidence["evaluation_batches"])
+        np.testing.assert_array_equal(
+            evidence["projections"][0]["samples"], first_evidence["projections"][0]["samples"])
+        np.testing.assert_array_equal(evidence["projections"][0]["performance_active"], [False])
+        session.commit(candidate)
+        self.assertTrue(session.projections_current)
+        config["variables"][0]["box_upper"] = 0.3
+        session.replace_configuration_json(json.dumps(config))
+        with self.assertRaises(ValueError):
+            session.relabel_projections(scope="labels-and-limits")
+        self.assertEqual(model.calls, calls)
 
     def test_shared_mutation_stops_compute_and_original_input_errors_survive(self) -> None:
         """Shared numerical changes invalidate native computation; input observer failures retain their Python identity."""

@@ -95,8 +95,8 @@ fn raw_margins_physical_labels_and_batch_metadata_stay_aligned() {
     let projection = &result.projections[0];
     assert_eq!(projection.performance_deficit[(0, 0)], 2.0);
     assert_eq!(projection.performance_active, vec![false, true]);
-    assert_eq!(projection.is_good_performance, vec![true; 3]);
-    assert_eq!(projection.is_physically_feasible, vec![false; 3]);
+    assert_eq!(*projection.is_good_performance, vec![true; 3]);
+    assert_eq!(*projection.is_physically_feasible, vec![false; 3]);
     assert_eq!(projection.chunk_lengths, vec![1; 3]);
     assert_eq!(
         projection.batch_metadata[2]

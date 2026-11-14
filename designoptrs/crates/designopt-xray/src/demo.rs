@@ -55,7 +55,8 @@ pub fn measures(
     Ok(MeasureResponse::performance_only(values))
 }
 
-/// Return a registry containing the actual compiled demo evaluator, version 1.
+/// Return a registry containing the actual compiled demo evaluator, version 1, with
+/// limit-independent raw measures declared, so a limit edit can relabel the retained samples.
 pub fn registry() -> Result<EvaluatorRegistry> {
     let mut registry = EvaluatorRegistry::default();
     registry.register(
@@ -67,5 +68,7 @@ pub fn registry() -> Result<EvaluatorRegistry> {
             })
         }),
     )?;
+    // The demo returns raw measures, which the limits do not change.
+    registry.declare_limit_independent_measures("demo.sphere")?;
     Ok(registry)
 }

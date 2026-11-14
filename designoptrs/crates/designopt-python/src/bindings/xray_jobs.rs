@@ -506,6 +506,7 @@ impl PyXRayWorker {
         self.inner.kind().map(|kind| match kind {
             JobKind::Projections => "projections",
             JobKind::Optimization => "optimization",
+            JobKind::Relabel => "relabel",
         })
     }
 

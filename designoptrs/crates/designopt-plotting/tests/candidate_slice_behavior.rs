@@ -215,3 +215,85 @@ fn accepted_zero_replacement_keeps_the_one_step_accuracy_limit_explicit() {
     assert!((maximum - expected).abs() < 1e-12);
     assert!(maximum <= 1.0 && maximum > 0.5);
 }
+
+/// Coarse-to-fine classification is an option. For a convex region larger than a coarse cell,
+/// it gives the same geometry as the full grid in 2D and 3D with far fewer queries. An island
+/// smaller than a coarse cell changes no coarse label, so the option misses it while the default
+/// full grid finds it. This protects the default thoroughness and the stated tradeoff of the option.
+#[test]
+fn coarse_to_fine_option_saves_queries_but_can_miss_a_small_island() {
+    let disk = |samples: ArrayView2<'_, f64>| {
+        let scores: Vec<f64> = samples
+            .rows()
+            .into_iter()
+            .map(|row| row.iter().map(|x| (x - 0.5) * (x - 0.5)).sum::<f64>() - 0.09)
+            .collect();
+        Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+    };
+    for (dimension, step, stride) in [(2usize, 0.002, 8usize), (3, 0.02, 4)] {
+        let bounds = DesignBox::new(
+            ndarray::Array1::zeros(dimension),
+            ndarray::Array1::ones(dimension),
+        )
+        .unwrap();
+        let axes: Vec<usize> = (0..dimension).collect();
+        let fixed = vec![0.0; dimension];
+        let full_options = CandidatePlotOptions {
+            step_size: Some(step),
+            ..Default::default()
+        };
+        let coarse_options = CandidatePlotOptions {
+            coarse_grid_stride: Some(stride),
+            ..full_options.clone()
+        };
+        let mut query = disk;
+        let full =
+            candidate_slice(&bounds, &bounds, &axes, &fixed, &mut query, &full_options).unwrap();
+        let coarse =
+            candidate_slice(&bounds, &bounds, &axes, &fixed, &mut query, &coarse_options).unwrap();
+        assert_eq!(
+            full.query_count,
+            full_options.plan(dimension).unwrap().node_count
+        );
+        assert!(2 * coarse.query_count < full.query_count);
+        assert_eq!(coarse.filled_triangles, full.filled_triangles);
+        assert_eq!(coarse.vertices, full.vertices);
+        assert_eq!(coarse.faces, full.faces);
+    }
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let mut island = |samples: ArrayView2<'_, f64>| {
+        let scores: Vec<f64> = samples
+            .rows()
+            .into_iter()
+            .map(|row| (row[0] - 0.53).abs().max((row[1] - 0.53).abs()) - 0.004)
+            .collect();
+        Ok((scores.iter().map(|&score| score <= 0.0).collect(), scores))
+    };
+    let full_options = CandidatePlotOptions {
+        step_size: Some(0.01),
+        ..Default::default()
+    };
+    let full = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0, 1],
+        &[0.0, 0.0],
+        &mut island,
+        &full_options,
+    )
+    .unwrap();
+    let coarse = candidate_slice(
+        &bounds,
+        &bounds,
+        &[0, 1],
+        &[0.0, 0.0],
+        &mut island,
+        &CandidatePlotOptions {
+            coarse_grid_stride: Some(8),
+            ..full_options
+        },
+    )
+    .unwrap();
+    assert!(!full.filled_triangles.is_empty());
+    assert!(coarse.filled_triangles.is_empty());
+}

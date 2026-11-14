@@ -844,3 +844,103 @@ fn stored_source_uses_stored_labels() {
     );
     assert!(app.last_error().is_none());
 }
+
+/// With the relabel option, Update Plot after a limit edit keeps the shown samples and calls no
+/// model, and a later bound edit still draws new samples. Without the option, the same limit edit
+/// draws new samples. This protects the default and the explicit choice of the faster relabel.
+#[test]
+fn update_plot_relabels_after_a_limit_edit_only_with_the_option() {
+    let wait = |app: &mut XRayApp| {
+        while app.is_busy() {
+            app.poll_jobs();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        app.poll_jobs();
+    };
+    let limit_edit = |app: &mut XRayApp| {
+        app.apply_edit(Edit::Limit {
+            physical: false,
+            quantity: 0,
+            upper: true,
+            text: "0.5".into(),
+        });
+    };
+    let mut app = app_with_current_samples();
+    let shown = app.session.projection_result().unwrap().projections[0]
+        .samples
+        .clone();
+    limit_edit(&mut app);
+    app.refresh().unwrap();
+    wait(&mut app);
+    assert!(app.session.projections_current());
+    assert!(app.status_text().starts_with("Plot updated"));
+    assert_ne!(
+        app.session.projection_result().unwrap().projections[0].samples,
+        shown
+    );
+
+    let mut app = app_with_current_samples();
+    app.set_relabel_retained_samples(true);
+    let shown = app.session.projection_result().unwrap().projections[0]
+        .samples
+        .clone();
+    limit_edit(&mut app);
+    app.refresh().unwrap();
+    wait(&mut app);
+    assert!(app.session.projections_current());
+    assert!(app.status_text().starts_with("Plot relabeled"));
+    let result = app.session.projection_result().unwrap();
+    assert!(result.relabel.is_some());
+    assert!(std::sync::Arc::ptr_eq(
+        &result.projections[0].samples,
+        &shown
+    ));
+
+    let variable = app.session.domain.config().variables[0].clone();
+    app.apply_edit(Edit::BoxInterval {
+        variable: 0,
+        lower: variable.box_lower - 0.1,
+        upper: variable.box_upper,
+    });
+    app.refresh().unwrap();
+    wait(&mut app);
+    assert!(app.status_text().starts_with("Plot updated"));
+    assert!(app.session.projection_result().unwrap().relabel.is_none());
+}
+
+/// Remove a temporary folder when a test ends, also after a failed assertion.
+struct TemporaryFolder(std::path::PathBuf);
+
+impl Drop for TemporaryFolder {
+    /// Delete the folder and everything in it.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Save writes one SVG per projection, the results table, and the session to a new folder on a
+/// separate thread, and the status field reports completion after the thread ends. This protects
+/// the content and the outcome signal of a save from the window.
+#[test]
+fn save_writes_the_bundle_on_a_separate_thread_and_reports_completion() {
+    let folder = TemporaryFolder(
+        std::env::temp_dir().join(format!("designopt-xray-save-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&folder.0);
+    let mut app = app_with_current_samples();
+    app.set_save_root(folder.0.display().to_string());
+    app.save().unwrap();
+    while app.is_saving() {
+        app.poll_jobs();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(app.status_text().starts_with("Save completed: 5 files"));
+    let saved: Vec<_> = std::fs::read_dir(&folder.0).unwrap().collect();
+    assert_eq!(saved.len(), 1);
+    let bundle = saved[0].as_ref().unwrap().path();
+    assert_eq!(std::fs::read_dir(&bundle).unwrap().count(), 5);
+    assert_eq!(
+        std::fs::read(bundle.join("results.csv")).unwrap(),
+        app.session.results_csv().unwrap()
+    );
+}

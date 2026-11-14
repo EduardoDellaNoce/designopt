@@ -219,6 +219,9 @@ Each displayed axis includes `ceil(1/step_size)+1` nodes.
 `maximum_grid_points` defaults to 2,000,000 queried nodes.
 `membership_batch_size` defaults to 10,000 rows. Either limit can be `None`.
 The node cap excludes synthetic outside layers. Planning checks counts before grid allocation.
+`coarse_grid_stride` defaults to `None`, which classifies every node.
+A positive stride classifies a coarse grid first and refines only cells near a label change.
+It needs far fewer classifier rows, but it can miss a feature that lies inside one coarse cell.
 
 Membership labels determine inside/outside status. Scores locate crossings between differently labeled nodes.
 One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle decisions.

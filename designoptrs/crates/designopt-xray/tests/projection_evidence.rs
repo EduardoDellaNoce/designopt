@@ -67,9 +67,9 @@ fn inactive_requirement_cannot_hide_rejected_model_rows() {
     let result =
         compute_projections(&domain, &mut evaluator, 2, &JobControl::new(30.0).unwrap()).unwrap();
     let p = &result.projections[0];
-    assert_eq!(p.is_good_performance, vec![true, false]);
-    assert_eq!(p.model_rejected, vec![false, true]);
-    assert_eq!(p.violated_requirement, vec![None, None]);
+    assert_eq!(*p.is_good_performance, vec![true, false]);
+    assert_eq!(*p.model_rejected, vec![false, true]);
+    assert_eq!(*p.violated_requirement, vec![None, None]);
     assert_eq!(p.performance_deficit[(0, 0)], 2.0);
     assert_eq!(p.performance_active, vec![false]);
 }

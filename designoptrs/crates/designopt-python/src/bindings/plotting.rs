@@ -671,7 +671,9 @@ impl PyCandidateSliceData {
 /// Each has one value per row. A score matrix contributes its first column.
 /// The grid cap rejects before allocation and callbacks. Fixed omitted coordinates must be finite and inside bounds.
 /// Exact zero scores can shift 2D/3D crossings by up to one grid step. Triangle interiors and unresolved thin features are not certified.
-#[pyfunction(name = "candidate_slice", signature = (bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=Some(2_000_000), membership_batch_size=Some(10_000)), text_signature = "(bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=2000000, membership_batch_size=10000)")]
+/// `coarse_grid_stride=None` (the default) classifies every grid node. A positive stride classifies a coarse
+/// grid first and refines only the cells next to a label change; features smaller than a coarse cell can be missed.
+#[pyfunction(name = "candidate_slice", signature = (bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=Some(2_000_000), membership_batch_size=Some(10_000), coarse_grid_stride=None), text_signature = "(bounds, plot_envelope, dimensions, fixed_variables, classifier, *, step_size=None, maximum_grid_points=2000000, membership_batch_size=10000, coarse_grid_stride=None)")]
 #[allow(
     clippy::too_many_arguments,
     reason = "Slice geometry, callback evidence, and independent work controls remain explicit."
@@ -686,6 +688,7 @@ fn py_candidate_slice(
     #[pyo3(from_py_with = checked_extract)] step_size: Option<f64>,
     #[pyo3(from_py_with = checked_extract)] maximum_grid_points: Option<usize>,
     #[pyo3(from_py_with = checked_extract)] membership_batch_size: Option<usize>,
+    #[pyo3(from_py_with = checked_extract)] coarse_grid_stride: Option<usize>,
 ) -> PyResult<PyCandidateSliceData> {
     if !classifier.is_callable() {
         return Err(pyo3::exceptions::PyTypeError::new_err(
@@ -737,6 +740,7 @@ fn py_candidate_slice(
         step_size,
         maximum_grid_points,
         membership_batch_size,
+        coarse_grid_stride,
     };
     let result = candidate_slice(
         &bounds.inner,

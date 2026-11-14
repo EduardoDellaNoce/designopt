@@ -15,24 +15,39 @@ use ndarray::{Array2, Array3, ArrayView2};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-/// Fractional grid spacing, queried-node admission, and membership query batching.
+/// Fractional grid spacing, queried-node admission, membership query batching, and optional
+/// coarse-to-fine classification.
 #[derive(Debug, Clone)]
 pub struct CandidatePlotOptions {
     /// Finite fraction in (0,1]. None selects 0.001 in 1D/2D and 0.01 in 3D.
     pub step_size: Option<f64>,
-    /// Cap on queried grid nodes only. None removes this cap. Synthetic outside nodes do not count.
+    /// Cap on the nodes of the full grid. None removes this cap. Synthetic outside nodes do not count.
+    /// The cap applies to the full grid also with `coarse_grid_stride`, because every node keeps a label.
     pub maximum_grid_points: Option<usize>,
     /// Positive rows per classification call. None queries every grid node in one call.
     pub membership_batch_size: Option<usize>,
+    /// Optional coarse-to-fine classification with this positive node stride. None, the default,
+    /// classifies every node of the full grid.
+    ///
+    /// With `Some(s)`, the classifier first labels the coarse grid: every `s`-th node along each
+    /// axis and the last node. A coarse cell whose corners disagree contains a label change.
+    /// Each such cell and its neighbor cells (one cell of margin) are classified at every node.
+    /// Every other node takes the common label of its coarse cell and a multilinear interpolant of
+    /// its corner scores. Tradeoff: a hole, an island, or a thin feature that lies inside cells with
+    /// equal corner labels is missed, so the geometry can differ from the full grid. The query count
+    /// falls from `n^k` to about `(n/s)^k` plus the nodes of the boundary cells.
+    pub coarse_grid_stride: Option<usize>,
 }
 
 impl Default for CandidatePlotOptions {
-    /// Admit two million queried nodes and classify at most ten thousand designs per call.
+    /// Admit two million queried nodes, classify at most ten thousand designs per call, and
+    /// classify every node of the full grid.
     fn default() -> Self {
         Self {
             step_size: None,
             maximum_grid_points: Some(2_000_000),
             membership_batch_size: Some(10_000),
+            coarse_grid_stride: None,
         }
     }
 }
@@ -68,6 +83,9 @@ impl CandidatePlotOptions {
             return Err(invalid(
                 "maximum_grid_points and membership_batch_size must be positive or None",
             ));
+        }
+        if self.coarse_grid_stride == Some(0) {
+            return Err(invalid("coarse_grid_stride must be positive or None"));
         }
         let segments = (1.0 / step).ceil();
         if !segments.is_finite() || segments >= usize::MAX as f64 {
@@ -166,23 +184,124 @@ where
         row as f64 / plan.segments_per_axis as f64
     });
     let coordinates = envelope.interpolate(fractions.view())?;
-    let mut inside = Vec::with_capacity(count);
-    let mut score = Vec::with_capacity(count);
-    let mut batches = 0;
+    let grid = NodeGrid::new(n, k);
     let batch_rows = options.membership_batch_size.unwrap_or(count);
-    for start in (0..count).step_by(batch_rows) {
-        let rows = batch_rows.min(count - start);
-        let mut designs = Array2::from_shape_fn((rows, bounds.dimension()), |(_, axis)| {
+    // Classify the listed nodes, in list order, with the fixed coordinates of the slice.
+    let mut classify = |total: usize, node: &dyn Fn(usize) -> usize| {
+        classify_nodes(
+            total,
+            node,
+            &grid,
+            &coordinates,
+            dimensions,
+            fixed_variables,
+            batch_rows,
+            classifier,
+        )
+    };
+    let (inside, score, query_count, batches) = match options.coarse_grid_stride {
+        None => {
+            let (inside, score, batches) = classify(count, &|position| position)?;
+            (inside, score, count, batches)
+        }
+        Some(stride) => coarse_to_fine(&grid, stride, &mut classify)?,
+    };
+    let mut result = CandidateSliceData {
+        dimensions: dimensions.to_vec(),
+        query_count,
+        classification_batches: batches,
+        ..Default::default()
+    };
+    if k == 1 {
+        result.intervals = intervals(&coordinates.column(0).to_vec(), &inside, &score);
+    } else if k == 2 {
+        result.filled_triangles = filled_region(&coordinates, &inside, &score);
+    } else {
+        (result.vertices, result.faces) = closed_surface(&envelope, n, &inside, &score)?;
+    }
+    Ok(result)
+}
+
+/// The node layout of a full candidate grid: `n` nodes per axis and `k` displayed axes.
+///
+/// A node has one linear index in `0..n^k`. In 1D and 2D the first displayed axis varies
+/// fastest. In 3D the last displayed axis varies fastest, as `closed_surface` expects.
+/// `factors[d]` is the index step of one position along displayed axis `d`.
+struct NodeGrid {
+    n: usize,
+    k: usize,
+    factors: [usize; 3],
+}
+
+impl NodeGrid {
+    /// Describe the grid of `n` nodes per axis and `k` (one to three) displayed axes.
+    fn new(n: usize, k: usize) -> Self {
+        let mut factors = [0; 3];
+        for (displayed, factor) in factors.iter_mut().enumerate().take(k) {
+            *factor = if k == 3 {
+                n.pow((k - displayed - 1) as u32)
+            } else {
+                n.pow(displayed as u32)
+            };
+        }
+        Self { n, k, factors }
+    }
+
+    /// Return the grid position of node `index` along displayed axis `displayed`, in `0..n`.
+    fn position(&self, index: usize, displayed: usize) -> usize {
+        index / self.factors[displayed] % self.n
+    }
+
+    /// Return the linear index of the node with one grid position per displayed axis.
+    fn index(&self, positions: &[usize]) -> usize {
+        positions
+            .iter()
+            .zip(&self.factors)
+            .map(|(position, factor)| position * factor)
+            .sum()
+    }
+}
+
+/// The labels and scores of a list of classified nodes, in list order, and the number of classifier calls.
+type NodeLabels = (Vec<bool>, Vec<f64>, usize);
+
+/// A classifier of listed grid nodes: `classify(total, node)` classifies `node(0), ..., node(total - 1)`.
+type NodeClassifier<'a> = dyn FnMut(usize, &dyn Fn(usize) -> usize) -> Result<NodeLabels> + 'a;
+
+/// Classify the grid nodes `node(0), ..., node(total - 1)`, in this order, in batches of `batch_rows`.
+///
+/// Each design row holds `fixed_variables` with every displayed coordinate replaced by the grid
+/// coordinate of its node. Return one label and one score per listed node, in list order, and the
+/// number of classifier calls. A wrong label or score count, or a classifier error, returns an error.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The grid, the slice coordinates, and the classifier are distinct inputs of one query."
+)]
+fn classify_nodes<F>(
+    total: usize,
+    node: &dyn Fn(usize) -> usize,
+    grid: &NodeGrid,
+    coordinates: &Array2<f64>,
+    dimensions: &[usize],
+    fixed_variables: &[f64],
+    batch_rows: usize,
+    classifier: &mut F,
+) -> Result<NodeLabels>
+where
+    F: FnMut(ArrayView2<'_, f64>) -> Result<(Vec<bool>, Vec<f64>)> + ?Sized,
+{
+    let mut inside = Vec::with_capacity(total);
+    let mut score = Vec::with_capacity(total);
+    let mut batches = 0;
+    for start in (0..total).step_by(batch_rows.max(1)) {
+        let rows = batch_rows.min(total - start);
+        let mut designs = Array2::from_shape_fn((rows, fixed_variables.len()), |(_, axis)| {
             fixed_variables[axis]
         });
         for row in 0..rows {
+            let index = node(start + row);
             for (displayed, &axis) in dimensions.iter().enumerate() {
-                let divisor = if k == 3 {
-                    n.pow((k - displayed - 1) as u32)
-                } else {
-                    n.pow(displayed as u32)
-                };
-                designs[(row, axis)] = coordinates[((start + row) / divisor % n, displayed)];
+                designs[(row, axis)] = coordinates[(grid.position(index, displayed), displayed)];
             }
         }
         let (labels, scores) = classifier(designs.view())?;
@@ -195,20 +314,218 @@ where
         score.extend(scores);
         batches += 1;
     }
-    let mut result = CandidateSliceData {
-        dimensions: dimensions.to_vec(),
-        query_count: count,
-        classification_batches: batches,
-        ..Default::default()
-    };
-    if k == 1 {
-        result.intervals = intervals(&coordinates.column(0).to_vec(), &inside, &score);
-    } else if k == 2 {
-        result.filled_triangles = filled_region(&coordinates, &inside, &score);
-    } else {
-        (result.vertices, result.faces) = closed_surface(&envelope, n, &inside, &score)?;
+    Ok((inside, score, batches))
+}
+
+/// The coarse grid of coarse-to-fine classification: every `stride`-th node position along each
+/// displayed axis and the last position. Consecutive coarse positions bound the coarse cells.
+/// A cell is named by the coarse index of its lower corner on each displayed axis; unused axes hold zero.
+struct CoarseGrid {
+    positions: Vec<usize>,
+    cells_per_axis: usize,
+    k: usize,
+}
+
+impl CoarseGrid {
+    /// Build the coarse grid of `n >= 2` nodes per axis and `k` displayed axes with a positive stride.
+    fn new(n: usize, k: usize, stride: usize) -> Self {
+        let mut positions: Vec<usize> = (0..n).step_by(stride).collect();
+        if positions.last() != Some(&(n - 1)) {
+            positions.push(n - 1);
+        }
+        Self {
+            cells_per_axis: positions.len() - 1,
+            positions,
+            k,
+        }
     }
-    Ok(result)
+
+    /// Return the number of coarse cells.
+    fn cell_count(&self) -> usize {
+        self.cells_per_axis.pow(self.k as u32)
+    }
+
+    /// Return the cell with linear identity `id`; the first axis varies fastest.
+    fn cell(&self, id: usize) -> [usize; 3] {
+        let mut cell = [0; 3];
+        let mut rest = id;
+        for value in cell.iter_mut().take(self.k) {
+            *value = rest % self.cells_per_axis;
+            rest /= self.cells_per_axis;
+        }
+        cell
+    }
+
+    /// Return the linear identity of `cell`.
+    fn id(&self, cell: [usize; 3]) -> usize {
+        (0..self.k)
+            .rev()
+            .fold(0, |id, axis| id * self.cells_per_axis + cell[axis])
+    }
+
+    /// Return the node index of corner `corner` of `cell`. Bit `axis` of `corner` selects the
+    /// upper coarse position on that axis.
+    fn corner(&self, grid: &NodeGrid, cell: [usize; 3], corner: usize) -> usize {
+        let mut positions = [0; 3];
+        for axis in 0..self.k {
+            positions[axis] = self.positions[cell[axis] + (corner >> axis & 1)];
+        }
+        grid.index(&positions[..self.k])
+    }
+
+    /// Call `visit(node, fractions)` for every node of `cell`, its faces included, where
+    /// `fractions` gives the position of the node inside the cell on each axis, in `[0, 1]`.
+    /// A node on a cell face has a fraction of exactly zero or one on that axis.
+    fn for_each_node(
+        &self,
+        grid: &NodeGrid,
+        cell: [usize; 3],
+        mut visit: impl FnMut(usize, [f64; 3]),
+    ) {
+        let mut lower = [0; 3];
+        let mut sizes = [1; 3];
+        for axis in 0..self.k {
+            lower[axis] = self.positions[cell[axis]];
+            sizes[axis] = self.positions[cell[axis] + 1] - lower[axis] + 1;
+        }
+        let mut positions = [0; 3];
+        let mut fractions = [0.0; 3];
+        for local in 0..sizes.iter().product::<usize>() {
+            let mut rest = local;
+            for axis in 0..self.k {
+                let offset = rest % sizes[axis];
+                rest /= sizes[axis];
+                positions[axis] = lower[axis] + offset;
+                fractions[axis] = offset as f64 / (sizes[axis] - 1) as f64;
+            }
+            visit(grid.index(&positions[..self.k]), fractions);
+        }
+    }
+}
+
+/// Label every node of the full grid by coarse-to-fine classification with node stride `stride`.
+///
+/// `classify(total, node)` classifies the listed nodes as `classify_nodes` does.
+/// Return the labels and scores of all `n^k` nodes in linear order, the number of classified
+/// nodes, and the number of classifier calls.
+///
+/// The algorithm has four steps:
+/// 1. Coarse grid: classify each node whose position on every axis is a coarse position.
+/// 2. Boundary cells: a cell whose corner labels differ contains a label change. Mark it and
+///    its neighbor cells (one cell of margin in every direction, also diagonal).
+/// 3. Refinement: classify every other node that lies in a marked cell, its faces included.
+/// 4. Fill: every remaining node lies only in unmarked cells. Such a cell has equal corner
+///    labels, and two adjacent unmarked cells share a corner, so the node takes that label.
+///    Its score is the multilinear interpolant of its cell corner scores. A corner weight of
+///    exactly zero adds nothing, so an infinite corner score does not give NaN there.
+///
+/// The classifier sees the coarse nodes first and then the refined nodes, each list in ascending
+/// node order. The interpolated scores never exceed the largest corner magnitude, so the contour
+/// border of `contour_scores` stays that of the classified scores. A feature that changes no coarse
+/// corner label and lies outside the marked cells is missed. This is the tradeoff of the option.
+fn coarse_to_fine(
+    grid: &NodeGrid,
+    stride: usize,
+    classify: &mut NodeClassifier<'_>,
+) -> Result<(Vec<bool>, Vec<f64>, usize, usize)> {
+    let (n, k) = (grid.n, grid.k);
+    let count = n.pow(k as u32);
+    let coarse = CoarseGrid::new(n, k, stride);
+    let corners = 1usize << k;
+    let mut inside = vec![false; count];
+    let mut score = vec![f64::NAN; count];
+    let mut known = vec![false; count];
+    let mut queried = 0;
+    let mut batches = 0;
+    let mut classify_list = |list: &[usize],
+                             inside: &mut [bool],
+                             score: &mut [f64],
+                             known: &mut [bool]|
+     -> Result<()> {
+        let (labels, scores, calls) = classify(list.len(), &|position| list[position])?;
+        for ((&index, label), value) in list.iter().zip(labels).zip(scores) {
+            inside[index] = label;
+            score[index] = value;
+            known[index] = true;
+        }
+        queried += list.len();
+        batches += calls;
+        Ok(())
+    };
+    // Step 1: the coarse grid, in linear node order.
+    let mut is_coarse = vec![false; n];
+    for &position in &coarse.positions {
+        is_coarse[position] = true;
+    }
+    let coarse_nodes: Vec<usize> = (0..count)
+        .filter(|&index| (0..k).all(|axis| is_coarse[grid.position(index, axis)]))
+        .collect();
+    classify_list(&coarse_nodes, &mut inside, &mut score, &mut known)?;
+    // Step 2: the cells with a label change, then one cell of margin around them.
+    let mut marked = vec![false; coarse.cell_count()];
+    for id in 0..coarse.cell_count() {
+        let cell = coarse.cell(id);
+        let first = inside[coarse.corner(grid, cell, 0)];
+        if (1..corners).all(|corner| inside[coarse.corner(grid, cell, corner)] == first) {
+            continue;
+        }
+        for offset in 0..3usize.pow(k as u32) {
+            let mut neighbor = [0; 3];
+            let mut valid = true;
+            for axis in 0..k {
+                let shifted = (cell[axis] + offset / 3usize.pow(axis as u32) % 3).checked_sub(1);
+                match shifted.filter(|&value| value < coarse.cells_per_axis) {
+                    Some(value) => neighbor[axis] = value,
+                    None => valid = false,
+                }
+            }
+            if valid {
+                marked[coarse.id(neighbor)] = true;
+            }
+        }
+    }
+    // Step 3: every node of a marked cell that the coarse grid did not classify.
+    let mut refine = vec![false; count];
+    for id in (0..coarse.cell_count()).filter(|&id| marked[id]) {
+        coarse.for_each_node(grid, coarse.cell(id), |node, _| refine[node] = true);
+    }
+    let fine_nodes: Vec<usize> = (0..count)
+        .filter(|&index| refine[index] && !known[index])
+        .collect();
+    classify_list(&fine_nodes, &mut inside, &mut score, &mut known)?;
+    // Step 4: fill the nodes of unmarked cells from their coarse corners.
+    for id in (0..coarse.cell_count()).filter(|&id| !marked[id]) {
+        let cell = coarse.cell(id);
+        let mut corner_scores = [0.0; 8];
+        for (corner, value) in corner_scores.iter_mut().enumerate().take(corners) {
+            *value = score[coarse.corner(grid, cell, corner)];
+        }
+        let label = inside[coarse.corner(grid, cell, 0)];
+        coarse.for_each_node(grid, cell, |node, fractions| {
+            if known[node] {
+                return;
+            }
+            let mut value = 0.0;
+            for (corner, &corner_score) in corner_scores.iter().enumerate().take(corners) {
+                let weight: f64 = (0..k)
+                    .map(|axis| {
+                        if corner >> axis & 1 == 1 {
+                            fractions[axis]
+                        } else {
+                            1.0 - fractions[axis]
+                        }
+                    })
+                    .product();
+                if weight != 0.0 {
+                    value += weight * corner_score;
+                }
+            }
+            inside[node] = label;
+            score[node] = value;
+            known[node] = true;
+        });
+    }
+    Ok((inside, score, queried, batches))
 }
 
 /// Locate each connected inside run, using only finite scores whose signs agree with the authoritative labels.
