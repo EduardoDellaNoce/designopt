@@ -16,6 +16,10 @@ pub(super) fn geometry_options(dictionary: Option<&Value>) -> BridgeResult<Geome
             match key.as_str() {
                 "precision_digits" => options.precision_digits = read(value)?,
                 "maximum_combinations" => options.maximum_combinations = read(value)?,
+                "planar_vertex_method" => {
+                    options.planar_vertex_method =
+                        PlanarVertexMethod::parse(value.as_text()?).map_err(region_error)?
+                }
                 "maximum_facets" => options.maximum_facets = read(value)?,
                 "maximum_cells" => options.maximum_cells = read(value)?,
                 "maximum_linear_programs" => options.maximum_linear_programs = read(value)?,

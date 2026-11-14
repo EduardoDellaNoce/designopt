@@ -437,6 +437,15 @@ key reuses them, runs the work checks again, and adds the stored cell count to `
 A floor of 1000 pivots applies, because Bland's rule can need more pivots than the dual simplex method.
 Rounded box descriptions use no corner reconstruction cells.
 Other planar reconstructions charge all planned original and projected-model combinations before their solves.
+`planar_vertex_method` selects how a planar region gets its exact vertices. The default `enumeration` solves every
+choice of `k` boundary rows for `k` free coordinates, so its work is `C(2k + cuts, k)` choices.
+The opt-in `incremental` method (the double description method) starts from the envelope corners and inserts one cut
+at a time. It keeps the vertices on the kept side and adds one vertex on each edge that crosses the plane. Its work
+follows the vertex count, and `maximum_combinations` then caps its vertex classifications, tested vertex pairs, and
+conditioning checks as they occur. Both methods return the same exact vertices when both complete.
+Tradeoff: `incremental` applies the near-singularity test only to the row choices that define a returned vertex, so a
+comparison that `enumeration` reports as `WorkLimit` or `ArithmeticUnavailable` can complete, and a search can then
+converge on geometry.
 Solve counts are checked before solver calls. A pivot-limited or uncertified result cannot claim a complete comparison.
 `None` disables an individual cap. A zero cap permits no work of that type.
 Limits produce `GeometryStatus::WorkLimit` and no partial geometric proof.

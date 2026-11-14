@@ -2282,9 +2282,15 @@ class RegionClassification(TypedDict):
     score: FloatArray
 
 class GeometryWorkPolicy(TypedDict, total=False):
-    """Describe checked native fields for GeometryWorkPolicy."""
+    """Describe checked native fields for GeometryWorkPolicy.
+
+    planar_vertex_method='enumeration' (default) solves every boundary row choice of a planar region.
+    'incremental' is the opt-in double description method: its work follows the vertex count, and it can
+    complete where 'enumeration' reports work-limit or arithmetic-unavailable.
+    """
     precision_digits: int
     maximum_combinations: int | None
+    planar_vertex_method: Literal['enumeration', 'incremental']
     maximum_facets: int | None
     maximum_cells: int | None
     maximum_linear_programs: int | None

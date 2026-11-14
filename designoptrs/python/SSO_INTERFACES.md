@@ -113,6 +113,7 @@ class GeometryWorkPolicy(TypedDict, total=False):
     maximum_linear_program_iterations: int
     precision_digits: int
     maximum_combinations: int | None
+    planar_vertex_method: Literal["enumeration", "incremental"]
 
 class RegionSamplingOptions(TypedDict, total=False):
     maximum_proposals: int | None
@@ -1960,6 +1961,13 @@ Setting the cadence to one requests a detailed check at every eligible update.
 Planar `redundancy_rule` is `"exact"` by default: a cut without a witness is removed only with a linear-program proof.
 `"witness"` removes older cuts without a projected-evidence witness with no proof. It solves no linear program, but it can remove a cut
 that still bounds the region, so the region can accept bad designs and run statuses can change.
+
+`GeometryWorkPolicy.planar_vertex_method` is `"enumeration"` by default: a convex comparison solves every choice of `k`
+boundary rows of a planar region. `"incremental"` is the opt-in double description method. It inserts one cut at a time,
+so its work follows the vertex count, and `maximum_combinations` then caps its work units as they occur. Both methods give
+the same vertices when both complete. `"incremental"` tests near-singular rows only for the row choices that define a vertex,
+so a comparison that `"enumeration"` reports as `"work-limit"` or `"arithmetic-unavailable"` can complete, and a component
+search can then converge on geometry.
 
 Corner `redundancy_neighbor_count` defaults to 24; zero disables the neighbor proof.
 `sampling_box_maximum_points` defaults to 100000 and must be positive.

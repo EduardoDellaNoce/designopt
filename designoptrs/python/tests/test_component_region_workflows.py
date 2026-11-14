@@ -59,6 +59,22 @@ class ComponentRegionBehavior(unittest.TestCase):
         self.assertEqual(empty["is_inside"].dtype, np.dtype(bool))
         self.assertEqual(empty["score"].dtype, np.dtype(np.float64))
 
+    def test_incremental_planar_vertices_give_the_enumerated_geometry_change(self) -> None:
+        """Both planar vertex methods give the same convex change, and an unknown method name is rejected.
+
+        Regression: the bindings did not accept the native `planar_vertex_method` geometry option.
+        """
+        domain = DesignBox([0.0, 0.0], [1.0, 1.0])
+        first = CandidateRegion.planar(domain, [([0.5, 0.0], [1.0, 1.0], [1.0, 1.0])])
+        second = CandidateRegion.planar(domain, [([0.6, 0.0], [1.0, 1.0], [1.0, 1.0])])
+        enumerated = first.geometry_change(second)
+        incremental = first.geometry_change(second, geometry_work={"planar_vertex_method": "incremental"})
+        self.assertTrue(incremental["complete"])
+        self.assertEqual(incremental["metric"], "convex-hausdorff")
+        self.assertEqual(incremental["change"], enumerated["change"])
+        with self.assertRaises(ValueError):
+            first.geometry_change(second, geometry_work=cast(GeometryWorkPolicy, {"planar_vertex_method": "random"}))
+
     def test_common_bounds_intersect_regions_or_certify_no_shared_design(self) -> None:
         """Common bounds are the intersection of the membership boxes, and None when it is empty.
 

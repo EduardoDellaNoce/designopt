@@ -52,6 +52,11 @@ pub(super) fn geometry_options(
             match key.extract::<String>()?.as_str() {
                 "precision_digits" => options.precision_digits = checked_extract(&value)?,
                 "maximum_combinations" => options.maximum_combinations = checked_extract(&value)?,
+                "planar_vertex_method" => {
+                    options.planar_vertex_method =
+                        designopt_regions::PlanarVertexMethod::parse(&value.extract::<String>()?)
+                            .map_err(region_error)?
+                }
                 "maximum_facets" => options.maximum_facets = checked_extract(&value)?,
                 "maximum_cells" => options.maximum_cells = checked_extract(&value)?,
                 "maximum_linear_programs" => {

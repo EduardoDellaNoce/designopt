@@ -203,6 +203,48 @@ fn directed_vertex_distance(
     Ok(largest)
 }
 
+/// Select how a convex comparison builds the exact vertices of a planar region.
+///
+/// Both methods return the same sorted unique exact vertices when both complete. They differ in work,
+/// in the work limit, and in which row systems take part in the conditioning test.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlanarVertexMethod {
+    /// Solve every choice of `k` boundary rows for `k` free coordinates, and keep the solutions inside
+    /// the region. This is the default. `maximum_combinations` caps the planned number of choices before any work.
+    /// Every independent choice takes part in the conditioning test, also when its point lies outside the region.
+    #[default]
+    Enumeration,
+    /// Build the vertices one cut row at a time from the corners of the envelope box (the double
+    /// description method). The work follows the number of vertices, not the number of row choices.
+    /// `maximum_combinations` caps the vertex classifications, the tested vertex pairs, and the
+    /// conditioning checks as they occur. Only the row choices that define a returned vertex take part in
+    /// the conditioning test. Tradeoff: a comparison that the enumeration reports as `WorkLimit` or
+    /// `ArithmeticUnavailable` can complete, so a search can then converge on geometry.
+    Incremental,
+}
+
+impl PlanarVertexMethod {
+    /// Return the public option name used by every binding.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Enumeration => "enumeration",
+            Self::Incremental => "incremental",
+        }
+    }
+
+    /// Parse a case-insensitive public option name. Unknown names return an input error.
+    pub fn parse(name: &str) -> RegionResult<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "enumeration" => Ok(Self::Enumeration),
+            "incremental" => Ok(Self::Incremental),
+            _ => Err(RegionError::InvalidInput(
+                "planar_vertex_method must be enumeration or incremental".into(),
+            )),
+        }
+    }
+}
+
 /// State which geometric comparison produced the scalar change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -239,6 +281,8 @@ pub struct GeometryComparisonEvidence {
     /// Actual completed simplex pivots.
     pub linear_program_iterations: usize,
     /// Reconstructed vertices/intersections or partition pieces examined.
+    /// With `PlanarVertexMethod::Incremental`, a planar region adds its vertex classifications, tested
+    /// vertex pairs, and conditioning checks instead of its row choices.
     pub geometry_cells: usize,
     /// Numerical feasibility and optimality tolerance of convex distance solves.
     /// These solver settings do not establish exact equality or nominal containment.
@@ -770,13 +814,16 @@ fn convex_vertices(
     }
     // A planar region keeps the exact vertices of its last description. The rows depend only on the domain,
     // the envelope, and the cuts, so equal keys give the same rows. A reuse runs the work checks again and
-    // adds the stored intersection count, so the limits and `geometry_cells` are those of a new enumeration.
+    // adds the stored work count, so the limits and `geometry_cells` are those of a new run of the same method.
+    // Each method has its own key, because the two methods count work differently.
     let planar = match region {
         Region::Planar(planar) => Some(planar),
         _ => None,
     };
+    let method = policy.planar_vertex_method;
     if let Some(planar) = planar
         && let Some(cached) = planar.vertex_cache().borrow().as_ref()
+        && cached.method == method
         && cached.bounds == *planar.bounds()
         && Some(&cached.envelope) == planar.membership_box()
         && cached.cuts.as_slice() == planar.cuts()
@@ -814,27 +861,47 @@ fn convex_vertices(
     };
     let system = ExactBoundarySystem::new(nominal);
     let projected_system = (nominal != &projected).then(|| ExactBoundarySystem::new(&projected));
-    let count = system
-        .cell_count()?
-        .checked_add(match &projected_system {
-            Some(system) => system.cell_count()?,
-            None => 0,
-        })
-        .ok_or_else(|| {
-            unavailable(
-                GeometryStatus::WorkLimit,
-                "planar validation work overflowed",
-            )
-        })?;
-    check_work(
-        count,
-        policy.maximum_combinations,
-        "exact planar reconstruction and model validation",
-    )?;
-    check_matrix_allocation(count, polytope.bounds.dimension())?;
-    let vertices = exact_model_vertices(nominal, &system, work)?;
-    if let Some(system) = projected_system {
-        let projected_vertices = exact_model_vertices(&projected, &system, work)?;
+    // Each method returns the vertices of the nominal system and, when the projection changed the model,
+    // of the projected system, with the work count of the work-limit check.
+    let (count, vertices, projected_vertices) = match method {
+        PlanarVertexMethod::Enumeration => {
+            let count = system
+                .cell_count()?
+                .checked_add(match &projected_system {
+                    Some(system) => system.cell_count()?,
+                    None => 0,
+                })
+                .ok_or_else(|| {
+                    unavailable(
+                        GeometryStatus::WorkLimit,
+                        "planar validation work overflowed",
+                    )
+                })?;
+            check_work(
+                count,
+                policy.maximum_combinations,
+                "exact planar reconstruction and model validation",
+            )?;
+            check_matrix_allocation(count, polytope.bounds.dimension())?;
+            let vertices = exact_model_vertices(nominal, &system, work)?;
+            let projected_vertices = projected_system
+                .map(|system| exact_model_vertices(&projected, &system, work))
+                .transpose()?;
+            (count, vertices, projected_vertices)
+        }
+        PlanarVertexMethod::Incremental => {
+            let mut budget = IncrementalWork {
+                used: 0,
+                limit: policy.maximum_combinations,
+            };
+            let vertices = incremental_model_vertices(nominal, &system, &mut budget, work)?;
+            let projected_vertices = projected_system
+                .map(|system| incremental_model_vertices(&projected, &system, &mut budget, work))
+                .transpose()?;
+            (budget.used, vertices, projected_vertices)
+        }
+    };
+    if let Some(projected_vertices) = projected_vertices {
         // A pairing of every vertex in both directions bounds the distance between their convex hulls.
         // Exact lexicographic pairing is sufficient, but may conservatively reject a close unpaired representation.
         let tolerance = exact_float(MODEL_ERROR_TOLERANCE);
@@ -861,6 +928,7 @@ fn convex_vertices(
                 bounds: planar.bounds().clone(),
                 envelope: envelope.clone(),
                 cuts: planar.cuts().to_vec(),
+                method,
                 rows: vertices.clone(),
                 count,
                 cells: work.cells.saturating_sub(cells_before),
@@ -955,22 +1023,10 @@ fn exact_model_vertices(
     let k = system.active.len();
     let mut indices: Vec<usize> = (0..k).collect();
     let mut rows = Vec::new();
-    let tolerance = 256.0 * f64::EPSILON * (k as f64).powf(1.5);
     loop {
         work.cells = work.cells.saturating_add(1);
         if let Some(solution) = exact_boundary_intersection(system, &indices) {
-            let entries = indices
-                .iter()
-                .flat_map(|&i| system.normals[i].iter().cloned())
-                .map(rounded_projection)
-                .collect::<RegionResult<Vec<_>>>()?;
-            let matrix = DMatrix::from_row_slice(k, k, &entries);
-            if matrix.svd(false, false).singular_values[k - 1] <= tolerance {
-                return Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "a convex boundary system is nearly singular",
-                ));
-            }
+            check_conditioning(system, &indices)?;
             let mut point = model.lower.clone();
             for (axis, &j) in system.active.iter().enumerate() {
                 point[j] = solution[axis].clone();
@@ -983,6 +1039,225 @@ fn exact_model_vertices(
             break;
         }
     }
+    rows.sort();
+    rows.dedup();
+    Ok(rows)
+}
+
+/// Reject one independent choice of `k` boundary rows whose binary64 matrix is nearly singular.
+///
+/// Inputs are the reduced system and `k` row indices whose exact normals are independent.
+/// The rows are rounded to binary64 values, and the smallest singular value of the `k x k` matrix must exceed
+/// `256 * eps * k^1.5`. A smaller value returns `ArithmeticUnavailable`: the rounded rows then cannot
+/// represent the vertex of the exact rows reliably. This is the numerical conditioning policy of both vertex methods.
+fn check_conditioning(system: &ExactBoundarySystem, indices: &[usize]) -> RegionResult<()> {
+    let k = indices.len();
+    let tolerance = 256.0 * f64::EPSILON * (k as f64).powf(1.5);
+    let entries = indices
+        .iter()
+        .flat_map(|&i| system.normals[i].iter().cloned())
+        .map(rounded_projection)
+        .collect::<RegionResult<Vec<_>>>()?;
+    let matrix = DMatrix::from_row_slice(k, k, &entries);
+    if matrix.svd(false, false).singular_values[k - 1] <= tolerance {
+        return Err(unavailable(
+            GeometryStatus::ArithmeticUnavailable,
+            "a convex boundary system is nearly singular",
+        ));
+    }
+    Ok(())
+}
+
+/// Count the work units of the incremental vertex method against `maximum_combinations`.
+struct IncrementalWork {
+    /// Work units used so far, over the nominal and the projected system of one region.
+    used: usize,
+    /// `maximum_combinations` of the policy. None disables the cap.
+    limit: Option<usize>,
+}
+
+impl IncrementalWork {
+    /// Add `units` to the used work and to `geometry_cells`, and return `WorkLimit` above the cap.
+    fn charge(&mut self, units: usize, work: &mut ComparisonWork) -> RegionResult<()> {
+        self.used = self.used.saturating_add(units);
+        work.cells = work.cells.saturating_add(units);
+        check_work(
+            self.used,
+            self.limit,
+            "incremental planar vertex construction",
+        )
+    }
+}
+
+/// Return whether every row in the bit set `subset` is also in the bit set `set`.
+fn contains_rows(set: &[u64], subset: &[u64]) -> bool {
+    set.iter().zip(subset).all(|(a, b)| a & b == *b)
+}
+
+/// Build the exact vertices of a reduced boundary system one cut row at a time (the double description method).
+///
+/// Inputs: the nominal model, its reduced system, the work budget, and the comparison counters.
+/// Output: the sorted unique rational vertices in full coordinates, as [`exact_model_vertices`] returns them
+/// when it completes. An empty list means an empty region. Errors: `WorkLimit` above the budget, and
+/// `ArithmeticUnavailable` when a row choice that defines a returned vertex is nearly singular ([`check_conditioning`]).
+///
+/// Behavior: the method starts from the `2^k` corners of the envelope box. Each corner knows its tight rows,
+/// the `k` box rows that hold with equality. Then it inserts one cut row at a time:
+/// 1. Classify each vertex by its exact slack `offset - normal · v`: positive, zero, or negative.
+/// 2. Keep the vertices with a nonnegative slack. A zero slack adds the new row to the tight rows.
+/// 3. For each pair of a positive and a negative vertex that are adjacent, add the point where their edge
+///    meets the plane, with the common tight rows and the new row as its tight rows.
+///
+/// After the last row, every independent choice of `k` tight rows of each vertex takes the conditioning test.
+///
+/// Theory: a bounded polytope is the convex hull of its vertices, so the cut `a · v <= b` keeps the old vertices
+/// with `a · v <= b`, and its new vertices lie on the edges that cross the plane. An edge meets the plane once,
+/// inside the edge, so no new vertex repeats an old one. Two vertices are adjacent when no third vertex is tight
+/// on all their common tight rows (the combinatorial adjacency test). This test is exact also for degenerate
+/// vertices, which have more than `k` tight rows. The common rows of adjacent vertices need at least `k - 1`
+/// rows, which gives a cheap first filter. All arithmetic is rational, so the returned vertices are the
+/// feasible intersections of `k` independent boundary rows, which are the vertices of the enumeration.
+/// The work grows with the vertex count and the tested pairs, not with the `C(rows, k)` row choices.
+/// Limit: an intermediate polytope can have more vertices than the final one, so the work depends on the row order.
+fn incremental_model_vertices(
+    model: &ExactPolytope,
+    system: &ExactBoundarySystem,
+    budget: &mut IncrementalWork,
+    work: &mut ComparisonWork,
+) -> RegionResult<Vec<Vec<BigRational>>> {
+    if system.active.is_empty() {
+        budget.charge(1, work)?;
+        return Ok(if exact_model_inside(model, &model.lower) {
+            vec![model.lower.clone()]
+        } else {
+            Vec::new()
+        });
+    }
+    if system.inconsistent {
+        return Ok(Vec::new());
+    }
+    let k = system.active.len();
+    let row_count = system.normals.len();
+    let words = row_count.div_ceil(64);
+    let zero = exact_float(0.0);
+    // The first `2 * k` rows are the box rows: row `2a` is `-y[a] <= -lower[a]`, and row `2a + 1` is `y[a] <= upper[a]`.
+    let corners = corner_count(k)?;
+    budget.charge(corners, work)?;
+    let mut points: Vec<Vec<BigRational>> = Vec::with_capacity(corners);
+    let mut tight: Vec<Vec<u64>> = Vec::with_capacity(corners);
+    for corner in 0..corners {
+        let mut point = Vec::with_capacity(k);
+        let mut rows = vec![0_u64; words];
+        for axis in 0..k {
+            let at_upper = (corner >> axis) & 1 == 1;
+            let row = 2 * axis + usize::from(at_upper);
+            point.push(if at_upper {
+                system.offsets[row].clone()
+            } else {
+                -&system.offsets[row]
+            });
+            rows[row / 64] |= 1 << (row % 64);
+        }
+        points.push(point);
+        tight.push(rows);
+    }
+    for row in 2 * k..row_count {
+        let normal = &system.normals[row];
+        budget.charge(points.len(), work)?;
+        // Step 1: the exact slack of every vertex.
+        let slack: Vec<BigRational> = points
+            .iter()
+            .map(|point| {
+                normal
+                    .iter()
+                    .zip(point)
+                    .fold(system.offsets[row].clone(), |total, (a, x)| total - a * x)
+            })
+            .collect();
+        let positive: Vec<usize> = (0..points.len()).filter(|&i| slack[i] > zero).collect();
+        let negative: Vec<usize> = (0..points.len()).filter(|&i| slack[i] < zero).collect();
+        // Step 2: keep the vertices on the kept side. A vertex on the plane gets the new tight row.
+        let mut next_points = Vec::new();
+        let mut next_tight = Vec::new();
+        for i in 0..points.len() {
+            if slack[i] >= zero {
+                let mut rows = tight[i].clone();
+                if slack[i] == zero {
+                    rows[row / 64] |= 1 << (row % 64);
+                }
+                next_points.push(points[i].clone());
+                next_tight.push(rows);
+            }
+        }
+        // Step 3: one new vertex on each edge that crosses the plane.
+        if !positive.is_empty() && !negative.is_empty() {
+            budget.charge(positive.len().saturating_mul(negative.len()), work)?;
+            for &inside in &positive {
+                for &outside in &negative {
+                    let common: Vec<u64> = tight[inside]
+                        .iter()
+                        .zip(&tight[outside])
+                        .map(|(a, b)| a & b)
+                        .collect();
+                    let shared = common.iter().map(|rows| rows.count_ones()).sum::<u32>();
+                    if (shared as usize) + 1 < k {
+                        continue;
+                    }
+                    let adjacent = (0..points.len()).all(|other| {
+                        other == inside
+                            || other == outside
+                            || !contains_rows(&tight[other], &common)
+                    });
+                    if !adjacent {
+                        continue;
+                    }
+                    let fraction = &slack[inside] / (&slack[inside] - &slack[outside]);
+                    let point = points[inside]
+                        .iter()
+                        .zip(&points[outside])
+                        .map(|(a, b)| a + &fraction * (b - a))
+                        .collect();
+                    let mut rows = common;
+                    rows[row / 64] |= 1 << (row % 64);
+                    next_points.push(point);
+                    next_tight.push(rows);
+                }
+            }
+        }
+        points = next_points;
+        tight = next_tight;
+        if points.is_empty() {
+            return Ok(Vec::new());
+        }
+    }
+    // Conditioning test of every independent choice of `k` tight rows that defines a returned vertex.
+    for rows in &tight {
+        let members: Vec<usize> = (0..row_count)
+            .filter(|&row| (rows[row / 64] >> (row % 64)) & 1 == 1)
+            .collect();
+        let mut choice: Vec<usize> = (0..k).collect();
+        loop {
+            budget.charge(1, work)?;
+            let indices: Vec<usize> = choice.iter().map(|&i| members[i]).collect();
+            if exact_boundary_intersection(system, &indices).is_some() {
+                check_conditioning(system, &indices)?;
+            }
+            if !advance_combination(&mut choice, members.len()) {
+                break;
+            }
+        }
+    }
+    let mut rows: Vec<Vec<BigRational>> = points
+        .into_iter()
+        .map(|reduced| {
+            let mut point = model.lower.clone();
+            for (axis, &j) in system.active.iter().enumerate() {
+                point[j] = reduced[axis].clone();
+            }
+            point
+        })
+        .collect();
+    debug_assert!(rows.iter().all(|point| exact_model_inside(model, point)));
     rows.sort();
     rows.dedup();
     Ok(rows)

@@ -95,7 +95,13 @@ pub struct GeometryWorkPolicy {
     /// Decimal places of normalized comparison descriptions, from zero through fifteen. Default twelve.
     pub precision_digits: u32,
     /// Maximum planar boundary combinations. None disables this cap. Default one million.
+    /// With `PlanarVertexMethod::Incremental` it caps the work units of that method instead.
     pub maximum_combinations: Option<usize>,
+    /// Method that builds the exact vertices of a planar region in a convex comparison.
+    /// Default `Enumeration`, which solves every boundary row choice. `Incremental` is the opt-in
+    /// double description method; its work follows the vertex count, and it can complete where the
+    /// enumeration reports `WorkLimit` or `ArithmeticUnavailable`.
+    pub planar_vertex_method: crate::PlanarVertexMethod,
     /// Maximum live hull facets, including facets created by one insertion. Default 100,000.
     /// DesignOptPy has no such limit. This cap exists because allocation is the real hazard:
     /// the facet count of a hull can grow as `rows^(dimension / 2)`, and the cap reports `WorkLimit` before memory ends.
@@ -110,11 +116,13 @@ pub struct GeometryWorkPolicy {
 }
 
 impl Default for GeometryWorkPolicy {
-    /// Return explicit geometry caps without reducing the default candidate search.
+    /// Return explicit geometry caps without reducing the default candidate search,
+    /// and the enumeration of planar boundary row choices.
     fn default() -> Self {
         Self {
             precision_digits: 12,
             maximum_combinations: Some(1_000_000),
+            planar_vertex_method: crate::PlanarVertexMethod::Enumeration,
             maximum_facets: Some(100_000),
             maximum_cells: Some(100_000),
             maximum_linear_programs: None,

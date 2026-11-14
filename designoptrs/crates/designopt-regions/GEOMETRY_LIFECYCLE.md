@@ -186,6 +186,7 @@ Exact model-conversion checks still reject unreliable coefficient conversion.
 Positive explicit membership tolerance returns `MembershipTolerance` for nominal vertex comparisons.
 
 `maximum_combinations` limits planar intersection reconstruction separately from partition cells.
+With the opt-in `planar_vertex_method = incremental`, it limits the work units of the double description method instead.
 `maximum_cells` limits corner partitions and box corner enumeration.
 An exact corner measure above this limit returns `None`, which selects the Monte Carlo estimate.
 Work evidence reports planned and actual solver calls. Limits never select a cheaper geometry rule.

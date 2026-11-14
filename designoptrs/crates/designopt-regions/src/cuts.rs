@@ -283,13 +283,16 @@ struct PlanarSamplingOptima {
 ///
 /// The description depends only on the domain, the envelope, and the cuts. The envelope and the cuts are
 /// stored as the key, so a region whose envelope or cuts differ from the key never reuses the rows.
-/// `count` is the planned intersection count of the work-limit check, and `cells` the examined
-/// intersections, which a reuse adds to the comparison work again.
+/// The key also holds the vertex method, because the methods count work differently.
+/// `count` is the work count of the work-limit check (the planned intersection count of the enumeration,
+/// or the used work units of the incremental method), and `cells` the examined work, which a reuse adds
+/// to the comparison work again.
 #[derive(Debug, Clone)]
 pub(crate) struct PlanarVertexCache {
     pub(crate) bounds: DesignBox,
     pub(crate) envelope: DesignBox,
     pub(crate) cuts: Vec<PlanarCut>,
+    pub(crate) method: crate::PlanarVertexMethod,
     pub(crate) rows: Vec<Vec<num_rational::BigRational>>,
     pub(crate) count: usize,
     pub(crate) cells: usize,
