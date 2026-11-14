@@ -120,7 +120,10 @@ Invalid evidence remains NaN and cannot pass the stopping test.
 | `sufficient_decrease_fraction` | `1e-4` | Armijo fraction in `(0, 1)`. |
 | `step_contraction_factor` | `0.5` | Backtracking multiplier in `(0, 1)`. |
 | `max_line_search_iterations` | `40` | Positive trial cap per search attempt. |
+| `gradient_stencil` | `FirstDerivativeStencil::Central` | `Forward` halves the gradient probes with O(h) error. |
+| `adaptive_initial_step` | `false` | Start a search with an empty memory at `min(1, 1/norm(d))`. |
 | `retain_history` | `true` | Store optional numerical diagnostic records. |
+| `retain_memory` | `true` | Copy the curvature pairs into each record; false leaves `memory` empty. |
 | `history_stride` | `1` | Positive spacing; first and latest records are also selected. |
 | `history_limit` | `None` | Positive optional cap retaining the latest selected records. |
 
@@ -133,6 +136,9 @@ Numerical steps use `relative_step_i * max(abs(x_i), typical_x_i)`.
 `CoordinateControl::{Scalar, PerCoordinate}` supplies positive finite scalar or per-coordinate controls.
 First derivatives default to `EPSILON.cbrt()`; second derivatives default to `1e-4`.
 Bound-aware three-point stencils shift or shrink within the permitted intervals.
+`FirstDerivativeStencil::Forward` is an opt-in two-point form with O(h) truncation error.
+It uses one probe per free coordinate and the step `DEFAULT_FORWARD_GRADIENT_STEP`, which is `sqrt(EPSILON)`.
+`HessianDifferences` selects the numerical Hessian of modified Newton and trust region.
 Fixed coordinates have zero derivatives and need no probes.
 The driver validates every stencil before evaluating any probe.
 Collapsed nodes or excessive nominal-offset rounding cause a numerical error before callback work.
@@ -141,7 +147,9 @@ Smaller steps reduce truncation error but increase roundoff and model-noise sens
 
 `finite_difference_gradient_and_hessian` shares unique probes between both derivative orders.
 The standalone derivative APIs accept optional `PointBounds`, coordinate controls, and a known center value.
-A known center is reused. Analytic callbacks remain useful when a narrow interval cannot resolve three nodes.
+A known center is reused. Without one, central stencils need no center value, so the standalone
+gradient and Jacobian evaluate it only for a one-sided stencil or a probe-free sweep.
+Analytic callbacks remain useful when a narrow interval cannot resolve three nodes.
 
 ## Results, budgets, and feasibility
 
@@ -183,6 +191,9 @@ Progress callbacks see attempted searches independently of retained history.
 ## Other local and programming methods
 
 Golden-section and Armijo line searches start with absolute step one by default.
+`adaptive_initial_step` in the local options starts later searches from the previous decrease instead.
+A golden-section final step equal to a sampled step reuses its value without another call.
+`reuse_bracket_middle` and `line_slope_estimate` are opt-in policies that save one or `2n - 2` rows.
 Golden-section returns an actually observed strictly improving candidate.
 Armijo accepts equality in its sufficient-decrease inequality.
 A custom search with `converged=false` rejects its multiplier.
@@ -197,6 +208,7 @@ These decisions remain distinct from limited-memory descent fallback.
 The removed `ModifiedNewtonOptions` and undamped-update interface have no aliases.
 
 Gauss-Newton and Levenberg-Marquardt accept optional point bounds and use singular-value decomposition on free columns.
+`closed_form_damped_steps` reuses one decomposition for all damped trials of one Jacobian; see [LEAST_SQUARES.md](LEAST_SQUARES.md).
 Their rank and damping controls affect numerical steps; a finite iteration limit does not establish a least-squares optimum.
 Linear programming defaults to Dantzig pivots. Bland pivots remain an explicit alternative.
 Small reduced costs require attainable-gain checks before an optimality decision.
@@ -292,7 +304,9 @@ pub fn pattern_search(
 ```
 
 Each displacement equals the relative mesh times a coordinate's box width.
-The method clips candidates, removes zero motion and duplicate points, then orders candidates lexicographically.
+The method clips candidates, removes zero motion, then orders candidates lexicographically.
+Each candidate changes one coordinate, so that order is the minus steps of coordinates 0 to n-1,
+then the plus steps of n-1 to 0, and no two candidates coincide.
 Fixed coordinates create no candidates. Box widths must be finite and representable.
 
 The default accepts the first candidate improving the incumbent by more than `objective_tolerance`.
@@ -322,6 +336,7 @@ A nonfixed box with no representable poll motion returns `NoRepresentableProgres
 | `complete_poll` | `false` | Compare all candidates instead of accepting the first improvement. |
 | `randomize_poll` | `false` | Shuffle the unique bounded candidates. |
 | `random_seed` | `0` | Reproducible ChaCha8 seed for optional shuffling. |
+| `reuse_poll_values` | `false` | Reuse the stored value of an exactly repeated candidate design. |
 | `retain_history` | `true` | Retain optional evaluated-poll records. |
 | `history_stride` | `1` | Positive spacing with first and latest records also selected. |
 | `history_limit` | `None` | Positive optional cap on the most recent selected records. |

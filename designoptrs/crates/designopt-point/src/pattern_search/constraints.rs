@@ -5,6 +5,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
@@ -12,7 +13,7 @@ use ndarray::{Array1, ArrayView1};
 use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
-use super::{PatternSearchOptions, poll_points};
+use super::{PatternSearchOptions, design_key, poll_moves};
 use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
 use crate::evaluation::validate_point;
 use crate::{
@@ -67,8 +68,11 @@ pub struct ConstrainedPatternSearchIteration {
     pub next_mesh_size: f64,
     /// True only if every distinct nonzero bounded coordinate candidate was evaluated.
     pub poll_complete: bool,
-    /// Actual objective/residual pairs evaluated by this poll, independent of retention.
+    /// Candidates of this poll with an objective/residual pair, independent of retention.
+    /// Pairs reused by `reuse_poll_values` count.
     pub n_poll_evaluations: usize,
+    /// Number of those pairs that `reuse_poll_values` reused without callbacks.
+    pub n_reused_values: usize,
     /// Optional owned original poll observations in actual evaluation order.
     pub poll_evaluations: Vec<ConstrainedPollEvaluation>,
     /// True if this poll retained a candidate by the feasibility-first comparison.
@@ -284,7 +288,13 @@ pub fn pattern_search_with_constraints(
     let mut observation = initial.clone();
     let mut mesh = search.initial_mesh_size;
     let mut n_iterations = 0;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
+    let mut known = HashMap::new();
+    if search.reuse_poll_values
+        && let Some(observed) = &initial
+    {
+        known.insert(design_key(&current), observed.clone());
+    }
     let mut status = if initial.is_some() {
         OptimizationStatus::MaxIterations
     } else {
@@ -302,8 +312,8 @@ pub fn pattern_search_with_constraints(
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        let mut candidates = poll_points(&current, &widths, bounds, mesh);
-        if candidates.is_empty() {
+        let mut moves = poll_moves(&current, &widths, bounds, mesh);
+        if moves.is_empty() {
             if widths.iter().all(|&w| w == 0.0) {
                 status = OptimizationStatus::Converged;
                 message = "All coordinates are fixed. Geometric convergence still requires physical feasibility for success.";
@@ -314,19 +324,35 @@ pub fn pattern_search_with_constraints(
             break;
         }
         if search.randomize_poll {
-            candidates.shuffle(&mut generator);
+            moves.shuffle(&mut generator);
         }
-        let candidate_count = candidates.len();
+        let candidate_count = moves.len();
         let mut evaluated = 0;
+        let mut reused = 0;
         let mut selected = incumbent.clone();
         let mut selected_point = current.clone();
         let mut selected_index = None;
         let mut evaluations = Vec::new();
         let mut budget = false;
-        for (index, candidate_point) in candidates.into_iter().enumerate() {
-            let Some(candidate) = calls.evaluate(&candidate_point)? else {
-                budget = true;
-                break;
+        for (index, (coordinate, coordinate_value)) in moves.into_iter().enumerate() {
+            let mut candidate_point = current.clone();
+            candidate_point[coordinate] = coordinate_value;
+            let key = search
+                .reuse_poll_values
+                .then(|| design_key(&candidate_point));
+            let stored = key.as_ref().and_then(|key| known.get(key).cloned());
+            let candidate = if let Some(stored) = stored {
+                reused += 1;
+                stored
+            } else {
+                let Some(observed) = calls.evaluate(&candidate_point)? else {
+                    budget = true;
+                    break;
+                };
+                if let Some(key) = key {
+                    known.insert(key, observed.clone());
+                }
+                observed
             };
             evaluated += 1;
             if diagnostics {
@@ -374,6 +400,7 @@ pub fn pattern_search_with_constraints(
             next_mesh_size: mesh,
             poll_complete: complete,
             n_poll_evaluations: evaluated,
+            n_reused_values: reused,
             poll_evaluations: evaluations,
             accepted,
             counts: calls.ledger.counts(),
@@ -383,19 +410,21 @@ pub fn pattern_search_with_constraints(
         observation = Some(selected);
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if search.retain_history {
+            // A double-ended queue drops the oldest record under the cap in constant time.
             if history
-                .last()
+                .back()
                 .is_some_and(|last: &ConstrainedPatternSearchIteration| {
                     last.iteration != 1 && !last.iteration.is_multiple_of(search.history_stride)
                 })
             {
-                history.pop();
+                history.pop_back();
             }
-            history.push(record);
-            if let Some(limit) = search.history_limit
-                && history.len() > limit
+            history.push_back(record);
+            if search
+                .history_limit
+                .is_some_and(|limit| history.len() > limit)
             {
-                history.drain(..history.len() - limit);
+                history.pop_front();
             }
         }
         if budget {
@@ -474,6 +503,6 @@ pub fn pattern_search_with_constraints(
         rejected_evaluations: calls.rejected,
         final_mesh_size: mesh,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: Vec::from(history),
     })
 }

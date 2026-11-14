@@ -3,7 +3,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{cmp::Ordering, time::Instant};
+use std::collections::{HashMap, VecDeque};
+use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
@@ -49,6 +50,14 @@ pub struct PatternSearchOptions {
     pub randomize_poll: bool,
     /// Reproducible ChaCha8 seed, used only when poll order is randomized.
     pub random_seed: u64,
+    /// Reuse the stored value of a candidate whose coordinates repeat exactly. False is the default.
+    ///
+    /// A coordinate near a bound clips to the same candidate in every poll while the incumbent
+    /// stays and the mesh is larger than the distance to the bound. Revisited mesh points can
+    /// also repeat bit for bit. With this switch, the search keeps one value per evaluated
+    /// design and reuses it. The callback counts and the budget stops change. A nondeterministic
+    /// objective is not sampled again at a repeated design. The store holds one design per value.
+    pub reuse_poll_values: bool,
     /// Keep diagnostic records independently of progress callbacks.
     pub retain_history: bool,
     /// Positive history spacing. First and latest records are also selected.
@@ -71,6 +80,7 @@ impl Default for PatternSearchOptions {
             complete_poll: false,
             randomize_poll: false,
             random_seed: 0,
+            reuse_poll_values: false,
             retain_history: true,
             history_stride: 1,
             history_limit: None,
@@ -148,8 +158,10 @@ pub struct PatternSearchIteration {
     pub next_mesh_size: f64,
     /// True only when all nonzero unique bounded coordinate candidates were evaluated.
     pub poll_complete: bool,
-    /// Number of evaluated candidates, independent of diagnostic storage.
+    /// Number of candidates with a value, independent of diagnostic storage. Reused values count.
     pub n_poll_evaluations: usize,
+    /// Number of those candidates whose stored value `reuse_poll_values` reused without a callback.
+    pub n_reused_values: usize,
     /// Evaluated candidates in their actual order when diagnostics are requested.
     pub poll_evaluations: Vec<PollEvaluation>,
     /// True when this poll selected a strictly improving candidate.
@@ -270,7 +282,13 @@ pub(crate) fn pattern_search_counted(
         .map(|scalar| ObservationWitness::new(current.clone(), Some(scalar), true, None))
         .transpose()?;
     let mut mesh = options.initial_mesh_size;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
+    let mut known = HashMap::new();
+    if options.reuse_poll_values
+        && let Some(scalar) = initial_value
+    {
+        known.insert(design_key(&current), scalar);
+    }
     let mut n_iterations = 0;
     let mut status = if value.is_some() {
         OptimizationStatus::MaxIterations
@@ -287,8 +305,8 @@ pub(crate) fn pattern_search_counted(
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        let mut candidates = poll_points(&current, &widths, bounds, mesh);
-        if candidates.is_empty() {
+        let mut moves = poll_moves(&current, &widths, bounds, mesh);
+        if moves.is_empty() {
             if all_fixed {
                 status = OptimizationStatus::Converged;
                 message = "Every coordinate is fixed. No bounded design motion is available.";
@@ -299,19 +317,33 @@ pub(crate) fn pattern_search_counted(
             break;
         }
         if options.randomize_poll {
-            candidates.shuffle(&mut generator);
+            moves.shuffle(&mut generator);
         }
-        let candidate_count = candidates.len();
+        let candidate_count = moves.len();
         let mut evaluations = Vec::new();
         let mut evaluated = 0;
+        let mut reused = 0;
         let mut selected_point = current.clone();
         let mut selected_value = current_value;
         let mut selected_index = None;
         let mut budget_exhausted = false;
-        for (index, candidate) in candidates.into_iter().enumerate() {
-            let Some(candidate_value) = calls.evaluate(&candidate)? else {
-                budget_exhausted = true;
-                break;
+        for (index, (coordinate, coordinate_value)) in moves.into_iter().enumerate() {
+            let mut candidate = current.clone();
+            candidate[coordinate] = coordinate_value;
+            let key = options.reuse_poll_values.then(|| design_key(&candidate));
+            let stored = key.as_ref().and_then(|key| known.get(key).copied());
+            let candidate_value = if let Some(stored) = stored {
+                reused += 1;
+                stored
+            } else {
+                let Some(observed) = calls.evaluate(&candidate)? else {
+                    budget_exhausted = true;
+                    break;
+                };
+                if let Some(key) = key {
+                    known.insert(key, observed);
+                }
+                observed
             };
             evaluated += 1;
             if diagnostics {
@@ -352,6 +384,7 @@ pub(crate) fn pattern_search_counted(
             next_mesh_size: mesh,
             poll_complete,
             n_poll_evaluations: evaluated,
+            n_reused_values: reused,
             poll_evaluations: evaluations,
             accepted,
             counts: calls.refresh_counts(),
@@ -420,59 +453,67 @@ pub(crate) fn pattern_search_counted(
         counts: calls.refresh_counts(),
         final_mesh_size: mesh,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: Vec::from(history),
     })
 }
 
-/// Generate unique bounded coordinate candidates in lexicographic order for a finite mesh.
-fn poll_points(
+/// Generate the bounded coordinate poll for a finite mesh in lexicographic design order.
+///
+/// Return one (coordinate, value) move per candidate. The candidate is the point with that one
+/// coordinate replaced. A step clipped back onto the point is omitted.
+/// Each candidate changes exactly one coordinate. In lexicographic order, a minus move of
+/// coordinate i precedes every design that keeps coordinate i, and a plus move follows it.
+/// The order is therefore the minus moves of coordinates 0 to n-1, then the plus moves of
+/// coordinates n-1 to 0. Two moves never give the same design, so no duplicate removal is needed.
+fn poll_moves(
     point: &Array1<f64>,
     widths: &Array1<f64>,
     bounds: &DesignBox,
     mesh: f64,
-) -> Vec<Array1<f64>> {
-    let mut candidates = Vec::new();
+) -> Vec<(usize, f64)> {
+    let mut minus = Vec::new();
+    let mut plus = Vec::new();
     for i in 0..point.len() {
         let delta = mesh * widths[i];
         if delta <= 0.0 {
             continue;
         }
-        for sign in [-1.0, 1.0] {
-            let mut candidate = point.clone();
-            candidate[i] = (point[i] + sign * delta).clamp(bounds.lower()[i], bounds.upper()[i]);
-            if candidate != *point {
-                candidates.push(candidate);
+        for (sign, moves) in [(-1.0, &mut minus), (1.0, &mut plus)] {
+            let value = (point[i] + sign * delta).clamp(bounds.lower()[i], bounds.upper()[i]);
+            if value != point[i] {
+                moves.push((i, value));
             }
         }
     }
-    candidates.sort_by(|a, b| {
-        a.iter()
-            .zip(b)
-            .map(|(x, y)| x.total_cmp(y))
-            .find(|order| *order != Ordering::Equal)
-            .unwrap_or(Ordering::Equal)
-    });
-    candidates.dedup();
-    candidates
+    minus.extend(plus.into_iter().rev());
+    minus
+}
+
+/// Return the exact bit pattern of a design, the key of reused poll values.
+fn design_key(point: &Array1<f64>) -> Vec<u64> {
+    point.iter().map(|value| value.to_bits()).collect()
 }
 
 /// Keep first, stride-aligned, and latest poll records, then apply the recent-record cap.
+///
+/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
 fn retain_record(
-    history: &mut Vec<PatternSearchIteration>,
+    history: &mut VecDeque<PatternSearchIteration>,
     record: PatternSearchIteration,
     options: &PatternSearchOptions,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
 }
 

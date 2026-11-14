@@ -292,3 +292,86 @@ fn degenerate_simplex_rebuilds_inward_coordinate_vertices() -> Result<()> {
     );
     Ok(())
 }
+
+/// Protect against deferred constraints that still evaluate trial residuals or lose the final witness.
+/// The search path must stay the same, because the search reads only objective values.
+#[test]
+fn deferred_constraints_evaluate_only_the_returned_vertex() -> Result<()> {
+    use designopt_point::constrained::{
+        ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+    };
+    let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+    let mut results = Vec::new();
+    for defer in [false, true] {
+        let mut objective =
+            |x: ArrayView1<'_, f64>| Ok((x[0] - 0.5).powi(2) + 2.0 * (x[1] + 0.25).powi(2));
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] + x[1] - 1.0], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+        results.push(nelder_mead(
+            &mut objective,
+            array![1.0, 1.0].view(),
+            &bounds,
+            Some(&mut constraints),
+            &NelderMeadOptions {
+                defer_constraints: defer,
+                ..Default::default()
+            },
+            None,
+        )?);
+    }
+    let (every, deferred) = (&results[0], &results[1]);
+    assert_eq!(every.status, OptimizationStatus::Converged);
+    assert_eq!(deferred.status, every.status);
+    assert_eq!(deferred.point, every.point);
+    assert_eq!(deferred.counts.objective, every.counts.objective);
+    assert_eq!(every.counts.constraints, every.counts.objective);
+    assert_eq!(deferred.counts.constraints, 1);
+    assert_eq!(deferred.feasible, Some(true));
+    let final_inequality = deferred
+        .final_constraints
+        .as_ref()
+        .expect("final witness")
+        .inequality[0];
+    assert_eq!(
+        final_inequality,
+        deferred.point[0] + deferred.point[1] - 1.0
+    );
+    Ok(())
+}
+
+/// Protect against a rank-check interval that stops convergence or accepts a zero interval.
+#[test]
+fn sparse_rank_checks_still_converge_and_reject_a_zero_interval() -> Result<()> {
+    let bounds = PointBounds::new(array![-2.0, -2.0, -2.0], array![2.0, 2.0, 2.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| {
+        Ok((x[0] - 0.5).powi(2) + 2.0 * (x[1] + 0.25).powi(2) + 3.0 * x[2].powi(2))
+    };
+    let result = nelder_mead(
+        &mut objective,
+        array![1.0, 1.0, 1.0].view(),
+        &bounds,
+        None,
+        &NelderMeadOptions {
+            rank_check_interval: 10,
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(result.status, OptimizationStatus::Converged);
+    assert!((result.point[0] - 0.5).abs() < 1e-3 && result.point[2].abs() < 1e-3);
+    let invalid = nelder_mead(
+        &mut objective,
+        array![1.0, 1.0, 1.0].view(),
+        &bounds,
+        None,
+        &NelderMeadOptions {
+            rank_check_interval: 0,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(invalid.is_err());
+    Ok(())
+}

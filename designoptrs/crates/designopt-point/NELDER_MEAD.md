@@ -69,6 +69,8 @@ The rebuild scale is the larger of current normalized diameter and point toleran
 A complete coordinate rebuild must fit the remaining physical row budget before it starts.
 It evaluates its objective batch before its constraint batch.
 Rank checks use dense singular-value decompositions, which cost cubic work in the free-variable count.
+`rank_check_interval`, default one, runs the check only on every k-th update. A larger interval saves
+that cubic work but can delay the rebuild of a collapsed simplex by up to `k - 1` updates.
 Dense simplex geometry requires quadratic storage.
 
 Mirroring, bounds, and rebuilding change the classical unconstrained Nelder-Mead trajectory.
@@ -100,6 +102,9 @@ These geometric conditions do not certify gradient stationarity or a global mini
 It is `None` before a complete observation.
 Each vertex stores its own residual witness and moves that witness with its scalar and coordinates.
 The final `final_constraints` field reuses the selected vertex's residuals without another callback.
+`defer_constraints=true` evaluates no trial residuals, because the search reads only objective values.
+It reserves one constraint row and observes the returned vertex once at the end.
+Constraint counts and budget stops then change, and a constraint error at a trial is not seen.
 Equal coordinates can have conflicting observations. The selected vertex identifies the accepted observation.
 A geometrically converged but infeasible observation returns `status=Infeasible` and `success=false`.
 `solver_status` is also `Infeasible` after that completed physical verdict.

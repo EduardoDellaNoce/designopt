@@ -743,6 +743,8 @@ pub fn perm0db(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
     if !beta.is_finite() {
         return Err(DesignOptError::InvalidInput("beta must be finite".into()));
     }
+    // The target term (1/j)^k does not depend on the row, so compute it once per call.
+    let target_powers = power_table(points, |index, power| (1.0 / index).powf(power));
     rows(points, None, 1, |x| {
         (1..=x.len())
             .map(|power| {
@@ -750,12 +752,28 @@ pub fn perm0db(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
                     .enumerate()
                     .map(|(j, x)| {
                         let index = (j + 1) as f64;
-                        (index + beta) * (x.powf(power as f64) - (1.0 / index).powf(power as f64))
+                        (index + beta) * (x.powf(power as f64) - target_powers[(power - 1, j)])
                     })
                     .sum::<f64>()
                     .powi(2)
             })
             .sum()
+    })
+}
+
+/// Tabulate a row-independent term t(j, k) of a d-coordinate benchmark for powers k = 1..d.
+///
+/// Return a d by d table whose entry (k - 1, j - 1) is `term(j, k)` with one-based j and k.
+/// The same expression evaluates each entry, so a table entry equals the term in every row.
+/// An empty sample matrix returns an empty table, so no work runs before validation needs it.
+fn power_table(points: ArrayView2<'_, f64>, term: impl Fn(f64, f64) -> f64) -> Array2<f64> {
+    let size = if points.nrows() == 0 {
+        0
+    } else {
+        points.ncols()
+    };
+    Array2::from_shape_fn((size, size), |(power, j)| {
+        term((j + 1) as f64, (power + 1) as f64)
     })
 }
 
@@ -766,6 +784,8 @@ pub fn permdb(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
     if !beta.is_finite() {
         return Err(DesignOptError::InvalidInput("beta must be finite".into()));
     }
+    // The weight term j^k does not depend on the row, so compute it once per call.
+    let index_powers = power_table(points, |index, power| index.powf(power));
     rows(points, None, 1, |x| {
         (1..=x.len())
             .map(|power| {
@@ -773,7 +793,8 @@ pub fn permdb(points: ArrayView2<'_, f64>, beta: f64) -> Result<Array1<f64>> {
                     .enumerate()
                     .map(|(j, x)| {
                         let index = (j + 1) as f64;
-                        (index.powf(power as f64) + beta) * ((x / index).powf(power as f64) - 1.0)
+                        (index_powers[(power - 1, j)] + beta)
+                            * ((x / index).powf(power as f64) - 1.0)
                     })
                     .sum::<f64>()
                     .powi(2)

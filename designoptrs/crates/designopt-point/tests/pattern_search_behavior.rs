@@ -106,3 +106,75 @@ fn incomplete_poll_budget_stop_preserves_the_mesh() -> Result<()> {
     assert!(!result.history[0].poll_complete);
     Ok(())
 }
+
+/// Protect against poll-value reuse that changes the path or still calls the objective at repeats.
+/// A minimum on a bound clips the outward candidate onto the same design in every contracted poll.
+#[test]
+fn reused_poll_values_keep_the_path_and_skip_repeated_designs() -> Result<()> {
+    use designopt_point::constrained::{
+        ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
+    };
+    use designopt_point::{ConstrainedPatternSearchOptions, pattern_search_with_constraints};
+    let bounds = DesignBox::new(array![0.0, -1.0], array![1.0, 1.0])?;
+    let mut results = Vec::new();
+    for reuse in [false, true] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] + (x[1] - 0.3).powi(2));
+        let options = PatternSearchOptions {
+            reuse_poll_values: reuse,
+            ..Default::default()
+        };
+        results.push(pattern_search(
+            &mut objective,
+            array![0.05, 0.0].view(),
+            &bounds,
+            &options,
+            None,
+        )?);
+    }
+    let (fresh, reused) = (&results[0], &results[1]);
+    assert_eq!(fresh.status, OptimizationStatus::Converged);
+    assert_eq!(reused.status, fresh.status);
+    assert_eq!(reused.point, fresh.point);
+    assert_eq!(reused.n_iterations, fresh.n_iterations);
+    let saved: usize = reused
+        .history
+        .iter()
+        .map(|record| record.n_reused_values)
+        .sum();
+    assert!(saved > 0);
+    assert_eq!(reused.counts.objective + saved, fresh.counts.objective);
+
+    let mut pairs = Vec::new();
+    for reuse in [false, true] {
+        let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] + (x[1] - 0.3).powi(2));
+        let mut residuals =
+            |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[1] - 0.5], array![]);
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 0.0)?)?;
+        pairs.push(pattern_search_with_constraints(
+            &mut objective,
+            array![0.05, 0.0].view(),
+            &bounds,
+            &mut constraints,
+            &ConstrainedPatternSearchOptions {
+                search: PatternSearchOptions {
+                    reuse_poll_values: reuse,
+                    ..Default::default()
+                },
+            },
+            None,
+        )?);
+    }
+    let (fresh, reused) = (&pairs[0], &pairs[1]);
+    assert_eq!(reused.status, fresh.status);
+    assert_eq!(reused.point, fresh.point);
+    let saved: usize = reused
+        .history
+        .iter()
+        .map(|record| record.n_reused_values)
+        .sum();
+    assert!(saved > 0);
+    assert_eq!(reused.counts.objective + saved, fresh.counts.objective);
+    assert_eq!(reused.counts.constraints + saved, fresh.counts.constraints);
+    Ok(())
+}

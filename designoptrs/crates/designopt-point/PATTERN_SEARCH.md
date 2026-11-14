@@ -89,6 +89,9 @@ An unsuccessful incomplete poll preserves its previous mesh.
 Accepted evaluated observations survive an interrupted complete poll.
 Model errors propagate through `Result`; work failures do not become numerical merit values.
 No independent final callback pair is implied. `final_constraints` stores the actual retained observation, as in Python pattern search.
+`reuse_poll_values=true` keeps every evaluated objective/residual pair by its exact coordinates.
+A repeated candidate reuses its pair without callbacks, and `n_reused_values` counts it.
+A nondeterministic model is then not sampled again at a repeated design.
 Applications requiring a fresh final model call must perform it through their own physical work ledger.
 
 ## Results and optional evidence

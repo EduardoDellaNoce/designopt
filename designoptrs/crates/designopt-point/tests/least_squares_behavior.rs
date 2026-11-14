@@ -313,3 +313,43 @@ fn observation_and_callback_validation_keep_their_contracts() {
         .is_err()
     );
 }
+
+/// Protect against a closed-form damped step that leaves the augmented-model solution.
+/// One Jacobian decomposition must serve rejected trials and still reach the same stationary point.
+#[test]
+fn closed_form_damped_steps_reach_the_augmented_solution() {
+    let mut points = Vec::new();
+    for closed_form in [false, true] {
+        let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+            Ok(array![
+                10.0 * (x[1] - x[0] * x[0]),
+                1.0 - x[0],
+                0.5 * (x[0] + x[1] - 2.0)
+            ])
+        };
+        let options = LevenbergMarquardtOptions {
+            common: LeastSquaresOptions {
+                gradient_tolerance: 1e-10,
+                ..LeastSquaresOptions::default()
+            },
+            initial_damping: 10.0,
+            closed_form_damped_steps: closed_form,
+            ..LevenbergMarquardtOptions::default()
+        };
+        let result = levenberg_marquardt(
+            &mut residual,
+            array![-1.2, 1.0].view(),
+            None,
+            &options,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(result.success, "{closed_form}: {}", result.message);
+        assert!(result.history.iter().any(|record| !record.step_accepted));
+        points.push(result.point);
+    }
+    for (default, closed) in points[0].iter().zip(&points[1]) {
+        assert!((default - closed).abs() < 1e-7, "{points:?}");
+    }
+}

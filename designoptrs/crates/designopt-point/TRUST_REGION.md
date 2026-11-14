@@ -56,6 +56,9 @@ Its gradient and Hessian remain valid and are reused for the next smaller-radius
 An accepted trial invalidates the old Hessian.
 The progress callback runs before obtaining the new retained-design gradient.
 The next model calculates a new Hessian only when another trial is required.
+With equal gradient and Hessian steps and no derivative callbacks, the gradient comes from the axial
+Hessian samples. The mixed samples run only after the stationarity test fails, so each new design
+saves the `2n` gradient rows.
 
 ## Options
 
@@ -64,6 +67,10 @@ Defaults match the Python trust-region policy:
 - `max_iterations=100`, with an optional unlimited `max_evaluations=None`.
 - `gradient_tolerance=1e-6` and relative `gradient_step=cbrt(f64::EPSILON)`.
 - Relative `hessian_step=1e-4`, with `typical_x=1`.
+- `gradient_stencil=FirstDerivativeStencil::Central`. `Forward` halves the gradient rows with O(h) error;
+  use `gradient_step=DEFAULT_FORWARD_GRADIENT_STEP` with it.
+- `hessian_differences=HessianDifferences::ObjectiveFourProbe`. `ObjectiveTwoProbe` uses `n(n-1)` instead of
+  `2n(n-1)` mixed rows. `GradientDifferences` differences the gradient callback and requires one.
 - `initial_radius=1`, `maximum_radius=100`, and `minimum_radius=1e-12`.
 - `acceptance_threshold=0.1` and conjugate-gradient relative `cg_tolerance=0.1`.
 - `retain_history=true`, `retain_derivatives=true`, `history_stride=1`, and `history_limit=None`.

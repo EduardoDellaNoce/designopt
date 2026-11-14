@@ -49,6 +49,9 @@ A failed curvature guard keeps the current matrix.
 For free coordinates F and active coordinates A, use the reduced inverse matrix
 `H_FF - H_FA * solve(H_AA, H_AF)`.
 This Schur complement represents the free Hessian system. Using only `H_FF` gives a different step.
+The solver applies the complement to the free gradient with vectors and does not form it:
+`t = H_AF g_F`, solve `H_AA z = t`, then `d_F = -(H_FF g_F - H_FA z)`.
+Only `H_AA` is copied, and its LU factorization has one right-hand side.
 The dense matrix requires quadratic storage and update work.
 
 Modified Newton solves the free Hessian system after an identity shift.
@@ -64,6 +67,8 @@ The descent test uses the plain floating-point dot product.
 Optional normalization affects only the line-search copy.
 An endpoint is clipped and snapped toward a reached finite face within four rounding units.
 The stored objective value must describe that exact endpoint.
+Native line-search trials use the same clipping and snapping, so an accepted trial is the endpoint
+and its value needs no second call. Custom searches keep clipped trials without snapping.
 
 ## Defaults and numerical derivatives
 
@@ -91,9 +96,33 @@ This supports narrow intervals whose squared step underflows.
 `finite_difference_gradient`, `finite_difference_hessian`, `finite_difference_jacobian`, and
 `finite_difference_gradient_and_hessian` take optional bounds, relative and typical controls, and a known center.
 The Jacobian stores responses in rows and variables in columns.
+Without a known center, the standalone gradient and Jacobian evaluate the center only when a one-sided
+stencil weights it, or when no coordinate has a probe. Central probes give the center zero weight.
 The combined gradient/Hessian sweep reuses the Hessian samples.
 Numerical Newton also shares this sweep when both missing derivatives have equal coordinate steps.
+The shared sweep runs in two stages. The axial stage gives the gradient and the Hessian diagonal.
+The stationarity test runs next, and only a nonstationary design pays for the mixed stage.
 Smoothness limits truncation error. Noise and rounding limit useful small steps.
+
+`gradient_stencil` selects `FirstDerivativeStencil::Central`, the default, or `Forward`.
+A forward gradient reuses the known center and evaluates one probe per free coordinate.
+Its truncation error is O(h), so set `gradient_step` to `DEFAULT_FORWARD_GRADIENT_STEP`, which is `sqrt(EPSILON)`.
+Its relative error near `1e-8` can still block a stationarity test near `1e-6` on a badly scaled problem.
+
+`hessian_differences` selects the modified-Newton Hessian formula when no Hessian callback is supplied.
+`ObjectiveFourProbe`, the default, uses `2n` axial and `2n(n-1)` mixed objective rows.
+`ObjectiveTwoProbe` uses `n(n-1)` mixed rows. For central stencils it forms
+`H_ij = (f_pp + f_mm - f_i+ - f_i- - f_j+ - f_j- + 2 f(x)) / (2 h_i h_j)` from the axial samples.
+The pure fourth derivatives cancel, but the error gains the mixed term `h_i h_j f_iijj / 4`,
+and the seven-term sum has more rounding noise. One-sided pairs keep the four-probe formula.
+`GradientDifferences` forms each Hessian column from central differences of the gradient callback.
+It averages the matrix with its transpose. Each probe is one analytic gradient attempt in the counts.
+It requires a gradient callback. Both alternatives can change the path, the counts, and the status.
+
+`adaptive_initial_step` starts each native line search after the first at
+`1.01 * 2 * (f_k - f_(k-1)) / (g_k^T d_k)` instead of `initial_step`.
+Quasi-Newton and Newton directions keep at most `initial_step`. The default is false.
+The adapted trial changes the sample positions and the path; the gain depends on the problem scaling.
 
 `damped_bfgs_hessian_update(B,s,y)` returns `(updated, BfgsUpdateRecord)`.
 The record has `skipped`, `damping`, `curvature`, and `model_curvature`.

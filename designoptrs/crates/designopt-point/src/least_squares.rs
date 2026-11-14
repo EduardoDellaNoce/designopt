@@ -7,11 +7,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::differentiation::{
-    CoordinateControl, VectorFunction, bounded_step_point, finite_difference_jacobian, is_descent,
-    maximum_step, project_direction, projected_gradient, stable_norm, validate_domain,
+    CoordinateControl, FirstDerivativeStencil, VectorFunction, bounded_step_point, is_descent,
+    jacobian_sweep, maximum_step, project_direction, projected_gradient, stable_norm,
+    validate_domain,
 };
 use crate::{EvaluationBudget, EvaluationLedger, PointBounds};
 use designopt_core::{DesignOptError, Result};
@@ -67,6 +69,13 @@ pub struct LeastSquaresOptions {
     pub step_tolerance: f64,
     /// Positive relative step for bounded three-point differences when no analytic Jacobian is supplied.
     pub jacobian_step: f64,
+    /// Difference formula of the numerical Jacobian. `Central` is the default.
+    ///
+    /// `Forward` reuses the known residuals and evaluates one probe per free variable, so an
+    /// accepted Levenberg-Marquardt step costs about n+1 residual rows instead of 2n+1.
+    /// Its truncation error is O(h). Set `jacobian_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
+    /// The less accurate Jacobian can change the path, the counts, and the status.
+    pub jacobian_stencil: FirstDerivativeStencil,
     /// Relative singular-value threshold in `(0, 1)` for minimum-norm linear residual solves.
     /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse rule and
     /// the NumPy `lstsq` rule `rcond=None`. A singular value at or below the threshold times the
@@ -89,6 +98,7 @@ impl Default for LeastSquaresOptions {
             gradient_tolerance: 1e-8,
             step_tolerance: 1e-12,
             jacobian_step: f64::EPSILON.cbrt(),
+            jacobian_stencil: FirstDerivativeStencil::Central,
             rank_tolerance: None,
             retain_history: true,
             history_stride: 1,
@@ -188,6 +198,16 @@ pub struct LevenbergMarquardtOptions {
     /// Minimum actual/predicted reduction ratio for acceptance, in `[0,0.25)`.
     /// This upper limit keeps every rejected ordinary trial in the damping-increase regime.
     pub acceptance_threshold: f64,
+    /// Form each damped step from one decomposition of the Jacobian. False is the default.
+    ///
+    /// The default solves `[J; sqrt(damping) I]p = [-r; 0]` with a new singular-value
+    /// decomposition for each trial. With this switch, one decomposition `J = U S V^T` serves
+    /// every trial of the same Jacobian: `p = -V diag(s_i / (s_i^2 + damping)) U^T r`.
+    /// A trial then costs `O(m n)` work instead of `O((m + n) n^2)`.
+    /// The step then inherits the accuracy of the Jacobian decomposition. For ill-conditioned
+    /// Jacobians (condition numbers from about 1e5) the step can differ from the augmented solve
+    /// by much more than rounding, so the path, the counts, and the status can change.
+    pub closed_form_damped_steps: bool,
 }
 
 impl Default for LevenbergMarquardtOptions {
@@ -201,6 +221,7 @@ impl Default for LevenbergMarquardtOptions {
             damping_increase: 4.0,
             damping_decrease: 0.5,
             acceptance_threshold: 1e-4,
+            closed_form_damped_steps: false,
         }
     }
 }
@@ -406,6 +427,7 @@ impl Evaluator<'_> {
         bounds: &PointBounds,
         analytic: &mut Option<&mut dyn Jacobian>,
         step: f64,
+        stencil: FirstDerivativeStencil,
     ) -> Result<Derivative> {
         self.counts.gradient += 1;
         let m = self.width.expect("initial residual width");
@@ -419,13 +441,14 @@ impl Evaluator<'_> {
             return Ok(Derivative::Ready(matrix));
         }
         let mut function = ResidualProbeBatch { evaluator: self };
-        let computed = finite_difference_jacobian(
+        let computed = jacobian_sweep(
             &mut function,
             point.view(),
             Some(bounds),
             &CoordinateControl::Scalar(step),
             &CoordinateControl::Scalar(1.0),
             Some(residuals.view()),
+            stencil,
         );
         if self.ledger.exhausted() {
             Ok(Derivative::Budget)
@@ -501,6 +524,8 @@ pub fn gauss_newton(
 /// # Theory and limits
 /// Solve the augmented least-squares model `[J; sqrt(damping) I]p = [-r; 0]` by singular values.
 /// Added identity rows penalize step length without forming the less stable matrix `J^TJ`.
+/// The rank of J comes from its singular values alone. A rejected trial keeps the Jacobian and
+/// reuses that rank. `closed_form_damped_steps` also reuses one decomposition of J for the steps.
 /// Compare actual and linear-model reduction, accept improvement, and adapt positive damping.
 /// Large damping approaches a short gradient step. Small damping approaches Gauss-Newton.
 /// Endpoint projected stationarity requires a permitted verification pass. A small step requests one final verification pass.
@@ -554,58 +579,136 @@ fn rank_cutoff(rank_tolerance: Option<f64>, rows: usize, columns: usize) -> f64 
     rank_tolerance.unwrap_or(rows.max(columns) as f64 * f64::EPSILON)
 }
 
-/// Solve the direct or augmented residual model and return the undamped numerical Jacobian rank.
-fn linear_step(
+/// Keep one singular-value decomposition of a scaled free-coordinate Jacobian and its rank.
+///
+/// The decomposition belongs to one Jacobian and one free-coordinate set. A rejected
+/// Levenberg-Marquardt trial keeps both, so the next trial reuses this decomposition.
+struct JacobianFactor {
+    /// Free coordinates whose Jacobian columns were decomposed.
+    free: Vec<usize>,
+    /// Infinity norm of the free Jacobian, or one for a zero matrix.
+    scale: f64,
+    /// Decomposition of the free Jacobian divided by `scale`. It has singular vectors only when
+    /// a step uses them: the Gauss-Newton solve and the closed-form damped step.
+    svd: nalgebra::SVD<f64, nalgebra::Dyn, nalgebra::Dyn>,
+    /// Relative rank cutoff times the largest scaled singular value.
+    cutoff: f64,
+    /// Number of scaled singular values above `cutoff`.
+    rank: usize,
+}
+
+/// Decompose the free Jacobian columns after dividing by their infinity norm.
+///
+/// Return the decomposition with its numerical rank. The scaling keeps the singular values near
+/// one, so the relative rank cutoff `max(rows, columns) * EPSILON` behaves as for NumPy `lstsq`.
+/// `vectors` requests the singular vectors. Without them the decomposition costs less, and its
+/// singular values can differ from a decomposition with vectors in the last bit.
+fn factor_jacobian(
     jacobian: &Array2<f64>,
-    residual: &Array1<f64>,
-    damping: Option<f64>,
+    free: Vec<usize>,
     rank_tolerance: Option<f64>,
-) -> Option<(Array1<f64>, usize)> {
+    vectors: bool,
+) -> JacobianFactor {
     let m = jacobian.nrows();
-    let n = jacobian.ncols();
-    let matrix_scale = infinity_norm(jacobian.iter().copied());
-    let matrix_scale = if matrix_scale > 0.0 {
-        matrix_scale
-    } else {
-        1.0
-    };
-    let matrix = DMatrix::from_fn(m, n, |i, j| jacobian[(i, j)] / matrix_scale);
-    let svd = matrix.clone().svd(true, true);
+    let n = free.len();
+    let scale = infinity_norm(
+        free.iter()
+            .flat_map(|&j| jacobian.column(j).into_iter().copied()),
+    );
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let svd = DMatrix::from_fn(m, n, |i, j| jacobian[(i, free[j])] / scale).svd(vectors, vectors);
     let cutoff = rank_cutoff(rank_tolerance, m, n) * svd.singular_values.max();
     let rank = svd
         .singular_values
         .iter()
         .filter(|&&value| value > cutoff)
         .count();
+    JacobianFactor {
+        free,
+        scale,
+        svd,
+        cutoff,
+        rank,
+    }
+}
+
+/// Solve the direct or damped residual model on the free coordinates of one decomposition.
+///
+/// Inputs are the decomposition of the free Jacobian columns, the full Jacobian, the residuals,
+/// the optional damping, the optional relative rank cutoff, and the damped-step formula.
+/// Without damping, return the minimum-norm solution of `min ||J p + r||` on the retained rank.
+/// With damping `mu`, return the solution of the augmented model `[J; sqrt(mu) I] p = [-r; 0]`.
+/// Both sides are divided by `max(scale, sqrt(mu))`, so the squares stay in range.
+/// The default solves the augmented model with its own SVD. Its relative cutoff is
+/// `max(m + n, n) * EPSILON`, or `rank_tolerance`.
+/// `closed_form` uses the decomposition of J instead. The normal equations are
+/// `(J^T J + mu I) p = -J^T r`. With `J = U S V^T`, the solution is
+/// `p = -V diag(s_i / (s_i^2 + mu)) U^T r`, and directions in the null space of J add nothing.
+/// The augmented matrix has the singular values `sqrt(s_i^2 + mu)`, so the same relative cutoff
+/// applied to them removes the same directions. This form costs `O(m n)` per damping value.
+/// Return None when the scaled residual or the step is not finite.
+fn linear_step(
+    factor: &JacobianFactor,
+    jacobian: &Array2<f64>,
+    residual: &Array1<f64>,
+    damping: Option<f64>,
+    rank_tolerance: Option<f64>,
+    closed_form: bool,
+) -> Option<Array1<f64>> {
+    let m = residual.len();
+    let n = factor.free.len();
+    let free = &factor.free;
     let values = if let Some(damping) = damping {
-        let scale = matrix_scale.max(damping.sqrt());
-        let augmented = DMatrix::from_fn(m + n, n, |i, j| {
-            if i < m {
-                jacobian[(i, j)] / scale
-            } else if i - m == j {
-                damping.sqrt() / scale
-            } else {
-                0.0
-            }
-        });
-        let rhs = DVector::from_fn(m + n, |i, _| if i < m { -residual[i] / scale } else { 0.0 });
+        let scale = factor.scale.max(damping.sqrt());
+        let rhs = DVector::from_iterator(m, residual.iter().map(|&v| -v / scale));
         if rhs.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        let factor = augmented.svd(true, true);
-        let threshold = rank_cutoff(rank_tolerance, m + n, n) * factor.singular_values.max();
-        factor.solve(&rhs, threshold).ok()?
+        if closed_form {
+            // Singular values of J/scale, and the damping row value sqrt(mu)/scale.
+            let ratio = factor.scale / scale;
+            let shift = damping.sqrt() / scale;
+            let singular = factor.svd.singular_values.map(|value| value * ratio);
+            let augmented = singular.map(|value| value.hypot(shift));
+            let largest = augmented.iter().copied().fold(shift, f64::max);
+            let threshold = rank_cutoff(rank_tolerance, m + n, n) * largest;
+            let u = factor.svd.u.as_ref().expect("left singular vectors");
+            let v_t = factor.svd.v_t.as_ref().expect("right singular vectors");
+            let mut coefficients = u.tr_mul(&rhs);
+            for i in 0..coefficients.len() {
+                coefficients[i] = if augmented[i] > threshold {
+                    coefficients[i] * ((singular[i] / augmented[i]) / augmented[i])
+                } else {
+                    0.0
+                };
+            }
+            v_t.tr_mul(&coefficients)
+        } else {
+            let augmented = DMatrix::from_fn(m + n, n, |i, j| {
+                if i < m {
+                    jacobian[(i, free[j])] / scale
+                } else if i - m == j {
+                    damping.sqrt() / scale
+                } else {
+                    0.0
+                }
+            });
+            let rhs = DVector::from_fn(m + n, |i, _| if i < m { rhs[i] } else { 0.0 });
+            let factor = augmented.svd(true, true);
+            let threshold = rank_cutoff(rank_tolerance, m + n, n) * factor.singular_values.max();
+            factor.solve(&rhs, threshold).ok()?
+        }
     } else {
-        let target = DVector::from_iterator(m, residual.iter().map(|&v| -v / matrix_scale));
+        let target = DVector::from_iterator(m, residual.iter().map(|&v| -v / factor.scale));
         if target.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        svd.solve(&target, cutoff).ok()?
+        factor.svd.solve(&target, factor.cutoff).ok()?
     };
     values
         .iter()
         .all(|v| v.is_finite())
-        .then(|| (Array1::from_iter(values.iter().copied()), rank))
+        .then(|| Array1::from_iter(values.iter().copied()))
 }
 
 /// Apply common residual accounting while keeping the two acceptance algorithms explicit.
@@ -669,7 +772,10 @@ fn solve(
         return Ok(result);
     };
     result.initial_objective_value = Some(value);
+    let diagnostics = options.retain_history || progress.is_some();
+    let mut history = VecDeque::new();
     let mut jacobian_cache: Option<Array2<f64>> = None;
+    let mut factor_cache: Option<JacobianFactor> = None;
     let mut scale: Option<f64> = None;
     let mut stagnant = false;
     let mut damping = match method {
@@ -684,6 +790,7 @@ fn solve(
                 &bounds,
                 &mut analytic,
                 options.jacobian_step,
+                options.jacobian_stencil,
             )? {
                 Derivative::Ready(matrix) => jacobian_cache = Some(matrix),
                 Derivative::Budget => {
@@ -722,13 +829,36 @@ fn solve(
         let free = (0..result.point.len())
             .filter(|&i| !blocked[i] && bounds.lower()[i] < bounds.upper()[i])
             .collect::<Vec<_>>();
-        let reduced = Array2::from_shape_fn((jacobian.nrows(), free.len()), |(i, j)| {
-            jacobian[(i, free[j])]
-        });
+        // A rejected trial keeps the Jacobian and the free set, so it reuses their decomposition.
+        // Default damped trials need only its singular values, for the rank.
+        let closed_form =
+            matches!(method, Method::LevenbergMarquardt(c) if c.closed_form_damped_steps);
+        let vectors = matches!(method, Method::GaussNewton(_)) || closed_form;
+        if factor_cache
+            .as_ref()
+            .is_none_or(|factor| factor.free != free)
+        {
+            factor_cache = Some(factor_jacobian(
+                jacobian,
+                free,
+                options.rank_tolerance,
+                vectors,
+            ));
+        }
+        let factor = factor_cache
+            .as_ref()
+            .expect("current Jacobian decomposition");
+        let free = &factor.free;
+        let rank = factor.rank;
         evaluator.counts.subproblems += 1;
-        let Some((motion, rank)) =
-            linear_step(&reduced, &residuals, damping, options.rank_tolerance)
-        else {
+        let Some(motion) = linear_step(
+            factor,
+            jacobian,
+            &residuals,
+            damping,
+            options.rank_tolerance,
+            closed_form,
+        ) else {
             result.status = OptimizationStatus::NumericalError;
             result.message =
                 "The singular-value residual solve did not produce a finite direction.".into();
@@ -763,7 +893,7 @@ fn solve(
         result.jacobian_rank = Some(rank);
         let starting_point = result.point.clone();
         let starting_value = value;
-        let starting_residuals = residuals.clone();
+        let starting_residuals = diagnostics.then(|| residuals.clone());
         let mut trial_point = starting_point.clone();
         let mut trial_value = starting_value;
         let mut trial_residuals: Option<Array1<f64>> = None;
@@ -788,8 +918,9 @@ fn solve(
                     let mut step = 1.0_f64.min(maximum);
                     if maximum > 0.0 {
                         for _ in 0..=controls.max_backtracks {
+                            // Snap reached faces now, so an accepted trial is the stored endpoint.
                             trial_point =
-                                bounded_line_point(&starting_point, step, &direction, &bounds);
+                                bounded_step_point(&starting_point, step, &direction, &bounds);
                             let Some(observed) = evaluator.residual(&trial_point)? else {
                                 budget = true;
                                 break;
@@ -815,26 +946,6 @@ fn solve(
                             }
                             step *= controls.step_contraction_factor;
                         }
-                    }
-                }
-                if accepted {
-                    let endpoint =
-                        bounded_step_point(&starting_point, step_size, &direction, &bounds);
-                    if endpoint != trial_point {
-                        let Some(observed) = evaluator.residual(&endpoint)? else {
-                            result.status = OptimizationStatus::MaxEvaluations;
-                            result.message =
-                                "The residual budget denied the snapped endpoint.".into();
-                            break;
-                        };
-                        let Some(observed_value) = cost(&observed) else {
-                            result.status = OptimizationStatus::NumericalError;
-                            result.message = "The snapped endpoint cost overflowed.".into();
-                            break;
-                        };
-                        trial_point = endpoint;
-                        trial_value = observed_value;
-                        trial_residuals = Some(observed);
                     }
                 }
             }
@@ -910,7 +1021,8 @@ fn solve(
             endpoint = starting_point.clone();
         }
         let iteration = result.n_iterations + 1;
-        let record = LeastSquaresIteration {
+        // Build the record only for a consumer. It copies the Jacobian and the residuals.
+        let record = starting_residuals.map(|starting_residuals| LeastSquaresIteration {
             iteration,
             starting_point: starting_point.clone(),
             point: endpoint.clone(),
@@ -935,13 +1047,18 @@ fn solve(
             trials,
             counts: evaluator.counts,
             elapsed_seconds: started.elapsed().as_secs_f64(),
-        };
+        });
         if accepted && !unchanged {
             jacobian_cache = None;
+            factor_cache = None;
         }
         result.n_iterations = iteration;
-        let stopped = progress.as_mut().is_some_and(|callback| callback(&record));
-        retain_history(&mut result.history, record, options);
+        let stopped = record
+            .as_ref()
+            .is_some_and(|record| progress.as_mut().is_some_and(|callback| callback(record)));
+        if let Some(record) = record {
+            retain_history(&mut history, record, options);
+        }
         if stopped {
             result.status = OptimizationStatus::Stopped;
             result.message = "Stopped by progress callback.".into();
@@ -975,6 +1092,7 @@ fn solve(
         }
         damping = next_damping;
     }
+    result.history = Vec::from(history);
     result.final_residuals = Some(residuals);
     result.objective_value = Some(value);
     result.counts = evaluator.counts;
@@ -985,24 +1103,11 @@ fn solve(
     Ok(result)
 }
 
-/// Form a clipped line trial without solver endpoint snapping.
-///
-/// A search records this exact design. The accepted solver endpoint may then snap to a reached face.
-fn bounded_line_point(
-    point: &Array1<f64>,
-    step: f64,
-    direction: &Array1<f64>,
-    bounds: &PointBounds,
-) -> Array1<f64> {
-    Array1::from_iter(
-        (0..point.len())
-            .map(|i| (point[i] + step * direction[i]).clamp(bounds.lower()[i], bounds.upper()[i])),
-    )
-}
-
 /// Keep first, stride-aligned, and latest records, then apply the optional recent-record cap.
+///
+/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
 fn retain_history(
-    history: &mut Vec<LeastSquaresIteration>,
+    history: &mut VecDeque<LeastSquaresIteration>,
     record: LeastSquaresIteration,
     options: &LeastSquaresOptions,
 ) {
@@ -1010,15 +1115,16 @@ fn retain_history(
         return;
     }
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
 }

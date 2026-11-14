@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
@@ -10,9 +11,10 @@ use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, Hessian, bounded_step_point,
-    calculate_gradient, calculate_hessian, maximum_step, projected_gradient_norm, stable_norm,
-    validate_domain,
+    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, bounded_step_point,
+    calculate_axial_stage, calculate_gradient, calculate_solver_hessian, complete_axial_hessian,
+    maximum_step, projected_gradient_norm, stable_norm, validate_domain,
 };
 use crate::evaluation::CountedObjective;
 use crate::{EvaluationCounts, Gradient, Objective, OptimizationStatus};
@@ -32,6 +34,19 @@ pub struct TrustRegionOptions {
     pub hessian_step: CoordinateControl,
     /// Positive scalar/vector coordinate magnitude near zero.
     pub typical_x: CoordinateControl,
+    /// Difference formula of the numerical gradient. `Central` is the default.
+    ///
+    /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
+    /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
+    /// the counts, and the status. With equal gradient and Hessian steps and no derivative
+    /// callbacks, the gradient comes from the Hessian axial samples, so this choice does not apply.
+    pub gradient_stencil: FirstDerivativeStencil,
+    /// Numerical Hessian formula without a Hessian callback. `ObjectiveFourProbe` is the default.
+    ///
+    /// `ObjectiveTwoProbe` evaluates about half the objective rows per Hessian with larger
+    /// rounding noise. `GradientDifferences` differences the gradient callback and requires one.
+    /// Both alternatives can change the path, the counts, and the status.
+    pub hessian_differences: HessianDifferences,
     /// Positive initial Euclidean step radius.
     pub initial_radius: f64,
     /// Positive maximum radius, at least the initial radius.
@@ -62,6 +77,8 @@ impl Default for TrustRegionOptions {
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
+            gradient_stencil: FirstDerivativeStencil::Central,
+            hessian_differences: HessianDifferences::ObjectiveFourProbe,
             initial_radius: 1.0,
             maximum_radius: 100.0,
             minimum_radius: 1e-12,
@@ -234,6 +251,8 @@ pub struct TrustRegionResult {
 /// Compare the bounded model step with the Cauchy step, which follows projected negative-gradient motion.
 /// Accept a trial only when actual reduction agrees sufficiently with positive predicted reduction.
 /// Rejected trials retain the point and reuse its gradient and Hessian at a smaller radius.
+/// With equal gradient and Hessian steps and no derivative callbacks, the axial Hessian samples give
+/// the gradient. The mixed Hessian samples then run only after the stationarity test fails.
 /// Stable projected-gradient stationarity certifies local first-order evidence, not a global minimum.
 /// Dense Hessians cost quadratic storage; numerical Hessians also require quadratic model probes.
 #[allow(clippy::too_many_arguments)]
@@ -253,14 +272,40 @@ pub fn trust_region(
     let mut calls = CountedObjective::new(objective, options.max_evaluations);
     calls.counts.analytic_gradient = gradient_callback.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
+    if options.hessian_differences == HessianDifferences::GradientDifferences
+        && hessian_callback.is_none()
+        && gradient_callback.is_none()
+    {
+        return Err(DesignOptError::InvalidInput(
+            "hessian_differences GradientDifferences requires a gradient callback".into(),
+        ));
+    }
+    // With equal steps and no derivative callbacks, the Hessian axial samples also give the
+    // gradient. The axial stage runs before the stationarity test; the mixed stage runs after it.
+    let dimension = current.len();
+    let shared_stencil = gradient_callback.is_none()
+        && hessian_callback.is_none()
+        && matches!(
+            (
+                options.gradient_step.expand(dimension, "gradient_step"),
+                options.hessian_step.expand(dimension, "hessian_step"),
+            ),
+            (Ok(gradient_step), Ok(hessian_step)) if gradient_step == hessian_step
+        );
+    let hessian_controls = HessianControls {
+        relative_step: &options.hessian_step,
+        typical_x: &options.typical_x,
+        differences: options.hessian_differences,
+    };
     let initial_value = calls.evaluate(&current)?;
     let mut value = initial_value;
     let mut gradient: Option<Array1<f64>> = None;
     let mut hessian: Option<Array2<f64>> = None;
+    let mut axial: Option<AxialStage> = None;
     let mut radius = options.initial_radius;
     let mut norm = None;
     let mut stationarity_scale: Option<f64> = None;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut status = if value.is_some() {
         OptimizationStatus::MaxIterations
@@ -273,13 +318,14 @@ pub fn trust_region(
     for iteration in 1..=options.max_iterations {
         let Some(current_value) = value else { break };
         if gradient.is_none() {
-            gradient = calculate_gradient(
+            gradient = trust_gradient(
                 &mut calls,
                 &current,
                 current_value,
                 bounds,
-                &options.gradient_step,
-                &options.typical_x,
+                options,
+                shared_stencil,
+                &mut axial,
                 &mut gradient_callback,
             )?;
         }
@@ -296,15 +342,25 @@ pub fn trust_region(
             break;
         }
         if hessian.is_none() {
-            hessian = calculate_hessian(
-                &mut calls,
-                &current,
-                current_value,
-                bounds,
-                &options.hessian_step,
-                &options.typical_x,
-                &mut hessian_callback,
-            )?;
+            hessian = match axial.take() {
+                Some(stage) => complete_axial_hessian(
+                    &mut calls,
+                    &current,
+                    bounds,
+                    stage,
+                    options.hessian_differences,
+                )?,
+                None => calculate_solver_hessian(
+                    &mut calls,
+                    &current,
+                    current_value,
+                    Some(g),
+                    bounds,
+                    &hessian_controls,
+                    &mut hessian_callback,
+                    &mut gradient_callback,
+                )?,
+            };
         }
         let Some(h) = hessian.as_ref() else {
             status = OptimizationStatus::MaxEvaluations;
@@ -448,13 +504,14 @@ pub fn trust_region(
         }
 
         if accepted {
-            gradient = calculate_gradient(
+            gradient = trust_gradient(
                 &mut calls,
                 &current,
                 next_value,
                 bounds,
-                &options.gradient_step,
-                &options.typical_x,
+                options,
+                shared_stencil,
+                &mut axial,
                 &mut gradient_callback,
             )?;
             let Some(new_gradient) = gradient.as_ref() else {
@@ -499,8 +556,47 @@ pub fn trust_region(
         projected_gradient_norm: norm,
         final_radius: radius,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: Vec::from(history),
     })
+}
+
+/// Calculate the gradient at a trust-region design. None indicates a denied objective row.
+///
+/// Shared mode evaluates the axial Hessian samples, keeps them in `axial` for the later mixed
+/// stage, and returns their gradient. Otherwise the analytic callback or the selected gradient
+/// stencil gives the gradient, and `axial` stays empty.
+#[allow(clippy::too_many_arguments)]
+fn trust_gradient(
+    calls: &mut CountedObjective<'_>,
+    point: &Array1<f64>,
+    value: f64,
+    bounds: &PointBounds,
+    options: &TrustRegionOptions,
+    shared_stencil: bool,
+    axial: &mut Option<AxialStage>,
+    callback: &mut Option<&mut dyn Gradient>,
+) -> Result<Option<Array1<f64>>> {
+    if shared_stencil {
+        *axial = calculate_axial_stage(
+            calls,
+            point,
+            value,
+            bounds,
+            &options.hessian_step,
+            &options.typical_x,
+        )?;
+        return Ok(axial.as_ref().map(|stage| stage.gradient.clone()));
+    }
+    calculate_gradient(
+        calls,
+        point,
+        value,
+        bounds,
+        &options.gradient_step,
+        &options.typical_x,
+        options.gradient_stencil,
+        callback,
+    )
 }
 
 /// Identify coordinates permitted by active-bound first-order conditions, including fixed coordinates.
@@ -634,21 +730,24 @@ fn model_reduction(gradient: &Array1<f64>, hessian: &Array2<f64>, step: &Array1<
 }
 
 /// Keep first, stride-aligned, and latest model records, then apply the recent-record cap.
+///
+/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
 fn retain_record(
-    history: &mut Vec<TrustRegionIteration>,
+    history: &mut VecDeque<TrustRegionIteration>,
     record: TrustRegionIteration,
     options: &TrustRegionOptions,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
 }

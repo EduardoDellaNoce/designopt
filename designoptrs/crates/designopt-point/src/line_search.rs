@@ -5,8 +5,8 @@
 
 use crate::PointBounds;
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, calculate_gradient, maximum_step as bounded_maximum,
-    validate_domain,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, bounded_step_point,
+    calculate_gradient, maximum_step as bounded_maximum, validate_domain,
 };
 use designopt_core::{DesignOptError, Result};
 use nalgebra::Matrix3;
@@ -74,6 +74,15 @@ pub struct GoldenSectionOptions {
     pub initial_step_relative_factor: f64,
     /// Finite expansion/contraction factor greater than one used for bracketing.
     pub bracketing_update_factor: f64,
+    /// Section a valid bracket from its sampled middle point. False is the default.
+    ///
+    /// The default samples two new symmetric golden points inside the bracket and discards the
+    /// middle sample. With this switch, a bracket whose middle value is at most both end values
+    /// starts from that middle and samples one golden point per iteration in the larger part.
+    /// This saves the first sectioning row. The middle is not at a golden position after
+    /// bracketing with factor 2, so the first reductions are smaller and the total can differ.
+    /// The sample positions and the selected step change.
+    pub reuse_bracket_middle: bool,
     /// Keep optional phase, point, scalar, and interval records.
     pub retain_history: bool,
 }
@@ -87,6 +96,7 @@ impl Default for GoldenSectionOptions {
             initial_step: 1.0,
             initial_step_relative_factor: 0.01,
             bracketing_update_factor: 2.0,
+            reuse_bracket_middle: false,
             retain_history: true,
         }
     }
@@ -124,6 +134,15 @@ pub struct BacktrackingOptions {
     pub max_iterations: usize,
     /// Positive finite absolute first trial, limited by the admissible maximum.
     pub initial_step: f64,
+    /// Estimate an omitted directional derivative along the line. False is the default.
+    ///
+    /// The default differences the full gradient with 2n objective rows and projects it on the
+    /// direction. With this switch, `backtracking_search` uses phi(t) = f(x + t d) and the
+    /// one-sided estimate phi'(0) ~ (4 (phi(h) - phi(0)) - (phi(2h) - phi(0))) / (2h), which costs
+    /// two rows. Both estimates have O(h^2) truncation error with different constants, so an
+    /// Armijo decision at its margin can change. A segment too short for two distinct probes uses
+    /// the full gradient. Solvers that pass the derivative ignore this switch.
+    pub line_slope_estimate: bool,
     /// Keep optional evaluated-trial records, including the starting scalar.
     pub retain_history: bool,
 }
@@ -136,6 +155,7 @@ impl Default for BacktrackingOptions {
             step_contraction_factor: 0.707,
             initial_step: 1.0,
             max_iterations: 30,
+            line_slope_estimate: false,
             retain_history: true,
         }
     }
@@ -274,6 +294,7 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
 /// Golden section assumes local unimodality. Acceptance requires a strict decrease at the returned step.
 /// The final parabola needs three measured samples. Beside a sample of magnitude at least `1e100`, which
 /// a constrained merit uses for a rejected or clipped design, the search takes the best sample instead.
+/// A final step equal to a sampled step reuses that sample, so the search calls the objective once less.
 pub fn golden_section_search(
     objective: &mut dyn Objective,
     starting_point: ArrayView1<'_, f64>,
@@ -300,6 +321,7 @@ pub fn golden_section_search(
         direction: &direction,
         maximum_step: maximum,
         bounds,
+        snap_faces: false,
     };
     let mut result = golden_section_counted(&mut calls, &domain, options, value, true)?;
     result.n_evaluations += usize::from(starting_value.is_none());
@@ -309,7 +331,8 @@ pub fn golden_section_search(
 /// Perform Armijo backtracking with a finite scalar directional derivative.
 ///
 /// Inputs follow golden_section_search. A supplied derivative is gradient dotted with direction.
-/// Omission uses bound-aware finite differences with the known center value.
+/// Omission uses bound-aware finite differences with the known center value: the full gradient
+/// by default, or two probes along the line with `line_slope_estimate`.
 /// Start at min(initial_step,maximum_step). Accept threshold equality, including equal stored values.
 /// Return zero on rejection. An accepted rounded endpoint can equal the start; the solver owns that stop decision.
 #[allow(clippy::too_many_arguments)]
@@ -340,7 +363,18 @@ pub fn backtracking_search(
         Some(value) => value,
         None => calls.evaluate(&start)?.expect("unlimited objective"),
     };
-    let derivative = if let Some(derivative) = directional_derivative {
+    let domain = LineDomain {
+        start: &start,
+        direction: &direction,
+        maximum_step: maximum,
+        bounds,
+        snap_faces: false,
+    };
+    let along_line = match directional_derivative {
+        None if options.line_slope_estimate => line_slope(&mut calls, &domain, value)?,
+        _ => None,
+    };
+    let derivative = if let Some(derivative) = directional_derivative.or(along_line) {
         derivative
     } else {
         let derivative_bounds = bounds.map_or_else(
@@ -354,6 +388,7 @@ pub fn backtracking_search(
             &derivative_bounds,
             &CoordinateControl::Scalar(DEFAULT_GRADIENT_STEP),
             &CoordinateControl::Scalar(1.0),
+            FirstDerivativeStencil::Central,
             &mut None,
         )?
         .expect("unlimited derivative boundary")
@@ -365,15 +400,49 @@ pub fn backtracking_search(
         ));
     }
     let preparation_calls = calls.counts.objective;
-    let domain = LineDomain {
-        start: &start,
-        direction: &direction,
-        maximum_step: maximum,
-        bounds,
-    };
     let mut result = backtracking_counted(&mut calls, &domain, derivative, options, value, true)?;
     result.n_evaluations += preparation_calls;
     Ok(result)
+}
+
+/// Estimate phi'(0) for phi(t) = f(x + t d) with a one-sided three-point difference.
+///
+/// The estimate is (4 (phi(h) - phi(0)) - (phi(2h) - phi(0))) / (2h), with O(h^2) truncation
+/// error. The step is h = DEFAULT_GRADIENT_STEP * max(1, ||x||_inf) / ||d||_inf, so no
+/// coordinate moves more than the gradient step of the largest coordinate. It is shortened to
+/// maximum_step / 2, so both probes stay on the admissible segment. A zero direction has slope
+/// zero without probes. Return None, so the caller differences the full gradient, when the
+/// segment cannot hold two distinct probe designs.
+fn line_slope(
+    calls: &mut CountedObjective<'_>,
+    domain: &LineDomain<'_>,
+    value: f64,
+) -> Result<Option<f64>> {
+    let largest = domain
+        .direction
+        .iter()
+        .fold(0.0_f64, |largest, d| largest.max(d.abs()));
+    if largest == 0.0 {
+        return Ok(Some(0.0));
+    }
+    let size = domain
+        .start
+        .iter()
+        .fold(1.0_f64, |size, x| size.max(x.abs()));
+    let step = (DEFAULT_GRADIENT_STEP * size / largest).min(domain.maximum_step / 2.0);
+    if !step.is_finite() || step <= 0.0 {
+        return Ok(None);
+    }
+    let near = domain.point(step);
+    let far = domain.point(2.0 * step);
+    if near == *domain.start || far == near {
+        return Ok(None);
+    }
+    let near_value = calls.evaluate(&near)?.expect("unlimited objective");
+    let far_value = calls.evaluate(&far)?.expect("unlimited objective");
+    Ok(Some(
+        (4.0 * (near_value - value) - (far_value - value)) / (2.0 * step),
+    ))
 }
 
 /// Define one finite line ray and optional box clipping for high-level local solvers.
@@ -382,11 +451,27 @@ pub(crate) struct LineDomain<'a> {
     pub(crate) direction: &'a Array1<f64>,
     pub(crate) maximum_step: f64,
     pub(crate) bounds: Option<&'a PointBounds>,
+    /// Snap reached faces like the solver endpoint. Solvers set it; the public searches do not.
+    pub(crate) snap_faces: bool,
 }
 
 impl LineDomain<'_> {
     /// Generate one finite line point and remove last-bit bound excursions when bounds are supplied.
+    ///
+    /// With `snap_faces`, form it exactly as the solver endpoint: `bounded_step_point` clips each
+    /// coordinate and snaps a reached face within four rounding units. A selected trial is then the
+    /// stored endpoint, so the solver reuses its value without a second call.
     fn point(&self, step: f64) -> Array1<f64> {
+        match self.bounds {
+            Some(bounds) if self.snap_faces => {
+                bounded_step_point(self.start, step, self.direction, bounds)
+            }
+            _ => self.clipped_point(step),
+        }
+    }
+
+    /// Generate one clipped line point without face snapping, as a custom search forms it.
+    fn clipped_point(&self, step: f64) -> Array1<f64> {
         Array1::from_iter((0..self.start.len()).map(|i| {
             let x = self.start[i] + step * self.direction[i];
             self.bounds
@@ -471,7 +556,7 @@ pub(crate) fn custom_search_counted(
         }
     }
     result.step_size = selection.step_size.clamp(0.0, domain.maximum_step);
-    result.point = domain.point(result.step_size);
+    result.point = domain.clipped_point(result.step_size);
     result.converged = selection.converged;
     if result.converged && result.point != *domain.start {
         result.objective_value = last
@@ -536,6 +621,24 @@ impl SearchTrace {
                 working_interval: interval,
             });
         }
+    }
+
+    /// Record a step whose value an earlier sample of the same step already gave.
+    ///
+    /// No callback runs and the evaluation count stays. The step becomes the last trial step,
+    /// because it is the last step that the search examined.
+    #[allow(clippy::too_many_arguments)]
+    fn reuse(
+        &mut self,
+        domain: &LineDomain<'_>,
+        step: f64,
+        value: f64,
+        phase: LineSearchPhase,
+        iteration: usize,
+        interval: (f64, f64),
+    ) {
+        self.last_step = step;
+        self.record(domain, step, Some(value), phase, iteration, interval);
     }
 
     /// Evaluate one line sample, count actual work, and update the best evaluated candidate.
@@ -724,96 +827,164 @@ fn golden_section_counted(
             break;
         }
     }
-    let mut a = left + ratio * (right - left);
-    let mut b = right - ratio * (right - left);
-    let Some(mut fa) = trace.sample(
-        calls,
-        domain,
-        a,
-        LineSearchPhase::Sectioning,
-        0,
-        (left, right),
-    )?
-    else {
-        return Ok(trace.finish(domain, None, false, true));
-    };
-    let Some(mut fb) = trace.sample(
-        calls,
-        domain,
-        b,
-        LineSearchPhase::Sectioning,
-        0,
-        (left, right),
-    )?
-    else {
-        return Ok(trace.finish(domain, None, false, true));
-    };
-    let tolerance = options.sectioning_relative_tolerance * (right - left);
-    for iteration in 1..=options.max_iterations {
-        if right - left <= tolerance {
-            break;
+    let bracketed = left < middle && middle < right && f_middle <= f_left && f_middle <= f_right;
+    if options.reuse_bracket_middle && bracketed {
+        // Golden section on the three-point bracket: the sampled middle is the first interior
+        // point. Each iteration samples one golden point in the larger part and keeps a bracket
+        // whose middle value is at most both end values.
+        let tolerance = options.sectioning_relative_tolerance * (right - left);
+        for iteration in 1..=options.max_iterations {
+            if right - left <= tolerance {
+                break;
+            }
+            let trial = if right - middle > middle - left {
+                middle + ratio * (right - middle)
+            } else {
+                middle - ratio * (middle - left)
+            };
+            let Some(f) = trace.sample(
+                calls,
+                domain,
+                trial,
+                LineSearchPhase::Sectioning,
+                iteration,
+                (left, right),
+            )?
+            else {
+                return Ok(trace.finish(domain, None, false, true));
+            };
+            if f < f_middle {
+                if trial > middle {
+                    left = middle;
+                    f_left = f_middle;
+                } else {
+                    right = middle;
+                    f_right = f_middle;
+                }
+                middle = trial;
+                f_middle = f;
+            } else if trial > middle {
+                right = trial;
+                f_right = f;
+            } else {
+                left = trial;
+                f_left = f;
+            }
+        }
+    } else {
+        let mut a = left + ratio * (right - left);
+        let mut b = right - ratio * (right - left);
+        let Some(mut fa) = trace.sample(
+            calls,
+            domain,
+            a,
+            LineSearchPhase::Sectioning,
+            0,
+            (left, right),
+        )?
+        else {
+            return Ok(trace.finish(domain, None, false, true));
+        };
+        let Some(mut fb) = trace.sample(
+            calls,
+            domain,
+            b,
+            LineSearchPhase::Sectioning,
+            0,
+            (left, right),
+        )?
+        else {
+            return Ok(trace.finish(domain, None, false, true));
+        };
+        let tolerance = options.sectioning_relative_tolerance * (right - left);
+        for iteration in 1..=options.max_iterations {
+            if right - left <= tolerance {
+                break;
+            }
+            if fa <= fb {
+                right = b;
+                f_right = fb;
+                b = a;
+                fb = fa;
+                a = left + ratio * (right - left);
+                let Some(f) = trace.sample(
+                    calls,
+                    domain,
+                    a,
+                    LineSearchPhase::Sectioning,
+                    iteration,
+                    (left, right),
+                )?
+                else {
+                    return Ok(trace.finish(domain, None, false, true));
+                };
+                fa = f;
+            } else {
+                left = a;
+                f_left = fa;
+                a = b;
+                fa = fb;
+                b = right - ratio * (right - left);
+                let Some(f) = trace.sample(
+                    calls,
+                    domain,
+                    b,
+                    LineSearchPhase::Sectioning,
+                    iteration,
+                    (left, right),
+                )?
+                else {
+                    return Ok(trace.finish(domain, None, false, true));
+                };
+                fb = f;
+            }
         }
         if fa <= fb {
             right = b;
             f_right = fb;
-            b = a;
-            fb = fa;
-            a = left + ratio * (right - left);
-            let Some(f) = trace.sample(
-                calls,
-                domain,
-                a,
-                LineSearchPhase::Sectioning,
-                iteration,
-                (left, right),
-            )?
-            else {
-                return Ok(trace.finish(domain, None, false, true));
-            };
-            fa = f;
+            middle = a;
+            f_middle = fa;
         } else {
             left = a;
             f_left = fa;
-            a = b;
-            fa = fb;
-            b = right - ratio * (right - left);
-            let Some(f) = trace.sample(
-                calls,
-                domain,
-                b,
-                LineSearchPhase::Sectioning,
-                iteration,
-                (left, right),
-            )?
-            else {
-                return Ok(trace.finish(domain, None, false, true));
-            };
-            fb = f;
+            middle = b;
+            f_middle = fb;
         }
-    }
-    if fa <= fb {
-        right = b;
-        f_right = fb;
-        middle = a;
-        f_middle = fa;
-    } else {
-        left = a;
-        f_left = fa;
-        middle = b;
-        f_middle = fb;
     }
     let step =
         quadratic_vertex([left, middle, right], [f_left, f_middle, f_right]).clamp(left, right);
-    let Some(final_value) = trace.sample(
-        calls,
-        domain,
-        step,
-        LineSearchPhase::QuadraticInterpolation,
-        0,
-        (left, right),
-    )?
-    else {
-        return Ok(trace.finish(domain, Some((0.0, Some(value))), false, true));
+    // A placeholder, an unresolved curvature, or a clipped vertex gives a sampled step.
+    // Its stored value is then the final value, and no second callback is needed.
+    let known = [(left, f_left), (middle, f_middle), (right, f_right)]
+        .into_iter()
+        .find(|&(sampled, _)| sampled == step)
+        .map(|(_, stored)| stored);
+    let final_value = match known {
+        Some(stored) => {
+            trace.reuse(
+                domain,
+                step,
+                stored,
+                LineSearchPhase::QuadraticInterpolation,
+                0,
+                (left, right),
+            );
+            stored
+        }
+        None => {
+            let Some(sampled) = trace.sample(
+                calls,
+                domain,
+                step,
+                LineSearchPhase::QuadraticInterpolation,
+                0,
+                (left, right),
+            )?
+            else {
+                return Ok(trace.finish(domain, Some((0.0, Some(value))), false, true));
+            };
+            sampled
+        }
     };
     let accepted = final_value < value;
     let selected = if accepted {

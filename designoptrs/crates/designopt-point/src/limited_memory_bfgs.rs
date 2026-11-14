@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
@@ -10,8 +11,9 @@ use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
 
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, bounded_step_point, calculate_gradient, is_descent,
-    maximum_step, project_direction, projected_gradient_norm, stable_norm, validate_domain,
+    CoordinateControl, DEFAULT_GRADIENT_STEP, FirstDerivativeStencil, bounded_step_point,
+    calculate_gradient, is_descent, maximum_step, project_direction, projected_gradient_norm,
+    stable_norm, validate_domain,
 };
 use crate::evaluation::CountedObjective;
 use crate::line_search::{BacktrackingOptions, LineDomain, LineSearchOptions, search_counted};
@@ -105,6 +107,12 @@ pub struct LimitedMemoryBfgsOptions {
     pub gradient_step: CoordinateControl,
     /// Positive scalar/vector coordinate magnitude near zero.
     pub typical_x: CoordinateControl,
+    /// Difference formula of the numerical gradient. `Central` is the default.
+    ///
+    /// `Forward` halves the gradient rows, so an iteration costs about n+2 rows instead of 2n+2.
+    /// Its truncation error is O(h). Set `gradient_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
+    /// The less accurate gradient can change the path, the counts, and the status.
+    pub gradient_stencil: FirstDerivativeStencil,
     /// Relative curvature guard in `[0, 1)`.
     pub curvature_tolerance: f64,
     /// Armijo fraction in `(0, 1)` for sufficient predicted decrease.
@@ -113,8 +121,20 @@ pub struct LimitedMemoryBfgsOptions {
     pub step_contraction_factor: f64,
     /// Positive trial limit for each search, including a possible restarted search.
     pub max_line_search_iterations: usize,
+    /// Start a search with an empty memory at `min(1, 1/||d||)` instead of 1. False is the default.
+    ///
+    /// With an empty memory, d is the projected negative gradient, so a unit step moves by
+    /// `||g||`. A large gradient then needs about `log2(||g||)` halving trials. The scaled first
+    /// trial moves by at most one unit. Directions from a nonempty memory are already scaled for a
+    /// unit step and keep it. The first trial changes, so the path and the counts can change.
+    pub adaptive_initial_step: bool,
     /// Retain diagnostic records. Progress callbacks remain independent.
     pub retain_history: bool,
+    /// Copy the curvature pairs into each observed record. True is the default.
+    ///
+    /// Each copy holds up to `memory_size` pairs of two n-vectors. For large n this copy can
+    /// exceed the memory of the method itself. False keeps `memory` empty in every record.
+    pub retain_memory: bool,
     /// Positive retention spacing. First and latest records are also selected.
     pub history_stride: usize,
     /// Positive optional cap keeping the most recent selected records.
@@ -131,11 +151,14 @@ impl Default for LimitedMemoryBfgsOptions {
             gradient_tolerance: 1e-6,
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             typical_x: 1.0.into(),
+            gradient_stencil: FirstDerivativeStencil::Central,
             curvature_tolerance: 1e-10,
             sufficient_decrease_fraction: 1e-4,
             step_contraction_factor: 0.5,
             max_line_search_iterations: 40,
+            adaptive_initial_step: false,
             retain_history: true,
+            retain_memory: true,
             history_stride: 1,
             history_limit: None,
         }
@@ -261,8 +284,8 @@ pub(crate) fn limited_memory_bfgs_counted(
     let mut current_gradient: Option<Array1<f64>> = None;
     let mut norm = None;
     let mut stationarity_scale: Option<f64> = None;
-    let mut memory: Vec<CurvaturePair> = Vec::new();
-    let mut history = Vec::new();
+    let mut memory: Vec<StoredPair> = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut status = if initial_value.is_some() {
         OptimizationStatus::MaxIterations
@@ -281,6 +304,7 @@ pub(crate) fn limited_memory_bfgs_counted(
                 bounds,
                 &options.gradient_step,
                 &options.typical_x,
+                options.gradient_stencil,
                 &mut gradient,
             )?;
             if current_gradient.is_none() {
@@ -322,8 +346,8 @@ pub(crate) fn limited_memory_bfgs_counted(
                 memory_reset = true;
             }
         }
-        let mut used_memory = if diagnostics {
-            memory.clone()
+        let mut used_memory = if diagnostics && options.retain_memory {
+            memory.iter().map(|stored| stored.pair.clone()).collect()
         } else {
             Vec::new()
         };
@@ -339,6 +363,7 @@ pub(crate) fn limited_memory_bfgs_counted(
             &direction,
             bounds,
             options,
+            first_trial(options, &memory, &direction),
             diagnostics,
         )?;
         if !search.result.converged && !search.budget_exhausted && !memory.is_empty() {
@@ -365,6 +390,7 @@ pub(crate) fn limited_memory_bfgs_counted(
                 &direction,
                 bounds,
                 options,
+                first_trial(options, &memory, &direction),
                 diagnostics,
             )?;
         }
@@ -384,6 +410,7 @@ pub(crate) fn limited_memory_bfgs_counted(
                 bounds,
                 &options.gradient_step,
                 &options.typical_x,
+                options.gradient_stencil,
                 &mut gradient,
             )?;
             if let Some(new_gradient) = &next_gradient {
@@ -400,9 +427,14 @@ pub(crate) fn limited_memory_bfgs_counted(
                     && change_squared.is_finite()
                     && change_squared > f64::MIN_POSITIVE;
                 if update_applied {
-                    memory.push(CurvaturePair {
-                        step,
-                        gradient_change: change,
+                    // Store rho = 1/(s^T y) and the scale (s^T y)/(y^T y) once with the pair.
+                    memory.push(StoredPair {
+                        pair: CurvaturePair {
+                            step,
+                            gradient_change: change,
+                        },
+                        rho: 1.0 / product,
+                        scale: product / change_squared,
                     });
                     if memory.len() > options.memory_size {
                         memory.remove(0);
@@ -492,29 +524,55 @@ pub(crate) fn limited_memory_bfgs_counted(
         counts: calls.counts,
         projected_gradient_norm: norm,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: Vec::from(history),
     })
 }
 
+/// Keep one admitted curvature pair with the scalars that the two-loop recursion reads.
+struct StoredPair {
+    /// Accepted displacement s and gradient change y.
+    pair: CurvaturePair,
+    /// Reciprocal curvature rho = 1/(s^T y), positive by the curvature guard.
+    rho: f64,
+    /// Initial inverse-Hessian scale (s^T y)/(y^T y) when this pair is the newest.
+    scale: f64,
+}
+
 /// Apply the two-loop inverse-Hessian recursion to finite gradients and guarded secant pairs.
-fn two_loop_direction(gradient: &Array1<f64>, memory: &[CurvaturePair]) -> (Array1<f64>, f64) {
+///
+/// The first loop runs from the newest pair to the oldest: alpha_i = rho_i s_i^T q, then
+/// q = q - alpha_i y_i. The middle step scales q by (s^T y)/(y^T y) of the newest pair. The
+/// second loop runs from the oldest pair to the newest: beta_i = rho_i y_i^T r, then
+/// r = r + (alpha_i - beta_i) s_i. Return -r and the scale. Both updates run in place.
+fn two_loop_direction(gradient: &Array1<f64>, memory: &[StoredPair]) -> (Array1<f64>, f64) {
     let mut reduced = gradient.clone();
     let mut alpha = vec![0.0; memory.len()];
-    let mut rho = vec![0.0; memory.len()];
     for i in (0..memory.len()).rev() {
-        rho[i] = 1.0 / memory[i].step.dot(&memory[i].gradient_change);
-        alpha[i] = rho[i] * memory[i].step.dot(&reduced);
-        reduced -= &(&memory[i].gradient_change * alpha[i]);
+        let pair = &memory[i].pair;
+        alpha[i] = memory[i].rho * pair.step.dot(&reduced);
+        reduced.scaled_add(-alpha[i], &pair.gradient_change);
     }
-    let scale = memory.last().map_or(1.0, |pair| {
-        pair.step.dot(&pair.gradient_change) / pair.gradient_change.dot(&pair.gradient_change)
-    });
+    let scale = memory.last().map_or(1.0, |stored| stored.scale);
     let mut product = reduced * scale;
     for i in 0..memory.len() {
-        let beta = rho[i] * memory[i].gradient_change.dot(&product);
-        product += &(&memory[i].step * (alpha[i] - beta));
+        let pair = &memory[i].pair;
+        let beta = memory[i].rho * pair.gradient_change.dot(&product);
+        product.scaled_add(alpha[i] - beta, &pair.step);
     }
     (-product, scale)
+}
+
+/// Return the first Armijo trial: 1, or `min(1, 1/||d||)` for an empty memory when requested.
+fn first_trial(
+    options: &LimitedMemoryBfgsOptions,
+    memory: &[StoredPair],
+    direction: &Array1<f64>,
+) -> f64 {
+    if !options.adaptive_initial_step || !memory.is_empty() {
+        return 1.0;
+    }
+    let length = stable_norm(direction);
+    if length > 1.0 { 1.0 / length } else { 1.0 }
 }
 
 /// Keep the current or accepted finite design and distinguish budget from search failure.
@@ -536,6 +594,7 @@ fn armijo_search(
     direction: &Array1<f64>,
     bounds: &PointBounds,
     options: &LimitedMemoryBfgsOptions,
+    initial_step: f64,
     diagnostics: bool,
 ) -> Result<SearchOutcome> {
     let maximum = maximum_step(point, direction, bounds);
@@ -544,12 +603,14 @@ fn armijo_search(
         direction,
         maximum_step: maximum,
         bounds: Some(bounds),
+        snap_faces: true,
     };
     let settings = LineSearchOptions::Armijo(BacktrackingOptions {
         sufficient_decrease_fraction: options.sufficient_decrease_fraction,
         step_contraction_factor: options.step_contraction_factor,
         max_iterations: options.max_line_search_iterations,
-        initial_step: 1.0,
+        initial_step,
+        line_slope_estimate: false,
         retain_history: diagnostics,
     });
     let selected = search_counted(objective, &domain, gradient, &settings, value, diagnostics)?;
@@ -592,22 +653,25 @@ fn armijo_search(
 }
 
 /// Retain first, stride-aligned, and latest records, then apply the recent-record cap.
+///
+/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
 fn retain_record(
-    history: &mut Vec<LimitedMemoryBfgsIteration>,
+    history: &mut VecDeque<LimitedMemoryBfgsIteration>,
     record: LimitedMemoryBfgsIteration,
     options: &LimitedMemoryBfgsOptions,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
 }
 

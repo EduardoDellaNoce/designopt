@@ -18,8 +18,9 @@ mod bounds;
 pub use bounds::PointBounds;
 pub mod differentiation;
 pub use differentiation::{
-    BfgsUpdateRecord, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
-    damped_bfgs_hessian_update, finite_difference_gradient_and_hessian,
+    BfgsUpdateRecord, CoordinateControl, DEFAULT_FORWARD_GRADIENT_STEP, DEFAULT_GRADIENT_STEP,
+    DEFAULT_HESSIAN_STEP, FirstDerivativeStencil, HessianDifferences, damped_bfgs_hessian_update,
+    finite_difference_gradient_and_hessian,
 };
 mod evaluation;
 pub mod gradient_methods;

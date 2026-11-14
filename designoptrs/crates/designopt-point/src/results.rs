@@ -357,7 +357,7 @@ pub struct LimitedMemoryBfgsIteration {
     pub step_size: f64,
     /// Final search attempt.
     pub line_search: LineSearchResult,
-    /// Pairs used by the final direction, in oldest-first order.
+    /// Pairs used by the final direction, in oldest-first order. Empty when `retain_memory` is false.
     pub memory: Vec<CurvaturePair>,
     /// Scalar identity scale used by the two-loop inverse-Hessian calculation.
     pub initial_inverse_scale: f64,

@@ -25,8 +25,7 @@ A relative rank threshold permits dependent columns and minimum-norm solutions.
 Gauss-Newton solves `J_free*p = -r`.
 Project outward motion, then fall back to projected `-g` if the plain dot product gives no descent.
 Armijo backtracking uses the scalar proposed slope and includes threshold equality.
-Clip and snap accepted endpoints toward reached finite faces.
-Reuse an observed residual only when its coordinates match the stored endpoint.
+Each trial is clipped and snapped toward reached finite faces, so an accepted trial is the stored endpoint.
 
 Levenberg-Marquardt solves `[J_free; sqrt(mu)*I]p = [-r; 0]`.
 The positive damping mu penalizes step length.
@@ -34,10 +33,20 @@ Shorten the direction to fit bounds and use the actual bounded displacement in m
 Accept strict objective reduction with sufficient model agreement.
 Poor agreement increases damping. Strong agreement reduces it.
 A rejected trial reuses the unchanged residual and Jacobian.
+The rank comes from the singular values of `J_free` alone, and a rejected trial reuses it.
 Damping at its maximum with no accepted progress returns `NoFeasibleStep`.
 
-Numerical Jacobians use bounded nominal three-point probes.
+`closed_form_damped_steps` forms every damped step from one SVD `J_free = U S V^T`:
+`p = -V diag(s_i / (s_i^2 + mu)) U^T r`. The default is false.
+The relative cutoff applies to `sqrt(s_i^2 + mu)`, the singular values of the augmented matrix.
+A rejected trial then costs `O(m n)` work instead of a new `O((m + n) n^2)` decomposition.
+The step inherits the accuracy of the decomposition of J. For ill-conditioned Jacobians it can
+differ from the augmented solve by much more than rounding, so the path and the status can change.
+
+Numerical Jacobians use bounded nominal three-point probes by default.
 They reuse the known center residual and use `cbrt(EPSILON)` by default.
+`jacobian_stencil = FirstDerivativeStencil::Forward` evaluates one probe per free variable with O(h) error.
+Set `jacobian_step` to `DEFAULT_FORWARD_GRADIENT_STEP` with it.
 Every probe remains inside the optional bounds.
 The finite-difference helper preflights finite, distinct, sufficiently accurate nominal offsets.
 The physical residual boundary admits every explicit Jacobian probe before the first callback.
@@ -68,6 +77,7 @@ relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank thresho
 `rank_tolerance` replaces that threshold with a relative singular-value cutoff in `(0, 1)`.
 History stores starting residual/Jacobian data, bounded directions, acceptance, damping, and actual counts.
 History retention does not change callback timing or work.
+The solver builds an iteration record only when history is retained or a progress callback observes it.
 
 Stationarity can occur at nonzero residuals or at a nonminimum stationary point.
 Neither method certifies a global optimum.

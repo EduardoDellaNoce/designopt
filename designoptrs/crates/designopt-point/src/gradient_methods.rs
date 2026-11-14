@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::VecDeque;
 use std::time::Instant;
 
 use crate::PointBounds;
@@ -11,10 +12,11 @@ use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1};
 
 use crate::differentiation::{
-    CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, Hessian, bfgs_inverse_update,
-    bounded_step_point, calculate_gradient, calculate_gradient_and_hessian, calculate_hessian,
-    is_descent, maximum_step, normalize_direction, project_direction, projected_gradient,
-    stable_norm, validate_domain,
+    AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, bfgs_inverse_update,
+    bounded_step_point, calculate_axial_stage, calculate_gradient, calculate_solver_hessian,
+    complete_axial_hessian, is_descent, maximum_step, normalize_direction, project_direction,
+    projected_gradient, stable_norm, validate_domain,
 };
 use crate::evaluation::CountedObjective;
 use crate::line_search::{
@@ -40,12 +42,35 @@ pub struct LocalOptions {
     pub hessian_step: CoordinateControl,
     /// Positive scalar/vector coordinate scale used near zero.
     pub typical_x: CoordinateControl,
+    /// Difference formula of the numerical gradient. `Central` is the default.
+    ///
+    /// `Forward` halves the gradient rows but has O(h) truncation error. Set `gradient_step` to
+    /// `DEFAULT_FORWARD_GRADIENT_STEP` with it. The less accurate gradient can change the path,
+    /// the counts, and the status. Modified Newton with equal gradient and Hessian steps and no
+    /// derivative callbacks reads a central gradient from its Hessian samples, so this choice
+    /// does not apply there.
+    pub gradient_stencil: FirstDerivativeStencil,
+    /// Numerical Hessian formula of modified Newton without a Hessian callback.
+    ///
+    /// `ObjectiveFourProbe` is the default. `ObjectiveTwoProbe` evaluates about half the objective
+    /// rows per Hessian with larger rounding noise. `GradientDifferences` differences the gradient
+    /// callback and requires one. Both alternatives can change the path, the counts, and the status.
+    /// The other methods do not form a Hessian and ignore this choice.
+    pub hessian_differences: HessianDifferences,
     /// Finite nonnegative relative positive-curvature guard for dense inverse BFGS updates.
     pub curvature_tolerance: f64,
     /// Normalize only the line-search direction, preserving conjugate recurrence scale.
     pub normalize_direction: bool,
     /// Explicit golden-section or Armijo search controls. Golden section is the default.
     pub line_search: LineSearchOptions,
+    /// Start each native line search from the previous decrease. False is the default.
+    ///
+    /// After the first iteration, the first trial becomes 1.01 * 2 (f_k - f_(k-1)) / (g_k^T d_k)
+    /// instead of `initial_step`. A golden-section search whose accepted steps are near 1e-4
+    /// then needs about 13 fewer bracketing rows per search. Quasi-Newton and Newton directions
+    /// keep at most `initial_step`. The sample positions, the path, the counts, and the status
+    /// can change, and the gain depends on the problem scaling. Custom searches ignore this choice.
+    pub adaptive_initial_step: bool,
     /// Retain optional iteration records. Callbacks remain independent.
     pub retain_history: bool,
     /// Include gradients, directions, and curvature matrices in observed records.
@@ -69,9 +94,12 @@ impl Default for LocalOptions {
             gradient_step: DEFAULT_GRADIENT_STEP.into(),
             hessian_step: DEFAULT_HESSIAN_STEP.into(),
             typical_x: 1.0.into(),
+            gradient_stencil: FirstDerivativeStencil::Central,
+            hessian_differences: HessianDifferences::ObjectiveFourProbe,
             curvature_tolerance: 1e-12,
             normalize_direction: false,
             line_search: LineSearchOptions::default(),
+            adaptive_initial_step: false,
             retain_history: true,
             retain_derivatives: true,
             retain_line_search: true,
@@ -547,6 +575,17 @@ fn local_solve_counted(
     let start = Instant::now();
     options.validate()?;
     validate_domain(initial_point, Some(bounds))?;
+    if method == GradientMethod::ModifiedNewton
+        && options.hessian_differences == HessianDifferences::GradientDifferences
+        && hessian_callback.is_none()
+        && callbacks.gradient.is_none()
+    {
+        return Err(DesignOptError::InvalidInput(
+            "hessian_differences GradientDifferences requires a gradient callback".into(),
+        ));
+    }
+    // With equal steps and no derivative callbacks, the Hessian axial samples also give the
+    // gradient. The axial stage runs before the stationarity test; the mixed stage runs after it.
     let shared_stencil = method == GradientMethod::ModifiedNewton
         && callbacks.gradient.is_none()
         && hessian_callback.is_none()
@@ -570,7 +609,8 @@ fn local_solve_counted(
     let mut previous_direction: Option<Array1<f64>> = None;
     let mut inverse: Option<Array2<f64>> =
         (method == GradientMethod::QuasiNewton).then(|| Array2::eye(current.len()));
-    let mut history = Vec::new();
+    let mut previous_value: Option<f64> = None;
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut stagnant = false;
     let mut status = if value.is_some() {
@@ -583,8 +623,9 @@ fn local_solve_counted(
     while n_iterations < options.max_iterations || stagnant {
         let Some(current_value) = value else { break };
         let mut hessian: Option<Array2<f64>> = None;
+        let mut axial: Option<AxialStage> = None;
         let gradient = if shared_stencil {
-            let Some((gradient, matrix)) = calculate_gradient_and_hessian(
+            let Some(stage) = calculate_axial_stage(
                 calls,
                 &current,
                 current_value,
@@ -596,7 +637,8 @@ fn local_solve_counted(
                 status = OptimizationStatus::MaxEvaluations;
                 break;
             };
-            hessian = Some(matrix);
+            let gradient = stage.gradient.clone();
+            axial = Some(stage);
             gradient
         } else {
             let Some(gradient) = calculate_gradient(
@@ -606,6 +648,7 @@ fn local_solve_counted(
                 bounds,
                 &options.gradient_step,
                 &options.typical_x,
+                options.gradient_stencil,
                 &mut callbacks.gradient,
             )?
             else {
@@ -692,43 +735,63 @@ fn local_solve_counted(
                     // Preserve the direct dense product when every coordinate is free.
                     -matrix.dot(&gradient)
                 } else {
-                    let mut reduced =
-                        DMatrix::from_fn(free.len(), free.len(), |i, j| matrix[(free[i], free[j])]);
+                    // The free model uses the Schur complement H_FF - H_FA H_AA^-1 H_AF of the
+                    // inverse matrix. Apply it to g_F with vectors instead of forming it:
+                    // t = H_AF g_F, solve H_AA z = t, then d_F = -(H_FF g_F - H_FA z).
                     let aa = DMatrix::from_fn(active.len(), active.len(), |i, j| {
                         matrix[(active[i], active[j])]
                     });
-                    let af = DMatrix::from_fn(active.len(), free.len(), |i, j| {
-                        matrix[(active[i], free[j])]
-                    });
-                    let fa = DMatrix::from_fn(free.len(), active.len(), |i, j| {
-                        matrix[(free[i], active[j])]
-                    });
-                    let solved = aa.lu().solve(&af).ok_or_else(|| {
+                    let coupled = DVector::from_iterator(
+                        active.len(),
+                        active.iter().map(|&a| {
+                            free.iter()
+                                .map(|&f| matrix[(a, f)] * gradient[f])
+                                .sum::<f64>()
+                        }),
+                    );
+                    let solved = aa.lu().solve(&coupled).ok_or_else(|| {
                         DesignOptError::Numerical("active inverse-Hessian block is singular".into())
                     })?;
-                    reduced -= fa * solved;
-                    let reduced_gradient =
-                        DVector::from_iterator(free.len(), free.iter().map(|&i| gradient[i]));
-                    let motion = -reduced * reduced_gradient;
                     let mut candidate = Array1::zeros(current.len());
-                    for (j, &i) in free.iter().enumerate() {
-                        candidate[i] = motion[j];
+                    for &i in &free {
+                        let direct = free
+                            .iter()
+                            .map(|&j| matrix[(i, j)] * gradient[j])
+                            .sum::<f64>();
+                        let correction = active
+                            .iter()
+                            .zip(solved.iter())
+                            .map(|(&a, z)| matrix[(i, a)] * z)
+                            .sum::<f64>();
+                        candidate[i] = -(direct - correction);
                     }
                     candidate
                 }
             }
             GradientMethod::ModifiedNewton => {
-                if hessian.is_none() {
-                    hessian = calculate_hessian(
+                hessian = match axial.take() {
+                    Some(stage) => complete_axial_hessian(
+                        calls,
+                        &current,
+                        bounds,
+                        stage,
+                        options.hessian_differences,
+                    )?,
+                    None => calculate_solver_hessian(
                         calls,
                         &current,
                         current_value,
+                        Some(&gradient),
                         bounds,
-                        &options.hessian_step,
-                        &options.typical_x,
+                        &HessianControls {
+                            relative_step: &options.hessian_step,
+                            typical_x: &options.typical_x,
+                            differences: options.hessian_differences,
+                        },
                         &mut hessian_callback,
-                    )?;
-                }
+                        &mut callbacks.gradient,
+                    )?,
+                };
                 let Some(matrix) = hessian.as_ref() else {
                     status = OptimizationStatus::MaxEvaluations;
                     break;
@@ -769,6 +832,7 @@ fn local_solve_counted(
             direction: &direction,
             maximum_step: maximum,
             bounds: Some(bounds),
+            snap_faces: true,
         };
         let search = match line_search_callback.as_mut() {
             Some(callback) => custom_search_counted(
@@ -778,14 +842,40 @@ fn local_solve_counted(
                 current_value,
                 diagnostics && options.retain_line_search,
             )?,
-            None => search_counted(
-                calls,
-                &domain,
-                &gradient,
-                &options.line_search,
-                current_value,
-                diagnostics && options.retain_line_search,
-            )?,
+            None => {
+                let configured = match &options.line_search {
+                    LineSearchOptions::GoldenSection(search) => search.initial_step,
+                    LineSearchOptions::Armijo(search) => search.initial_step,
+                };
+                let adapted = options
+                    .adaptive_initial_step
+                    .then(|| {
+                        adapted_first_trial(
+                            method,
+                            configured,
+                            previous_value,
+                            current_value,
+                            gradient.dot(&direction),
+                        )
+                    })
+                    .flatten()
+                    .map(|trial| {
+                        let mut search = options.line_search.clone();
+                        match &mut search {
+                            LineSearchOptions::GoldenSection(search) => search.initial_step = trial,
+                            LineSearchOptions::Armijo(search) => search.initial_step = trial,
+                        }
+                        search
+                    });
+                search_counted(
+                    calls,
+                    &domain,
+                    &gradient,
+                    adapted.as_ref().unwrap_or(&options.line_search),
+                    current_value,
+                    diagnostics && options.retain_line_search,
+                )?
+            }
         };
         if search.budget_exhausted {
             status = OptimizationStatus::MaxEvaluations;
@@ -858,6 +948,7 @@ fn local_solve_counted(
         previous_projected = projected;
         previous_blocked = Some(blocked);
         previous_direction = Some(recurrence_direction);
+        previous_value = Some(current_value);
         current = endpoint;
         value = Some(next_value);
         if requested_stop {
@@ -895,7 +986,7 @@ fn local_solve_counted(
         counts: calls.counts,
         projected_gradient_norm: norm,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: Vec::from(history),
     })
 }
 
@@ -940,21 +1031,47 @@ fn shifted_newton_direction(
 }
 
 /// Keep first, stride-aligned, and latest local records, then apply the recent-record cap.
+///
+/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
 fn retain_record(
-    history: &mut Vec<GradientIteration>,
+    history: &mut VecDeque<GradientIteration>,
     record: GradientIteration,
     options: &LocalOptions,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
+}
+
+/// Return the adapted first line trial, or None to keep the configured first trial.
+///
+/// The trial is 1.01 * 2 (f_k - f_(k-1)) / (g_k^T d_k). A quadratic model along d with this
+/// slope repeats the previous decrease at that step (Nocedal and Wright, equation 3.60).
+/// Quasi-Newton and Newton directions are scaled for a unit step, so their trial is at most the
+/// configured first trial. A missing previous value or an unusable estimate keeps that trial.
+fn adapted_first_trial(
+    method: GradientMethod,
+    configured: f64,
+    previous_value: Option<f64>,
+    current_value: f64,
+    slope: f64,
+) -> Option<f64> {
+    let estimate = 1.01 * 2.0 * (current_value - previous_value?) / slope;
+    if !estimate.is_finite() || estimate <= 0.0 {
+        return None;
+    }
+    Some(match method {
+        GradientMethod::QuasiNewton | GradientMethod::ModifiedNewton => estimate.min(configured),
+        GradientMethod::SteepestDescent | GradientMethod::ConjugateGradient => estimate,
+    })
 }
