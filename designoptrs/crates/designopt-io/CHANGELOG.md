@@ -14,6 +14,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - The invalid-input error for an unknown workbook cell marker names DesignOptRs instead of DesignOpt:
   `unknown DesignOptRs workbook cell marker`. Only the message text changes.
 - Add `workbook::read_cell_fills`: the resolved fill color of each cell of one worksheet, from `rgb`, `indexed`, and tinted `theme` colors.
+- Add `read_xlsx_sheet(path, limits, SheetSelection::{First, Named})`, which decodes only one sheet after the same file-level preflight.
 
 ## 0.1.0 - 2026-10-22
 

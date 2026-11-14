@@ -7,6 +7,7 @@
 These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
 
 - Format the component cost error label only when a cost is not positive and finite. Results are unchanged.
+- Add `QuadrotorModel` (`new`, `config`, `evaluate`, `evaluate_fleet`), a quadrotor model bound to one configuration, catalogue set, and options. It returns the results of `quadrotor_uav_model_with_options` and `drone_individual_design_model_with_options`, and reuses the catalogue score of a component block that equals the previous row's block or the last block of the previous call. `evaluate_fleet` requires the bound payload and voltage.
 
 ### Catalogue rounding allowance grows with the coordinate count
 

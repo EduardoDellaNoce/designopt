@@ -43,3 +43,19 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Add owner-thread object/callback state, qualified factories, and runtime operation descriptions.
 - Keep the first host failure and publish checked plain error evidence without JSON conversion.
 - Retain later native panic evidence and sanitize malformed details before foreign publication.
+- Added keyword `vectorized` (default False) to `optimize_population`, `covariance_matrix_adaptation`, `sampling`, `pareto_search`, `optimize_population_domain`, and `pareto_search_domain`. With True the objective receives one real matrix with one design per row and returns one value per row (Pareto: one objective row per design); constraints return a list with one residual reply per row. Result signal: `objective_batches` and `constraint_batches` count host calls.
+- Added keyword `vectorized` (default False) to `optimize_gradient` and `limited_memory_bfgs`.
+- Added keyword `vectorized` (default False) to `optimize_constrained` for the objective and the constraints.
+- Added keyword `vectorized` (default False) to `pattern_search` and `pattern_search_with_constraints`.
+- `pattern_search_with_constraints` options accept `skip_ruled_out_constraints` (default False); skipped poll records carry None constraints, violation, and feasible.
+- `sample_box_region` accepts the option `adaptive_batch_size` (default false) in its `options` record. The Python `BoxRegionSamplingOptions` and `RegionSamplingOptions` typed dictionaries list `adaptive_batch_size`.
+- regression-factory option `search_interval` (default 1). Diagnostics field `reused_selection`. Native learning templates carry the selection between replacement fits.
+- acquisition optimizer option `refined_starts` (default None). Termination name `not-refined`. Effective optimizer-control records now include `refined_starts`.
+- cross-validation option `refit_all_rows` (default true). The result `model` is None when the option is false.
+- `Surrogate.predict`, `CallbackSurrogate.predict` and `SelectedSurrogate.predict` take `uncertainty` (default true). With false they return means only. `SurrogateMapping` takes `mean_only` (default false): model predictors return means only, and the retained Prediction has no deviations. Callable predictors are rejected with it.
+- Result signal: `NativeEvaluator.prediction` with a native model template now predicts means only. For a Gaussian process it no longer raises posterior-variance errors, and a custom covariance callback receives no prior calls. The means are unchanged.
+- Result signal: `predict(latent=True, outputs=...)` now conditions only the requested outputs. Native model templates now forward the selected-output, mean-only and `latent_mean_equals_mean` capabilities of their family. Selected values are unchanged. Failures and callback calls of omitted outputs no longer occur, and optimal sampling with a Gaussian-process template can make fewer predictor calls.
+- Gaussian-process option `covariance_callback_rows` (default 1).
+- `NativeEvaluator.compensation` options accept `batch_start_evaluation` (default false).
+- `NativeEvaluator.compensation` accepts `distance_batch` (default None): a host callback `(query, candidates) -> one real per candidate row`, called once per native distance request. It gives the same paths and starts as `distance`. Supplying both is an input error.
+- `evaluate_truss_bar_properties` and `evaluate_truss_bar_properties_fixed_material` accept `material_feasibility_estimator_batch` (default None). It is a host callback `(modulus_matrix, density_matrix) -> deficit_matrix` with shape (samples, elements), called once per nonempty batch. Supplying both material forms is an input error.

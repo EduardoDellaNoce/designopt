@@ -56,6 +56,10 @@ These changes implement findings of the read-only performance audit of DesignOpt
   Reject invalid settings before model work. Keep standalone mutable policies free of hidden caches.
   Infer widths from effective side weights while validating every supplied value.
   Reject reversed finite scalar limits even when the output group has zero columns.
+- Add `BoxRegionSamplingOptions::adaptive_batch_size`, default false. With it, each uniform batch of `sample_box_region` after an accepted row proposes `need_sized_batch(missing, proposals, accepted, count)` rows: `ceil(1.25 * missing * proposals / accepted)`, at least the missing count and at most `count`, still capped by the remaining `max_proposals` budget. For a criterion that labels each row by itself, the samples are those of the default. Result signal (option only): `proposals`, `batches`, the history and the generator state after the call differ, and more, shorter batches can reach `max_iterations` sooner. A Latin method with the option returns an input error. Measured at acceptance 0.9 and 1000 rows: 1157 criterion rows instead of 2000.
+- Add `need_sized_batch`, the shared batch rule of `BoxRegionSamplingOptions::adaptive_batch_size` and `RegionSamplingOptions::adaptive_batch_size`.
+- Add `PreparedDistanceMetric::distances_from(query, points)`, which compares one query with each row of a matrix. Each value has the bits of `distance`, and the first failing row decides the error. The query is checked once and one workspace is reused.
+- Result signal: `integrate_ode_runge_kutta_with_outputs` reuses the model output that the first stage of each interval returns at the stored interval start (first node zero, matching time bits). Only the last time row, and rows without such a stage, need an additional call. `output_evaluations` changes from n to 1 for the built-in methods (0 when `auto` finds no output). Model calls drop from `s*(n-1)+n` to `s*(n-1)+1`. States, derivatives, outputs, and errors are unchanged for deterministic models. A stateful model sees fewer calls.
 
 ### Geometry interface decisions
 

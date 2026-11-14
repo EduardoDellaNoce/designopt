@@ -12,6 +12,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
 
 - Document that staged SVG files retain owner-only permissions (0600) on Unix.
   Replacement does not preserve the previous destination's permissions.
+- Add `CandidatePlotOptions::coarse_grid_stride` (default `None`, which classifies every grid node). `Some(s)` selects coarse-to-fine classification: label every s-th node and the last, refine the cells with a label change plus one cell of margin, and fill the other nodes from their coarse cell. Tradeoff: a hole, island or thin feature inside cells with equal corner labels is missed. `query_count` and `classification_batches` report the smaller actual work (for example 73,892 instead of 1,002,001 queries for a disk at the default 2D step with s = 8).
 
 ### SVG file publication
 

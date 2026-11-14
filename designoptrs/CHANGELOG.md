@@ -1,5 +1,15 @@
 # Changelog
 
+## Performance audit, wave 2A
+
+- 32 changes from the performance audit: `designopt-point` 5, `designopt-bridge` 16, Python package 11, `designopt-regions` 3, `designopt-sso` 6, `designopt-core` 4, `designopt-surrogate` 10, `designopt-python` 9, `designopt-examples` 3, `designopt-xray` 9, `designopt-plotting` 1, `designopt-io` 1, `designopt-applications` 1. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
+- 9 changes keep every output bit-identical. 18 add an option or interface whose default keeps the present behavior. 5 change a result signal by default:
+  - `designopt-surrogate`: Kernel-ridge, radial-basis and polynomial predictions now run in row blocks of at most 16,384 query rows.
+  - `designopt-surrogate`: Added `PredictionModel::predict_mean`.
+  - `designopt-bridge`: Result signal: `predict(latent=True, outputs=...)` now conditions only the requested outputs.
+  - `designopt-io`: Add `read_xlsx_sheet(path, limits, SheetSelection::{First, Named})`, which decodes only one sheet after the same file-level preflight.
+  - `designopt-core`: Result signal: `integrate_ode_runge_kutta_with_outputs` reuses the model output that the first stage of each interval returns at the stored interval start (first node zero, matching time bits).
+
 ## Performance audit, wave 1
 
 - 244 changes from the performance audit: `designopt-point` 52, `designopt-sso` 38, `designopt-surrogate` 37, `designopt-regions` 27, `designopt-core` 19, `designopt-truss` 4, `designopt-plotting` 3, `designopt-applications` 1, `designopt-io` 4, `designopt-xray` 16, `designopt-examples` 7, `designopt-bridge` 14, `designopt-capi` 4, workspace and wrappers 6, Python package 2, `designopt-python` 10. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
@@ -440,7 +450,7 @@ These changes are in `designopt-regions` and `designopt-sso`. The bindings keep 
 - Raise a numerical error when `sample_box_region` exhausts `max_iterations` or `max_proposals`. Return no partial sample.
   Remove `sample_rejection`, `RejectionSamplingOptions`, `SamplingTermination`, and `SamplingResult::termination`.
   Use `sample_box_region` with `BoxSamplingMethod::Uniform`. The defaults are 1000 batches and no proposal cap.
-  Each batch holds the remaining need. The fixed batch size of 1024 and the cap of 1,000,000 proposals are gone.
+  Each batch proposes the target row count, shortened only by the remaining proposal budget. The fixed batch size of 1024 and the cap of 1,000,000 proposals are gone.
 - Add `DeficitConversionPolicy::reject_positive_infinity`, as Python `DeficitConversionPolicy.reject_positive_infinity`.
   When set, every measure of positive infinity gives a deficit of positive infinity, whatever the limits.
 - Remove `max_evaluations` from integration and hit-and-run. Remove `IntegrationTermination`, `IntegrationResult::termination`, and `HitAndRunTermination::EvaluationBudgetExhausted`.

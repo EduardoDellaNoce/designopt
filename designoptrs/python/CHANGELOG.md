@@ -69,6 +69,17 @@ These changes implement findings of the read-only performance audit of DesignOpt
 
 - Keep X-Ray evaluator and factory metadata parameters usable in evaluated runtime annotations.
   Expose concrete numerical defaults through native Ackley, Branin, and candidate-slice signatures.
+- Added `vectorized=False` to `optimize_population`, `covariance_matrix_adaptation`, `brute_force_sampling`, `pareto_search`, `optimize_population_domain`, and `pareto_search_domain`; with True the callable receives one 2-D array per batch. Added the contracts alias `VectorizedObjective`.
+- Added `vectorized=False` to `optimize_gradient` and `limited_memory_bfgs`.
+- Added `vectorized=False` to `optimize_constrained`; a vectorized constraints callable returns a sequence with one `ConstraintResiduals` per row.
+- Added `vectorized=False` to `pattern_search` and `pattern_search_with_constraints`.
+- `ConstrainedPatternSearchOptions.skip_ruled_out_constraints` (default False); `ConstrainedPollEvaluation` fields `constraints`, `violation`, and `feasible` can be None.
+- `sample_box_region` accepts the option `adaptive_batch_size` (default false) in its `options` record. The Python `BoxRegionSamplingOptions` and `RegionSamplingOptions` typed dictionaries list `adaptive_batch_size`.
+- The `RegionSamplingOptions` typed dictionary lists `adaptive_batch_size`, which the binding already accepted.
+- `NativeEvaluator.compensation` options accept `batch_start_evaluation` (default false).
+- `NativeEvaluator.compensation` accepts `distance_batch(query, candidates)` (default None), a one-to-many custom distance called once per native distance request. It returns one real per candidate row and gives the same results as `distance` with far fewer Python calls. Supplying both raises ValueError.
+- result signal: `integrate_ode_runge_kutta_with_outputs` reports `output_evaluations` 1 instead of n for the built-in methods, for the same reason.
+- the same `material_feasibility_estimator_batch` keyword on both tube evaluators. Supplying both forms raises ValueError.
 
 ### Shared guide migration
 

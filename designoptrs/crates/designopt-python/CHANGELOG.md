@@ -24,6 +24,15 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Follow the native audit remediation. Report native hyphenated names, remove the ledger, removed options, and removed entry points, and add `optimize_components_from_box`. See the workspace changelog.
 - Use native scoring/SSO policy names, constrained callback applicability, and named evaluation counters.
   Preserve Python array coercion, metadata identity, generator probes, callback exceptions, and result fields.
+- regression-factory option `search_interval` (default 1). Diagnostics field `reused_selection`. Native learning templates carry the selection between replacement fits.
+- acquisition optimizer option `refined_starts` (default None). Termination name `not-refined`. Effective optimizer-control records now include `refined_starts`.
+- cross-validation option `refit_all_rows` (default true). The result `model` is None when the option is false.
+- `Surrogate.predict`, `CallbackSurrogate.predict` and `SelectedSurrogate.predict` take `uncertainty` (default true). With false they return means only. `SurrogateMapping` takes `mean_only` (default false): model predictors return means only, and the retained Prediction has no deviations. Callable predictors are rejected with it.
+- Result signal: `predict(latent=True, outputs=...)` now conditions only the requested outputs. Native model templates now forward the selected-output, mean-only and `latent_mean_equals_mean` capabilities of their family. Selected values are unchanged. Failures and callback calls of omitted outputs no longer occur, and optimal sampling with a Gaussian-process template can make fewer predictor calls.
+- Gaussian-process option `covariance_callback_rows` (default 1).
+- Add `XRaySession.relabel_projections(*, scope='labels'|'labels-and-limits', seed=0, control=None, maximum_seconds=None)`, the `relabel` key of projection evidence (`XRayRelabelRecord`), and worker kind 'relabel'.
+- `candidate_slice` gains the keyword `coarse_grid_stride=None`.
+- The X-Ray projection dictionaries are unchanged; the binding copies from the shared arrays.
 
 ### Numerical interfaces and evidence
 

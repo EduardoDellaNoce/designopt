@@ -13,6 +13,9 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - `two_bar_continuous_area_stiffness` builds the support and quadrature grids once per bar for all rows and computes each node's `1/(E*A)` once. Results are bit-identical.
 - `AssignmentCostSearch` reuses the observation of any of the last `2n+2` distinct designs, not only the last one (result signal: family objective and constraint evaluations, classification cells and continuous-search histories fall, by 17 to 43 percent of the objective evaluations in a box-family measurement; without an allowance, designs and costs are unchanged; with a finite allowance, as in `fast_first_run`, the search continues further and can return cheaper designs, for example the fast-first-run component costs of the motor and the frame).
 - `bayesian_point_optimization` accepts `--acquisition-starts N` (default 100, the module default) and states in its header the predicted-row cost of the start count (about 37 rows per start and round, at least 19) and the tradeoff of fewer starts.
+- `data_to_model_to_solution_space` reads the optional cross-validation model. Behavior is unchanged.
+- The crash registry declares limit-independent measures.
+- UAV product evaluators and the step 7 independent searches use `QuadrotorModel`. Results and model-row counts are unchanged; repeated hull classifications are skipped.
 
 ### UAV product family: compensation step, faster component searches (result signal, breaking)
 
