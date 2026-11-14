@@ -7,45 +7,36 @@ pub(super) fn conversion_result(policy: &DeficitConversionPolicy) -> BridgeResul
     let mut result = Record::new();
     result.set_item(
         "lower_limit",
-        policy
-            .lower_limit
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        policy.lower_limit.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "upper_limit",
-        policy
-            .upper_limit
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        policy.upper_limit.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "normalization_factor",
         policy
             .normalization_factor
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "weight",
-        policy
-            .weight
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        policy.weight.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "weight_lower_limit",
         policy
             .weight_lower_limit
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "weight_upper_limit",
         policy
             .weight_upper_limit
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item("normalize_with_measure", policy.normalize_with_measure)?;
     Ok(result)

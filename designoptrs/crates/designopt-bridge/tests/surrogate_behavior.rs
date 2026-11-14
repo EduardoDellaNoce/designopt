@@ -147,7 +147,7 @@ struct FailingAcquisition {
 }
 impl HostCallback for FailingAcquisition {
     /// Fail on the first acquisition call. No later native attempt may invoke this host again.
-    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("surrogate callback sentinel"))
     }

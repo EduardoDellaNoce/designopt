@@ -149,7 +149,7 @@ fn optimize_acquisition(args: &Args, context: &mut CallContext) -> BridgeResult<
         starts.view(),
         &options,
     )?;
-    Ok(optimization_result(&result)?.to_value())
+    Ok(optimization_result(&result)?.into_value())
 }
 
 /// Register only real native response-limit and acquisition handlers.

@@ -156,7 +156,7 @@ fn invoke_host(
     services: Option<&mut dyn ScopeServices>,
 ) -> BridgeResult<Value> {
     let mut scope = CallScope::new(latch.clone(), services);
-    callback.call(&Value::List(arguments), &mut scope)
+    callback.call(Value::List(arguments), &mut scope)
 }
 
 /// Read a checked native DesignBox owned by the core family.

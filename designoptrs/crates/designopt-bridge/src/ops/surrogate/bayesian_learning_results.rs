@@ -21,13 +21,10 @@ pub(super) fn bayesian_options_result(options: &BayesianWorkflowOptions) -> Brid
 /// Copy native batch_result evidence without changing unavailable fields or numerical status.
 pub(super) fn batch_result(record: &BayesianOptimizationBatch) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("designs", record.designs.to_owned().to_value())?;
+    result.set_item("designs", record.designs.to_value())?;
     result.set_item(
         "objective",
-        record
-            .objective
-            .as_ref()
-            .map(|values| values.to_owned().to_value()),
+        record.objective.as_ref().map(|values| values.to_value()),
     )?;
     result.set_item("converged", record.converged)?;
     result.set_item("reported_query_rows", record.reported_query_rows)?;
@@ -62,10 +59,7 @@ pub(super) fn bayesian_state_result(records: &Vec<BayesianOutputSelection>) -> B
         )?;
         item.set_item(
             "starts",
-            record
-                .starts
-                .as_ref()
-                .map(|values| values.to_owned().to_value()),
+            record.starts.as_ref().map(|values| values.to_value()),
         )?;
         item.set_item(
             "optimization",
@@ -73,15 +67,9 @@ pub(super) fn bayesian_state_result(records: &Vec<BayesianOutputSelection>) -> B
         )?;
         item.set_item(
             "acquisition",
-            record
-                .acquisition
-                .as_ref()
-                .map(|values| values.to_owned().to_value()),
+            record.acquisition.as_ref().map(|values| values.to_value()),
         )?;
-        item.set_item(
-            "selected_designs",
-            record.selected_designs.to_owned().to_value(),
-        )?;
+        item.set_item("selected_designs", record.selected_designs.to_value())?;
         item.set_item("sampler_calls", record.sampler_calls)?;
         item.set_item("optimizer_calls", record.optimizer_calls)?;
         item.set_item("eligible_refinements", record.eligible_refinements)?;

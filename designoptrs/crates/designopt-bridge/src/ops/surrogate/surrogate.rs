@@ -35,7 +35,7 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                             vec![left.to_value(), right.to_value(), scales.to_value()],
                             None,
                         )
-                        .and_then(|v| matrix(&v)),
+                        .and_then(owned_matrix),
                     )
                 },
             )?;
@@ -49,7 +49,7 @@ fn new(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                     host_result(
                         &latch,
                         invoke_host(&callback, &latch, vec![samples.to_value()], None)
-                            .and_then(|v| matrix(&v)),
+                            .and_then(owned_matrix),
                     )
                 },
             )?;
@@ -287,7 +287,7 @@ fn diagnostics(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
                 let Some(record) = &model.diagnostics else {
                     return Ok(Value::None);
                 };
-                item.update(super::gaussian_optimizer::fit_diagnostics(record)?.to_value())?;
+                item.update(super::gaussian_optimizer::fit_diagnostics(record)?.into_value())?;
             }
             NativeFamily::Kernel(model) => {
                 let Some(rank) = model.numerical_rank else {

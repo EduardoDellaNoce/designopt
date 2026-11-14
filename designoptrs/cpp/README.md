@@ -125,6 +125,7 @@ Array accessors return owned copies, including shape.
 ## Callbacks and counted probes
 
 `Callback::scalar` adapts `double(RealView)` to a one-vector scalar objective.
+Its view borrows the native argument storage without a copy. The view lasts for that invocation only.
 General callbacks receive a LIST of positional values and optionally a `Scope`.
 
 ```cpp
@@ -183,6 +184,7 @@ The callable `Value` may be cloned losslessly, but this invocation path expires 
 A successful callback transfers a fresh owned `Value` to native code.
 Borrowed ABI callback arguments never become an owned callback result directly.
 The wrapper clones callback inputs before passing them to user code.
+A clone shares the native tree until one of the values mutates, so it copies no array data.
 Native callback registration owns user data only after successful registration.
 Its final native reference releases that user data exactly once on the owner thread.
 Captured user state must remain valid while any native object retains the callback.

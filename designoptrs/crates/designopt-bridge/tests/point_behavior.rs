@@ -52,7 +52,7 @@ struct Objective {
 }
 impl HostCallback for Objective {
     /// Accept one real point vector and return its squared norm with exact callback invocation counting.
-    fn call(&self, args: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         if self.fail {
             return Err(HostFailure::new("first point callback failure"));
@@ -145,7 +145,7 @@ fn invalid_options_fail_before_objective_work() {
 struct ProbingGradient;
 impl HostCallback for ProbingGradient {
     /// Use raw rank-one scope inputs. None requires immediate return so native budget termination can proceed.
-    fn call(&self, _: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         for point in [0.5, 0.25] {
             let value = scope
                 .request("point.objective", &vector(&[point]))
@@ -236,7 +236,7 @@ struct Residual {
 }
 impl HostCallback for Residual {
     /// Fail if the denied physical residual channel is invoked.
-    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("denied residual callback was invoked"))
     }
@@ -249,7 +249,7 @@ struct ConstantResidual {
 }
 impl HostCallback for ConstantResidual {
     /// Own the native residual record.
-    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         let registry = Registry::standard();
         registry
@@ -300,6 +300,65 @@ fn omitted_tolerances_use_the_default_on_every_row() {
     let budget = Value::Record(vec![("max_evaluations".into(), Value::UInt(0))]);
     let (_, calls) = run(5e-7, vec![("options", budget)]);
     assert_eq!(calls, 0);
+}
+
+/// Return one constant inequality residual as a plain list or record.
+struct PlainResidual {
+    record: bool,
+}
+impl HostCallback for PlainResidual {
+    /// Reply without the nested ConstraintResiduals constructor call.
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let inequality = vector(&[0.5]);
+        Ok(if self.record {
+            Value::Record(vec![("inequality".into(), inequality)])
+        } else {
+            Value::List(vec![inequality, Value::None])
+        })
+    }
+}
+
+/// Protect the plain reply forms: a list or record reply gives the same result as the object reply,
+/// and a list without two families fails with a named error.
+#[test]
+fn plain_residual_replies_match_the_object_reply() {
+    let registry = Registry::standard();
+    let run = |callback: Value| {
+        registry.call(
+            "find_feasible_start",
+            &arguments(vec![callback, vector(&[1.5]), domain(&registry)], vec![]),
+        )
+    };
+    let object = run(Value::Callback(CallbackCell::new(ConstantResidual {
+        excess: 0.5,
+        calls: Rc::new(Cell::new(0)),
+    })))
+    .unwrap()
+    .value;
+    for record in [false, true] {
+        let plain = run(Value::Callback(CallbackCell::new(PlainResidual { record })))
+            .unwrap()
+            .value;
+        for name in ["feasible", "point", "status"] {
+            assert_eq!(
+                format!("{:?}", required(&plain, name)),
+                format!("{:?}", required(&object, name))
+            );
+        }
+    }
+    struct ShortList;
+    impl HostCallback for ShortList {
+        /// Reply with one family only.
+        fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+            Ok(Value::List(vec![vector(&[0.0])]))
+        }
+    }
+    let error = run(Value::Callback(CallbackCell::new(ShortList))).unwrap_err();
+    assert!(
+        error.message.contains("[inequality, equality]"),
+        "{}",
+        error.message
+    );
 }
 
 /// Protect the option rule: controls of an inner solver need a named solver.
@@ -397,7 +456,7 @@ fn constrained_poll_preserves_partial_objective_admission() {
 struct MmaSolver;
 impl HostCallback for MmaSolver {
     /// Exercise both owned native callbacks at the supplied variables and preserve success=None.
-    fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let args = args.as_list().unwrap();
         assert_eq!(args.len(), 4);
         let native_args = Value::List(vec![args[1].clone()]);

@@ -4,6 +4,7 @@
 //! Native field names, nonfinite reals, absent values, array rank, and row order remain unchanged.
 
 use crate::{BridgeError, BridgeResult, Value};
+use ndarray::{ArrayBase, Data, Dimension};
 use serde::Serialize;
 use serde::ser::{
     self, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant, SerializeTuple,
@@ -13,7 +14,55 @@ use std::fmt;
 
 /// Copy serializable native evidence into typed records and arrays without real-number serialization loss.
 pub(crate) fn to_value<T: Serialize + ?Sized>(value: &T) -> BridgeResult<Value> {
-    value.serialize(Serializer).map_err(|error| error.0)
+    value.serialize(Serializer(&[])).map_err(|error| error.0)
+}
+
+/// Serialize a native struct, but leave the named top-level fields as None placeholders.
+///
+/// Input: a serializable native struct and the names of fields that the caller replaces next.
+/// Output: the same record as `to_value`, with each named field equal to None at its own position.
+/// The caller then sets each named field with a typed conversion. Those fields are therefore
+/// serialized once, not twice. Nested structs inside other fields serialize completely.
+pub(crate) fn to_value_replacing<T: Serialize + ?Sized>(
+    value: &T,
+    replaced: &'static [&'static str],
+) -> BridgeResult<Value> {
+    value
+        .serialize(Serializer(replaced))
+        .map_err(|error| error.0)
+}
+
+/// An ndarray element type with one typed bridge array variant.
+pub(crate) trait ArrayElement: Copy {
+    /// Wrap a row-major element vector and its shape in the matching array variant.
+    fn array(shape: Vec<usize>, data: Vec<Self>) -> Value;
+}
+impl ArrayElement for f64 {
+    /// Keep every real bit pattern, including NaN, infinities, and signed zero.
+    fn array(shape: Vec<usize>, data: Vec<Self>) -> Value {
+        Value::RealArray { shape, data }
+    }
+}
+impl ArrayElement for bool {
+    /// Keep every Boolean entry without numeric conversion.
+    fn array(shape: Vec<usize>, data: Vec<Self>) -> Value {
+        Value::BoolArray { shape, data }
+    }
+}
+
+/// Copy an ndarray of any rank into one typed array value in logical row-major order.
+///
+/// Input: a real or Boolean array or view of any shape, including zero dimensions.
+/// Output: a real or Boolean array value with the same shape and element bits.
+/// The result equals `to_value(&array.to_owned())`. That serde route builds one `Value` per element
+/// and then collects them again. This direct route makes one pass and one allocation.
+pub(crate) fn array_value<A, S, D>(array: &ArrayBase<S, D>) -> Value
+where
+    A: ArrayElement,
+    S: Data<Elem = A>,
+    D: Dimension,
+{
+    A::array(array.shape().to_vec(), array.iter().copied().collect())
 }
 
 #[derive(Debug)]
@@ -37,7 +86,8 @@ impl From<BridgeError> for Error {
         Self(value)
     }
 }
-struct Serializer;
+/// The serializer. Its field names top-level struct fields that become None placeholders.
+struct Serializer(&'static [&'static str]);
 struct Sequence {
     values: Vec<Value>,
     tag: Option<String>,
@@ -48,6 +98,7 @@ struct Mapping {
     name: &'static str,
     dtype: Option<&'static str>,
     tag: Option<String>,
+    replaced: &'static [&'static str],
 }
 
 macro_rules! primitive {
@@ -185,6 +236,7 @@ impl ser::Serializer for Serializer {
             name,
             dtype: None,
             tag: None,
+            replaced: if name == "Array" { &[] } else { self.0 },
         })
     }
     /// Retain tagged named payloads.
@@ -204,7 +256,7 @@ use serde::ser::Error as _;
 impl Sequence {
     /// Copy one element into an ordered owned list.
     fn push<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<(), Error> {
-        self.values.push(value.serialize(Serializer)?);
+        self.values.push(value.serialize(Serializer(&[]))?);
         Ok(())
     }
     /// Return plain or tagged list evidence.
@@ -258,16 +310,25 @@ impl Mapping {
                 }
             });
         }
-        self.values.push((key.into(), value.serialize(Serializer)?));
+        if self.replaced.contains(&key) {
+            // The caller replaces this field with a typed conversion. Skip its serialization.
+            self.values.push((key.into(), Value::None));
+            return Ok(());
+        }
+        self.values
+            .push((key.into(), value.serialize(Serializer(&[]))?));
         Ok(())
     }
     /// Restore native ndarray rank, dtype, and logical row-major order.
     fn finish(self) -> Result<Value, Error> {
         if self.name == "Array" {
-            let record = Value::Record(self.values);
+            // Read the fields directly. The elements were built by this serializer and need no validation.
+            let values = self.values;
             let array_field = |name: &str| {
-                record
-                    .field(name)?
+                values
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value)
                     .ok_or_else(|| BridgeError::invalid("native ndarray record is incomplete"))
             };
             let shape = array_field("dim")?
@@ -298,13 +359,25 @@ impl Mapping {
                 _ => return Err(Error::custom("missing native ndarray element type")),
             });
         }
-        let value = Value::record(self.values)?;
+        // Every child was built and checked by this serializer, so only this level's keys need a check.
+        // `Value::record` would validate the complete subtree again at every nesting level.
+        unique_keys(&self.values)?;
+        let value = Value::Record(self.values);
         Ok(if let Some(tag) = self.tag {
             Value::Record(vec![(tag, value)])
         } else {
             value
         })
     }
+}
+/// Reject a repeated key with the same error that `Value::validate` reports for it.
+fn unique_keys(entries: &[(String, Value)]) -> BridgeResult<()> {
+    for (index, (key, _)) in entries.iter().enumerate() {
+        if entries[..index].iter().any(|(previous, _)| previous == key) {
+            return Err(BridgeError::invalid(format!("duplicate record key: {key}")));
+        }
+    }
+    Ok(())
 }
 macro_rules! mapping_trait {
     ($trait:ident) => {
@@ -333,7 +406,7 @@ impl SerializeMap for Mapping {
     type Error = Error;
     /// Require a text key. Native maps must have an exact record representation.
     fn serialize_key<T: Serialize + ?Sized>(&mut self, key: &T) -> Result<(), Error> {
-        self.key = Some(key.serialize(Serializer)?.as_text()?.into());
+        self.key = Some(key.serialize(Serializer(&[]))?.as_text()?.into());
         Ok(())
     }
     /// Pair the value with its preceding key.
@@ -342,7 +415,7 @@ impl SerializeMap for Mapping {
             .key
             .take()
             .ok_or_else(|| Error::custom("mapping value has no key"))?;
-        self.values.push((key, value.serialize(Serializer)?));
+        self.values.push((key, value.serialize(Serializer(&[]))?));
         Ok(())
     }
     /// Finish a checked owned record.

@@ -187,7 +187,7 @@ impl ScopeServices for PanickingProbe {
 struct SwallowingHost;
 impl HostCallback for SwallowingHost {
     /// Model C API panic capture and a host that ignores the resulting inner failure.
-    fn call(&self, _args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let caught = catch_unwind(AssertUnwindSafe(|| scope.request("probe", &Value::None)));
         let host_result = Ok(Value::None);
         if let Err(payload) = caught {
@@ -216,7 +216,7 @@ fn swallowed_native_probe_panic_still_poisons_the_owning_object() -> BridgeResul
                 record_earlier_host_failure: *earlier,
             };
             let mut scope = context.callback_scope(Some(&mut service));
-            host.call(&Value::List(vec![]), &mut scope)
+            host.call(Value::List(vec![]), &mut scope)
         })
     }
     /// Read the native state only when its mutex remains usable.

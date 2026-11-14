@@ -101,7 +101,7 @@ pub(super) fn sample_line(
             &mut rng,
         )?
     };
-    Ok(results::line_result(result)?.to_value())
+    Ok(results::line_result(result)?.into_value())
 }
 
 /// Run the selected native regional pool sampler without reducing its proposal count or search policy.
@@ -160,11 +160,11 @@ pub(super) fn sample_pool(
             &request, &target, count, &options, callback, &mut rng,
         )?
     };
-    Ok(results::pool_result(result)?.to_value())
+    Ok(results::pool_result(result)?.into_value())
 }
 /// Return the dimension-based count without generating samples.
 fn default_candidate_count(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
-    Ok(designopt_surrogate::default_candidate_count(args.usize("n_dimensions")?)?.to_value())
+    Ok(designopt_surrogate::default_candidate_count(args.usize("n_dimensions")?)?.into_value())
 }
 /// Run native limit two-ray sampling.
 fn sample_limit_line_search(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

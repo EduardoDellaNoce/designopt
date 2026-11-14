@@ -44,7 +44,7 @@ impl ScopeServices for MalformedEvidenceService {
 struct ScopeFailureHost;
 impl HostCallback for ScopeFailureHost {
     /// Forward a scope failure through public HostFailure fields, as a foreign adapter can do.
-    fn call(&self, _args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         scope
             .request("probe", &Value::None)
             .map_err(|error| HostFailure {
@@ -62,7 +62,7 @@ fn malformed_scope_evidence_keeps_the_callback_failure_status() -> BridgeResult<
     let latch = FailureLatch::new();
     let error = callback
         .call(
-            &Value::List(vec![]),
+            Value::List(vec![]),
             &mut CallScope::new(latch.clone(), Some(&mut service)),
         )
         .unwrap_err();

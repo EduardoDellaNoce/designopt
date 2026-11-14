@@ -66,7 +66,7 @@ fn classify(object: &ObjectRef, args: &Args, _: &mut CallContext) -> BridgeResul
 }
 /// Copy all native classifier diagnostics without interpreting convergence as accuracy.
 fn diagnostics(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<Value> {
-    object.with::<NativeClassifier, _>(|model| Ok(native::diagnostics_native(model)?.to_value()))
+    object.with::<NativeClassifier, _>(|model| Ok(native::diagnostics_native(model)?.into_value()))
 }
 macro_rules! svm_getter {
     ($name:ident) => {

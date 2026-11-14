@@ -44,7 +44,7 @@ Value result = call("operation_name", args);
 - `Callback::Function` is `std::function<Value(const Value&, Scope&)>`.
 - `Callback(function)` also accepts `std::function<Value(const Value&)>`.
 - Callback input is a LIST of positional arguments. Use `args[0]` for the first argument.
-- `Callback::scalar(function)` accepts `double(RealView)` for a one-vector scalar objective.
+- `Callback::scalar(function)` accepts `double(RealView)` for a one-vector scalar objective. The view borrows native storage for that invocation only.
 - `callback.value()` returns a cloned callback value for arguments or records.
 - `Scope::request(service, value)` sends the service-specific raw argument value.
 - `Scope::invoke_callback(callable_value, positional_list)` invokes an opaque native callback through `bridge.callback` on this active scope.

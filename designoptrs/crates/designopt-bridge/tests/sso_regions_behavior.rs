@@ -46,7 +46,7 @@ struct NestedLeaf {
 }
 impl HostCallback for NestedLeaf {
     /// Return actual sample-major deficits, with one controlled nested exception.
-    fn call(&self, args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         if self.calls.get() == 2 {
             return Err(HostFailure::new("handled nested failure"));
@@ -71,7 +71,7 @@ struct NestedDecision {
 }
 impl HostCallback for NestedDecision {
     /// Demonstrate that a caught nested failure does not poison the enclosing evaluator's latch.
-    fn call(&self, args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let values = args
             .as_list()
             .map_err(|error| HostFailure::new(error.message))?;
@@ -169,7 +169,7 @@ fn nested_low_model_failure_does_not_poison_later_outer_iterations() {
 }
 impl HostCallback for Leaf {
     /// Return one satisfying performance deficit per copied sample row, or a controlled original host failure.
-    fn call(&self, args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         if self.fail {
             return Err(HostFailure::new("original leaf failure"));
@@ -412,7 +412,7 @@ fn selected_component_box_cuts_keep_actual_evidence_and_timings() {
 struct SelectAll;
 impl HostCallback for SelectAll {
     /// Return one true selection per row without model work.
-    fn call(&self, args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let rows = args
             .as_list()
             .map_err(|error| HostFailure::new(error.message))?[0]
@@ -574,4 +574,139 @@ fn native_default_records_use_hyphenated_names_and_reenter_as_options() {
         .as_text()
         .expect("reason");
     assert!(!reason.contains('_'), "{reason}");
+}
+
+/// Answer one dynamic-provider callback with a fixed rule and count its calls.
+struct ProviderCall {
+    calls: Rc<Cell<usize>>,
+    answer: fn(&Value) -> Value,
+}
+impl HostCallback for ProviderCall {
+    /// Count the call and return the fixed answer for the positional arguments.
+    fn call(&self, args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        Ok((self.answer)(&args))
+    }
+}
+/// Return a data-only snapshot of the unit interval with default capabilities.
+fn unit_snapshot(_: &Value) -> Value {
+    Value::Record(vec![
+        (
+            "descriptor".into(),
+            Value::Record(vec![
+                (
+                    "implementation".into(),
+                    Value::Text("test.stateless".into()),
+                ),
+                ("schema_version".into(), Value::UInt(1)),
+                ("configuration".into(), Value::Record(vec![])),
+            ]),
+        ),
+        ("bounds".into(), unit_box()),
+        ("sampling_box".into(), unit_box()),
+        ("membership_box".into(), Value::None),
+        ("capabilities".into(), Value::Record(vec![])),
+    ])
+}
+/// Classify rows by the sign of x - 0.5, so x <= 0.5 is inside.
+fn half_classification(args: &Value) -> Value {
+    let (shape, data) = args.as_list().unwrap()[0].as_real_array().unwrap();
+    let rows = shape[0];
+    Value::Record(vec![
+        (
+            "is_inside".into(),
+            Value::BoolArray {
+                shape: vec![rows],
+                data: data.iter().map(|x| *x <= 0.5).collect(),
+            },
+        ),
+        (
+            "score".into(),
+            Value::RealArray {
+                shape: vec![rows],
+                data: data.iter().map(|x| x - 0.5).collect(),
+            },
+        ),
+    ])
+}
+
+/// Protect the stateless provider declaration: a stateless provider gives the same classification
+/// without snapshot host calls, and the default provider keeps its snapshot calls.
+#[test]
+fn stateless_providers_skip_snapshot_calls_with_equal_results() {
+    let registry = Registry::standard();
+    let run = |stateless: bool| {
+        let snapshots = Rc::new(Cell::new(0));
+        let classifications = Rc::new(Cell::new(0));
+        let counted = |calls: &Rc<Cell<usize>>, answer: fn(&Value) -> Value| {
+            Value::Callback(CallbackCell::new(ProviderCall {
+                calls: Rc::clone(calls),
+                answer,
+            }))
+        };
+        let provider = vec![
+            (
+                "config_snapshot".into(),
+                counted(&Rc::new(Cell::new(0)), unit_snapshot),
+            ),
+            (
+                "classify".into(),
+                counted(&classifications, half_classification),
+            ),
+        ];
+        // The external snapshot callback returns the same callbacks in a new record.
+        let snapshot = Value::Callback(CallbackCell::new(ReturnProvider {
+            calls: Rc::clone(&snapshots),
+            record: Value::Record(provider.clone()),
+        }));
+        let region = registry
+            .call(
+                "dynamic_region",
+                &arguments(
+                    vec![Value::Record(provider)],
+                    vec![
+                        ("snapshot", snapshot),
+                        ("stateless", Value::Bool(stateless)),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value;
+        let samples = Value::RealArray {
+            shape: vec![3, 1],
+            data: vec![0.25, 0.5, 0.75],
+        };
+        let output = registry
+            .call_method(
+                region.as_object().unwrap(),
+                "classify",
+                &arguments(vec![samples], vec![]),
+            )
+            .unwrap()
+            .value;
+        (
+            format!("{:?}", field(&output, "is_inside")),
+            snapshots.get(),
+            classifications.get(),
+        )
+    };
+    let (default_labels, default_snapshots, default_classifications) = run(false);
+    let (stateless_labels, stateless_snapshots, stateless_classifications) = run(true);
+    assert_eq!(stateless_labels, default_labels);
+    assert_eq!(stateless_classifications, default_classifications);
+    assert!(default_snapshots > 0);
+    assert_eq!(stateless_snapshots, 0);
+}
+
+/// Return a fixed provider record from the external snapshot callback and count each call.
+struct ReturnProvider {
+    calls: Rc<Cell<usize>>,
+    record: Value,
+}
+impl HostCallback for ReturnProvider {
+    /// Count the call and return a new copy of the fixed provider record.
+    fn call(&self, _args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        self.calls.set(self.calls.get() + 1);
+        Ok(self.record.clone())
+    }
 }

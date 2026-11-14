@@ -12,7 +12,7 @@ pub(super) fn evaluate(
 ) -> designopt_core::Result<Array2<f64>> {
     host_result(
         latch,
-        invoke_host(callback, latch, vec![samples.to_value()], None).and_then(|v| matrix(&v)),
+        invoke_host(callback, latch, vec![samples.to_value()], None).and_then(owned_matrix),
     )
 }
 
@@ -202,7 +202,7 @@ fn train_active(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         )?,
         _ => unreachable!("initialization checked before callbacks"),
     };
-    Ok(super::learning_results::response_result(result, latch)?.to_value())
+    Ok(super::learning_results::response_result(result, latch)?.into_value())
 }
 
 /// Run native classifier boundary learning using physical response intervals and actual Boolean labels.
@@ -254,7 +254,7 @@ fn train_classifier_active(args: &Args, context: &mut CallContext) -> BridgeResu
         &options,
         &mut rng,
     )?;
-    Ok(super::learning_results::classifier_result(result)?.to_value())
+    Ok(super::learning_results::classifier_result(result)?.into_value())
 }
 
 /// Register native active-learning handlers. Algorithm termination remains in each result record.

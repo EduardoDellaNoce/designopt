@@ -10,6 +10,7 @@ use crate::{
     PlainValue, ScopeServices, Value,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
 
 /// One warning emitted during a completed call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +127,27 @@ impl Registry {
         registry
     }
 
+    /// Borrow the process-wide standard registry. The first use builds it; later uses only read it.
+    ///
+    /// Output: the same registry that `standard` returns, shared by all threads.
+    /// Each registration scans all earlier names, so one build costs about n*n/2 name comparisons
+    /// for n registered names. Native callable objects dispatch through this registry at every call,
+    /// so one shared build replaces one build per call. The registry holds only static metadata and
+    /// handler function pointers. It holds no native object, callback, or per-call state.
+    pub fn shared() -> &'static Self {
+        static SHARED: OnceLock<Registry> = OnceLock::new();
+        SHARED.get_or_init(Self::standard)
+    }
+
+    /// Return whether the registered class `class` has a method named `method`.
+    /// Getters are not methods. An unregistered class has no methods.
+    pub fn has_method(&self, class: &str, method: &str) -> bool {
+        self.classes
+            .iter()
+            .find(|entry| entry.name == class)
+            .is_some_and(|entry| entry.methods.iter().any(|entry| entry.name == method))
+    }
+
     /// Add one implemented operation. Reject duplicate public names and malformed signatures.
     pub fn register_operation(&mut self, operation: Operation) -> BridgeResult<()> {
         if self
@@ -225,13 +247,14 @@ impl Registry {
 
     /// Bind and run an implemented operation. Catch panics and preserve the first host failure.
     /// The input must use the positional/keywords envelope. Numerical status stays in the result.
+    /// Registration already checked every signature, so binding skips that check (`Args::bind_registered`).
     pub fn call(&self, name: &str, input: &Value) -> BridgeResult<CallOutput> {
         let operation = self
             .operations
             .iter()
             .find(|operation| operation.name == name)
             .ok_or_else(|| self.unregistered("operation", name))?;
-        let args = Args::bind(operation.params, input)?;
+        let args = Args::bind_registered(operation.params, input)?;
         invoke(|context| (operation.run)(&args, context))
     }
 
@@ -246,7 +269,7 @@ impl Registry {
         let constructor = class.constructor.as_ref().ok_or_else(|| {
             BridgeError::invalid("class has no public constructor; use a registered factory")
         })?;
-        let args = Args::bind(constructor.params, input)?;
+        let args = Args::bind_registered(constructor.params, input)?;
         let output = invoke(|context| (constructor.run)(&args, context))?;
         let object = output.value.as_object()?.clone();
         if object.class() != name {
@@ -276,11 +299,11 @@ impl Registry {
             .find(|class| class.name == object.class())
             .ok_or_else(|| self.unregistered("class", object.class()))?;
         if let Some(method) = class.methods.iter().find(|method| method.name == name) {
-            let args = Args::bind(method.params, input)?;
+            let args = Args::bind_registered(method.params, input)?;
             return invoke(|context| (method.run)(object, &args, context));
         }
         if let Some(getter) = class.getters.iter().find(|getter| getter.name == name) {
-            Args::bind(&[], input)?;
+            Args::bind_registered(&[], input)?;
             return invoke(|context| (getter.get)(object, context));
         }
         Err(BridgeError::new(

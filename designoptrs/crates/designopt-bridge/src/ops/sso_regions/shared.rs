@@ -272,7 +272,7 @@ pub(super) fn invoke(
     latch: &FailureLatch,
 ) -> BridgeResult<Value> {
     callback.call(
-        &Value::List(values),
+        Value::List(values),
         &mut CallScope::new(latch.clone(), None),
     )
 }

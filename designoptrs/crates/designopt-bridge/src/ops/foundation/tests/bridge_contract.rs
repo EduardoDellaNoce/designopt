@@ -77,7 +77,8 @@ fn argument_binding_rejects_lossy_controls() -> BridgeResult<()> {
         Value::UInt(u64::MAX).as_int().unwrap_err().kind,
         ErrorKind::InvalidInput
     );
-    let args = Args::bind(PARAMS, &positional(vec![Value::UInt(2)]))?;
+    let input = positional(vec![Value::UInt(2)]);
+    let args = Args::bind(PARAMS, &input)?;
     assert_eq!(args.unsigned("count")?, 2);
     assert!(args.get("step").is_none());
     let duplicate = Value::Record(vec![
@@ -114,7 +115,7 @@ struct FailingHost {
 
 impl HostCallback for FailingHost {
     /// Count this invocation and fail. No numerical arguments are needed.
-    fn call(&self, _args: &Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("original host failure"))
     }
@@ -131,7 +132,7 @@ fn callback_failure_stays_first_and_stops_host_calls() -> BridgeResult<()> {
     let mut first_scope = CallScope::new(latch.clone(), None);
     assert_eq!(
         callback
-            .call(&Value::List(vec![]), &mut first_scope)
+            .call(Value::List(vec![]), &mut first_scope)
             .unwrap_err()
             .message,
         "original host failure"
@@ -139,7 +140,7 @@ fn callback_failure_stays_first_and_stops_host_calls() -> BridgeResult<()> {
     let mut later_scope = CallScope::new(latch.clone(), None);
     assert_eq!(
         callback
-            .call(&Value::List(vec![]), &mut later_scope)
+            .call(Value::List(vec![]), &mut later_scope)
             .unwrap_err()
             .message,
         "host callback already failed"
@@ -382,7 +383,7 @@ struct ProbeHost;
 
 impl HostCallback for ProbeHost {
     /// Request one probe and return its typed result; convert test transport errors into host failures.
-    fn call(&self, _args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         scope
             .request("echo", &Value::None)
             .map_err(|error| HostFailure::new(error.message))
@@ -400,7 +401,7 @@ fn callback_scope_expires_and_counts_raw_requests() -> BridgeResult<()> {
         ErrorKind::AbiMisuse
     );
     assert!(matches!(
-        callback.call(&Value::List(vec![]), &mut scope)?,
+        callback.call(Value::List(vec![]), &mut scope)?,
         Value::None
     ));
     assert_eq!(scope.request_counts(), &[("echo".into(), 1)]);
@@ -411,7 +412,7 @@ fn callback_scope_expires_and_counts_raw_requests() -> BridgeResult<()> {
     );
     assert_eq!(
         callback
-            .call(&Value::List(vec![]), &mut scope)
+            .call(Value::List(vec![]), &mut scope)
             .unwrap_err()
             .kind,
         ErrorKind::AbiMisuse

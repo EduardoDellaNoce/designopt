@@ -17,14 +17,11 @@ pub(super) fn distance_result(metric: &DistanceMetric) -> BridgeResult<Record> {
             "minkowski"
         }
         DistanceMetric::StandardizedEuclidean { variance } => {
-            result.set_item("variance", variance.to_owned().to_value())?;
+            result.set_item("variance", variance.to_value())?;
             "seuclidean"
         }
         DistanceMetric::Mahalanobis { inverse_covariance } => {
-            result.set_item(
-                "inverse_covariance",
-                inverse_covariance.to_owned().to_value(),
-            )?;
+            result.set_item("inverse_covariance", inverse_covariance.to_value())?;
             "mahalanobis"
         }
     };
@@ -35,19 +32,10 @@ pub(super) fn distance_result(metric: &DistanceMetric) -> BridgeResult<Record> {
 /// Copy native ray_result evidence without changing unavailable fields or numerical status.
 pub(super) fn ray_result(record: &SamplingRayResult) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item(
-        "initial_membership",
-        record.initial_membership.to_owned().to_value(),
-    )?;
-    result.set_item(
-        "same_state_steps",
-        record.same_state_steps.to_owned().to_value(),
-    )?;
+    result.set_item("initial_membership", record.initial_membership.to_value())?;
+    result.set_item("same_state_steps", record.same_state_steps.to_value())?;
     result.set_item("changed_state_steps", &record.changed_state_steps)?;
-    result.set_item(
-        "box_boundary_steps",
-        record.box_boundary_steps.to_owned().to_value(),
-    )?;
+    result.set_item("box_boundary_steps", record.box_boundary_steps.to_value())?;
     result.set_item("termination", evidence(&record.termination)?)?;
     let history = record
         .history
@@ -58,9 +46,9 @@ pub(super) fn ray_result(record: &SamplingRayResult) -> BridgeResult<Record> {
                 let mut item = Record::new();
                 item.set_item("phase", evidence(&record.phase)?)?;
                 item.set_item("ray_indices", &record.ray_indices)?;
-                item.set_item("steps", record.steps.to_owned().to_value())?;
-                item.set_item("designs", record.designs.to_owned().to_value())?;
-                item.set_item("membership", record.membership.to_owned().to_value())?;
+                item.set_item("steps", record.steps.to_value())?;
+                item.set_item("designs", record.designs.to_value())?;
+                item.set_item("membership", record.membership.to_value())?;
                 history.append(item)?;
             }
             BridgeResult::Ok(history)
@@ -73,8 +61,8 @@ pub(super) fn ray_result(record: &SamplingRayResult) -> BridgeResult<Record> {
 /// Copy native two_rays_result evidence without changing unavailable fields or numerical status.
 pub(super) fn two_rays_result(record: &TwoRaySamplingEvidence) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("starts", record.starts.to_owned().to_value())?;
-    result.set_item("directions", record.directions.to_owned().to_value())?;
+    result.set_item("starts", record.starts.to_value())?;
+    result.set_item("directions", record.directions.to_value())?;
     result.set_item("positive", ray_result(&record.positive)?)?;
     result.set_item("negative", ray_result(&record.negative)?)?;
     result.set_item(
@@ -82,7 +70,7 @@ pub(super) fn two_rays_result(record: &TwoRaySamplingEvidence) -> BridgeResult<R
         record
             .chord_fractions
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     Ok(result)
 }
@@ -107,31 +95,28 @@ pub(in crate::ops::surrogate) fn line_diagnostics(
     result.set_item("elapsed_seconds", record.elapsed_seconds)?;
     result.set_item(
         "candidates",
-        record
-            .candidates
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.candidates.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "predicted_measures",
         record
             .predicted_measures
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_margins",
         record
             .candidate_margins
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_membership",
         record
             .candidate_membership
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "rays",
@@ -204,38 +189,32 @@ pub(in crate::ops::surrogate) fn pool_diagnostics(
     result.set_item("elapsed_seconds", record.elapsed_seconds)?;
     result.set_item(
         "proposals",
-        record
-            .proposals
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.proposals.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidates",
-        record
-            .candidates
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.candidates.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "predicted_measures",
         record
             .predicted_measures
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_margins",
         record
             .candidate_margins
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_membership",
         record
             .candidate_membership
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     Ok(result)
 }

@@ -27,6 +27,7 @@ struct Meta {
 
 struct Slot {
     payload: Box<dyn Any>,
+    kind: Kind,
     owned: bool,
     children: HashMap<usize, usize>,
 }
@@ -70,7 +71,30 @@ pub(crate) fn mark_leaked(key: usize) {
 }
 
 /// Check domain and owner thread before any local payload access.
+///
+/// A handle in this thread's store proves the owner thread, because each key lives only in the
+/// store of the thread that created it. Then only the domain needs a check, without the global lock.
+/// Every other case takes the global metadata lock to tell an expired handle from a wrong-thread one.
+/// Both paths report the same statuses in the same order: missing handle, wrong thread, wrong domain.
+/// A busy or destroyed local store also uses the global path, as before this fast path existed.
 pub(crate) fn check(key: usize, kind: Kind) -> Result<()> {
+    let local = LOCAL
+        .try_with(|local| {
+            local
+                .0
+                .try_borrow()
+                .ok()
+                .and_then(|slots| slots.get(&key).map(|slot| slot.kind))
+        })
+        .ok()
+        .flatten();
+    if let Some(stored) = local {
+        return if stored == kind {
+            Ok(())
+        } else {
+            Err(Fault::new(ABI_MISUSE, "handle has the wrong domain"))
+        };
+    }
     let meta = metadata();
     let meta = meta
         .get(&key)
@@ -107,6 +131,7 @@ pub(crate) fn insert<T: 'static>(kind: Kind, payload: T, owned: bool) -> Result<
             key,
             Slot {
                 payload: Box::new(payload),
+                kind,
                 owned,
                 children: HashMap::new(),
             },
@@ -229,7 +254,13 @@ pub(crate) fn invalidate_children(key: usize) -> Result<()> {
 }
 
 /// Cache a borrowed child. The returned token lasts until parent mutation/free.
-pub(crate) fn child<T: Clone + 'static>(parent: usize, index: usize, value: T) -> Result<usize> {
+/// `make` builds the child payload. It runs only when no cached token exists for `index`,
+/// so a repeated access copies no entry. It runs with no store borrow held.
+pub(crate) fn child<T: 'static>(
+    parent: usize,
+    index: usize,
+    make: impl FnOnce() -> Result<T>,
+) -> Result<usize> {
     check(parent, Kind::Value)?;
     let existing = LOCAL.with(|local| {
         let slots = local
@@ -244,7 +275,7 @@ pub(crate) fn child<T: Clone + 'static>(parent: usize, index: usize, value: T) -
     if let Some(key) = existing {
         return Ok(key);
     }
-    let key = insert(Kind::Value, value, false)?;
+    let key = insert(Kind::Value, make()?, false)?;
     LOCAL.with(|local| {
         let mut slots = local
             .0

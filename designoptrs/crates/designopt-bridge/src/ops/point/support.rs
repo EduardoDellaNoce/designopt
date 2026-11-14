@@ -566,7 +566,7 @@ impl Callbacks {
         }
         let mut scope = CallScope::new(self.latch.clone(), services);
         match callback
-            .call(&Value::List(args), &mut scope)
+            .call(Value::List(args), &mut scope)
             .and_then(|value| T::read(&value))
         {
             Ok(value) => Ok(value),

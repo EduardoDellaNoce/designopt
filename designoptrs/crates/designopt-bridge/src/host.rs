@@ -46,9 +46,10 @@ impl HostFailure {
 
 /// A synchronous host callable. No Send or Sync bound is imposed.
 pub trait HostCallback {
-    /// Call with positional arguments in a Value::List and the active probe scope.
+    /// Call with owned positional arguments in a Value::List and the active probe scope.
+    /// The host owns the arguments for this call. A foreign adapter can store them without a copy.
     /// Return a typed value or the host failure. None is an explicit Value::None.
-    fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure>;
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure>;
 }
 
 /// Shared callback ownership. This Arc does not make a host callable Send or Sync.
@@ -251,10 +252,11 @@ impl CallbackCell {
         Ok(())
     }
 
-    /// Invoke once with a positional list and a fresh scope; expire the scope on every return.
+    /// Invoke once with an owned positional list and a fresh scope; expire the scope on every return.
+    /// The list moves to the host, so no adapter needs to copy it. Callers build a new list per call.
     /// Keep the first host failure. Later invocations never call the failed host again.
     /// A Rust panic resumes after scope expiry. The outer registry catches it after object locks unwind.
-    pub fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> BridgeResult<Value> {
+    pub fn call(&self, args: Value, scope: &mut CallScope<'_>) -> BridgeResult<Value> {
         self.check_thread()?;
         if let Some(first) = scope.latch.first() {
             return Err(BridgeError {

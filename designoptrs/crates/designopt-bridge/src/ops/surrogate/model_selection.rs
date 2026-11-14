@@ -125,7 +125,7 @@ fn regression_metrics(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
             .map(checked_extract)
             .transpose()?,
     )?;
-    Ok(metrics_result(&metrics)?.to_value())
+    Ok(metrics_result(&metrics)?.into_value())
 }
 
 /// Run native independent-fold validation. Native code never infers a weight policy from a matrix diagonal.

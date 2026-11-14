@@ -86,17 +86,51 @@ impl Layout {
     }
 
     /// Copy logical elements in row-major order from a validated host slice.
+    ///
+    /// Input: a host slice that `Layout::new` validated for every addressed element.
+    /// Output: `count` elements. Element `linear` comes from the offset
+    /// `sum over axes of index[axis] * strides[axis]`, where `index` is the row-major
+    /// multi-index of `linear`. This sum defines the logical order.
+    /// A row-major contiguous layout addresses `data[..count]` in order, so one slice copy
+    /// gives the same elements. Other layouts advance the multi-index like an odometer and
+    /// update a running offset, which avoids one division and one remainder per axis and element.
     pub(crate) fn gather<T: Copy>(&self, data: &[T]) -> Vec<T> {
+        if self.count == 0 {
+            return Vec::new();
+        }
+        if self.is_row_major_contiguous() {
+            return data[..self.count].to_vec();
+        }
+        let rank = self.shape.len();
+        let mut index = vec![0_usize; rank];
+        let mut offset = 0_usize;
         let mut output = Vec::with_capacity(self.count);
-        for linear in 0..self.count {
-            let mut remainder = linear;
-            let mut offset = 0;
-            for axis in (0..self.shape.len()).rev() {
-                offset += (remainder % self.shape[axis]) * self.strides[axis];
-                remainder /= self.shape[axis];
-            }
+        for _ in 0..self.count {
             output.push(data[offset]);
+            // Increment the last axis. Carry into earlier axes when an axis wraps to zero.
+            for axis in (0..rank).rev() {
+                index[axis] += 1;
+                offset += self.strides[axis];
+                if index[axis] < self.shape[axis] {
+                    break;
+                }
+                offset -= self.shape[axis] * self.strides[axis];
+                index[axis] = 0;
+            }
         }
         output
+    }
+
+    /// Return whether each axis with more than one entry has the row-major contiguous stride.
+    /// Axes of length one never move the offset, so their strides do not matter.
+    fn is_row_major_contiguous(&self) -> bool {
+        let mut expected = 1_usize;
+        for axis in (0..self.shape.len()).rev() {
+            if self.shape[axis] > 1 && self.strides[axis] != expected {
+                return false;
+            }
+            expected *= self.shape[axis];
+        }
+        true
     }
 }

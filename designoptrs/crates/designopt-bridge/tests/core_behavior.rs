@@ -124,7 +124,7 @@ struct Failing {
 }
 impl HostCallback for Failing {
     /// Fail with the original model message and count actual host invocations.
-    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         self.calls.set(self.calls.get() + 1);
         Err(HostFailure::new("original core failure"))
     }
@@ -132,7 +132,7 @@ impl HostCallback for Failing {
 struct Twice;
 impl HostCallback for Twice {
     /// Request the native model twice. The first failure must suppress the second host invocation.
-    fn call(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let points = &args.as_list().map_err(|e| HostFailure::new(e.message))?[1];
         assert!(scope.request("model", points).is_err());
         assert!(scope.request("model", points).is_err());
@@ -200,7 +200,7 @@ struct Reenter {
 }
 impl HostCallback for Reenter {
     /// Reenter a locked evaluator and then return a valid one-row physical response.
-    fn call(&self, _: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, _: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let registry = Registry::standard();
         let object = self
             .object
@@ -245,5 +245,60 @@ fn mapping_reentry_reports_busy_and_preserves_the_outer_result() -> BridgeResult
     let result = result?.value;
     assert_eq!(result.as_object()?.class(), "DesignEvaluation");
     assert!(busy.get());
+    Ok(())
+}
+
+/// Return dy/dt = -y with output y, as an OdeEvaluation object or as a plain record.
+struct Decay {
+    record: bool,
+}
+impl HostCallback for Decay {
+    /// Build the reply for the state argument in the selected form.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, state) = args.as_list().unwrap()[0].as_real_array().unwrap();
+        let derivative = array(&[1], &[-state[0]]);
+        let output = array(&[1], &[state[0]]);
+        if self.record {
+            return Ok(Value::Record(vec![
+                ("derivative".into(), derivative),
+                ("output".into(), output),
+            ]));
+        }
+        Registry::standard()
+            .new_object("OdeEvaluation", &args_of(vec![derivative, output]))
+            .map(|made| Value::Object(made.object))
+            .map_err(|error| HostFailure::new(error.message))
+    }
+}
+/// Build a positional-only argument envelope.
+fn args_of(positional: Vec<Value>) -> Value {
+    args(positional, vec![])
+}
+
+/// Protect the plain ODE reply form: a record reply gives the same states and outputs as the object reply.
+#[test]
+fn record_ode_replies_match_object_replies() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let run = |record: bool| {
+        registry.call(
+            "integrate_ode_runge_kutta_with_outputs",
+            &args(
+                vec![
+                    Value::Callback(CallbackCell::new(Decay { record })),
+                    array(&[3], &[0.0, 0.5, 1.0]),
+                    array(&[1], &[1.0]),
+                ],
+                vec![],
+            ),
+        )
+    };
+    let object = run(false)?.value;
+    let plain = run(true)?.value;
+    for name in ["states", "outputs", "evaluations", "output_evaluations"] {
+        assert_eq!(
+            format!("{:?}", field(&object, name)),
+            format!("{:?}", field(&plain, name))
+        );
+    }
     Ok(())
 }

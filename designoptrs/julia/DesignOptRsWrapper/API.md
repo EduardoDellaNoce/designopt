@@ -26,7 +26,7 @@ drain_releases!()
 `DOPT_OK` only means that the binding call completed.
 Native option records use `NamedTuple`, for example `options=(max_iterations=100,)`.
 Real arrays use logical Julia indices. Rows remain samples.
-Arrays are copied before C calls. Views with negative strides are supported by that copy.
+Arrays are copied into native storage during C calls. Other than dense `Array{Float64}` inputs, they are first copied to dense Julia storage. Views with negative strides are supported by that copy.
 Boolean arrays stay Boolean. Complex arrays and `missing` are rejected.
 Real arrays, including integer arrays, become native Float64 arrays. Boolean arrays remain separate.
 Use `IndexArray(a)` for unsigned index arrays. Use a tuple for a native heterogeneous list.

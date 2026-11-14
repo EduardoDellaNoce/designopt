@@ -172,15 +172,16 @@ Rows remain samples, as in the other maintained interfaces.
 A matrix with shape (samples, features) keeps that shape in Julia.
 Arrays up to rank 32 are supported, including rank-zero arrays, vectors, and empty dimensions.
 
-Inputs are copied by logical Julia index into dense, standard column-major storage.
-The C call receives positive element strides for that owned storage.
+Inputs other than a dense `Array{Float64}` are copied by logical Julia index into dense, standard column-major storage.
+A dense `Array{Float64}` already has that storage, so it passes without this copy.
+The C call receives positive element strides for that storage. The native layer copies the elements during the call.
 Noncontiguous views and views with negative strides therefore work without passing unsafe buffer offsets.
 The copy also supports transposes and permuted arrays.
 Boolean data uses bytes containing only zero or one.
 
 Native output arrays use row-major storage.
-The wrapper first copies that storage. It reverses the shape, then reverses the axes with permutedims.
-Rank-zero and vector results use explicit paths. Empty arrays retain all dimensions.
+The wrapper reverses the shape, then reverses the axes with `permutedims!` from the borrowed native storage.
+That is the only copy. Rank-zero and vector results use a direct copy. Empty arrays retain all dimensions.
 This process changes storage order while preserving every logical index and Float64 bit pattern.
 
 ~~~julia

@@ -99,6 +99,19 @@ pub(super) fn matrix(value: &Value) -> BridgeResult<Array2<f64>> {
         .map_err(|e| BridgeError::invalid(e.to_string()))
 }
 
+/// Move one sample-major matrix out of an owned callback result. Checks and errors equal `matrix`.
+pub(super) fn owned_matrix(value: Value) -> BridgeResult<Array2<f64>> {
+    let (shape, _) = value.as_real_array()?;
+    if shape.len() != 2 {
+        return Err(BridgeError::type_error("expected a rank-two real array"));
+    }
+    let Value::RealArray { shape, data } = value else {
+        unreachable!("checked real array")
+    };
+    Array2::from_shape_vec((shape[0], shape[1]), data)
+        .map_err(|e| BridgeError::invalid(e.to_string()))
+}
+
 /// Copy one real vector. None is handled by the owning optional argument.
 pub(super) fn vector(value: &Value) -> BridgeResult<Array1<f64>> {
     let (shape, data) = value.as_real_array()?;
@@ -140,11 +153,24 @@ pub(super) fn callback(args: &Args, name: &str) -> BridgeResult<Option<CallbackR
 pub(super) trait ToValue {
     /// Return an owned typed value. Arrays keep sample-major logical order.
     fn to_value(&self) -> Value;
+    /// Return the same typed value as `to_value`, consuming `self`.
+    /// Owned trees (Value, Record, List, and containers of them) move instead of copying.
+    /// Borrowed inputs, arrays, and scalars keep the copying conversion.
+    fn into_value(self) -> Value
+    where
+        Self: Sized,
+    {
+        self.to_value()
+    }
 }
 impl ToValue for Value {
     /// Clone an already typed value.
     fn to_value(&self) -> Value {
         self.clone()
+    }
+    /// Move an already typed value without a copy.
+    fn into_value(self) -> Value {
+        self
     }
 }
 impl<T: ToValue + ?Sized> ToValue for &T {
@@ -192,11 +218,19 @@ impl<T: ToValue> ToValue for Option<T> {
     fn to_value(&self) -> Value {
         self.as_ref().map_or(Value::None, ToValue::to_value)
     }
+    /// Move an available value with its own consuming conversion.
+    fn into_value(self) -> Value {
+        self.map_or(Value::None, ToValue::into_value)
+    }
 }
 impl<T: ToValue> ToValue for Vec<T> {
     /// Keep ordinary native vectors as lists when the Python contract returns a list.
     fn to_value(&self) -> Value {
         Value::List(self.iter().map(ToValue::to_value).collect())
+    }
+    /// Move each element with its own consuming conversion.
+    fn into_value(self) -> Value {
+        Value::List(self.into_iter().map(ToValue::into_value).collect())
     }
 }
 impl<T: ToValue> ToValue for [T] {
@@ -264,19 +298,24 @@ impl Record {
     pub(super) fn new() -> Self {
         Self(Vec::new())
     }
-    /// Copy one documented field, preserving its typed representation.
+    /// Store one documented field, preserving its typed representation.
+    /// An owned Value, Record, or List moves into the record. A borrowed value is copied.
     pub(super) fn set_item(&mut self, key: &str, value: impl ToValue) -> BridgeResult<()> {
         if let Some((_, previous)) = self.0.iter_mut().find(|(name, _)| name == key) {
-            *previous = value.to_value();
+            *previous = value.into_value();
         } else {
-            self.0.push((key.to_owned(), value.to_value()));
+            self.0.push((key.to_owned(), value.into_value()));
         }
         Ok(())
     }
     /// Add fields from native serialized evidence without JSON conversion.
     pub(super) fn update(&mut self, value: Value) -> BridgeResult<()> {
-        for (key, value) in value.as_record()? {
-            self.set_item(key, value)?;
+        value.as_record()?;
+        let Value::Record(entries) = value else {
+            unreachable!("checked record")
+        };
+        for (key, value) in entries {
+            self.set_item(&key, value)?;
         }
         Ok(())
     }
@@ -290,6 +329,10 @@ impl ToValue for Record {
     fn to_value(&self) -> Value {
         Value::Record(self.0.clone())
     }
+    /// Move a nested record without a copy.
+    fn into_value(self) -> Value {
+        self.finish()
+    }
 }
 
 /// Ordered nested result list with the same conversion rules as a record field.
@@ -299,9 +342,9 @@ impl List {
     pub(super) fn new() -> Self {
         Self(Vec::new())
     }
-    /// Copy one typed result into the list.
+    /// Store one typed result in the list. An owned Value, Record, or List moves; a borrowed value is copied.
     pub(super) fn append(&mut self, value: impl ToValue) -> BridgeResult<()> {
-        self.0.push(value.to_value());
+        self.0.push(value.into_value());
         Ok(())
     }
 }
@@ -309,6 +352,10 @@ impl ToValue for List {
     /// Copy an ordered result list.
     fn to_value(&self) -> Value {
         Value::List(self.0.clone())
+    }
+    /// Move an ordered result list without a copy.
+    fn into_value(self) -> Value {
+        Value::List(self.0)
     }
 }
 

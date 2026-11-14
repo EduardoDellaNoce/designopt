@@ -86,7 +86,7 @@ impl StencilEvaluationAdapter for HostAdapter<'_> {
         let mut scope = self.context.callback_scope(Some(&mut services));
         self.host
             .call(
-                &Value::List(vec![Value::Callback(self.original.clone()), real(&points)]),
+                Value::List(vec![Value::Callback(self.original.clone()), real(&points)]),
                 &mut scope,
             )
             .and_then(|v| {

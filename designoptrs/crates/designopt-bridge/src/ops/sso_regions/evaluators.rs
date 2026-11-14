@@ -3,7 +3,7 @@
 //! Evaluators report their row counts as diagnostics. Only logical design budgets stop a run.
 
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value};
 use crate::*;
 use designopt_core::{
     DeficitConversionPolicy, DeficitScore, DesignEvaluation, DesignEvaluator, DistanceMetric,
@@ -314,10 +314,7 @@ impl DesignEvaluator for HostLeaf {
         samples: ArrayView2<'_, f64>,
     ) -> designopt_core::Result<DesignEvaluation> {
         self.slot
-            .invoke(
-                &self.callback,
-                vec![to_value(&samples.to_owned()).map_err(native_callback)?],
-            )
+            .invoke(&self.callback, vec![array_value(&samples)])
             .and_then(|value| evaluation(&value))
             .map_err(native_callback)
     }
@@ -337,10 +334,7 @@ impl FidelityDecision for HostDecision {
         self.slot
             .invoke(
                 &self.callback,
-                vec![
-                    to_value(&samples.to_owned()).map_err(native_callback)?,
-                    evaluation_value(low),
-                ],
+                vec![array_value(&samples), evaluation_value(low)],
             )
             .and_then(|value| read(&value))
             .map_err(native_callback)
@@ -361,10 +355,7 @@ impl DeficitScore for HostScore {
         self.slot
             .invoke(
                 &self.callback,
-                vec![
-                    to_value(&deficits.to_owned()).map_err(native_callback)?,
-                    to_value(&weights.to_owned()).map_err(native_callback)?,
-                ],
+                vec![array_value(&deficits), array_value(&weights)],
             )
             .and_then(|value| vector(&value))
             .map_err(native_callback)
@@ -385,10 +376,7 @@ impl CompensationDistance for HostDistance {
         self.slot
             .invoke(
                 &self.callback,
-                vec![
-                    to_value(&first.to_owned()).map_err(native_callback)?,
-                    to_value(&second.to_owned()).map_err(native_callback)?,
-                ],
+                vec![array_value(&first), array_value(&second)],
             )
             .and_then(|value| value.as_real())
             .map_err(native_callback)
@@ -684,12 +672,9 @@ fn prediction_group(
     let slot = slot.clone();
     Ok(PredictionGroup::new(
         move |samples: ArrayView2<'_, f64>| {
-            slot.invoke(
-                &callback,
-                vec![to_value(&samples.to_owned()).map_err(native_callback)?],
-            )
-            .and_then(|value| matrix(&value))
-            .map_err(native_callback)
+            slot.invoke(&callback, vec![array_value(&samples)])
+                .and_then(|value| matrix(&value))
+                .map_err(native_callback)
         },
         conversion,
         trust,

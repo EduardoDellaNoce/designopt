@@ -4,7 +4,7 @@
 //! arithmetic failures: it has category `Evaluation` and the error detail `truss_rejection = true`.
 //! The model assumes pin joints, small displacements, and axial linear elasticity.
 
-use super::evidence::to_value;
+use super::evidence::{array_value, to_value};
 use crate::{
     Args, BridgeError, BridgeResult, CallContext, CallScope, CallbackRef, Class, ErrorKind,
     FailureLatch, Getter, HostFailure, Method, ObjectCell, ObjectRef, Operation, Param, ParamKind,
@@ -154,35 +154,56 @@ fn model_connectivity(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<V
 }
 
 /// Prepare sparse geometric and support-rigidity evidence for one checked model.
+/// The model is borrowed, not copied: preparation calls no host callback.
 fn prepare(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
-    let model: TrussModel = object(args.required("model")?)?;
-    Ok(Value::Object(ObjectCell::new(
-        "TrussGeometry",
-        prepare_truss_geometry(&model).map_err(truss_error)?,
-    )))
+    let geometry = args
+        .required("model")?
+        .as_object()?
+        .with::<TrussModel, _>(|model| prepare_truss_geometry(model).map_err(truss_error))?;
+    Ok(Value::Object(ObjectCell::new("TrussGeometry", geometry)))
 }
 
 /// Solve sparse supported linear equilibrium for a finite small-displacement truss.
 /// Return displacements, reactions, tensile-positive forces, strains, stresses, and conditioning evidence.
+///
+/// The model and the optional geometry are borrowed, not copied: the analysis calls no host callback.
+/// The borrows keep the argument checks in the same order as copies would: model, geometry, options.
+/// One object passed as both model and geometry uses the copying path. Its geometry type error then
+/// stays the same, because a second borrow of one object would report Busy instead.
 fn analyze(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
-    let model: TrussModel = object(args.required("model")?)?;
-    let geometry = args
-        .optional("geometry")
-        .map(object::<TrussGeometry>)
-        .transpose()?;
-    let keep_diagnostics = args
-        .optional("keep_diagnostics")
-        .map(Value::as_bool)
-        .transpose()?
-        .unwrap_or(false);
-    to_value(
-        &analyze_truss_with_options(
-            &model,
-            geometry.as_ref(),
-            &TrussAnalysisOptions { keep_diagnostics },
-        )
-        .map_err(truss_error)?,
-    )
+    let keep_diagnostics = || {
+        args.optional("keep_diagnostics")
+            .map(Value::as_bool)
+            .transpose()
+            .map(|value| value.unwrap_or(false))
+    };
+    let run = |model: &TrussModel, geometry: Option<&TrussGeometry>| {
+        let options = TrussAnalysisOptions {
+            keep_diagnostics: keep_diagnostics()?,
+        };
+        analyze_truss_with_options(model, geometry, &options).map_err(truss_error)
+    };
+    let model = args.required("model")?;
+    let geometry = args.optional("geometry");
+    let aliased = matches!(
+        (model, geometry),
+        (Value::Object(model), Some(Value::Object(geometry))) if ObjectRef::ptr_eq(model, geometry)
+    );
+    let result = if aliased {
+        let model: TrussModel = object(model)?;
+        let geometry = geometry.map(object::<TrussGeometry>).transpose()?;
+        run(&model, geometry.as_ref())?
+    } else {
+        model
+            .as_object()?
+            .with::<TrussModel, _>(|model| match geometry {
+                Some(geometry) => geometry
+                    .as_object()?
+                    .with::<TrussGeometry, _>(|geometry| run(model, Some(geometry))),
+                None => run(model, None),
+            })?
+    };
+    to_value(&result)
 }
 
 /// Validate matching nodal arrays, finite loads, support markers, and integer element endpoints.
@@ -233,12 +254,10 @@ impl MaterialFeasibilityEstimator for HostMaterial<'_> {
         modulus: ArrayView1<'_, f64>,
         density: ArrayView1<'_, f64>,
     ) -> TrussAnalysisResult<Array1<f64>> {
-        let result = to_value(&modulus.to_owned())
-            .and_then(|modulus| Ok(Value::List(vec![modulus, to_value(&density.to_owned())?])))
-            .and_then(|values| {
-                self.callback
-                    .call(&values, &mut CallScope::new(self.latch.clone(), None))
-            })
+        let values = Value::List(vec![array_value(&modulus), array_value(&density)]);
+        let result = self
+            .callback
+            .call(values, &mut CallScope::new(self.latch.clone(), None))
             .and_then(|value| {
                 let (shape, data) = value.as_real_array()?;
                 if shape.len() != 1 {

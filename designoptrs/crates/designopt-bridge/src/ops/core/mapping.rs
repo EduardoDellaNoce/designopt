@@ -47,27 +47,8 @@ pub(super) fn context(slot: &ContextSlot) -> CallContext {
 pub(super) fn callable(value: &Value, name: &str) -> BridgeResult<()> {
     match value {
         Value::Callback(_) => Ok(()),
-        Value::Object(object) => {
-            let description = Registry::standard().describe();
-            let classes = description
-                .field("classes")?
-                .expect("registry schema")
-                .as_list()?;
-            for class in classes {
-                if class.field("name")?.expect("class schema").as_text()? == object.class() {
-                    let methods = class.field("methods")?.expect("class schema").as_list()?;
-                    if methods.iter().any(|m| {
-                        m.field("name")
-                            .ok()
-                            .flatten()
-                            .and_then(|v| v.as_text().ok())
-                            == Some("__call__")
-                    }) {
-                        return Ok(());
-                    }
-                }
-            }
-            Err(BridgeError::type_error(format!("{name} must be callable")))
+        Value::Object(object) if Registry::shared().has_method(object.class(), "__call__") => {
+            Ok(())
         }
         _ => Err(BridgeError::type_error(format!("{name} must be callable"))),
     }
@@ -82,7 +63,7 @@ pub(super) fn call<T>(
 ) -> designopt_core::Result<T> {
     match host {
         Value::Callback(callback) => invoke(callback, args, context, convert),
-        Value::Object(object) => Registry::standard()
+        Value::Object(object) => Registry::shared()
             .call_method(
                 object,
                 "__call__",
@@ -124,16 +105,14 @@ impl BottomUpMapping for HostMapping {
         &mut self,
         samples: ndarray::ArrayView2<'_, f64>,
     ) -> designopt_core::Result<MappingResponse> {
+        // Copy the rows once into the callback argument. Expansion makes its own new rows.
         let rows = match &self.fixed {
-            Some(fixed) => fixed.expand(samples)?,
-            None => samples.to_owned(),
+            Some(fixed) => real(&fixed.expand(samples)?),
+            None => real(&samples),
         };
-        call(
-            &self.host,
-            vec![real(&rows)],
-            &context(&self.slot),
-            |value| native::<MappingResponse>(&value),
-        )
+        call(&self.host, vec![rows], &context(&self.slot), |value| {
+            native::<MappingResponse>(&value)
+        })
     }
 }
 struct EvaluatorState {

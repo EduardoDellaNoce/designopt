@@ -23,6 +23,7 @@ use status::{Fault, Result};
 use std::ffi::{c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use values::StoredValue;
 
@@ -173,17 +174,26 @@ unsafe fn clear<T>(out: *mut *mut T) -> Result<()> {
 /// `out` must identify writable, unaliased pointer storage.
 unsafe fn new_value(out: *mut *mut DoptValue, value: Value) -> Result<()> {
     // SAFETY: The export's output contract supplies writable pointer storage.
+    unsafe { publish_value(out, StoredValue::new(value)) }
+}
+
+/// Publish a stored value, which can share its tree with other handles, after validating its output.
+///
+/// # Safety
+/// `out` must identify writable, unaliased pointer storage.
+unsafe fn publish_value(out: *mut *mut DoptValue, stored: StoredValue) -> Result<()> {
+    // SAFETY: The export's output contract supplies writable pointer storage.
     unsafe { clear(out)? };
-    let pending = Pending::new(Kind::Value, StoredValue::new(value))?;
+    let pending = Pending::new(Kind::Value, stored)?;
     // SAFETY: clear validated this output; there has been no host callback.
     unsafe { pending.publish(out) }
 }
 
-/// Copy a borrowed native Value before releasing store access or calling native code.
-fn copy_value(value: *const DoptValue) -> Result<Value> {
-    handles::with::<StoredValue, _>(value as usize, Kind::Value, |stored| {
-        Ok(stored.value.clone())
-    })
+/// Share a borrowed native Value before releasing store access or calling native code.
+/// The shared tree stays alive and unchanged during the call, even when a host callback
+/// mutates or frees the handle: a mutation copies the tree first (copy-on-write).
+fn copy_value(value: *const DoptValue) -> Result<Rc<Value>> {
+    handles::with::<StoredValue, _>(value as usize, Kind::Value, |stored| Ok(stored.shared()))
 }
 
 /// Build finite registry metadata JSON, without running an operation.
@@ -364,9 +374,9 @@ export! { /// Consume an owned item, including type/ownership-valid insertion fa
     fn dopt_value_list_push(list: *mut DoptValue, item: *mut DoptValue, error: *mut *mut DoptError) error = error; {
         if list == item { return Err(Fault::misuse("destination and item must not alias")); }
         let item = handles::take::<StoredValue>(item as usize, Kind::Value)?;
-        let mut item = Some(item.value);
+        let mut item = Some(item.into_value());
         handles::invalidate_children(list as usize)?;
-        handles::with_mut::<StoredValue, _>(list as usize, Kind::Value, |list| match &mut list.value {
+        handles::with_mut::<StoredValue, _>(list as usize, Kind::Value, |list| match list.value_mut() {
             Value::List(entries) => {
                 entries.push(item.take().ok_or_else(|| Fault::misuse("item was already consumed"))?);
                 Ok(())
@@ -385,11 +395,11 @@ export! { /// Consume an owned item and insert a unique UTF-8 key into a record.
         // Keep its copied Result before take invalidates those descendants.
         let key = pointers::text(key, key_len);
         let item = handles::take::<StoredValue>(item as usize, Kind::Value)?;
-        let mut item = Some(item.value);
+        let mut item = Some(item.into_value());
         let key = key?;
         handles::invalidate_children(record as usize)?;
         handles::with_mut::<StoredValue, _>(record as usize, Kind::Value,
-            |record| adapter::record_insert(&mut record.value, key, &mut item))
+            |record| adapter::record_insert(record.value_mut(), key, &mut item))
     }
 }
 export! { /// Copy an object reference into a new owned Value; borrow the input object.
@@ -416,7 +426,7 @@ pub unsafe extern "C" fn dopt_value_kind(v: *const DoptValue) -> i32 {
     let code = unsafe {
         boundary(ptr::null_mut(), || {
             kind = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| {
-                Ok(adapter::kind(&v.value))
+                Ok(adapter::kind(v.value()))
             })?;
             Ok(())
         })
@@ -430,7 +440,7 @@ macro_rules! scalar_accessor {
             #[doc = concat!("Read an exact ", $label, " value into caller storage; reject other kinds.")]
             fn $name(v: *const DoptValue, out: *mut $ty) error = ptr::null_mut(); {
                 pointers::span(out, 1)?;
-                let value = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match &v.value {
+                let value = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
                     Value::$variant(value) => Ok(($convert)(*value)),
                     _ => Err(Fault::expected($label)),
                 })?;
@@ -448,7 +458,7 @@ export! { /// Borrow text storage until parent mutation/free; do not append a te
     fn dopt_value_as_text(v: *const DoptValue, utf8: *mut *const c_char, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(utf8, ptr::null())?;
         pointers::put(len, 0)?;
-        let (text, size) = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match &v.value {
+        let (text, size) = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
             Value::Text(text) => Ok(pointers::string_view(text)),
             _ => Err(Fault::expected("Text")),
         })?;
@@ -470,7 +480,7 @@ export! { /// Borrow typed row-major array data and shape until parent mutation/
 export! { /// Return list length without converting another Value kind.
     fn dopt_value_list_len(v: *const DoptValue, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(len, 0)?;
-        let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match &v.value {
+        let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
             Value::List(items) => Ok(items.len()), _ => Err(Fault::expected("List")),
         })?;
         pointers::put(len, size)
@@ -479,18 +489,18 @@ export! { /// Return list length without converting another Value kind.
 export! { /// Borrow a checked zero-based list entry until parent mutation/free.
     fn dopt_value_list_get(v: *const DoptValue, index: usize, item: *mut *const DoptValue) error = ptr::null_mut(); {
         pointers::put(item, ptr::null())?;
-        let entry = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match &v.value {
-            Value::List(items) => items.get(index).cloned().ok_or_else(|| Fault::input("list index is out of bounds")),
+        // A cached child token for this index is reused. Only a cache miss copies the entry.
+        let child = handles::child(v as usize, index, || handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| match v.value() {
+            Value::List(items) => items.get(index).cloned().map(StoredValue::new).ok_or_else(|| Fault::input("list index is out of bounds")),
             _ => Err(Fault::expected("List")),
-        })?;
-        let child = handles::child(v as usize, index, StoredValue::new(entry))?;
+        }))?;
         pointers::put(item, child as *const DoptValue)
     }
 }
 export! { /// Return the number of unique insertion-ordered record entries.
     fn dopt_value_record_len(v: *const DoptValue, len: *mut usize) error = ptr::null_mut(); {
         pointers::put(len, 0)?;
-        let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| adapter::record_len(&v.value))?;
+        let size = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| adapter::record_len(v.value()))?;
         pointers::put(len, size)
     }
 }
@@ -499,12 +509,13 @@ export! { /// Borrow one zero-based record key and entry until parent mutation/f
         pointers::put(key, ptr::null())?;
         pointers::put(key_len, 0)?;
         pointers::put(item, ptr::null())?;
-        let (text, size, entry) = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| {
-            let (key, entry) = adapter::record_entry(&v.value, index)?;
-            let (text, size) = pointers::string_view(key);
-            Ok((text, size, entry.clone()))
+        let (text, size) = handles::with::<StoredValue, _>(v as usize, Kind::Value, |v| {
+            let (key, _) = adapter::record_entry(v.value(), index)?;
+            Ok(pointers::string_view(key))
         })?;
-        let child = handles::child(v as usize, index, StoredValue::new(entry))?;
+        // A cached child token for this index is reused. Only a cache miss copies the entry.
+        let child = handles::child(v as usize, index, || handles::with::<StoredValue, _>(v as usize, Kind::Value,
+            |v| adapter::record_entry(v.value(), index).map(|(_, entry)| StoredValue::new(entry.clone()))))?;
         pointers::put(key, text)?;
         pointers::put(key_len, size)?;
         pointers::put(item, child as *const DoptValue)
@@ -514,9 +525,11 @@ export! { /// Borrow a unique UTF-8 record key; reject a missing key explicitly.
     fn dopt_value_record_get(v: *const DoptValue, key: *const c_char, key_len: usize, item: *mut *const DoptValue) error = ptr::null_mut(); {
         pointers::put(item, ptr::null())?;
         let key = pointers::text(key, key_len)?;
-        let (index, entry) = handles::with::<StoredValue, _>(v as usize, Kind::Value,
-            |v| adapter::record_get(&v.value, &key).map(|(index, value)| (index, value.clone())))?;
-        let child = handles::child(v as usize, index, StoredValue::new(entry))?;
+        let index = handles::with::<StoredValue, _>(v as usize, Kind::Value,
+            |v| adapter::record_get(v.value(), &key).map(|(index, _)| index))?;
+        // A cached child token for this index is reused. Only a cache miss copies the entry.
+        let child = handles::child(v as usize, index, || handles::with::<StoredValue, _>(v as usize, Kind::Value,
+            |v| adapter::record_entry(v.value(), index).map(|(_, entry)| StoredValue::new(entry.clone()))))?;
         pointers::put(item, child as *const DoptValue)
     }
 }
@@ -524,14 +537,15 @@ export! { /// Extract a new owned object reference without consuming the Value.
     fn dopt_value_as_object(v: *const DoptValue, retained_out: *mut *mut DoptObject) error = ptr::null_mut(); {
         clear(retained_out)?;
         let object = handles::with::<StoredValue, _>(v as usize, Kind::Value,
-            |v| adapter::as_object(&v.value))?;
+            |v| adapter::as_object(v.value()))?;
         Pending::new(Kind::Object, adapter::StoredObject::new(object))?.publish(retained_out)
     }
 }
-export! { /// Copy a borrowed Value into a separately owned handle.
+export! { /// Copy a borrowed Value into a separately owned handle. Both handles share the tree until one mutates.
     fn dopt_value_clone(v: *const DoptValue, out: *mut *mut DoptValue, error: *mut *mut DoptError) error = error; outputs = [out]; {
         clear(out)?;
-        new_value(out, copy_value(v)?)
+        let stored = handles::with::<StoredValue, _>(v as usize, Kind::Value, |stored| Ok(stored.clone()))?;
+        publish_value(out, stored)
     }
 }
 export! { /// Release an owned Value; reject borrowed tokens and leak wrong-thread tokens.

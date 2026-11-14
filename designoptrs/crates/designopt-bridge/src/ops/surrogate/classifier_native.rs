@@ -116,13 +116,7 @@ pub(super) fn diagnostics_native(model: &NativeClassifier) -> BridgeResult<Optio
             result.set_item("search_score", record.search_score)?;
             result.set_item("search_trials", record.search_trials)?;
             result.set_item("estimator_fits", record.estimator_fits)?;
-            result.set_item(
-                "folds",
-                record
-                    .folds
-                    .as_ref()
-                    .map(|folds| folds.to_owned().to_value()),
-            )?;
+            result.set_item("folds", record.folds.as_ref().map(|folds| folds.to_value()))?;
         }
         NativeClassifier::Logistic(model) => {
             let Some(record) = &model.diagnostics else {

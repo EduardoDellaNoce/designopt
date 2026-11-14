@@ -6,7 +6,7 @@ use super::evaluators::Evaluator;
 use super::regions::{geometry_options, measure_options, sampling_options};
 use super::regions::{region_values, regions_value};
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value, to_value_replacing};
 use crate::*;
 use designopt_regions::{
     CornerSearch, CornerTrimmingOptions, PlanarTrimmingOptions, ReferenceDesigns,
@@ -343,8 +343,9 @@ pub(super) fn layout(value: &Value) -> BridgeResult<ComponentLayout> {
     cloned(value)
 }
 /// Preserve all native trimming evidence, including timings and applied_box_components from Wave 1.
+/// Each replaced field is serialized once: as a typed conversion, not first through serde.
 pub(super) fn trim_value(result: &ComponentTrimResult) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(result, &["candidate_regions"])?;
     set(
         &mut value,
         "candidate_regions",
@@ -354,7 +355,7 @@ pub(super) fn trim_value(result: &ComponentTrimResult) -> BridgeResult<Value> {
 }
 /// Preserve all native leanness evidence and reusable selected region geometry.
 fn lean_value(result: &ComponentLeannessResult) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(result, &["candidate_regions"])?;
     set(
         &mut value,
         "candidate_regions",
@@ -363,8 +364,18 @@ fn lean_value(result: &ComponentLeannessResult) -> BridgeResult<Value> {
     Ok(value)
 }
 /// Copy actual iteration work and timings. Disabled optional evidence remains None.
+/// Each replaced field is serialized once: as a typed conversion, not first through serde.
 fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(
+        result,
+        &[
+            "regions_before",
+            "regions_after",
+            "evaluation",
+            "trimming",
+            "leanness",
+        ],
+    )?;
     set(
         &mut value,
         "regions_before",
@@ -415,8 +426,19 @@ fn iteration_value(result: &ComponentIterationRecord) -> BridgeResult<Value> {
     Ok(value)
 }
 /// Copy complete native component results without changing optional measures or result signals.
+/// Each replaced field is serialized once: as a typed conversion, not first through serde.
 pub(super) fn result_value(result: &ComponentOptimizationResult) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(
+        result,
+        &[
+            "candidate_regions",
+            "initial_regions",
+            "design_space",
+            "component_layout",
+            "final_leanness",
+            "iterations",
+        ],
+    )?;
     set(
         &mut value,
         "candidate_regions",
@@ -736,28 +758,22 @@ fn run_optimization(
         )
     };
     let mut order = |scores: ArrayView1<'_, f64>| {
-        to_value(&scores.to_owned())
-            .and_then(|value| {
-                slot.invoke(
-                    ordering.as_ref().expect("supplied ordering callback"),
-                    vec![value],
-                )
-            })
-            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
-            .map_err(native_callback)
+        slot.invoke(
+            ordering.as_ref().expect("supplied ordering callback"),
+            vec![array_value(&scores)],
+        )
+        .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+        .map_err(native_callback)
     };
     let mut leanness_order = |scores: ArrayView1<'_, f64>| {
-        to_value(&scores.to_owned())
-            .and_then(|value| {
-                slot.invoke(
-                    leanness_ordering
-                        .as_ref()
-                        .expect("supplied leanness ordering callback"),
-                    vec![value],
-                )
-            })
-            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
-            .map_err(native_callback)
+        slot.invoke(
+            leanness_ordering
+                .as_ref()
+                .expect("supplied leanness ordering callback"),
+            vec![array_value(&scores)],
+        )
+        .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+        .map_err(native_callback)
     };
     let mut geometry_callback =
         |previous: &[designopt_regions::Region], current: &[designopt_regions::Region]| {

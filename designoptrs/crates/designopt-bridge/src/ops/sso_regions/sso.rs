@@ -2,7 +2,7 @@
 
 use super::evaluators::{CallbackSet, Evaluator};
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value, to_value_replacing};
 use crate::*;
 use designopt_core::DesignBox;
 use designopt_core::{BadScorePolicy, DeficitScoringPolicy, GoodScorePolicy};
@@ -179,7 +179,7 @@ pub(super) fn options_value(options: &BoxSsoOptions) -> BridgeResult<Value> {
 }
 /// Preserve selected native trimming geometry and actual search-completeness evidence.
 pub(super) fn trim_value(result: &TrimResult) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(result, &["candidate_box"])?;
     set(
         &mut value,
         "candidate_box",
@@ -188,8 +188,17 @@ pub(super) fn trim_value(result: &TrimResult) -> BridgeResult<Value> {
     Ok(value)
 }
 /// Copy an iteration with canonical geometry/evaluation objects and None for disabled diagnostics.
+/// Each replaced field is serialized once: as a typed conversion, not first through serde.
 fn iteration_value(record: &BoxIterationRecord) -> BridgeResult<Value> {
-    let mut value = to_value(record)?;
+    let mut value = to_value_replacing(
+        record,
+        &[
+            "candidate_box_before_trim",
+            "candidate_box_after_trim",
+            "evaluation",
+            "trimming",
+        ],
+    )?;
     set(
         &mut value,
         "candidate_box_before_trim",
@@ -230,8 +239,18 @@ fn iteration_value(record: &BoxIterationRecord) -> BridgeResult<Value> {
     Ok(value)
 }
 /// Copy a native candidate result without inventing an optimality or feasibility signal.
+/// Each replaced field is serialized once: as a typed conversion, not first through serde.
 pub(super) fn result_value(result: &BoxOptimizationResult) -> BridgeResult<Value> {
-    let mut value = to_value(result)?;
+    let mut value = to_value_replacing(
+        result,
+        &[
+            "initial_design",
+            "design_space",
+            "candidate_box",
+            "options",
+            "iterations",
+        ],
+    )?;
     set(
         &mut value,
         "initial_design",
@@ -303,8 +322,8 @@ impl BoxTrimmer for HostTrimmer {
             let value = self.slot.invoke(
                 &self.callback,
                 vec![
-                    to_value(&samples.to_owned())?,
-                    to_value(&viable.to_owned())?,
+                    array_value(&samples),
+                    array_value(&viable),
                     to_value(orders)?,
                     box_value(candidate),
                     to_value(options)?,
@@ -436,28 +455,22 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .map_err(native_callback)
     };
     let mut order_callback = |scores: ArrayView1<'_, f64>| {
-        to_value(&scores.to_owned())
-            .and_then(|value| {
-                slot.invoke(
-                    ordering.as_ref().expect("supplied ordering callback"),
-                    vec![value],
-                )
-            })
-            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
-            .map_err(native_callback)
+        slot.invoke(
+            ordering.as_ref().expect("supplied ordering callback"),
+            vec![array_value(&scores)],
+        )
+        .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+        .map_err(native_callback)
     };
     let mut leanness_order_callback = |scores: ArrayView1<'_, f64>| {
-        to_value(&scores.to_owned())
-            .and_then(|value| {
-                slot.invoke(
-                    leanness_ordering
-                        .as_ref()
-                        .expect("supplied leanness ordering callback"),
-                    vec![value],
-                )
-            })
-            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
-            .map_err(native_callback)
+        slot.invoke(
+            leanness_ordering
+                .as_ref()
+                .expect("supplied leanness ordering callback"),
+            vec![array_value(&scores)],
+        )
+        .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+        .map_err(native_callback)
     };
     let mut scorers = CallbackSet::parse(args.optional("scorers"), &slot)?;
     let mut callbacks = BoxSsoCallbacks {

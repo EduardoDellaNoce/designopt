@@ -10,12 +10,12 @@ use designopt_bridge::{
 fn stale_scope_token_is_rejected_after_later_allocations() {
     let _fixture = Fixture::new();
     let (value, _, _, scope_token) = callback(3);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     callback
         .call(
-            &Value::List(Vec::new()),
+            Value::List(Vec::new()),
             &mut CallScope::new(FailureLatch::new(), None),
         )
         .unwrap();
@@ -70,7 +70,9 @@ fn error_details_never_publish_inconsistent_arrays() {
     let details = ValueHandle(details);
     if code == status::OK {
         assert!(
-            copy_value(details.0).unwrap().validate().is_ok(),
+            Value::clone(&copy_value(details.0).unwrap())
+                .validate()
+                .is_ok(),
             "published evidence violates the array contract"
         );
     } else {
@@ -95,14 +97,14 @@ impl ScopeServices for MalformedEvidenceService {
 fn malformed_scope_evidence_keeps_the_callback_failure_status() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(2);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let mut service = MalformedEvidenceService;
     let latch = FailureLatch::new();
     let error = callback
         .call(
-            &Value::List(Vec::new()),
+            Value::List(Vec::new()),
             &mut CallScope::new(latch.clone(), Some(&mut service)),
         )
         .unwrap_err();
@@ -183,7 +185,7 @@ fn raw_fault_publication_retains_category_and_replaces_malformed_evidence() {
         status::OK
     );
     let details = ValueHandle(details);
-    assert_validation_evidence(&copy_value(details.0).unwrap());
+    assert_validation_evidence(&Value::clone(&copy_value(details.0).unwrap()));
 }
 
 /// The details getter revalidates even an error that bypassed normal publication.
@@ -215,7 +217,7 @@ fn details_getter_replaces_unchecked_stored_payload_before_exposing_values() {
         status::OK
     );
     let details = ValueHandle(details);
-    assert_validation_evidence(&copy_value(details.0).unwrap());
+    assert_validation_evidence(&Value::clone(&copy_value(details.0).unwrap()));
     // SAFETY: error remains a live owner-thread token.
     assert_eq!(unsafe { dopt_error_kind(error.0) }, status::CALLBACK_FAILED);
 }
@@ -240,7 +242,7 @@ fn propagate_poison_reply(
     object.with_mut::<designopt_bridge::CallbackRef, _>(|callback| {
         let mut service = PoisonReplyService;
         let mut scope = context.callback_scope(Some(&mut service));
-        callback.call(&Value::List(Vec::new()), &mut scope)
+        callback.call(Value::List(Vec::new()), &mut scope)
     })
 }
 
@@ -249,7 +251,7 @@ fn propagate_poison_reply(
 fn native_panic_status_poisons_outer_object_without_incrementing_caught_panics() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(2);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let object = ObjectCell::new("PoisonReplyObject", callback);

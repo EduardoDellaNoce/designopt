@@ -285,7 +285,7 @@ fn invoke<T>(
 ) -> designopt_core::Result<T> {
     let mut scope = context.callback_scope(None);
     let result = callback
-        .call(&Value::List(args), &mut scope)
+        .call(Value::List(args), &mut scope)
         .and_then(convert);
     result.map_err(|error| {
         context

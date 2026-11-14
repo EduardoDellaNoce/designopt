@@ -1,11 +1,12 @@
 //! Frozen host-defined regions. Providers are records of explicit owner-thread callbacks.
 //!
 //! Each detached provider must return a new record from clone_region_snapshot.
+//! A provider declared stateless skips that call: its working copies share the same callbacks.
 //! The provider author must detach semantic captures. Native snapshots validate every returned rule.
 
 use super::regions::{geometry_options, region, region_error, region_value};
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value};
 use crate::*;
 use designopt_regions::*;
 use ndarray::{Array1, ArrayView1, ArrayView2};
@@ -334,9 +335,13 @@ impl DynamicCutPayload for DataCut {
     }
 }
 /// Native custom provider adapter. Callback records replace Python's duck-typed provider holder.
+///
+/// `stateless` is the provider author's promise that no callback keeps mutable state between calls.
+/// Then a working copy shares the same callback references and needs no snapshot host call.
 struct HostProvider {
     provider: Value,
     clone: Option<CallbackRef>,
+    stateless: bool,
     slot: LatchSlot,
 }
 impl HostProvider {
@@ -356,13 +361,19 @@ impl HostProvider {
         Ok(Box::new(Self {
             provider,
             clone: self.clone.clone(),
+            stateless: self.stateless,
             slot: self.slot.clone(),
         }))
     }
 }
 impl DynamicRegionProvider for HostProvider {
     /// Detach every mutable semantic capture through the explicit host snapshot callback.
+    /// A provider declared stateless has no mutable capture to detach. Its copy shares the same
+    /// callback references, so native queries make one host call less per working copy.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+        if self.stateless {
+            return self.returned(self.provider.clone());
+        }
         let output = if let Some(callback) = &self.clone {
             self.slot
                 .invoke(callback, vec![self.provider.clone()])
@@ -379,13 +390,7 @@ impl DynamicRegionProvider for HostProvider {
     }
     /// Copy finite query rows and require aligned actual Boolean labels and real scores.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-        let value = self.invoke(
-            "classify",
-            vec![
-                to_value(&samples.to_owned())
-                    .map_err(|e| callback_error(&self.slot, "classify", e))?,
-            ],
-        )?;
+        let value = self.invoke("classify", vec![array_value(&samples)])?;
         let parsed = (|| {
             fields(&value, &["is_inside", "score"])?;
             Ok(RegionClassification {
@@ -472,11 +477,9 @@ impl DynamicRegionProvider for HostProvider {
         let value = self.invoke(
             "propose_trimming",
             vec![
-                to_value(&samples.to_owned())
-                    .map_err(|e| callback_error(&self.slot, "propose_trimming", e))?,
+                array_value(&samples),
                 Value::UInt(target as u64),
-                to_value(&keep.to_owned())
-                    .map_err(|e| callback_error(&self.slot, "propose_trimming", e))?,
+                array_value(&keep),
                 to_value(policy).map_err(|e| callback_error(&self.slot, "propose_trimming", e))?,
             ],
         )?;
@@ -522,15 +525,12 @@ impl DynamicRegionProvider for HostProvider {
         self.returned(self.invoke(
             "apply_trimmings",
             vec![
-                    to_value(&samples.to_owned())
-                        .map_err(|e| callback_error(&self.slot, "apply_trimmings", e))?,
-                    to_value(&retained.to_owned())
-                        .map_err(|e| callback_error(&self.slot, "apply_trimmings", e))?,
-                    Value::List(payloads),
-                    Value::Bool(trial),
-                    to_value(policy)
-                        .map_err(|e| callback_error(&self.slot, "apply_trimmings", e))?,
-                ],
+                array_value(&samples),
+                array_value(&retained),
+                Value::List(payloads),
+                Value::Bool(trial),
+                to_value(policy).map_err(|e| callback_error(&self.slot, "apply_trimmings", e))?,
+            ],
         )?)
     }
     /// Keep whole-set provider change evidence separate from native geometry metrics.
@@ -634,13 +634,7 @@ impl AnalyticalScoreProvider for HostAnalytical {
     /// Return real scores only. Native analytical geometry derives membership and validates NaN absence.
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
         self.slot
-            .invoke(
-                &self.callback,
-                vec![
-                    to_value(&samples.to_owned())
-                        .map_err(|e| callback_error(&self.slot, "analytical_score", e))?,
-                ],
-            )
+            .invoke(&self.callback, vec![array_value(&samples)])
             .and_then(|value| vector(&value))
             .map_err(|e| callback_error(&self.slot, "analytical_score", e))
     }
@@ -704,6 +698,11 @@ fn dynamic_region(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
                 .optional("snapshot")
                 .map(|value| value.as_callback().cloned())
                 .transpose()?,
+            stateless: args
+                .optional("stateless")
+                .map(Value::as_bool)
+                .transpose()?
+                .unwrap_or(false),
             slot,
         }))
         .map_err(region_error)?,
@@ -848,6 +847,7 @@ fn registry_register(
                     Ok(Box::new(HostProvider {
                         provider,
                         clone: clone.clone(),
+                        stateless: false,
                         slot: slot.clone(),
                     }) as Box<dyn DynamicRegionProvider>)
                 },
@@ -989,10 +989,11 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "dynamic_region",
                 family: "sso_regions",
-                doc: "Freeze a callback-record provider. clone_region_snapshot returns an independent provider record. config_snapshot returns checked snapshot data. Native code owns freezing and validation.",
+                doc: "Freeze a callback-record provider. clone_region_snapshot returns an independent provider record. config_snapshot returns checked snapshot data. Native code owns freezing and validation. stateless=true promises that no provider callback keeps mutable state; working copies then share the callbacks without a snapshot call. A wrong promise lets one query change another.",
                 params: &[
                     p("provider", Record),
                     k("snapshot", Optional(&Callback), "None"),
+                    k("stateless", Bool, "false"),
                 ],
                 run: dynamic_region,
             },

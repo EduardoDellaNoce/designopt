@@ -65,6 +65,9 @@ Scope services take raw arguments, without the outer operation envelope.
 They expire when the callback returns.
 
 Point callbacks use `point.objective` and `point.constraints` for counted native probes.
+A constraints callback returns a `ConstraintResiduals` object, a list `[inequality, equality]`,
+or a record with the keys `inequality` and `equality`.
+The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
 A denied probe returns None. The callback must immediately return None.
 The adapter restores the native denial before it parses a derivative or selected point.
 The custom method of moving asymptotes (MMA) solver receives objective, initial variables, bounds, and constraints.
@@ -76,6 +79,12 @@ Family optimizers use `evaluate` with a real sample matrix.
 These services join the owning native ledger. They do not make hidden uncounted model calls.
 Foreign family callbacks receive supplied option channels as separate appended records.
 This replaces Python keyword expansion while preserving every supplied option.
+
+Each native query on a `dynamic_region` first takes a working copy of the provider.
+By default, that copy calls the host snapshot callback, so mutable host state stays detached.
+`stateless=true` promises that no provider callback keeps mutable state.
+Working copies then share the callbacks without a host call. A classify query makes one host call instead of two.
+A wrong promise lets one query change the result of another. A provider that counts its own calls sees fewer calls.
 
 Callback surrogates require explicit fit, predict, and snapshot providers.
 The snapshot provider must detach mutable captures for retained fitted models.

@@ -41,7 +41,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "integrate_ode_runge_kutta_with_outputs",
-        "Integrate increasing fixed times using OdeEvaluation callbacks. auto, required, and disabled select native auxiliary sampling. Preserve derivative/output counts and only complete reached intervals.",
+        "Integrate increasing fixed times using callbacks that return an OdeEvaluation or a record {derivative, output}. auto, required, and disabled select native auxiliary sampling. Preserve derivative/output counts and only complete reached intervals.",
         const {
             &[
                 req("ode", ParamKind::Callback),
@@ -72,7 +72,7 @@ pub(super) fn register(registry: &mut Registry) {
                     a.callback("ode").expect("bound callback"),
                     vec![real(&state), real(&input), Value::Real(time)],
                     c,
-                    |v| native::<OdeEvaluation>(&v),
+                    ode_evaluation,
                 )
             };
             evidence(&designopt_core::integrate_ode_runge_kutta_with_outputs(
@@ -85,4 +85,48 @@ pub(super) fn register(registry: &mut Registry) {
             )?)
         },
     );
+}
+
+/// Read one ODE callback reply as an `OdeEvaluation` object or as an equivalent plain record.
+///
+/// Input: an `OdeEvaluation` object, or a record with a required rank-one real `derivative` and an
+/// optional rank-one real `output` (None or an omitted key means no output).
+/// Output: the native evaluation. Both forms pass through `OdeEvaluation::new`, and the integrator
+/// checks derivative width and output presence for both in the same way.
+/// The record form lets a host skip one nested constructor call per Runge-Kutta stage.
+/// Its arrays move out of the owned reply without a copy. Every other value fails with the object error.
+fn ode_evaluation(value: Value) -> BridgeResult<OdeEvaluation> {
+    if !matches!(value, Value::Record(_)) {
+        return native::<OdeEvaluation>(&value);
+    }
+    Args::options(&value, "ode evaluation", &["derivative", "output"])?;
+    let Value::Record(entries) = value else {
+        unreachable!("checked record")
+    };
+    let (mut derivative, mut output) = (None, None);
+    for (key, item) in entries {
+        if key == "derivative" {
+            derivative = Some(item);
+        } else {
+            output = Some(item);
+        }
+    }
+    let derivative =
+        derivative.ok_or_else(|| BridgeError::invalid("missing required argument: derivative"))?;
+    ParamKind::RealArray.check(&derivative)?;
+    let output = output
+        .filter(|item| !matches!(item, Value::None))
+        .map(owned_vector)
+        .transpose()?;
+    Ok(OdeEvaluation::new(owned_vector(derivative)?, output)?)
+}
+
+/// Move a rank-one real array out of an owned value. Other values use the copying reader `a1`.
+fn owned_vector(value: Value) -> BridgeResult<Array1<f64>> {
+    match value {
+        Value::RealArray { shape, data } if shape.len() == 1 && shape[0] == data.len() => {
+            Ok(Array1::from_vec(data))
+        }
+        other => a1(&other),
+    }
 }

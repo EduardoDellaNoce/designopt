@@ -3,7 +3,7 @@
 use super::components::prepared_regions;
 use super::family_execution::{HostOptimizer, prepared_assignments};
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value};
 use crate::*;
 use designopt_core::DesignBox;
 use designopt_regions::CandidateRegion;
@@ -258,6 +258,27 @@ pub(super) fn assignment(value: &Value) -> BridgeResult<AssignmentScheme> {
 fn assignment_value(value: &AssignmentScheme) -> Value {
     Value::Object(ObjectCell::new("AssignmentScheme", value.clone()))
 }
+/// Reuse one host object for consecutive callback calls with the same assignment.
+///
+/// A family search evaluates many points for one assignment before it moves to the next one.
+/// Each call would otherwise build a new object (a copy, an `Arc`, a `Mutex`, and a `Box`).
+/// `AssignmentScheme` objects have getters only, so a shared object cannot change between calls.
+#[derive(Default)]
+struct AssignmentObjects(std::cell::RefCell<Option<(AssignmentScheme, Value)>>);
+impl AssignmentObjects {
+    /// Return a reference to the object of `assignment`. Build a new object only for a new assignment.
+    fn value(&self, assignment: &AssignmentScheme) -> Value {
+        let mut last = self.0.borrow_mut();
+        if let Some((cached, value)) = last.as_ref()
+            && cached == assignment
+        {
+            return value.clone();
+        }
+        let value = assignment_value(assignment);
+        *last = Some((assignment.clone(), value.clone()));
+        value
+    }
+}
 /// Construct checked restricted-growth labels without silently canonicalizing invalid input.
 fn assignment_new(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     Ok(assignment_value(&AssignmentScheme::new(read(
@@ -435,7 +456,10 @@ fn callback_value(
     latch: &FailureLatch,
 ) -> BridgeResult<Value> {
     if let Some(options) = options {
-        options.as_record()?;
+        // Argument binding validated the whole input tree, so only the kind needs a check here.
+        if !matches!(options, Value::Record(_)) {
+            return Err(BridgeError::type_error("expected a record"));
+        }
         values.push(options.clone());
     }
     invoke(callback.as_callback()?, values, latch)
@@ -455,8 +479,7 @@ fn physical(
     latch: &FailureLatch,
 ) -> designopt_core::Result<Vec<f64>> {
     callback_result(
-        to_value(&point.to_owned())
-            .and_then(|point| callback_value(callback, vec![point], options, latch))
+        callback_value(callback, vec![array_value(&point)], options, latch)
             .and_then(|value| flat(&value)),
         latch,
     )
@@ -466,13 +489,13 @@ fn complete_constraints(
     callback: &Value,
     options: Option<&Value>,
     point: ArrayView1<'_, f64>,
-    assignment: &AssignmentScheme,
+    assignment: Value,
     latch: &FailureLatch,
 ) -> designopt_core::Result<FamilyConstraints> {
     let result = (|| {
         let value = callback_value(
             callback,
-            vec![to_value(&point.to_owned())?, assignment_value(assignment)],
+            vec![array_value(&point), assignment],
             options,
             latch,
         )?;
@@ -700,17 +723,14 @@ fn common_workflow(
     };
     let mut score = |points: ArrayView2<'_, f64>| {
         callback_result(
-            to_value(&points.to_owned())
-                .and_then(|value| {
-                    callback_value(
-                        score_callback.expect("supplied score callback"),
-                        vec![value],
-                        None,
-                        &latch,
-                    )
-                })
-                .and_then(|value| flat(&value))
-                .map(Array1::from_vec),
+            callback_value(
+                score_callback.expect("supplied score callback"),
+                vec![array_value(&points)],
+                None,
+                &latch,
+            )
+            .and_then(|value| flat(&value))
+            .map(Array1::from_vec),
             &latch,
         )
     };
@@ -720,7 +740,7 @@ fn common_workflow(
                 callback_value(
                     guidance_callback.expect("supplied guidance callback"),
                     vec![
-                        to_value(&point.insert_axis(Axis(0)).to_owned())?,
+                        array_value(&point.insert_axis(Axis(0))),
                         selected_objects(selected, &refs, objects)?,
                     ],
                     guidance_options,
@@ -1006,18 +1026,16 @@ fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value
     let cancellation = args.optional("cancellation");
     let finder_callback = args.optional("finder");
     let latch = context.failure_latch.clone();
+    let assignment_objects = AssignmentObjects::default();
     let mut objective = |point: ArrayView1<'_, f64>, assignment: &AssignmentScheme| {
         callback_result(
-            to_value(&point.to_owned())
-                .and_then(|point| {
-                    callback_value(
-                        cost,
-                        vec![point, assignment_value(assignment)],
-                        None,
-                        &latch,
-                    )
-                })
-                .and_then(|value| value.as_real()),
+            callback_value(
+                cost,
+                vec![array_value(&point), assignment_objects.value(assignment)],
+                None,
+                &latch,
+            )
+            .and_then(|value| value.as_real()),
             &latch,
         )
     };
@@ -1034,23 +1052,20 @@ fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value
             family_constraint.expect("supplied family callback"),
             args.optional("family_constraint_options"),
             point,
-            assignment,
+            assignment_objects.value(assignment),
             &latch,
         )
     };
     let mut score = |points: ArrayView2<'_, f64>| {
         callback_result(
-            to_value(&points.to_owned())
-                .and_then(|value| {
-                    callback_value(
-                        score_callback.expect("supplied score callback"),
-                        vec![value],
-                        None,
-                        &latch,
-                    )
-                })
-                .and_then(|value| flat(&value))
-                .map(Array1::from_vec),
+            callback_value(
+                score_callback.expect("supplied score callback"),
+                vec![array_value(&points)],
+                None,
+                &latch,
+            )
+            .and_then(|value| flat(&value))
+            .map(Array1::from_vec),
             &latch,
         )
     };
@@ -1060,7 +1075,7 @@ fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value
                 callback_value(
                     guidance_callback.expect("supplied guidance callback"),
                     vec![
-                        to_value(&point.insert_axis(Axis(0)).to_owned())?,
+                        array_value(&point.insert_axis(Axis(0))),
                         selected_objects(selected, &refs, objects)?,
                     ],
                     guidance_options,

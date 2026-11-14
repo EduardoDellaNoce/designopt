@@ -35,10 +35,13 @@ pub struct Param {
     pub default_doc: Option<&'static str>,
 }
 
-/// Owned, validated arguments bound to parameter names in signature order.
+/// Validated arguments bound to parameter names in signature order.
+///
+/// `Args` borrows each argument from the input tree for the duration of the call.
+/// Binding therefore copies no argument data. A handler that keeps a value clones it explicitly.
 #[derive(Clone, Debug)]
-pub struct Args {
-    values: Vec<(&'static str, Value)>,
+pub struct Args<'a> {
+    values: Vec<(&'static str, &'a Value)>,
 }
 
 impl ParamKind {
@@ -96,13 +99,29 @@ impl ParamKind {
     }
 }
 
-impl Args {
+impl<'a> Args<'a> {
     /// Bind `{positional: LIST, keywords: RECORD}` to a static parameter signature.
     /// Either envelope field may be omitted. Reject unknown, repeated, or missing required arguments.
-    pub fn bind(params: &'static [Param], input: &Value) -> BridgeResult<Self> {
+    /// Check the signature structure first, because `params` can be any parameter slice.
+    /// The returned arguments borrow `input`, so `input` must outlive them.
+    pub fn bind(params: &'static [Param], input: &'a Value) -> BridgeResult<Self> {
         check_params(params)?;
+        Self::bind_registered(params, input)
+    }
+
+    /// Bind arguments to a signature that registration already checked with `check_params`.
+    ///
+    /// Validate the input tree once. The envelope reads below then use direct pattern matches,
+    /// because a second validation of the same tree cannot fail. The errors and their order
+    /// are the same as in `bind` for every registered signature.
+    pub(crate) fn bind_registered(
+        params: &'static [Param],
+        input: &'a Value,
+    ) -> BridgeResult<Self> {
         input.validate()?;
-        let entries = input.as_record()?;
+        let Value::Record(entries) = input else {
+            return Err(BridgeError::type_error("expected a record"));
+        };
         for (key, _) in entries {
             if key != "positional" && key != "keywords" {
                 return Err(BridgeError::invalid(format!(
@@ -110,16 +129,21 @@ impl Args {
                 )));
             }
         }
-        let positional = input
-            .field("positional")?
+        let field = |name: &str| {
+            entries
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value)
+        };
+        let positional = field("positional")
             .map(Value::as_list)
             .transpose()?
             .unwrap_or(&[]);
-        let keywords = input
-            .field("keywords")?
-            .map(Value::as_record)
-            .transpose()?
-            .unwrap_or(&[]);
+        let keywords: &[(String, Value)] = match field("keywords") {
+            None => &[],
+            Some(Value::Record(entries)) => entries,
+            Some(_) => return Err(BridgeError::type_error("expected a record")),
+        };
         let positional_params: Vec<&Param> =
             params.iter().filter(|param| !param.keyword_only).collect();
         if positional.len() > positional_params.len() {
@@ -150,7 +174,7 @@ impl Args {
             }
             if let Some(value) = positional_value.or(keyword_value) {
                 param.kind.check(value)?;
-                values.push((param.name, value.clone()));
+                values.push((param.name, value));
             } else if param.required {
                 return Err(BridgeError::invalid(format!(
                     "missing required argument: {}",
@@ -166,7 +190,7 @@ impl Args {
         self.values
             .iter()
             .find(|(key, _)| *key == name)
-            .map(|(_, value)| value)
+            .map(|(_, value)| *value)
     }
 
     /// Borrow a supplied non-None argument. Both omission and explicit None return None.
@@ -235,11 +259,11 @@ impl Args {
 
     /// Check an options record against family-owned allowed keys and return its entries.
     /// `family="point"` produces the exact message `unknown point option: <name>`.
-    pub fn options<'a>(
-        value: &'a Value,
+    pub fn options<'v>(
+        value: &'v Value,
         family: &str,
         allowed: &[&str],
-    ) -> BridgeResult<&'a [(String, Value)]> {
+    ) -> BridgeResult<&'v [(String, Value)]> {
         let entries = value.as_record()?;
         for (key, _) in entries {
             if !allowed.contains(&key.as_str()) {

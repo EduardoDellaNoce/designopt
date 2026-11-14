@@ -59,7 +59,7 @@ pub(super) fn workflow_selection(record: &LearningWorkflowSelection) -> BridgeRe
         record
             .is_in_requested_region
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     let evidence = record
         .evidence
@@ -88,6 +88,49 @@ pub(super) fn workflow_selection(record: &LearningWorkflowSelection) -> BridgeRe
     result.set_item("evidence", evidence)?;
     Ok(result)
 }
+/// Build the snapshot record of one retained model. Both history conversions use this rule.
+fn model_snapshot<M: WorkflowModel>(model: M, latch: FailureLatch) -> BridgeResult<Record> {
+    let mut result = Record::new();
+    result.set_item("kind", "model")?;
+    result.set_item("parameters", Value::None)?;
+    result.set_item("model", model_to_value(model, latch)?)?;
+    Ok(result)
+}
+/// Convert an owned iteration record. A retained model snapshot moves into its object without a copy.
+///
+/// The record is first converted by `iteration_with_state` without its model snapshot, which gives
+/// None at the `snapshot` position. That position then receives the record that `model_snapshot` builds
+/// from the moved model. The result equals `iteration_with_state` on the same record.
+fn owned_iteration_with_state<M: WorkflowModel, A>(
+    mut record: LearningWorkflowIteration<M, Value, A>,
+    latch: FailureLatch,
+    state_result: &impl Fn(&A) -> BridgeResult<Value>,
+) -> BridgeResult<Record> {
+    let model = match record.snapshot.take() {
+        Some(LearningWorkflowSnapshot::Model(model)) => Some(model),
+        other => {
+            record.snapshot = other;
+            None
+        }
+    };
+    let mut result = iteration_with_state(&record, latch.clone(), state_result)?;
+    if let Some(model) = model {
+        result.set_item("snapshot", model_snapshot(*model, latch)?)?;
+    }
+    Ok(result)
+}
+/// Convert one shared history record. Move it when this is its last reference; copy it otherwise.
+/// A trace sink can still hold a reference, so both cases give the same converted record.
+fn shared_iteration_with_state<M: WorkflowModel, A>(
+    record: std::rc::Rc<LearningWorkflowIteration<M, Value, A>>,
+    latch: FailureLatch,
+    state_result: &impl Fn(&A) -> BridgeResult<Value>,
+) -> BridgeResult<Record> {
+    match std::rc::Rc::try_unwrap(record) {
+        Ok(record) => owned_iteration_with_state(record, latch, state_result),
+        Err(shared) => iteration_with_state(&shared, latch, state_result),
+    }
+}
 /// Copy native iteration_with_state without inferring missing work or snapshot data.
 pub(super) fn iteration_with_state<M: WorkflowModel, A>(
     record: &LearningWorkflowIteration<M, Value, A>,
@@ -101,8 +144,8 @@ pub(super) fn iteration_with_state<M: WorkflowModel, A>(
         selections.append(workflow_selection(selected)?)?;
     }
     result.set_item("selections", selections)?;
-    result.set_item("designs", record.designs.to_owned().to_value())?;
-    result.set_item("measures", record.measures.to_owned().to_value())?;
+    result.set_item("designs", record.designs.to_value())?;
+    result.set_item("measures", record.measures.to_value())?;
     result.set_item("acquisition", &record.acquisition)?;
     result.set_item(
         "strategy_diagnostics",
@@ -116,16 +159,11 @@ pub(super) fn iteration_with_state<M: WorkflowModel, A>(
             match snapshot {
                 LearningWorkflowSnapshot::Parameters(parameters) => {
                     result.set_item("kind", "parameters")?;
-                    result.set_item("parameters", parameters.to_owned().to_value())?;
+                    result.set_item("parameters", parameters.to_value())?;
                     result.set_item("model", Value::None)?;
                 }
                 LearningWorkflowSnapshot::Model(model) => {
-                    result.set_item("kind", "model")?;
-                    result.set_item("parameters", Value::None)?;
-                    result.set_item(
-                        "model",
-                        model_to_value(model.as_ref().copied()?, latch.clone())?,
-                    )?;
+                    result = model_snapshot(model.as_ref().copied()?, latch.clone())?;
                 }
             }
             BridgeResult::Ok(result)
@@ -137,14 +175,14 @@ pub(super) fn iteration_with_state<M: WorkflowModel, A>(
         record
             .training_samples_before_update
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "training_measures_before_update",
         record
             .training_measures_before_update
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item("prediction_work", prediction_work(record.prediction_work)?)?;
     result.set_item("skipped_repeated_rows", record.skipped_repeated_rows)?;
@@ -177,7 +215,11 @@ pub(super) fn workflow_with_state<M: WorkflowModel, A>(
         .map(|records| {
             let mut result = List::new();
             for record in records {
-                result.append(iteration_with_state(&record, latch.clone(), state_result)?)?;
+                result.append(shared_iteration_with_state(
+                    record,
+                    latch.clone(),
+                    state_result,
+                )?)?;
             }
             BridgeResult::Ok(result)
         })
@@ -187,7 +229,7 @@ pub(super) fn workflow_with_state<M: WorkflowModel, A>(
         "final_checkpoint",
         record
             .final_checkpoint
-            .map(|record| iteration_with_state(&record, latch.clone(), state_result))
+            .map(|record| shared_iteration_with_state(record, latch.clone(), state_result))
             .transpose()?,
     )?;
     result.set_item("evaluated_rows", record.evaluated_rows)?;

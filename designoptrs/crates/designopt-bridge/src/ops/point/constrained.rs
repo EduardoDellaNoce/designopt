@@ -145,11 +145,52 @@ impl ToValue for ConstraintResiduals {
     }
 }
 impl FromValue for ConstraintResiduals {
-    /// Convert between an owned typed boundary value and its exact native field domain.
+    /// Read a constraints callback reply in one of three equivalent forms.
+    ///
+    /// Input: a `ConstraintResiduals` object, a list `[inequality, equality]`, or a record whose keys
+    /// are a subset of `inequality` and `equality`. Each plain family is a rank-one real array.
+    /// None or an omitted record key means an empty family, as in the constructor.
+    /// Output: the native residuals. The plain forms pass through `ConstraintResiduals::new`,
+    /// so NaN and other invalid values fail with the constructor's errors.
+    /// The plain forms let a host skip one nested constructor call per constraint evaluation.
+    /// Every other value fails with the object error, as before.
     fn read(value: &Value) -> BridgeResult<Self> {
-        value
-            .as_object()?
-            .with::<Self, _>(|state| Ok(state.clone()))
+        let family = |value: Option<&Value>| -> BridgeResult<Array1<f64>> {
+            match value.filter(|value| !matches!(value, Value::None)) {
+                Some(value) => Array1::read(value),
+                None => Ok(Array1::zeros(0)),
+            }
+        };
+        match value {
+            Value::List(items) => {
+                let [inequality, equality] = items.as_slice() else {
+                    return Err(BridgeError::invalid(
+                        "constraint residual list needs [inequality, equality]",
+                    ));
+                };
+                Ok(Self::new(
+                    family(Some(inequality))?,
+                    family(Some(equality))?,
+                )?)
+            }
+            Value::Record(entries) => {
+                for (key, _) in value.as_record()? {
+                    if key != "inequality" && key != "equality" {
+                        return Err(BridgeError::invalid(format!(
+                            "unknown constraint residual field: {key}"
+                        )));
+                    }
+                }
+                let field = |name: &str| entries.iter().find(|(key, _)| key == name);
+                Ok(Self::new(
+                    family(field("inequality").map(|(_, value)| value))?,
+                    family(field("equality").map(|(_, value)| value))?,
+                )?)
+            }
+            _ => value
+                .as_object()?
+                .with::<Self, _>(|state| Ok(state.clone())),
+        }
     }
 }
 impl FromValue for ConstrainedOptions {
@@ -645,7 +686,7 @@ fn feasible(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
 
 /// Register physical residuals, constrained optimization, and residual-only feasible-start recovery.
 pub(super) fn register(registry: &mut Registry) {
-    registry.register_class(Class { name: "ConstraintResiduals", doc: "Physical signed inequalities and equalities. NaN is invalid; native signed-infinity rules remain.",
+    registry.register_class(Class { name: "ConstraintResiduals", doc: "Physical signed inequalities and equalities. NaN is invalid; native signed-infinity rules remain. Constraints callbacks may also return [inequality, equality] or a record with these keys.",
         constructor: Some(Operation { name: "ConstraintResiduals", family: "point", doc: "Own optional rank-one residual families; omission means an empty family.",
             params: &[Param { name: "inequality", kind: K::Any, required: false, keyword_only: false, default_doc: Some("None") },
                 Param { name: "equality", kind: K::Any, required: false, keyword_only: false, default_doc: Some("None") }], run: residual_new }), methods: &[],

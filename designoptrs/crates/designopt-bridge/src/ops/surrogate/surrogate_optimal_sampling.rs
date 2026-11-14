@@ -260,7 +260,7 @@ fn sample(args: &Args, context: &mut CallContext, exploration: bool) -> BridgeRe
             &mut rng,
         )?
     };
-    Ok(results::sampling_result(result)?.to_value())
+    Ok(results::sampling_result(result)?.into_value())
 }
 /// Run native limit multistart acquisition sampling.
 fn sample_limit_optimal_acquisition(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

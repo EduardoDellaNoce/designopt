@@ -1087,6 +1087,9 @@ public:
     /// Own a callable receiving only the positional LIST. It may return any Value kind.
     explicit Callback(ValueFunction function) : Callback(adapt(std::move(function))) {}
     /// Adapt double(RealView) to a one-vector scalar callback. The view lasts for that invocation only.
+    /// The view borrows the native storage of the argument, so the point is not copied into C++.
+    /// That storage stays valid until the invocation returns, because the argument list lives until then.
+    /// The checks and their order match `args[0].as_real_array()` followed by the rank check.
     static Callback scalar(ScalarFunction function) {
         if (!function) {
             throw InvalidInput("scalar callback function is empty");
@@ -1095,11 +1098,34 @@ public:
             if (args.size() != 1) {
                 throw TypeError("scalar callback requires exactly one positional array");
             }
-            const auto input = args[std::size_t{0}].as_real_array();
-            if (input.shape.size() != 1) {
+            const dopt_value* input = nullptr;
+            detail::check(dopt_value_list_get(args.native_handle(), 0, &input));
+            const auto kind = dopt_value_kind(input);
+            if (kind < 0) {
+                detail::check(-kind);
+            }
+            if (kind != DOPT_REAL_ARRAY) {
+                throw TypeError("typed array kind does not match the requested element type");
+            }
+            std::size_t rank = 0;
+            const std::size_t* extents = nullptr;
+            const void* bytes = nullptr;
+            detail::check(dopt_value_array(input, &rank, &extents, &bytes));
+            if (rank > 32 || (rank != 0 && !extents)) {
+                throw AbiMisuse("native array returned invalid shape storage");
+            }
+            const std::vector<std::size_t> shape = rank == 0 ? std::vector<std::size_t>{} : std::vector<std::size_t>(extents, extents + rank);
+            const auto count = detail::element_count(shape);
+            if (count > static_cast<std::size_t>((std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(double)) {
+                throw AbiMisuse("native array byte count exceeds PTRDIFF_MAX");
+            }
+            if (count != 0 && !bytes) {
+                throw AbiMisuse("native nonempty array has no data");
+            }
+            if (rank != 1) {
                 throw TypeError("scalar callback requires a rank-one real array");
             }
-            return Value(function(RealView(input.data)));
+            return Value(function(RealView(static_cast<const double*>(bytes), count)));
         }));
     }
     /// Clone the callback Value. Native objects may keep it after this Callback wrapper is destroyed.

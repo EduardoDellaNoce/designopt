@@ -6,8 +6,8 @@ pub(in crate::ops::surrogate) fn optimization_result(
     record: &AcquisitionOptimizationResult,
 ) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("designs", record.designs.to_owned().to_value())?;
-    result.set_item("acquisition", record.acquisition.to_owned().to_value())?;
+    result.set_item("designs", record.designs.to_value())?;
+    result.set_item("acquisition", record.acquisition.to_value())?;
     result.set_item("converged", record.converged)?;
     result.set_item(
         "terminations",
@@ -32,27 +32,21 @@ pub(in crate::ops::surrogate) fn selection_result(
     record: &CandidateSelection,
 ) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("designs", record.designs.to_owned().to_value())?;
+    result.set_item("designs", record.designs.to_value())?;
     result.set_item(
         "acquisition",
-        record
-            .acquisition
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.acquisition.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidates",
-        record
-            .candidates
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.candidates.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_acquisition",
         record
             .candidate_acquisition
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "optimizer_result",

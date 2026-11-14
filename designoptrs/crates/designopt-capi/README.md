@@ -46,7 +46,11 @@ Unreleased handles also leak when their owner thread exits.
 This avoids host destructors reentering thread-local storage during its destruction.
 
 Object retain/release counts are atomic. Owner affinity still applies.
-Input handles are borrowed and copied before native work or host calls.
+Input handles are borrowed and shared before native work or host calls.
+Value handles share their tree through a reference count. A clone or an input share costs O(1).
+A list or record mutation copies the tree first when another handle or call still shares it.
+This copy-on-write rule keeps value semantics: no handle sees another handle's mutation.
+Callback arguments move into their borrowed frame handle without a copy.
 Object values copy their reference. Object extraction returns a separately owned reference.
 Borrowed list and record entries use cached tokens.
 Their lifetime ends when any parent value mutates or is freed.
@@ -158,7 +162,9 @@ Run formatting, behavior tests, lint checks, header compilation, and package qua
 Compare exported symbols with the header from computed inventories.
 Confirm the release profile keeps panic unwinding.
 
-Copying arrays and callback argument trees adds allocations.
-Boolean arrays keep one additional byte view for C access.
-Borrowed child tokens also own temporary Value copies until parent mutation or release.
-These choices preserve data and ownership semantics. Benchmark their cost before adding caches or borrowed buffers.
+Copying host arrays into native storage adds one allocation per array.
+Boolean arrays keep one additional byte view for C access. Shared handles share that view.
+Borrowed child tokens own a Value copy of their entry until parent mutation or release.
+A repeated access to the same entry reuses the cached token and copies nothing.
+A shared tree stays allocated until its last handle or call releases it.
+These choices preserve data and ownership semantics. Benchmark their cost before adding further caches or borrowed buffers.

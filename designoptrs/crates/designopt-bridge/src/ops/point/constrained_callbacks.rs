@@ -366,7 +366,7 @@ struct MmaFunction {
 }
 impl HostCallback for MmaFunction {
     /// Accept one variable vector or sample-major matrix and return native objective or constraint rows.
-    fn call(&self, args: &Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let result = (|| -> BridgeResult<Value> {
             let list = args.as_list()?;
             if list.len() != 1 {

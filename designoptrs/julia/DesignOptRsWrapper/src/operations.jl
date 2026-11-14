@@ -2,6 +2,17 @@
 
 const _description = Ref{Union{Nothing,NamedTuple}}(nothing)
 
+"""The getter and method names of one registered class, indexed once for property access."""
+struct _ClassMembers
+    name::String
+    getters::Set{Symbol}
+    methods::Set{Symbol}
+end
+
+# Class name to member sets. `_initialize_operations!` fills it from the same description as `_description`.
+# A property access then needs two hash lookups instead of a scan over all classes and members.
+const _class_members = Dict{String,_ClassMembers}()
+
 """A native member callable that keeps its parent Object alive."""
 struct _BoundMethod
     object::Object
@@ -182,13 +193,11 @@ end
 """Read a native getter or return a bound method. Wrapper storage uses getfield internally."""
 function Base.getproperty(object::Object, name::Symbol)
     _owner_pointer(object)
-    class = _class_description(getfield(object, :class))
-    if class !== nothing
-        any(getter -> getter.name == String(name), class.getters) &&
-            return call_method(object, name)
-        any(method -> method.name == String(name), class.methods) &&
-            return _BoundMethod(object, String(name))
-        throw(UnsupportedError("class member is not registered: $(class.name).$name"))
+    members = get(_class_members, getfield(object, :class), nothing)
+    if members !== nothing
+        name in members.getters && return call_method(object, name)
+        name in members.methods && return _BoundMethod(object, String(name))
+        throw(UnsupportedError("class member is not registered: $(members.name).$name"))
     end
     return _BoundMethod(object, String(name))
 end
@@ -309,6 +318,15 @@ end
 function _initialize_operations!()
     description = describe()
     _description[] = description
+    empty!(_class_members)
+    for class in description.classes
+        # The registry rejects duplicate class names, so each name has one entry.
+        _class_members[class.name] = _ClassMembers(
+            class.name,
+            Set{Symbol}(Symbol(getter.name) for getter in class.getters),
+            Set{Symbol}(Symbol(method.name) for method in class.methods),
+        )
+    end
     # Mutating an already-loaded module while another package is precompiling is not persistent.
     # Runtime initialization in a normal process creates these optional names instead.
     _generating_output() && return nothing

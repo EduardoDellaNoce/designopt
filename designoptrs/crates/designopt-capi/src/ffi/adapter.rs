@@ -5,13 +5,10 @@ use super::{
 };
 use designopt_bridge::{BridgeError, ObjectRef, Registry, Value, Warning, sanitize_error_details};
 use std::fmt::Write;
-use std::sync::OnceLock;
 
-static REGISTRY: OnceLock<Registry> = OnceLock::new();
-
-/// Build immutable operation metadata once. No native objects or callbacks are stored here.
+/// Borrow the bridge's shared standard registry. It is built once and holds no native objects or callbacks.
 fn registry() -> &'static Registry {
-    REGISTRY.get_or_init(Registry::standard)
+    Registry::shared()
 }
 
 /// Preserve status/message and sanitize evidence before scope capture or C publication.

@@ -19,7 +19,7 @@ pub(in crate::ops::surrogate) fn trial_result(
     record: &SamplingOptimizationTrial,
 ) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("design", record.design.to_owned().to_value())?;
+    result.set_item("design", record.design.to_value())?;
     result.set_item("objective", record.objective)?;
     result.set_item("converged", record.converged)?;
     result.set_item("termination", &record.termination)?;
@@ -34,7 +34,7 @@ pub(in crate::ops::surrogate) fn trial_result(
             for record in records {
                 let mut item = Record::new();
                 item.set_item("iteration", record.iteration)?;
-                item.set_item("design", record.design.to_owned().to_value())?;
+                item.set_item("design", record.design.to_value())?;
                 item.set_item("acquisition", record.acquisition)?;
                 item.set_item("constraint_residual", record.constraint_residual)?;
                 item.set_item("relative_step", record.relative_step)?;
@@ -95,37 +95,28 @@ pub(in crate::ops::surrogate) fn diagnostics_result(
     result.set_item("regional_candidates", record.regional_candidates)?;
     result.set_item("selected_rows", record.selected_rows)?;
     result.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    result.set_item(
-        "used_start_fallback",
-        record.used_start_fallback.to_owned().to_value(),
-    )?;
+    result.set_item("used_start_fallback", record.used_start_fallback.to_value())?;
     result.set_item(
         "starts",
-        record
-            .starts
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.starts.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidates",
-        record
-            .candidates
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.candidates.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_acquisition",
         record
             .candidate_acquisition
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     result.set_item(
         "candidate_membership",
         record
             .candidate_membership
             .as_ref()
-            .map(|value| value.to_owned().to_value()),
+            .map(|value| value.to_value()),
     )?;
     let mut trials = List::new();
     for trial in &record.trial_results {

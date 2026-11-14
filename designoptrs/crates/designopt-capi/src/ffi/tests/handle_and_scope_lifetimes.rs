@@ -49,14 +49,14 @@ impl ScopeServices for PanickingProbe {
 fn native_probe_panic_cannot_be_swallowed_by_the_host() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(4);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let mut service = PanickingProbe;
     let latch = FailureLatch::new();
     let mut scope = CallScope::new(latch.clone(), Some(&mut service));
     let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        callback.call(&Value::List(Vec::new()), &mut scope)
+        callback.call(Value::List(Vec::new()), &mut scope)
     }));
     match outcome {
         Err(_) => {}

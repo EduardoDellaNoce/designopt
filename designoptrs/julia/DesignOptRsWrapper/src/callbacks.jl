@@ -62,9 +62,13 @@ mutable struct _OperationContext
     first::Union{Nothing,_CallbackFailure}
 end
 
-"""A strongly rooted callable and its Julia owner thread, indexed by an opaque integer token."""
+"""
+A strongly rooted callable and its Julia owner thread, indexed by an opaque integer token.
+`scoped` is a concrete field, so the trampoline reads it without dynamic dispatch.
+"""
 struct _CallbackState
-    callback::Callback
+    callable::Any
+    scoped::Bool
     owner::Int
 end
 
@@ -147,7 +151,7 @@ function Base.show(io::IO, callback::NativeCallback)
 end
 
 """Read the current task's active native operation. Return nothing outside a native operation."""
-function _current_operation()
+function _current_operation()::Union{Nothing,_OperationContext}
     return get(task_local_storage(), _OPERATION_KEY, nothing)
 end
 
@@ -231,7 +235,7 @@ function _root_callback(callback::Callback)::UInt
     return lock(_callback_lock) do
         _next_callback[] == typemax(UInt) && throw(ABIMisuseError("callback token space is exhausted"))
         token = (_next_callback[] += UInt(1))
-        _callback_roots[token] = _CallbackState(callback, Threads.threadid())
+        _callback_roots[token] = _CallbackState(callback.callable, callback.scoped, Threads.threadid())
         token
     end
 end
@@ -290,10 +294,9 @@ function _invoke_callback(user_data::Ptr{Cvoid}, args::Ptr{Cvoid},
         scope_entered = true
         positional = _decode(args)
         positional isa AbstractVector || throw(ABIMisuseError("callback arguments must be a native list"))
-        callback = state.callback
-        output = callback.scoped ?
-            Base.invokelatest(callback.callable, scope, positional...) :
-            Base.invokelatest(callback.callable, positional...)
+        output = state.scoped ?
+            Base.invokelatest(state.callable, scope, positional...) :
+            Base.invokelatest(state.callable, positional...)
         scope.owner == Threads.threadid() || throw(WrongThreadError("callback migrated from its owner thread"))
         context.first === nothing || return Int32(6)
         owned = _encode(output)

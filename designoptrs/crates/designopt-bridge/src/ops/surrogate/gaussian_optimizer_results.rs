@@ -28,7 +28,7 @@ pub(super) fn coordinate_result(value: GaussianLogParameter) -> BridgeResult<Rec
 /// Copy native problem_controls evidence without changing unavailable fields or numerical status.
 pub(super) fn problem_controls(problem: &GaussianCovarianceProblem<'_>) -> BridgeResult<Record> {
     let mut result = Record::new();
-    result.set_item("initial", problem.initial.to_owned().to_value())?;
+    result.set_item("initial", problem.initial.to_value())?;
     result.set_item(
         "noise_standard_deviation_lower_bound",
         problem.noise_standard_deviation_lower_bound,
@@ -59,10 +59,7 @@ pub(super) fn solution_result(record: &GaussianCovarianceSolution) -> BridgeResu
     )?;
     result.set_item(
         "log_parameters",
-        record
-            .log_parameters
-            .as_ref()
-            .map(|value| value.to_owned().to_value()),
+        record.log_parameters.as_ref().map(|value| value.to_value()),
     )?;
     result.set_item("reported_objective", record.reported_objective)?;
     result.set_item("reported_objective_calls", record.reported_objective_calls)?;
@@ -88,7 +85,7 @@ pub(super) fn diagnostics_result(
         item.set_item("start_index", record.start_index)?;
         item.set_item(
             "initial_log_parameters",
-            record.initial_log_parameters.to_owned().to_value(),
+            record.initial_log_parameters.to_value(),
         )?;
         item.set_item("solution", solution_result(&record.solution)?)?;
         item.set_item("actual_objective_calls", record.actual_objective_calls)?;
@@ -179,10 +176,7 @@ pub(in crate::ops::surrogate) fn fit_diagnostics(
                 .map(diagnostics_result)
                 .transpose()?,
         )?;
-        item.set_item(
-            "basis_coefficients",
-            record.basis_coefficients.to_owned().to_value(),
-        )?;
+        item.set_item("basis_coefficients", record.basis_coefficients.to_value())?;
         item.set_item("basis_rank", record.basis_rank)?;
         item.set_item(
             "response_sample_standard_deviation",

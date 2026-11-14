@@ -200,11 +200,12 @@ pub(crate) unsafe fn register(
 }
 
 impl HostCallback for Host {
-    /// Invoke once with borrowed positional arguments and one active native scope.
+    /// Invoke once with owned positional arguments and one active native scope.
+    /// The arguments move into a borrowed handle for this frame, without a copy.
     /// Return a fresh owned host Value or the first failure from this frame.
     fn call(
         &self,
-        args: &Value,
+        args: Value,
         scope: &mut CallScope<'_>,
     ) -> std::result::Result<Value, HostFailure> {
         let result = self.invoke(args, scope);
@@ -220,14 +221,14 @@ impl HostCallback for Host {
 
 impl Host {
     /// Run a host function with no handle-store borrow or metadata lock held.
-    fn invoke(&self, args: &Value, scope: &mut CallScope<'_>) -> Result<Value> {
+    fn invoke(&self, args: Value, scope: &mut CallScope<'_>) -> Result<Value> {
         if self.owner != thread::current().id() {
             return Err(Fault::new(
                 status::WRONG_THREAD,
                 "callback belongs to another thread",
             ));
         }
-        let args_key = handles::insert(Kind::Value, StoredValue::new(args.clone()), false)?;
+        let args_key = handles::insert(Kind::Value, StoredValue::new(args), false)?;
         // The cast erases only a lifetime, not the layout. FrameGuard expires
         // this token synchronously before this borrow can return to the bridge.
         let scope_pointer = (scope as *mut CallScope<'_>).cast::<CallScope<'static>>();
@@ -282,7 +283,8 @@ impl Host {
         let value = if returned.is_null() {
             Ok(Value::None)
         } else {
-            handles::take::<StoredValue>(returned as usize, Kind::Value).map(|stored| stored.value)
+            handles::take::<StoredValue>(returned as usize, Kind::Value)
+                .map(StoredValue::into_value)
         };
         let (local_failure, native_panic) = frame_state?;
         if let Some(panic) = native_panic {

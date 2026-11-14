@@ -6,7 +6,7 @@
 use super::components::{layout, layout_value, prepared_regions, trim_value, trimming_options};
 use super::regions::{region_values, regions_value};
 use super::shared::*;
-use crate::ops::evidence::to_value;
+use crate::ops::evidence::{array_value, to_value};
 use crate::*;
 use designopt_regions::RegionCut;
 use designopt_sso::BoxOrdering;
@@ -69,16 +69,15 @@ fn request_value(request: &ComponentTrimmerRequest<'_>) -> BridgeResult<Value> {
     Ok(Value::Record(vec![
         ("regions".into(), regions_value(input.regions)),
         ("layout".into(), layout_value(input.layout)),
-        ("samples".into(), to_value(&input.samples.to_owned())?),
-        ("acceptable".into(), to_value(&input.acceptable.to_owned())?),
-        ("useful".into(), to_value(&input.useful.to_owned())?),
-        ("scores".into(), to_value(&input.scores.to_owned())?),
+        ("samples".into(), array_value(&input.samples)),
+        ("acceptable".into(), array_value(&input.acceptable)),
+        ("useful".into(), array_value(&input.useful)),
+        ("scores".into(), array_value(&input.scores)),
         (
             "protected".into(),
             input
                 .protected
-                .map(|value| to_value(&value.to_owned()))
-                .transpose()?
+                .map(|value| array_value(&value))
                 .unwrap_or(Value::None),
         ),
         ("orders".into(), to_value(request.orders)?),
@@ -142,7 +141,7 @@ fn pass_diagnostic(value: &ComponentPassDiagnostic<'_>) -> BridgeResult<Value> {
             "nonexcluded_inside".into(),
             to_value(&value.nonexcluded_inside)?,
         ),
-        ("is_inside".into(), to_value(&value.is_inside.to_owned())?),
+        ("is_inside".into(), array_value(&value.is_inside)),
         ("regions".into(), regions_value(value.regions)),
         ("cuts".into(), Value::List(cuts)),
     ]))
@@ -191,7 +190,7 @@ pub(super) fn cut_rank(
     });
     let result = callback
         .call(
-            &Value::List(vec![owned]),
+            Value::List(vec![owned]),
             &mut CallScope::new(latch.clone(), Some(&mut services)),
         )
         .and_then(|value| vector(&value).map(|value| value.to_vec()));
@@ -219,7 +218,7 @@ pub(super) fn pass_rank(
     });
     callback
         .call(
-            &Value::List(vec![owned]),
+            Value::List(vec![owned]),
             &mut CallScope::new(latch.clone(), Some(&mut services)),
         )
         .and_then(|value| vector(&value).map(|value| value.to_vec()))
@@ -272,7 +271,7 @@ impl ComponentWholeTrimmer for HostWholeTrimmer {
                 output_value(&controls.run_builtin(request, rng)?)
             });
             let value = self.callback.call(
-                &Value::List(vec![owned, owned_controls, Value::UInt(seed)]),
+                Value::List(vec![owned, owned_controls, Value::UInt(seed)]),
                 &mut CallScope::new(latch.clone(), Some(&mut services)),
             )?;
             let output = trimmer_output(&value, &latch)?;
@@ -340,15 +339,12 @@ fn trim(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         pass_rank(pass.as_ref().expect("supplied pass ranker"), value, &latch)
     };
     let mut order = |scores: ArrayView1<'_, f64>| {
-        to_value(&scores.to_owned())
-            .and_then(|value| {
-                slot.invoke(
-                    ordering.as_ref().expect("supplied ordering callback"),
-                    vec![value],
-                )
-            })
-            .and_then(|value| read::<Vec<Vec<usize>>>(&value))
-            .map_err(native_callback)
+        slot.invoke(
+            ordering.as_ref().expect("supplied ordering callback"),
+            vec![array_value(&scores)],
+        )
+        .and_then(|value| read::<Vec<Vec<usize>>>(&value))
+        .map_err(native_callback)
     };
     let mut strategies = ComponentTrimmingStrategies {
         trimmer: whole

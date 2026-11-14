@@ -96,7 +96,7 @@ impl ScopeServices for BatchServices<'_, '_> {
             ));
         }
         let rows = matrix(args)?;
-        Ok(self.problem.acquisition.evaluate(rows.view())?.to_value())
+        Ok(self.problem.acquisition.evaluate(rows.view())?.into_value())
     }
 }
 /// Grow and clip a supplied initial region through the same native core geometry routine.
@@ -225,7 +225,7 @@ fn train_bayesian_workflow(args: &Args, context: &mut CallContext) -> BridgeResu
                 &mut rng,
             )?)
         })?;
-    Ok(super::workflow_results::workflow_with_state(record, latch, &state)?.to_value())
+    Ok(super::workflow_results::workflow_with_state(record, latch, &state)?.into_value())
 }
 /// Register real native Bayesian lifecycle and initial-region geometry handlers.
 pub(super) fn register(registry: &mut Registry) {

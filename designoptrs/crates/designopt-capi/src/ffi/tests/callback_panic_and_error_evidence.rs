@@ -45,9 +45,9 @@ fn request_through_object(
                 latch: context.failure_latch.clone(),
             };
             let mut scope = context.callback_scope(Some(&mut service));
-            return state.callback.call(&Value::List(Vec::new()), &mut scope);
+            return state.callback.call(Value::List(Vec::new()), &mut scope);
         }
-        state.callback.call(&Value::List(Vec::new()), &mut scope)
+        state.callback.call(Value::List(Vec::new()), &mut scope)
     })
 }
 
@@ -77,7 +77,7 @@ fn object_registry() -> Registry {
 fn swallowed_native_probe_panic_poisoning_survives_object_method_return() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(4);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let object = ObjectCell::new(
@@ -106,7 +106,7 @@ fn swallowed_native_probe_panic_poisoning_survives_object_method_return() {
 fn earlier_host_failure_survives_deferred_native_panic_and_object_poisoning() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(4);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let object = ObjectCell::new(
@@ -218,7 +218,7 @@ fn typed_error_details_are_owned_pure_copies_and_preserve_real_bits() {
     );
     let details = ValueHandle(details);
     drop(error);
-    let value = copy_value(details.0).unwrap();
+    let value = Value::clone(&copy_value(details.0).unwrap());
     assert!(matches!(
         value.field("unavailable_field").unwrap(),
         Some(Value::None)
@@ -255,7 +255,10 @@ fn absent_error_details_and_wrong_thread_access_have_distinct_signals() {
         status::OK
     );
     let details = ValueHandle(details);
-    assert!(matches!(copy_value(details.0).unwrap(), Value::None));
+    assert!(matches!(
+        Value::clone(&copy_value(details.0).unwrap()),
+        Value::None
+    ));
     let key = error.0 as usize;
     let code = std::thread::spawn(move || {
         let mut output = ptr::null_mut();
@@ -495,12 +498,12 @@ fn returning_callback(
 fn returned_callback_release_cannot_reenter_the_expired_frame() {
     let _fixture = Fixture::new();
     let (value, observed) = returning_callback(false, false);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let error = callback
         .call(
-            &Value::List(Vec::new()),
+            Value::List(Vec::new()),
             &mut CallScope::new(FailureLatch::new(), None),
         )
         .unwrap_err();
@@ -513,7 +516,7 @@ fn returned_callback_release_cannot_reenter_the_expired_frame() {
 fn secondary_result_destructor_panic_keeps_original_native_panic_and_object_poison() {
     let _fixture = Fixture::new();
     let (value, observed) = returning_callback(true, true);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let object = ObjectCell::new(
@@ -545,13 +548,13 @@ fn secondary_result_destructor_panic_keeps_original_native_panic_and_object_pois
 fn secondary_result_destructor_panic_keeps_first_host_failure_kind() {
     let _fixture = Fixture::new();
     let (value, observed) = returning_callback(true, false);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let latch = FailureLatch::new();
     let error = callback
         .call(
-            &Value::List(Vec::new()),
+            Value::List(Vec::new()),
             &mut CallScope::new(latch.clone(), None),
         )
         .unwrap_err();
@@ -575,14 +578,14 @@ impl ScopeServices for DetailedService {
 fn callback_scope_failure_keeps_plain_details_in_the_first_failure_latch() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(2);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let mut service = DetailedService;
     let latch = FailureLatch::new();
     let error = callback
         .call(
-            &Value::List(Vec::new()),
+            Value::List(Vec::new()),
             &mut CallScope::new(latch.clone(), Some(&mut service)),
         )
         .unwrap_err();

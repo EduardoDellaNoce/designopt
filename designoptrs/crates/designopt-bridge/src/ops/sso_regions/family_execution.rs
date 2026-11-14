@@ -117,7 +117,7 @@ impl FamilyContinuousOptimizer for HostOptimizer {
                 Ok(Value::List(feedback))
             });
             let value = self.callback.call(
-                &Value::List(values),
+                Value::List(values),
                 &mut CallScope::new(self.latch.clone(), Some(&mut services)),
             )?;
             if exhausted {

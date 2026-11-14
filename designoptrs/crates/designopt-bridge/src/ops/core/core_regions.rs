@@ -413,7 +413,7 @@ pub(super) fn register(registry: &mut Registry) {
                 match host {
                     Value::Callback(host) => invoke(host, vec![real(&x)], c, |v| b1(&v)),
                     Value::Object(object) => {
-                        let output = Registry::standard().call_method(
+                        let output = Registry::shared().call_method(
                             object,
                             "classify",
                             &record([("positional", Value::List(vec![real(&x)]))]),

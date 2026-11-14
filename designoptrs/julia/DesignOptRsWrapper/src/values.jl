@@ -287,8 +287,12 @@ function _encode(input::AbstractArray{Bool})::Ptr{Cvoid}
     return _encode_array(Array{UInt8}(input), :bool)
 end
 
-"""Copy real arrays to dense Float64 storage. Reject mixed Boolean elements instead of coercing them."""
+"""
+Copy real arrays to dense Float64 storage. Reject mixed Boolean elements instead of coercing them.
+A dense `Array{Float64}` passes directly: the native layer copies its elements during the call.
+"""
 function _encode(input::AbstractArray{<:Real})::Ptr{Cvoid}
+    input isa Array{Float64} && return _encode_array(input, :real)
     any(value -> value isa Bool, input) && throw(ValueTypeError("Boolean elements are not real-array elements"))
     # Typed array construction preserves rank zero; broadcast materialization unwraps it to a scalar.
     return _encode_array(Array{Float64}(input), :real)
@@ -458,15 +462,29 @@ function _decode_array(pointer::Ptr{Cvoid}, kind::Int32)
     type = kind == 8 ? Float64 : kind == 9 ? UInt8 : UInt64
     count <= div(typemax(Int), sizeof(type)) || throw(ABIMisuseError("native array byte size overflows"))
     count > 0 && data[] == C_NULL && throw(ABIMisuseError("native nonempty array has a null data pointer"))
-    flat = count == 0 ? Vector{type}() :
-        copy(unsafe_wrap(Vector{type}, Ptr{type}(data[]), count; own=false))
-    if kind == 9
-        all(value -> value <= 1, flat) || throw(ABIMisuseError("native Boolean array has invalid bytes"))
-        flat = Bool.(flat)
+    kind == 8 && return _copy_row_major(Float64, Float64, data[], shape, count)
+    kind == 9 && return _copy_row_major(UInt8, Bool, data[], shape, count)
+    return _copy_row_major(UInt64, UInt64, data[], shape, count)
+end
+
+"""
+Copy borrowed row-major native storage with element type `S` into a new Julia array with element type `T`.
+Boolean storage (`S == UInt8`) must hold only the bytes 0 and 1.
+The element types and the rank `N` are type parameters. This function barrier compiles one copy loop
+for each combination, so the loop has no dynamic dispatch. The result is the only copy of the data.
+"""
+function _copy_row_major(::Type{S}, ::Type{T}, data::Ptr{Cvoid}, shape::NTuple{N,Int}, count::Int) where {S,T,N}
+    result = Array{T,N}(undef, shape)
+    count == 0 && return result
+    native = unsafe_wrap(Vector{S}, Ptr{S}(data), count; own=false)
+    if S === UInt8
+        all(value -> value <= 0x01, native) || throw(ABIMisuseError("native Boolean array has invalid bytes"))
     end
-    rank[] == 0 && return reshape(flat, ())
-    rank[] == 1 && return reshape(flat, shape)
-    # A row-major array is column-major storage with its axes in reverse order.
-    reversed = reshape(flat, reverse(shape))
-    return permutedims(reversed, reverse(ntuple(identity, Int(rank[]))))
+    if N <= 1
+        copyto!(result, native)
+    else
+        # A row-major array is column-major storage with its axes in reverse order.
+        permutedims!(result, reshape(native, reverse(shape)), reverse(ntuple(identity, N)))
+    end
+    return result
 end

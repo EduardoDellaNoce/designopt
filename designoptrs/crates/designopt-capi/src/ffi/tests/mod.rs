@@ -143,7 +143,7 @@ fn strided_arrays_preserve_logical_order_and_real_bits() {
         status::OK
     );
     let value = ValueHandle(output);
-    let Value::RealArray { data, .. } = copy_value(value.0).unwrap() else {
+    let Value::RealArray { data, .. } = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected array")
     };
     let expected = [0.0, nan, f64::INFINITY, 3.0, 4.0, -0.0];
@@ -248,8 +248,65 @@ fn borrowed_entries_can_be_cloned_but_cannot_be_consumed() {
         unsafe { dopt_value_list_push(list.0, second, ptr::null_mut()) },
         status::OK
     );
-    assert!(matches!(copy_value(cloned.0).unwrap(), Value::Text(text) if text == "first"));
+    assert!(
+        matches!(Value::clone(&copy_value(cloned.0).unwrap()), Value::Text(text) if text == "first")
+    );
     // Do not use the borrowed token after parent mutation.
+}
+
+/// Protect value semantics of shared trees: a clone and its source never see each other's mutations,
+/// and a borrowed entry of the source keeps its value after the clone changes.
+#[test]
+fn cloned_values_keep_value_semantics_under_mutation() {
+    let _fixture = Fixture::new();
+    let length = |value: *const DoptValue| {
+        let mut size = 0;
+        // SAFETY: value is a live value token and size is writable local storage.
+        assert_eq!(unsafe { dopt_value_list_len(value, &mut size) }, status::OK);
+        size
+    };
+    let source = ValueHandle::native(Value::List(vec![Value::Real(1.0)]));
+    let mut cloned = ptr::null_mut();
+    let mut entry = ptr::null();
+    // SAFETY: source is a live owned value and every output is writable local storage.
+    unsafe {
+        assert_eq!(
+            dopt_value_clone(source.0, &mut cloned, ptr::null_mut()),
+            status::OK
+        );
+        assert_eq!(dopt_value_list_get(source.0, 0, &mut entry), status::OK);
+    }
+    let cloned = ValueHandle(cloned);
+    let item = ValueHandle::native(Value::None).into_raw();
+    // SAFETY: cloned owns its destination and item is a distinct owned token consumed once.
+    unsafe {
+        assert_eq!(
+            dopt_value_list_push(cloned.0, item, ptr::null_mut()),
+            status::OK
+        );
+    }
+    assert_eq!((length(source.0), length(cloned.0)), (1, 2));
+    let mut real = 0.0;
+    // SAFETY: entry is a borrowed child of source, which has not mutated.
+    assert_eq!(unsafe { dopt_value_as_real(entry, &mut real) }, status::OK);
+    assert_eq!(real, 1.0);
+    let item = ValueHandle::native(Value::None).into_raw();
+    // SAFETY: source owns its destination and item is a distinct owned token consumed once.
+    unsafe {
+        assert_eq!(
+            dopt_value_list_push(source.0, item, ptr::null_mut()),
+            status::OK
+        );
+    }
+    let item = ValueHandle::native(Value::None).into_raw();
+    // SAFETY: source owns its destination and item is a distinct owned token consumed once.
+    unsafe {
+        assert_eq!(
+            dopt_value_list_push(source.0, item, ptr::null_mut()),
+            status::OK
+        );
+    }
+    assert_eq!((length(source.0), length(cloned.0)), (3, 2));
 }
 
 struct CallbackState {
@@ -440,18 +497,18 @@ fn failed_container_insertion_consumes_the_owned_callback_once() {
 fn callback_failure_is_sticky_and_the_scope_expires() {
     let _fixture = Fixture::new();
     let (value, calls, releases, scope_token) = callback(0);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let latch = FailureLatch::new();
-    let args = Value::List(Vec::new());
+    let args = || Value::List(Vec::new());
     let error = callback
-        .call(&args, &mut CallScope::new(latch.clone(), None))
+        .call(args(), &mut CallScope::new(latch.clone(), None))
         .unwrap_err();
     assert_eq!(error.kind as i32, status::CALLBACK_FAILED);
     assert_eq!(error.message, "first host failure");
     let error = callback
-        .call(&args, &mut CallScope::new(latch, None))
+        .call(args(), &mut CallScope::new(latch, None))
         .unwrap_err();
     assert_eq!(error.kind as i32, status::CALLBACK_FAILED);
     assert_eq!(calls.load(Ordering::Relaxed), 1);
@@ -511,7 +568,7 @@ impl ScopeServices for CountedProbe {
 fn scope_requests_are_counted_and_reentry_returns_busy() {
     let _fixture = Fixture::new();
     let (value, calls, _, scope_token) = callback(2);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let reentry = Arc::new(AtomicI32::new(0));
@@ -522,7 +579,7 @@ fn scope_requests_are_counted_and_reentry_returns_busy() {
     };
     let mut scope = CallScope::new(FailureLatch::new(), Some(&mut service));
     assert!(matches!(
-        callback.call(&Value::List(Vec::new()), &mut scope).unwrap(),
+        callback.call(Value::List(Vec::new()), &mut scope).unwrap(),
         Value::UInt(1)
     ));
     assert_eq!(scope.request_counts(), &[("probe".to_owned(), 1)]);
@@ -535,11 +592,11 @@ fn scope_requests_are_counted_and_reentry_returns_busy() {
 fn returning_borrowed_callback_arguments_is_a_callback_failure() {
     let _fixture = Fixture::new();
     let (value, _, _, _) = callback(1);
-    let Value::Callback(callback) = copy_value(value.0).unwrap() else {
+    let Value::Callback(callback) = Value::clone(&copy_value(value.0).unwrap()) else {
         panic!("expected callback")
     };
     let result = callback.call(
-        &Value::List(vec![Value::None]),
+        Value::List(vec![Value::None]),
         &mut CallScope::new(FailureLatch::new(), None),
     );
     assert_eq!(result.unwrap_err().kind as i32, status::CALLBACK_FAILED);
@@ -570,7 +627,7 @@ fn nonconvergence_result_fields_do_not_become_a_binding_error() {
     let result = ValueHandle(result);
     let _warnings = ValueHandle(warnings);
     assert_eq!(code, status::OK);
-    let value = copy_value(result.0).unwrap();
+    let value = Value::clone(&copy_value(result.0).unwrap());
     assert!(matches!(
         value.field("success").unwrap(),
         Some(Value::Bool(false))
@@ -644,7 +701,10 @@ fn wrong_thread_release_leaks_without_touching_affine_state() {
     .unwrap();
     assert_eq!(code, status::WRONG_THREAD);
     assert_eq!(status::LEAKED.load(Ordering::Relaxed), before + 1);
-    assert!(matches!(copy_value(value.0).unwrap(), Value::Real(3.0)));
+    assert!(matches!(
+        Value::clone(&copy_value(value.0).unwrap()),
+        Value::Real(3.0)
+    ));
     struct NativeState(Arc<AtomicUsize>);
     impl Drop for NativeState {
         /// Record native object destruction without creating any host callback.

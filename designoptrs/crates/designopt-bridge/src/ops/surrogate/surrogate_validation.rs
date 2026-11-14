@@ -89,7 +89,7 @@ fn find_uncertainty_score(args: &Args, context: &mut CallContext) -> BridgeResul
         &options,
         &mut rng,
     )?;
-    Ok(results::search_result(result)?.to_value())
+    Ok(results::search_result(result)?.into_value())
 }
 /// Register real uncertainty-validation operations with truthful finite-sample result signals.
 pub(super) fn register(registry: &mut Registry) {

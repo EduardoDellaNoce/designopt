@@ -368,7 +368,7 @@ fn train_learning_workflow(args: &Args, context: &mut CallContext) -> BridgeResu
             )?)
         })
     })?;
-    Ok(workflow_with_state(record, latch, &state)?.to_value())
+    Ok(workflow_with_state(record, latch, &state)?.into_value())
 }
 /// Return complete native lifecycle defaults for the selected scientific profile.
 fn learning_workflow_defaults(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
@@ -382,7 +382,7 @@ fn learning_workflow_defaults(args: &Args, _: &mut CallContext) -> BridgeResult<
         "top-down" => LearningWorkflowOptions::top_down(),
         _ => return Err(BridgeError::invalid("profile must be default or top_down")),
     };
-    Ok(super::workflow_results::options_result(&options)?.to_value())
+    Ok(super::workflow_results::options_result(&options)?.into_value())
 }
 pub(super) const WORKFLOW_PARAMS: &[Param] = &[
     required("model", ParamKind::Object),
