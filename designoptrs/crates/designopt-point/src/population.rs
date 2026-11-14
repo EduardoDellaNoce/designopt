@@ -10,6 +10,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use std::collections::HashMap;
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box, sample_latin_hypercube};
@@ -272,7 +273,9 @@ pub enum PopulationDetails {
         crossed: Vec<bool>,
         /// Rows selected for mutation.
         mutated: Vec<bool>,
-        /// Changed rows that reuse the first equal generation-start population observation.
+        /// Changed rows that reuse the first equal generation-start population observation. In the
+        /// domain route under `reuse_equal_designs`, also the changed rows that reuse a stored
+        /// observation of an equal design from an earlier generation or an earlier sibling.
         evaluation_is_reused: Vec<bool>,
         /// Accepted replacements, including non-improving age replacements.
         accepted: Vec<bool>,
@@ -465,10 +468,10 @@ pub fn differential_evolution(
                 let indices = distinct_three_excluding(n, row, rng);
                 let [a, b, c] = indices;
                 sources.push(indices);
-                let direction = &starting.row(b) - &starting.row(c);
                 let factor = options.mutation_factor;
                 for column in 0..d {
-                    donors[(row, column)] = (starting[(a, column)] + factor * direction[column])
+                    let difference = starting[(b, column)] - starting[(c, column)];
+                    donors[(row, column)] = (starting[(a, column)] + factor * difference)
                         .clamp(bounds.lower()[column], bounds.upper()[column]);
                 }
                 let whole = rng.random::<f64>() < options.crossover_probability;
@@ -1523,6 +1526,8 @@ impl Default for CovarianceMatrixAdaptationOptions {
 /// Sample Gaussian offspring, repair them at the bounds, and recombine the best half with positive
 /// logarithmic weights. Whiten mean steps to update the cumulative step-size path. A second path
 /// and selected repaired steps update the full covariance. Floor eigenvalues relative to the largest.
+/// The floored eigenpairs of this update give the sampling root and the whitening of the next
+/// generation, so each generation decomposes one matrix. The first generation uses the identity.
 /// Require both small normalized sampling scale and small finite objective spread for convergence.
 /// These tests describe a contracted sampling distribution. They do not establish stationarity.
 /// Mirroring changes Gaussian invariance near bounds. This variant has no active negative weights,
@@ -1614,6 +1619,10 @@ pub fn covariance_matrix_adaptation(
             .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
     );
     let mut covariance = DMatrix::<f64>::identity(d, d);
+    // Eigenpairs of the covariance, C = V diag(lambda) V^T. The update step produces them, so
+    // the next generation samples from them without a second decomposition.
+    let mut eigenvalues = DVector::<f64>::from_element(d, 1.0);
+    let mut eigenvectors = DMatrix::<f64>::identity(d, d);
     let mut pc = DVector::<f64>::zeros(d);
     let mut ps = DVector::<f64>::zeros(d);
     let mut sigma = options.initial_step_size;
@@ -1623,16 +1632,9 @@ pub fn covariance_matrix_adaptation(
             status = PopulationStop::MaxEvaluations;
             break;
         }
-        let Some((eigenvalues, eigenvectors)) = symmetric_eigensystem(&covariance) else {
-            status = PopulationStop::NumericalError;
-            break;
-        };
-        let root = &eigenvectors
-            * DMatrix::from_diagonal(&eigenvalues.map(f64::sqrt))
-            * eigenvectors.transpose();
-        let inverse_root = &eigenvectors
-            * DMatrix::from_diagonal(&eigenvalues.map(|x| 1.0 / x.sqrt()))
-            * eigenvectors.transpose();
+        // Sampling root C^(1/2) = V diag(sqrt(lambda)) V^T.
+        let root =
+            scaled_columns(&eigenvectors, &eigenvalues.map(f64::sqrt)) * eigenvectors.transpose();
         let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
         let starting_covariance = covariance.clone();
         let starting_sigma = sigma;
@@ -1693,7 +1695,8 @@ pub fn covariance_matrix_adaptation(
             mean_step += weights[parent] * &steps[parent];
             next_mean += weights[parent] * &normalized[index];
         }
-        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * (&inverse_root * &mean_step);
+        let whitened = inverse_root_product(&eigenvalues, &eigenvectors, &mean_step);
+        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
         let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
         if !step_path_norm.is_finite() {
             run.record(iteration, &state, None, &mut progress);
@@ -1712,17 +1715,18 @@ pub fn covariance_matrix_adaptation(
         }
         let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
         let proposed = old_weight * &covariance + c1 * &pc * pc.transpose() + cmu * rank_mu;
-        let Some((mut eigenvalues, eigenvectors)) = symmetric_eigensystem(&proposed) else {
+        let Some((mut next_values, next_vectors)) = symmetric_eigensystem(&proposed) else {
             run.record(iteration, &state, None, &mut progress);
             status = PopulationStop::NumericalError;
             break;
         };
-        let maximum = eigenvalues.iter().copied().fold(0.0, f64::max).max(1e-300);
-        for value in eigenvalues.iter_mut() {
+        let maximum = next_values.iter().copied().fold(0.0, f64::max).max(1e-300);
+        for value in next_values.iter_mut() {
             *value = value.max(maximum * 1e-14);
         }
-        covariance =
-            &eigenvectors * DMatrix::from_diagonal(&eigenvalues) * eigenvectors.transpose();
+        covariance = scaled_columns(&next_vectors, &next_values) * next_vectors.transpose();
+        eigenvalues = next_values;
+        eigenvectors = next_vectors;
         let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
         sigma *= exponent.clamp(-50.0, 50.0).exp();
         mean = next_mean;
@@ -1772,6 +1776,34 @@ pub fn covariance_matrix_adaptation(
         }
     }
     Ok(run.finish(initial_state, state, status, bounds))
+}
+
+/// Return `matrix * diag(scales)`: column `j` of `matrix` times `scales[j]`.
+/// This is the product with a diagonal matrix, without the dense `d x d` product.
+fn scaled_columns(matrix: &DMatrix<f64>, scales: &DVector<f64>) -> DMatrix<f64> {
+    let mut scaled = matrix.clone();
+    for (mut column, scale) in scaled.column_iter_mut().zip(scales.iter()) {
+        column *= *scale;
+    }
+    scaled
+}
+
+/// Return `C^(-1/2) * vector` for the covariance `C = V diag(lambda) V^T`.
+///
+/// Inputs: positive finite eigenvalues `lambda`, orthonormal eigenvectors `V` in the columns, and
+/// a vector of the same dimension. Output: `V * ((V^T * vector) / sqrt(lambda))`. Two
+/// matrix-vector products cost O(d^2), where the explicit inverse root would cost O(d^3).
+/// CMA-ES uses this whitened mean step for its step-size path.
+fn inverse_root_product(
+    eigenvalues: &DVector<f64>,
+    eigenvectors: &DMatrix<f64>,
+    vector: &DVector<f64>,
+) -> DVector<f64> {
+    let mut coordinates = eigenvectors.tr_mul(vector);
+    for (value, eigenvalue) in coordinates.iter_mut().zip(eigenvalues.iter()) {
+        *value *= 1.0 / eigenvalue.sqrt();
+    }
+    eigenvectors * coordinates
 }
 
 /// Decompose a finite symmetric covariance with a bounded eigensolver iteration count.
@@ -1935,13 +1967,14 @@ pub fn brute_force_sampling(
         }
         processed = end;
         iteration += 1;
-        let observed = ScalarPopulation {
+        // The batch record holds every processed row. Copy them only when a record keeps them.
+        let observed = || ScalarPopulation {
             points: candidates
                 .slice_axis(Axis(0), Slice::from(..processed))
                 .to_owned(),
             objectives: values.clone(),
         };
-        if run.record(iteration, &observed, None, &mut progress) {
+        if run.record_with(iteration, observed, None, &mut progress) {
             status = PopulationStop::Stopped;
             break;
         }
@@ -2021,6 +2054,24 @@ pub enum InfeasibleSpreadPolicy {
     StopWithEvidence,
 }
 
+/// Decide whether the objective runs at a design whose constraint residuals violate their tolerances.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InfeasibleObjectiveEvaluation {
+    /// Evaluate the objective first and the constraints second at every design. This is the default.
+    Evaluate,
+    /// Evaluate the constraints first, and skip the objective when a residual violates its tolerance.
+    ///
+    /// The skipped objective has no value and sets `objective_skipped` on the candidate. Selection
+    /// compares two physically infeasible designs by violation first, so it reads their objective
+    /// only on an exact violation tie. Tradeoff: objective counts fall by the infeasible share of
+    /// the designs, and a budget-limited run continues further. The objective tie-break between
+    /// infeasible designs, `best_objective`, and the objective spread of a population with an
+    /// infeasible member are lost. A nonfinite objective at an infeasible design raises no error.
+    /// Differential evolution, particle swarm, direct sampling, and Pareto search support it.
+    /// The genetic algorithm and CMA-ES select among finite objectives, so they reject it.
+    Skip,
+}
+
 /// Explicit domain policies shared by constrained/integer differential evolution and direct sampling.
 #[derive(Clone, Debug)]
 pub struct PopulationFeasibilityOptions {
@@ -2031,6 +2082,22 @@ pub struct PopulationFeasibilityOptions {
     pub integer_projection: IntegerProjection,
     /// Whether physically infeasible objective agreement can stop differential evolution.
     pub infeasible_spread: InfeasibleSpreadPolicy,
+    /// Whether the objective runs at a design that violates its constraints. Default: `Evaluate`.
+    pub infeasible_objective: InfeasibleObjectiveEvaluation,
+    /// Reuse the observation of an equal projected design instead of calling the models again.
+    /// Default: false.
+    ///
+    /// The solver keeps every evaluated candidate in a map keyed by the exact coordinates of its
+    /// projected design. A later equal design reuses the stored candidate, without a callback or a
+    /// reserved budget row, and the result counts it in `reused_evaluations`. On integer and coarse
+    /// mixed domains, a contracting population projects many trials onto evaluated lattice points.
+    /// Initialization, differential evolution, the genetic algorithm, and direct sampling reserve
+    /// only the designs that need a call. Particle swarm, CMA-ES, and Pareto search reserve their
+    /// complete batch before they draw it, and release the unused rows.
+    /// Tradeoff: callback counts fall and a budget-limited run continues further, so its result can
+    /// differ. The reuse assumes deterministic models: a noisy or stateful callback gets fewer fresh
+    /// observations. The map grows with the number of distinct evaluated designs.
+    pub reuse_equal_designs: bool,
 }
 
 impl Default for PopulationFeasibilityOptions {
@@ -2039,6 +2106,8 @@ impl Default for PopulationFeasibilityOptions {
             max_constraint_evaluations: None,
             integer_projection: IntegerProjection::TiesToEven,
             infeasible_spread: InfeasibleSpreadPolicy::ContinueSearch,
+            infeasible_objective: InfeasibleObjectiveEvaluation::Evaluate,
+            reuse_equal_designs: false,
         }
     }
 }
@@ -2048,8 +2117,12 @@ impl Default for PopulationFeasibilityOptions {
 pub struct FeasiblePopulationCandidate {
     /// Finite bounded design with each declared integer coordinate projected before evaluation.
     pub point: Array1<f64>,
-    /// Original finite scalar. None means an invoked nonfinite objective under the Reject policy.
+    /// Original finite scalar. None means an invoked nonfinite objective under the Reject policy,
+    /// or an objective that `objective_skipped` reports as not invoked.
     pub objective_value: Option<f64>,
+    /// True when `InfeasibleObjectiveEvaluation::Skip` skipped the objective at this design,
+    /// because a residual violated its tolerance. False whenever the objective was invoked.
+    pub objective_skipped: bool,
     /// Original residual vectors. Empty vectors mean that no constraint family was declared.
     pub residuals: ConstraintResiduals,
     /// True when the projected point passed the original inclusive box and integer-domain check.
@@ -2263,6 +2336,9 @@ pub struct FeasiblePopulationResult {
     pub counts: EvaluationCounts,
     /// Number of nonfinite objective observations under Reject.
     pub invalid_objectives: usize,
+    /// Designs that reused the stored observation of an equal design under `reuse_equal_designs`,
+    /// without a callback. Zero when the option is off.
+    pub reused_evaluations: usize,
     /// Completed generations/batches, independent of history retention.
     pub n_iterations: usize,
     /// Whether the final current objective population passed the configured spread test.
@@ -2302,10 +2378,13 @@ pub struct FeasiblePopulationResult {
 /// Infeasible pairs compare the largest tolerance-adjusted excess, then their finite objectives.
 /// This search path differs from a scalar penalty, so results move, and a run can use more
 /// evaluations, because objective agreement alone cannot stop an infeasible population.
-/// Reserve both original callback slots before evaluating each selected batch. Evaluate constraints
-/// first and the original objective second. Callback failures propagate without reclassification.
+/// Reserve both original callback slots before evaluating each selected batch. By default, evaluate
+/// the original objective first and the constraints second. `feasibility.infeasible_objective`
+/// can evaluate the constraints first and skip the objective at a design that violates them.
+/// Callback failures propagate without reclassification.
 /// Integer projection occurs after feasible donor shortening and crossover. Repeated lattice designs
-/// remain separate population rows and consume actual callback calls. This does not enumerate the lattice.
+/// remain separate population rows and, by default, consume actual callback calls;
+/// `feasibility.reuse_equal_designs` reuses their stored observations. This does not enumerate the lattice.
 /// By default, objective spread cannot stop a population containing physically infeasible members.
 pub fn differential_evolution_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
@@ -2362,7 +2441,8 @@ pub fn differential_evolution_with_callbacks(
             status = FeasiblePopulationStop::FixedDomain;
         } else {
             for iteration in 1..=options.population.max_iterations {
-                let previous = state.clone();
+                // Only a custom convergence callback reads the previous population.
+                let previous = callbacks.convergence.is_some().then(|| state.clone());
                 let previous_best = physical_incumbent(&run).cloned();
                 let starting = Array2::from_shape_fn((n, d), |(i, j)| state[i].point[j]);
                 let mut donors = starting.clone();
@@ -2375,11 +2455,11 @@ pub fn differential_evolution_with_callbacks(
                     let indices = distinct_three_excluding(n, row, rng);
                     let [a, b, c] = indices;
                     sources.push(indices);
-                    let direction = &starting.row(b) - &starting.row(c);
                     let factor = options.mutation_factor;
                     for column in 0..d {
-                        donors[(row, column)] =
-                            (starting[(a, column)] + factor * direction[column]).clamp(
+                        let difference = starting[(b, column)] - starting[(c, column)];
+                        donors[(row, column)] = (starting[(a, column)] + factor * difference)
+                            .clamp(
                                 problem.bounds.lower()[column],
                                 problem.bounds.upper()[column],
                             );
@@ -2410,7 +2490,16 @@ pub fn differential_evolution_with_callbacks(
                     trials.row_mut(row).assign(&projected);
                     evaluate[row] = trials.row(row) != starting.row(row);
                 }
-                let required = evaluate.iter().filter(|&&x| x).count();
+                // Reserve only the changed trials that need a call.
+                let required = run
+                    .reuse_flags(
+                        (0..n)
+                            .filter(|&row| evaluate[row])
+                            .map(|row| trials.row(row)),
+                    )
+                    .iter()
+                    .filter(|reused| !**reused)
+                    .count();
                 if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
                     status = stop;
                     break;
@@ -2443,7 +2532,7 @@ pub fn differential_evolution_with_callbacks(
                 if let Some(stop) = physical_convergence(
                     &run,
                     &state,
-                    &previous,
+                    previous.as_deref(),
                     previous_best.as_ref(),
                     iteration,
                     callbacks,
@@ -2482,7 +2571,9 @@ pub struct DirectSamplingOptions {
 /// with no admissible integer before drawing samples or invoking models. Explicit rows must be finite
 /// and inside the original box before projection. They do not override either callback budget.
 /// Return original residuals, separate callback counts, and best-feasible/violation/objective evidence.
-/// Evaluate constraints first and the original objective second for every reserved design.
+/// By default, evaluate the original objective first and the constraints second for every reserved
+/// design. `feasibility.infeasible_objective` can evaluate the constraints first and skip the
+/// objective at a design that violates them.
 /// Check a finite objective threshold only after a completed batch and only at a physically feasible
 /// finite incumbent. Finishing samples or exhausting either independent budget is unsuccessful.
 /// With automatic batching, a short final budget batch is still evaluated. Explicit batch sizes
@@ -2637,17 +2728,27 @@ pub fn brute_force_sampling_with_callbacks(
     while processed < pair_count {
         let remaining = pair_count - processed;
         let count = batch.min(remaining);
-        if let Some(stop) = run.reserve_batch(count, problem.constraints.is_some()) {
+        let end = processed + count;
+        let points = (processed..end)
+            .map(|row| {
+                if run.allow_outside {
+                    Ok(candidates.row(row).to_owned())
+                } else {
+                    domain.project(candidates.row(row), problem.bounds)
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        // Reserve only the batch designs that need a call.
+        let required = run
+            .reuse_flags(points.iter().map(|point| point.view()))
+            .iter()
+            .filter(|reused| !**reused)
+            .count();
+        if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
             status = stop;
             break;
         }
-        let end = processed + count;
-        for row in processed..end {
-            let point = if run.allow_outside {
-                candidates.row(row).to_owned()
-            } else {
-                domain.project(candidates.row(row), problem.bounds)?
-            };
+        for point in points {
             state.push(run.evaluate(problem, &domain, point)?);
         }
         processed = end;
@@ -2783,6 +2884,10 @@ struct PhysicalPopulationRun<'options> {
     started: Instant,
     outside_points: SamplingOutsidePolicy,
     allow_outside: bool,
+    /// Evaluated candidates by exact design key. Present only under `reuse_equal_designs`.
+    observations: Option<HashMap<Vec<u64>, FeasiblePopulationCandidate>>,
+    /// Designs that reused a stored observation without a callback.
+    reused: usize,
 }
 
 impl<'options> PhysicalPopulationRun<'options> {
@@ -2812,7 +2917,27 @@ impl<'options> PhysicalPopulationRun<'options> {
             started: Instant::now(),
             outside_points: SamplingOutsidePolicy::Reject,
             allow_outside: false,
+            observations: feasibility.reuse_equal_designs.then(HashMap::new),
+            reused: 0,
         }
+    }
+
+    /// Return one flag per design: true when the design will reuse an observation.
+    /// A design reuses an observation when the map holds an equal design, or when an equal design
+    /// comes earlier in the same list, because that one is evaluated and stored first.
+    /// Every flag is false when `reuse_equal_designs` is off.
+    fn reuse_flags<'a>(&self, points: impl IntoIterator<Item = ArrayView1<'a, f64>>) -> Vec<bool> {
+        let Some(observations) = self.observations.as_ref() else {
+            return points.into_iter().map(|_| false).collect();
+        };
+        let mut batch = std::collections::HashSet::new();
+        points
+            .into_iter()
+            .map(|point| {
+                let key = owned_design_key(point);
+                observations.contains_key(&key) || !batch.insert(key)
+            })
+            .collect()
     }
 
     /// Return which independent hard cap cannot reserve count complete original-model observations.
@@ -2838,6 +2963,7 @@ impl<'options> PhysicalPopulationRun<'options> {
     }
 
     /// Reserve a complete paired observation batch before either callback channel starts.
+    /// The rows that the previous batch reserved but did not use are released first.
     fn reserve_batch(
         &mut self,
         count: usize,
@@ -2846,6 +2972,7 @@ impl<'options> PhysicalPopulationRun<'options> {
         if let Some(stop) = self.budget_stop(count, has_constraints) {
             return Some(stop);
         }
+        self.reservation = None;
         match self
             .ledger
             .reserve(count, if has_constraints { count } else { 0 })
@@ -2859,13 +2986,29 @@ impl<'options> PhysicalPopulationRun<'options> {
         }
     }
 
-    /// Invoke the original objective then physical constraints at one fully projected reserved design.
+    /// Invoke the original objective and the physical constraints at one fully projected design.
+    ///
+    /// By default the objective runs first and the constraints second. Under
+    /// `InfeasibleObjectiveEvaluation::Skip` the constraints run first, and the objective runs
+    /// only when every residual meets its tolerance. Under `reuse_equal_designs`, an equal design
+    /// that was evaluated before returns its stored candidate without a callback or a reserved row.
+    /// Otherwise the design uses one reserved row per invoked callback.
     fn evaluate(
         &mut self,
         problem: &mut PopulationProblem<'_, '_>,
         domain: &IntegerDomain,
         point: Array1<f64>,
     ) -> Result<FeasiblePopulationCandidate> {
+        let key = self
+            .observations
+            .as_ref()
+            .map(|_| owned_design_key(point.view()));
+        if let Some((observations, key)) = self.observations.as_ref().zip(key.as_ref())
+            && let Some(known) = observations.get(key)
+        {
+            self.reused += 1;
+            return Ok(known.clone());
+        }
         if self.reserved_rows == 0
             && self
                 .reserve_batch(1, problem.constraints.is_some())
@@ -2879,12 +3022,17 @@ impl<'options> PhysicalPopulationRun<'options> {
                 "a projected proposal failed domain verification".into(),
             ));
         }
-        self.reservation
-            .as_mut()
-            .expect("paired operation was reserved")
-            .begin_objective(1)?;
-        self.counts = self.ledger.counts();
-        let scalar = problem.objective.evaluate(point.view())?;
+        let constraints_first =
+            self.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip;
+        let mut scalar = None;
+        if !constraints_first {
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved")
+                .begin_objective(1)?;
+            self.counts = self.ledger.counts();
+            scalar = Some(problem.objective.evaluate(point.view())?);
+        }
         let (residuals, physical, violation) =
             if let Some(constraints) = problem.constraints.as_mut() {
                 self.reservation
@@ -2903,34 +3051,49 @@ impl<'options> PhysicalPopulationRun<'options> {
                     0.0,
                 )
             };
+        // Constraints first: the objective of a design that violates a residual is not needed.
+        if constraints_first && physical {
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved")
+                .begin_objective(1)?;
+            self.counts = self.ledger.counts();
+            scalar = Some(problem.objective.evaluate(point.view())?);
+        }
         self.reserved_rows -= 1;
         self.counts = self.ledger.counts();
-        let objective_value = if scalar.is_finite() {
-            Some(scalar)
-        } else {
-            if self.options.invalid_objective != InvalidObjectivePolicy::Reject
-                && !(self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity
-                    && scalar == f64::INFINITY)
-            {
-                return Err(DesignOptError::Evaluation(
-                    "objective must be finite or an explicitly accepted positive-infinite merit"
-                        .into(),
-                ));
+        let objective_value = match scalar {
+            None => None,
+            Some(scalar) if scalar.is_finite() => Some(scalar),
+            Some(scalar) => {
+                if self.options.invalid_objective != InvalidObjectivePolicy::Reject
+                    && !(self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity
+                        && scalar == f64::INFINITY)
+                {
+                    return Err(DesignOptError::Evaluation(
+                        "objective must be finite or an explicitly accepted positive-infinite merit"
+                            .into(),
+                    ));
+                }
+                self.invalid += 1;
+                (scalar == f64::INFINITY
+                    && self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity)
+                    .then_some(scalar)
             }
-            self.invalid += 1;
-            (scalar == f64::INFINITY
-                && self.options.invalid_objective == InvalidObjectivePolicy::PositiveInfinity)
-                .then_some(scalar)
         };
         let candidate = FeasiblePopulationCandidate {
             point,
             objective_value,
+            objective_skipped: scalar.is_none(),
             domain_feasible,
             physically_feasible: domain_feasible && physical,
             raw_violation: residuals.violation(),
             residuals,
             violation,
         };
+        if let Some((observations, key)) = self.observations.as_mut().zip(key) {
+            observations.insert(key, candidate.clone());
+        }
         if candidate.physically_feasible
             && candidate.objective_value.is_some_and(f64::is_finite)
             && self
@@ -3062,6 +3225,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_objective: self.best_objective,
             counts: self.ledger.counts(),
             invalid_objectives: self.invalid,
+            reused_evaluations: self.reused,
             n_iterations: self.completed,
             population_spread_satisfied: spread,
             all_physical_feasible: physical,
@@ -3263,7 +3427,13 @@ fn initialize_physical(
     }
     run.initial_plan = Some(projected.clone());
     let mut state = Vec::with_capacity(n);
-    if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
+    // Reserve only the designs that need a call; equal designs reuse the first observation.
+    let required = run
+        .reuse_flags(projected.rows())
+        .iter()
+        .filter(|reused| !**reused)
+        .count();
+    if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
         return Ok((state, Some(stop)));
     }
     for row in projected.rows() {
@@ -3276,10 +3446,12 @@ fn initialize_physical(
 }
 
 /// Apply the declared convergence callback or objective spread, with separate physical qualification.
+/// `previous` is the population before this generation. Only a custom convergence callback reads it,
+/// so a solver may pass None when `callbacks.convergence` is None.
 fn physical_convergence(
     run: &PhysicalPopulationRun<'_>,
     state: &[FeasiblePopulationCandidate],
-    previous: &[FeasiblePopulationCandidate],
+    previous: Option<&[FeasiblePopulationCandidate]>,
     previous_best: Option<&FeasiblePopulationCandidate>,
     iteration: usize,
     callbacks: &mut PopulationCallbacks<'_>,
@@ -3288,7 +3460,7 @@ fn physical_convergence(
         let converged = callback(&PopulationConvergenceState {
             iteration,
             population: state,
-            population_previous: Some(previous),
+            population_previous: previous,
             optimum: physical_incumbent(run),
             optimum_previous: previous_best,
             counts: run.counts,
@@ -3391,7 +3563,8 @@ pub fn particle_swarm_with_callbacks(
             status = stop;
             break;
         }
-        let previous = state.clone();
+        // Only a custom convergence callback reads the previous population.
+        let previous = callbacks.convergence.is_some().then(|| state.clone());
         let previous_best = physical_incumbent(&run).cloned();
         let starting = physical_points(&state, d);
         let starting_personal = physical_points(&personal, d);
@@ -3462,7 +3635,7 @@ pub fn particle_swarm_with_callbacks(
         if let Some(stop) = physical_convergence(
             &run,
             &state,
-            &previous,
+            previous.as_deref(),
             previous_best.as_ref(),
             iteration,
             callbacks,
@@ -3567,6 +3740,11 @@ pub fn genetic_algorithm_with_callbacks(
     }
     if let GeneticMutation::Gaussian { relative_scale } = options.mutation {
         nonnegative(relative_scale, "mutation relative_scale")?;
+    }
+    if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+        return input_error(
+            "the genetic algorithm needs finite objectives for selection; it cannot skip the objective at infeasible designs",
+        );
     }
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     let bounds = problem.bounds;
@@ -3783,12 +3961,17 @@ pub fn genetic_algorithm_with_callbacks(
             .map(|(a, b)| *a || *b)
             .collect();
         let reused = matching_population_rows(&candidates, &starting, &changed);
-        let evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
-        let required = changed
-            .iter()
-            .zip(&reused)
-            .filter(|(changed, known)| **changed && known.is_none())
-            .count();
+        let mut evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
+        // Under `reuse_equal_designs`, a changed row can also reuse an observation of an earlier
+        // generation or of an equal sibling in this batch.
+        let pending: Vec<usize> = (0..n)
+            .filter(|&row| changed[row] && reused[row].is_none())
+            .collect();
+        let stored = run.reuse_flags(pending.iter().map(|&row| candidates.row(row)));
+        for (&row, &hit) in pending.iter().zip(&stored) {
+            evaluation_is_reused[row] |= hit;
+        }
+        let required = stored.iter().filter(|hit| !**hit).count();
         if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
             status = stop;
             break;
@@ -3837,7 +4020,7 @@ pub fn genetic_algorithm_with_callbacks(
         if let Some(stop) = physical_convergence(
             &run,
             &state,
-            &previous,
+            Some(&previous),
             previous_best.as_ref(),
             iteration,
             callbacks,
@@ -3915,6 +4098,11 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             "CMA-ES uses its Gaussian distribution; initialization sampling callbacks are unsupported",
         );
     }
+    if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
+        return input_error(
+            "CMA-ES selects parents among finite objectives; it cannot skip the objective at infeasible designs",
+        );
+    }
     let bounds = problem.bounds;
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     validate_widths(bounds)?;
@@ -3989,6 +4177,10 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
     );
     let mut covariance = DMatrix::<f64>::identity(d, d);
+    // Eigenpairs of the covariance, C = V diag(lambda) V^T. The update step produces them, so
+    // the next generation samples from them without a second decomposition.
+    let mut eigenvalues = DVector::<f64>::from_element(d, 1.0);
+    let mut eigenvectors = DMatrix::<f64>::identity(d, d);
     let mut pc = DVector::<f64>::zeros(d);
     let mut ps = DVector::<f64>::zeros(d);
     let mut sigma = options.initial_step_size;
@@ -3998,18 +4190,12 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             status = stop;
             break;
         }
-        let previous = state.clone();
+        // Only a custom convergence callback reads the previous population.
+        let previous = callbacks.convergence.is_some().then(|| state.clone());
         let previous_best = physical_incumbent(&run).cloned();
-        let Some((eigenvalues, eigenvectors)) = symmetric_eigensystem(&covariance) else {
-            status = FeasiblePopulationStop::NumericalError;
-            break;
-        };
-        let root = &eigenvectors
-            * DMatrix::from_diagonal(&eigenvalues.map(f64::sqrt))
-            * eigenvectors.transpose();
-        let inverse_root = &eigenvectors
-            * DMatrix::from_diagonal(&eigenvalues.map(|x| 1.0 / x.sqrt()))
-            * eigenvectors.transpose();
+        // Sampling root C^(1/2) = V diag(sqrt(lambda)) V^T.
+        let root =
+            scaled_columns(&eigenvectors, &eigenvalues.map(f64::sqrt)) * eigenvectors.transpose();
         let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
         let starting_covariance = covariance.clone();
         let starting_sigma = sigma;
@@ -4070,7 +4256,8 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             mean_step += weights[parent] * &steps[parent];
             next_mean += weights[parent] * &normalized[index];
         }
-        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * (&inverse_root * &mean_step);
+        let whitened = inverse_root_product(&eigenvalues, &eigenvectors, &mean_step);
+        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
         let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
         if !step_path_norm.is_finite() {
             run.record(iteration, &state, None, &mut progress);
@@ -4089,17 +4276,18 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         }
         let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
         let proposed = old_weight * &covariance + c1 * &pc * pc.transpose() + cmu * rank_mu;
-        let Some((mut eigenvalues, eigenvectors)) = symmetric_eigensystem(&proposed) else {
+        let Some((mut next_values, next_vectors)) = symmetric_eigensystem(&proposed) else {
             run.record(iteration, &state, None, &mut progress);
             status = FeasiblePopulationStop::NumericalError;
             break;
         };
-        let maximum = eigenvalues.iter().copied().fold(0.0, f64::max).max(1e-300);
-        for value in eigenvalues.iter_mut() {
+        let maximum = next_values.iter().copied().fold(0.0, f64::max).max(1e-300);
+        for value in next_values.iter_mut() {
             *value = value.max(maximum * 1e-14);
         }
-        covariance =
-            &eigenvectors * DMatrix::from_diagonal(&eigenvalues) * eigenvectors.transpose();
+        covariance = scaled_columns(&next_vectors, &next_values) * next_vectors.transpose();
+        eigenvalues = next_values;
+        eigenvectors = next_vectors;
         let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
         sigma *= exponent.clamp(-50.0, 50.0).exp();
         mean = next_mean;
@@ -4141,7 +4329,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
             if let Some(stop) = physical_convergence(
                 &run,
                 &state,
-                &previous,
+                previous.as_deref(),
                 previous_best.as_ref(),
                 iteration,
                 callbacks,
@@ -4442,10 +4630,16 @@ pub fn pareto_search(
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
-    let mut hypervolume = target_hypervolume(
-        &archive_arrays(&archive, d, calls.expected.unwrap_or(0)).1,
-        target,
-    )?;
+    // Test the target first, so a run without a target copies no archive rows.
+    let mut hypervolume = match target {
+        Some(target) => target_hypervolume(
+            &archive_objectives(&archive, calls.expected.unwrap_or(0)),
+            target,
+        )?,
+        None => None,
+    };
+    // Ranks of the survivors from the last combined ranking. None before the first generation.
+    let mut survivor_ranks: Option<Vec<usize>> = None;
     let mut status = if initial_count < options.population_size {
         PopulationStop::MaxEvaluations
     } else if reaches_target(target, hypervolume) {
@@ -4461,7 +4655,20 @@ pub fn pareto_search(
                 status = PopulationStop::MaxEvaluations;
                 break;
             }
-            let (ranks, crowding) = rank_and_crowding(&state.objectives, options.front_tolerance)?;
+            let current: Vec<Option<&Array1<f64>>> =
+                state.objectives.iter().map(Option::as_ref).collect();
+            let (ranks, crowding) = match survivor_ranks.take() {
+                // The survivors are a rank-ordered prefix of the last combined ranking. Every
+                // dominator of a survivor has a lower rank, so it survived too, and the rank of the
+                // survivor among the survivors is the same. The crowding of a cut front changes,
+                // so the crowding of every survivor front is computed again.
+                Some(ranks) => {
+                    let crowding =
+                        front_crowding(&current, &lexicographic_order(&current), &ranks)?;
+                    (ranks, crowding)
+                }
+                None => rank_and_crowding(&current, options.front_tolerance)?,
+            };
             let mut offspring = Array2::zeros((offspring_count, d));
             for row in 0..offspring_count {
                 let a = pareto_tournament(&ranks, &crowding, rng);
@@ -4498,23 +4705,29 @@ pub fn pareto_search(
                 points: offspring,
                 objectives: values,
             };
-            let previous: Vec<Array1<f64>> = archive.iter().map(|(_, y)| y.clone()).collect();
-            merge_archive(
+            let previous_size = archive.len();
+            let update = merge_archive(
                 &mut archive,
                 &children,
                 options.front_tolerance,
                 options.archive_size_limit,
             )?;
-            let change = archive_change(&previous, &archive);
+            let change = archive_change(previous_size, &update, &archive, |(_, y)| y);
             stall = if change <= options.front_tolerance {
                 stall + 1
             } else {
                 0
             };
-            hypervolume = target_hypervolume(
-                &archive_arrays(&archive, d, calls.expected.unwrap_or(0)).1,
-                target,
-            )?;
+            // The hypervolume depends only on the archive rows and their order. A merge that adds
+            // no row keeps both, so the last value still holds.
+            let mut archive_rows = None;
+            if update.added
+                && let Some(target) = target
+            {
+                let rows = archive_objectives(&archive, calls.expected.unwrap_or(0));
+                hypervolume = target_hypervolume(&rows, target)?;
+                archive_rows = Some(rows);
+            }
             let mut combined = Array2::zeros((combined_count, d));
             combined
                 .slice_axis_mut(Axis(0), Slice::from(..options.population_size))
@@ -4524,7 +4737,9 @@ pub fn pareto_search(
                 .assign(&children.points);
             let mut combined_values = state.objectives;
             combined_values.extend(children.objectives);
-            let (ranks, crowding) = rank_and_crowding(&combined_values, options.front_tolerance)?;
+            let combined_refs: Vec<Option<&Array1<f64>>> =
+                combined_values.iter().map(Option::as_ref).collect();
+            let (ranks, crowding) = rank_and_crowding(&combined_refs, options.front_tolerance)?;
             let mut ordered: Vec<usize> = (0..combined_count).collect();
             ordered.sort_by(|&a, &b| {
                 ranks[a]
@@ -4532,11 +4747,13 @@ pub fn pareto_search(
                     .then_with(|| crowding[b].total_cmp(&crowding[a]))
             });
             let selected = &ordered[..options.population_size];
+            survivor_ranks = Some(selected.iter().map(|&i| ranks[i]).collect());
             state = MultiobjectivePopulation {
                 points: combined.select(ndarray::Axis(0), selected),
+                // The selected indices are distinct, so each observation moves out once.
                 objectives: selected
                     .iter()
-                    .map(|&i| combined_values[i].clone())
+                    .map(|&i| combined_values[i].take())
                     .collect(),
             };
             completed = iteration;
@@ -4544,8 +4761,10 @@ pub fn pareto_search(
             if options.history.retain || progress.is_some() {
                 let snapshots = options.history.populations;
                 let (designs, objectives) = if snapshots {
-                    let (x, y) = archive_arrays(&archive, d, calls.expected.unwrap_or(0));
-                    (Some(x), Some(y))
+                    let objectives = archive_rows.take().unwrap_or_else(|| {
+                        archive_objectives(&archive, calls.expected.unwrap_or(0))
+                    });
+                    (Some(archive_designs(&archive, d)), Some(objectives))
                 } else {
                     (None, None)
                 };
@@ -4562,7 +4781,8 @@ pub fn pareto_search(
                     selection_ranks: options
                         .history
                         .algorithm_details
-                        .then(|| selected.iter().map(|&i| ranks[i]).collect()),
+                        .then(|| survivor_ranks.clone())
+                        .flatten(),
                     selection_crowding: options
                         .history
                         .algorithm_details
@@ -4589,8 +4809,8 @@ pub fn pareto_search(
             }
         }
     }
-    let (pareto_designs, pareto_objectives) =
-        archive_arrays(&archive, d, calls.expected.unwrap_or(0));
+    let pareto_designs = archive_designs(&archive, d);
+    let pareto_objectives = archive_objectives(&archive, calls.expected.unwrap_or(0));
     let feasible = !archive.is_empty();
     let solver_status = status;
     if calls.ledger.exhausted() {
@@ -4625,16 +4845,11 @@ pub fn pareto_search(
     })
 }
 
-/// Return the hypervolume of archive objective rows for an optional target.
-/// Return None without a target or when the value overflows. An empty archive gives zero.
+/// Return the hypervolume of archive objective rows for a target.
+/// Return None when the value is unavailable, for example on overflow. An empty archive gives zero.
+/// Callers test for a target first, so a run without a target builds no objective matrix.
 /// Errors: the reference point width differs from the objective count.
-fn target_hypervolume(
-    objectives: &Array2<f64>,
-    target: Option<&HypervolumeTarget>,
-) -> Result<Option<f64>> {
-    let Some(target) = target else {
-        return Ok(None);
-    };
+fn target_hypervolume(objectives: &Array2<f64>, target: &HypervolumeTarget) -> Result<Option<f64>> {
     if objectives.nrows() == 0 {
         return Ok(Some(0.0));
     }
@@ -4744,33 +4959,22 @@ fn dominates(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>, tolerance: f64) -> 
 }
 
 /// Rank finite rows through their lexicographically earlier dominators, then compute front crowding.
-/// Invalid observations rank after all finite fronts and receive zero crowding.
+/// Invalid observations (None) rank after all finite fronts and receive zero crowding.
+/// Inputs: one finite objective vector or None per row, and the nonnegative dominance tolerance.
+/// Output: one rank and one crowding distance per row. Errors: a front span overflows.
 fn rank_and_crowding(
-    values: &[Option<Array1<f64>>],
+    values: &[Option<&Array1<f64>>],
     tolerance: f64,
 ) -> Result<(Vec<usize>, Vec<f64>)> {
-    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
-    order.sort_by(|&a, &b| {
-        values[a]
-            .as_ref()
-            .unwrap()
-            .iter()
-            .zip(values[b].as_ref().unwrap())
-            .find_map(|(a, b)| {
-                // Signed zeros compare equally, as they do in the weak-dominance relation.
-                let comparison = a.partial_cmp(b).unwrap();
-                (comparison != std::cmp::Ordering::Equal).then_some(comparison)
-            })
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    let order = lexicographic_order(values);
     let mut ranks = vec![0usize; values.len()];
     let mut max_rank = 0;
     for position in 0..order.len() {
         let i = order[position];
         for &j in &order[..position] {
             if dominates(
-                values[j].as_ref().unwrap().view(),
-                values[i].as_ref().unwrap().view(),
+                values[j].unwrap().view(),
+                values[i].unwrap().view(),
                 tolerance,
             ) {
                 ranks[i] = ranks[i].max(ranks[j] + 1);
@@ -4783,6 +4987,39 @@ fn rank_and_crowding(
             ranks[i] = max_rank + 1;
         }
     }
+    let crowding = front_crowding(values, &order, &ranks)?;
+    Ok((ranks, crowding))
+}
+
+/// Return the indices of the finite rows in lexicographic objective order.
+/// The sort is stable, so equal rows keep their input order. A dominator of a row is
+/// lexicographically smaller than that row, so it comes first in this order.
+fn lexicographic_order(values: &[Option<&Array1<f64>>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..values.len()).filter(|&i| values[i].is_some()).collect();
+    order.sort_by(|&a, &b| {
+        values[a]
+            .unwrap()
+            .iter()
+            .zip(values[b].unwrap())
+            .find_map(|(a, b)| {
+                // Signed zeros compare equally, as they do in the weak-dominance relation.
+                let comparison = a.partial_cmp(b).unwrap();
+                (comparison != std::cmp::Ordering::Equal).then_some(comparison)
+            })
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    order
+}
+
+/// Return the crowding distance of every finite row within its front, and zero for invalid rows.
+/// Inputs: the rows, the finite rows in `lexicographic_order`, and one rank per row. Each front
+/// holds the finite rows of one rank in that order. Errors: a front span overflows.
+fn front_crowding(
+    values: &[Option<&Array1<f64>>],
+    order: &[usize],
+    ranks: &[usize],
+) -> Result<Vec<f64>> {
+    let max_rank = order.iter().map(|&i| ranks[i]).max().unwrap_or(0);
     let mut crowding = vec![0.0; values.len()];
     for rank in 0..=max_rank {
         let indices: Vec<usize> = order
@@ -4790,21 +5027,18 @@ fn rank_and_crowding(
             .copied()
             .filter(|&i| ranks[i] == rank)
             .collect();
-        let front: Vec<Array1<f64>> = indices
-            .iter()
-            .map(|&i| values[i].as_ref().unwrap().clone())
-            .collect();
+        let front: Vec<&Array1<f64>> = indices.iter().map(|&i| values[i].unwrap()).collect();
         let distances = crowding_distances(&front)?;
         for (&i, distance) in indices.iter().zip(distances) {
             crowding[i] = distance;
         }
     }
-    Ok((ranks, crowding))
+    Ok(crowding)
 }
 
 /// Compute normalized neighboring objective gaps within one finite nondominated front.
 /// Boundary rows receive infinite distance. Reject overflowing raw spans, then scale accepted arithmetic.
-fn crowding_distances(values: &[Array1<f64>]) -> Result<Vec<f64>> {
+fn crowding_distances(values: &[&Array1<f64>]) -> Result<Vec<f64>> {
     let count = values.len();
     if count <= 2 {
         return Ok(vec![f64::INFINITY; count]);
@@ -4847,13 +5081,37 @@ fn pareto_tournament(ranks: &[usize], crowding: &[f64], rng: &mut impl Rng) -> u
     }
 }
 
+/// Report which rows one archive merge removed and added.
+///
+/// The archive change and the hypervolume reuse read this report instead of a copy of the
+/// archive before the merge.
+struct ArchiveUpdate {
+    /// Objective vectors of the rows that were in the archive before the merge and are gone after it.
+    removed: Vec<Array1<f64>>,
+    /// Final archive indices of the rows that the merge added and that are still present.
+    inserted: Vec<usize>,
+    /// Whether the merge added any row, also a row that a later child or the cap removed again.
+    /// A row leaves only after another row enters, and the cap acts only above its limit, so a
+    /// merge without an addition keeps the same rows in the same order.
+    added: bool,
+}
+
 /// Merge finite observations into the archive, remove exact duplicate pairs, and apply any crowding cap.
+///
+/// Inputs: the archive of design and objective rows, the evaluated rows, the nonnegative dominance
+/// tolerance, and an optional positive row cap. Output: the rows that the merge removed and added.
+/// Errors: the crowding span of a capped archive overflows.
 fn merge_archive(
     archive: &mut Vec<(Array1<f64>, Array1<f64>)>,
     population: &MultiobjectivePopulation,
     tolerance: f64,
     limit: Option<usize>,
-) -> Result<()> {
+) -> Result<ArchiveUpdate> {
+    // Rows `..old` were in the archive before this merge. Removal keeps the order, and new rows
+    // enter at the end, so the earlier rows always stay in front of the new ones.
+    let mut old = archive.len();
+    let mut removed = Vec::new();
+    let mut added = false;
     for (row, value) in population.objectives.iter().enumerate() {
         let Some(value) = value else {
             continue;
@@ -4864,25 +5122,83 @@ fn merge_archive(
         }) {
             continue;
         }
-        archive.retain(|(_, y)| !dominates(value.view(), y.view(), tolerance));
+        // Remove the rows that the new row dominates. Keep the objectives of the earlier rows.
+        let dominated =
+            |(_, y): &mut (Array1<f64>, Array1<f64>)| dominates(value.view(), y.view(), tolerance);
+        let before = archive.len();
+        removed.extend(archive.extract_if(..old, dominated).map(|(_, y)| y));
+        old -= before - archive.len();
+        archive.extract_if(old.., dominated).for_each(drop);
         archive.push((point.to_owned(), value.clone()));
+        added = true;
     }
-    if let Some(limit) = limit
-        && archive.len() > limit
-    {
-        let values: Vec<Array1<f64>> = archive.iter().map(|(_, y)| y.clone()).collect();
-        let crowding = crowding_distances(&values)?;
-        let mut order: Vec<usize> = (0..archive.len()).collect();
-        order.sort_by(|&a, &b| crowding[b].total_cmp(&crowding[a]));
-        *archive = order[..limit].iter().map(|&i| archive[i].clone()).collect();
-    }
-    Ok(())
+    let inserted = cap_archive(archive, limit, old, &mut removed, |(_, y)| y, |(_, y)| y)?;
+    Ok(ArchiveUpdate {
+        removed,
+        inserted,
+        added,
+    })
 }
 
-/// Return the symmetric raw-objective Hausdorff distance, or infinity for different/empty front sizes.
+/// Apply an optional archive cap: keep the `limit` rows with the largest crowding distance.
+///
+/// Inputs: the merged archive, the optional cap, the count `old` of leading rows that were in the
+/// archive before the merge, the list of removed objective vectors, and two accessors that borrow
+/// or take the objective vector of a row. The cap moves the objectives of each earlier row that it
+/// drops into `removed`. Output: the final indices of the kept rows at or after `old`.
+/// Errors: the crowding span overflows.
+fn cap_archive<T>(
+    archive: &mut Vec<T>,
+    limit: Option<usize>,
+    old: usize,
+    removed: &mut Vec<Array1<f64>>,
+    objectives: impl Fn(&T) -> &Array1<f64>,
+    into_objectives: impl Fn(T) -> Array1<f64>,
+) -> Result<Vec<usize>> {
+    let Some(limit) = limit.filter(|&limit| archive.len() > limit) else {
+        return Ok((old..archive.len()).collect());
+    };
+    let values: Vec<&Array1<f64>> = archive.iter().map(&objectives).collect();
+    let crowding = crowding_distances(&values)?;
+    let mut order: Vec<usize> = (0..archive.len()).collect();
+    order.sort_by(|&a, &b| crowding[b].total_cmp(&crowding[a]));
+    let mut rows: Vec<Option<T>> = archive.drain(..).map(Some).collect();
+    let mut inserted = Vec::new();
+    for &index in &order[..limit] {
+        if index >= old {
+            inserted.push(archive.len());
+        }
+        archive.push(
+            rows[index]
+                .take()
+                .expect("each archive row is kept at most once"),
+        );
+    }
+    removed.extend(rows.into_iter().take(old).flatten().map(into_objectives));
+    Ok(inserted)
+}
+
+/// Return the symmetric raw-objective Hausdorff distance between the archive before and after one
+/// merge, or infinity for different or empty archive sizes.
+///
+/// Inputs: the archive size before the merge, the merge report, and the final archive with an
+/// accessor for the objective vector of a row. Output: a nonnegative distance, or infinity.
+///
+/// The distance is the largest distance from a row of one archive to the nearest row of the other
+/// archive, in both directions. A row that is present before and after the merge has distance
+/// zero to itself, so it raises neither largest distance. Only a removed row (forward term, to the
+/// final rows) and an inserted row (reverse term, to the previous rows) can raise it. The previous
+/// rows are the kept rows and the removed rows. Without a changed row the change is zero.
+/// Distances are nonnegative and never NaN for finite objectives, so the largest distance over the
+/// changed rows equals the largest distance over all rows.
 /// Use repeated hypot so large finite distances do not overflow during intermediate squaring.
-fn archive_change(previous: &[Array1<f64>], current: &[(Array1<f64>, Array1<f64>)]) -> f64 {
-    if previous.is_empty() || previous.len() != current.len() {
+fn archive_change<T>(
+    previous_size: usize,
+    update: &ArchiveUpdate,
+    current: &[T],
+    objectives: impl Fn(&T) -> &Array1<f64>,
+) -> f64 {
+    if previous_size == 0 || previous_size != current.len() {
         return f64::INFINITY;
     }
     let distance = |a: &Array1<f64>, b: &Array1<f64>| {
@@ -4890,20 +5206,34 @@ fn archive_change(previous: &[Array1<f64>], current: &[(Array1<f64>, Array1<f64>
             .zip(b)
             .fold(0.0f64, |norm, (a, b)| norm.hypot(a - b))
     };
-    let forward = previous
+    let forward = update
+        .removed
         .iter()
         .map(|a| {
             current
                 .iter()
-                .map(|(_, b)| distance(a, b))
+                .map(|b| distance(a, objectives(b)))
                 .fold(f64::INFINITY, f64::min)
         })
         .fold(0.0, f64::max);
-    let reverse = current
+    if update.inserted.is_empty() {
+        return forward;
+    }
+    let mut is_inserted = vec![false; current.len()];
+    for &index in &update.inserted {
+        is_inserted[index] = true;
+    }
+    let reverse = update
+        .inserted
         .iter()
-        .map(|(_, a)| {
-            previous
+        .map(|&index| {
+            let a = objectives(&current[index]);
+            current
                 .iter()
+                .zip(&is_inserted)
+                .filter(|(_, inserted)| !**inserted)
+                .map(|(b, _)| objectives(b))
+                .chain(&update.removed)
                 .map(|b| distance(a, b))
                 .fold(f64::INFINITY, f64::min)
         })
@@ -4911,16 +5241,17 @@ fn archive_change(previous: &[Array1<f64>], current: &[(Array1<f64>, Array1<f64>
     forward.max(reverse)
 }
 
-/// Copy archive designs and objective vectors into aligned row-major matrices, preserving order.
-fn archive_arrays(
+/// Copy the archive designs into a row-major matrix, preserving the archive order.
+fn archive_designs(archive: &[(Array1<f64>, Array1<f64>)], dimension: usize) -> Array2<f64> {
+    Array2::from_shape_fn((archive.len(), dimension), |(i, j)| archive[i].0[j])
+}
+
+/// Copy the archive objective vectors into a row-major matrix, preserving the archive order.
+fn archive_objectives(
     archive: &[(Array1<f64>, Array1<f64>)],
-    dimension: usize,
     objective_count: usize,
-) -> (Array2<f64>, Array2<f64>) {
-    (
-        Array2::from_shape_fn((archive.len(), dimension), |(i, j)| archive[i].0[j]),
-        Array2::from_shape_fn((archive.len(), objective_count), |(i, j)| archive[i].1[j]),
-    )
+) -> Array2<f64> {
+    Array2::from_shape_fn((archive.len(), objective_count), |(i, j)| archive[i].1[j])
 }
 
 /// Group adjacent sorted Pareto violations into dense ranks without changing feasibility.
@@ -4955,6 +5286,17 @@ pub struct ParetoProblem<'model, 'constraint> {
     pub integer_variables: Vec<usize>,
     /// Infeasible-rank grouping. Defaults match NumPy isclose's relative/absolute tolerances.
     pub violation_ties: ParetoViolationTies,
+    /// Check the constraints of every archive row again after the search. Default: true.
+    ///
+    /// With constraints, the final check costs one constraint call per archive row and can reject
+    /// a row that a stateful or noisy constraint callback accepted during the search. When false,
+    /// the result returns the observed archive with its search residuals: no final constraint
+    /// call, `archive_verification_complete` is false, `verify_final_archive` in the result is
+    /// false, and `final_hypervolume` is the last search value, not a value of checked rows.
+    /// Success then rests on the search observations alone. Tradeoff: it saves the archive size
+    /// in constraint calls, and loses the independent second check. Without constraints, there is
+    /// nothing to check and the setting has no effect.
+    pub verify_final_archive: bool,
 }
 
 impl<'model, 'constraint> ParetoProblem<'model, 'constraint> {
@@ -4966,6 +5308,7 @@ impl<'model, 'constraint> ParetoProblem<'model, 'constraint> {
             constraints: None,
             integer_variables: Vec::new(),
             violation_ties: ParetoViolationTies::default(),
+            verify_final_archive: true,
         }
     }
 }
@@ -4975,8 +5318,12 @@ impl<'model, 'constraint> ParetoProblem<'model, 'constraint> {
 pub struct FeasibleParetoCandidate {
     /// Finite projected design.
     pub point: Array1<f64>,
-    /// Finite original vector, or None for an invoked invalid vector under Reject.
+    /// Finite original vector, or None for an invoked invalid vector under Reject, or for an
+    /// objective that `objective_skipped` reports as not invoked.
     pub objectives: Option<Array1<f64>>,
+    /// True when `InfeasibleObjectiveEvaluation::Skip` skipped the vector objective at this design,
+    /// because a residual violated its tolerance. False whenever the objective was invoked.
+    pub objective_skipped: bool,
     /// Original inequality and equality residuals at this point.
     pub residuals: ConstraintResiduals,
     /// Whether the point satisfies the box and declared integer restrictions.
@@ -5031,13 +5378,19 @@ pub struct FeasibleParetoResult {
     /// Archive before final verification, retained even if its complete verification cannot fit the cap.
     pub observed_archive: Vec<FeasibleParetoCandidate>,
     /// True when every observed archive row received the requested independent final physical check.
+    /// False when the check did not fit a budget, or when constraints exist and
+    /// `verify_final_archive` is false.
     pub archive_verification_complete: bool,
+    /// The `verify_final_archive` setting of the problem. False means that the archive rows carry
+    /// only their search residuals and that `final_hypervolume` was not computed again.
+    pub verify_final_archive: bool,
     /// Observed archive rows rejected by final residual checks, with their new original residuals.
     pub verification_rejections: Vec<FeasibleParetoCandidate>,
     /// True when independently qualified archive rows remain.
     pub feasible: bool,
     /// Archive-stall or fixed-domain stop, or a hypervolume target that the checked archive still
-    /// reaches, with a nonempty independently qualified finite archive.
+    /// reaches, with a nonempty independently qualified finite archive. Without the final check
+    /// (`verify_final_archive` false), the search observations alone qualify the archive.
     pub success: bool,
     /// Stop reason. Final residual-budget exhaustion overrides search termination.
     pub status: FeasiblePopulationStop,
@@ -5049,6 +5402,9 @@ pub struct FeasibleParetoResult {
     pub counts: EvaluationCounts,
     /// Nonfinite objective vectors retained under Reject.
     pub invalid_objectives: usize,
+    /// Designs that reused the stored observation of an equal design under `reuse_equal_designs`,
+    /// without a callback. Zero when the option is off.
+    pub reused_evaluations: usize,
     /// Lowest-violation observation, including feasible zero-violation records.
     pub best_violation: Option<FeasibleParetoCandidate>,
     /// Lowest-violation physically infeasible observation, retained after feasibility is found.
@@ -5083,7 +5439,8 @@ pub struct FeasibleParetoResult {
 /// Approximate constrained mixed-domain tradeoffs using feasible-first ranks and objective crowding.
 /// Inputs use ParetoProblem, existing Pareto options, explicit randomness, and physical domain policies.
 /// Return original vector/residual evidence with separate hard callback caps and optional diagnostics.
-/// Project before both callbacks. Recheck every returned archive row's original physical constraints.
+/// Project before both callbacks. By default, recheck every returned archive row's original physical
+/// constraints; `ParetoProblem::verify_final_archive` can skip this final check.
 pub fn pareto_search_with_domain(
     problem: &mut ParetoProblem<'_, '_>,
     initial: Option<ArrayView2<'_, f64>>,
@@ -5194,7 +5551,9 @@ pub fn pareto_search_with_callbacks(
         let point = domain.project(row.view(), bounds)?;
         row.assign(&point);
     }
-    if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
+    // Reserve only the designs that need a call; equal designs reuse the first observation.
+    let required = run.required_evaluations(initial_plan.rows());
+    if let Some(stop) = run.reserve_batch(required, problem.constraints.is_some()) {
         status = stop;
     } else {
         for row in initial_plan.rows() {
@@ -5207,7 +5566,13 @@ pub fn pareto_search_with_callbacks(
     let mut history = Vec::new();
     let mut completed = 0;
     let mut stall = 0;
-    let mut hypervolume = target_hypervolume(&physical_archive_objectives(&archive), target)?;
+    // Test the target first, so a run without a target copies no archive rows.
+    let mut hypervolume = match target {
+        Some(target) => target_hypervolume(&physical_archive_objectives(&archive), target)?,
+        None => None,
+    };
+    // Ranks of the survivors from the last combined ranking. None before the first generation.
+    let mut survivor_ranks: Option<Vec<usize>> = None;
     if state.len() == n {
         if reaches_target(target, hypervolume) {
             status = FeasiblePopulationStop::ObjectiveThreshold;
@@ -5221,10 +5586,13 @@ pub fn pareto_search_with_callbacks(
                     status = stop;
                     break;
                 }
+                // The survivors keep their ranks from the last combined ranking; see
+                // `physical_pareto_ranking` for why they are equal.
                 let (ranks, crowding) = physical_pareto_ranking(
                     &state,
                     options.front_tolerance,
                     problem.violation_ties,
+                    survivor_ranks.take(),
                 )?;
                 let mut children = Array2::zeros((offspring_count, d));
                 let mut finite = true;
@@ -5259,32 +5627,32 @@ pub fn pareto_search_with_callbacks(
                     status = FeasiblePopulationStop::NumericalError;
                     break;
                 }
-                let previous: Vec<_> = archive
-                    .iter()
-                    .filter_map(|x: &FeasibleParetoCandidate| x.objectives.clone())
-                    .collect();
                 let offspring = children
                     .rows()
                     .into_iter()
                     .map(|row| run.evaluate(problem, &domain, row.to_owned()))
                     .collect::<Result<Vec<_>>>()?;
-                merge_physical_archive(&mut archive, &offspring, options)?;
-                let pairs: Vec<_> = archive
-                    .iter()
-                    .map(|x| (x.point.clone(), x.objectives.as_ref().unwrap().clone()))
-                    .collect();
-                let change = archive_change(&previous, &pairs);
+                let previous_size = archive.len();
+                let update = merge_physical_archive(&mut archive, &offspring, options)?;
+                let change = archive_change(previous_size, &update, &archive, archived_objectives);
                 stall = if change <= options.front_tolerance {
                     stall + 1
                 } else {
                     0
                 };
-                hypervolume = target_hypervolume(&physical_archive_objectives(&archive), target)?;
+                // A merge that adds no row keeps the archive row for row, so the value holds.
+                if update.added
+                    && let Some(target) = target
+                {
+                    hypervolume =
+                        target_hypervolume(&physical_archive_objectives(&archive), target)?;
+                }
                 state.extend(offspring);
                 let (ranks, crowding) = physical_pareto_ranking(
                     &state,
                     options.front_tolerance,
                     problem.violation_ties,
+                    None,
                 )?;
                 let mut order: Vec<_> = (0..state.len()).collect();
                 order.sort_by(|&a, &b| {
@@ -5301,7 +5669,14 @@ pub fn pareto_search_with_callbacks(
                     .history
                     .algorithm_details
                     .then(|| order.iter().map(|&i| crowding[i]).collect());
-                state = order.into_iter().map(|i| state[i].clone()).collect();
+                survivor_ranks = Some(order.iter().map(|&i| ranks[i]).collect());
+                // The selected indices are distinct, so each survivor moves out once.
+                let mut rows: Vec<Option<FeasibleParetoCandidate>> =
+                    state.into_iter().map(Some).collect();
+                state = order
+                    .into_iter()
+                    .map(|i| rows[i].take().expect("each survivor is selected once"))
+                    .collect();
                 completed = iteration;
                 let mut stopped = false;
                 if options.history.retain || progress.is_some() {
@@ -5341,9 +5716,14 @@ pub fn pareto_search_with_callbacks(
     }
     let solver_status = status;
     let observed_archive = archive.clone();
+    // Release the rows that the last batch reserved but did not use.
+    run.reservation = None;
+    // `verified` is true when the required final check, if any, covered every archive row.
     let mut verified = true;
     let mut verification_rejections = Vec::new();
-    if let Some(constraints) = problem.constraints.as_mut() {
+    let verify = problem.verify_final_archive;
+    let skipped_check = problem.constraints.is_some() && !verify;
+    if let Some(constraints) = problem.constraints.as_mut().filter(|_| verify) {
         let final_reservation = run.ledger.reserve(0, archive.len());
         if final_reservation.is_err()
             || archive.len() > rows_left(options.max_evaluations, run.ledger.counts().total())
@@ -5393,11 +5773,15 @@ pub fn pareto_search_with_callbacks(
         status = FeasiblePopulationStop::MaxTotalEvaluations;
     }
     let feasible = !archive.is_empty();
-    // Recompute the target measure on the checked archive. Removed rows can lower it.
-    let final_hypervolume = if verified {
-        target_hypervolume(&physical_archive_objectives(&archive), target)?
-    } else {
-        None
+    // Recompute the target measure on the checked archive. Removed rows can lower it. Without a
+    // rejection, or without a final check, the archive holds the rows of the search archive in the
+    // same order, and the last search value is the value of this archive.
+    let final_hypervolume = match target {
+        Some(_) if verified && verification_rejections.is_empty() => hypervolume,
+        Some(target) if verified => {
+            target_hypervolume(&physical_archive_objectives(&archive), target)?
+        }
+        _ => None,
     };
     let target_holds = status != FeasiblePopulationStop::ObjectiveThreshold
         || reaches_target(target, final_hypervolume);
@@ -5418,11 +5802,13 @@ pub fn pareto_search_with_callbacks(
         solver_status,
         archive,
         observed_archive,
-        archive_verification_complete: verified,
+        archive_verification_complete: verified && !skipped_check,
+        verify_final_archive: verify,
         verification_rejections,
         objective_count: run.expected,
         counts: run.ledger.counts(),
         invalid_objectives: run.invalid,
+        reused_evaluations: run.reused,
         best_violation: run.best_violation,
         best_infeasible: run.best_infeasible,
         n_iterations: completed,
@@ -5453,6 +5839,10 @@ struct PhysicalParetoRun<'a> {
     best_violation: Option<FeasibleParetoCandidate>,
     best_infeasible: Option<FeasibleParetoCandidate>,
     started: Instant,
+    /// Evaluated candidates by exact design key. Present only under `reuse_equal_designs`.
+    observations: Option<HashMap<Vec<u64>, FeasibleParetoCandidate>>,
+    /// Designs that reused a stored observation without a callback.
+    reused: usize,
 }
 
 impl<'a> PhysicalParetoRun<'a> {
@@ -5476,7 +5866,26 @@ impl<'a> PhysicalParetoRun<'a> {
             best_violation: None,
             best_infeasible: None,
             started: Instant::now(),
+            observations: feasibility.reuse_equal_designs.then(HashMap::new),
+            reused: 0,
         }
+    }
+
+    /// Return the number of designs that need a call: designs without a stored or earlier equal
+    /// design. It is the design count when `reuse_equal_designs` is off.
+    fn required_evaluations<'p>(
+        &self,
+        points: impl IntoIterator<Item = ArrayView1<'p, f64>>,
+    ) -> usize {
+        let Some(observations) = self.observations.as_ref() else {
+            return points.into_iter().count();
+        };
+        let mut batch = std::collections::HashSet::new();
+        points
+            .into_iter()
+            .map(owned_design_key)
+            .filter(|key| !observations.contains_key(key) && batch.insert(key.clone()))
+            .count()
     }
     /// Reserve complete original constraint/objective pairs independently.
     fn budget_stop(&self, count: usize, has_constraints: bool) -> Option<FeasiblePopulationStop> {
@@ -5509,6 +5918,8 @@ impl<'a> PhysicalParetoRun<'a> {
         if let Some(stop) = self.budget_stop(count, has_constraints) {
             return Some(stop);
         }
+        // Release the rows that the previous batch reserved but did not use.
+        self.reservation = None;
         match self
             .ledger
             .reserve(count, if has_constraints { count } else { 0 })
@@ -5522,13 +5933,28 @@ impl<'a> PhysicalParetoRun<'a> {
         }
     }
 
-    /// Invoke the vector objective then original constraints at one reserved projected design.
+    /// Invoke the vector objective and the original constraints at one projected design.
+    ///
+    /// By default the objective runs first and the constraints second. Under
+    /// `InfeasibleObjectiveEvaluation::Skip` the constraints run first, and the objective runs
+    /// only when every residual meets its tolerance. Under `reuse_equal_designs`, an equal design
+    /// that was evaluated before returns its stored candidate without a callback or a reserved row.
     fn evaluate(
         &mut self,
         problem: &mut ParetoProblem<'_, '_>,
         domain: &IntegerDomain,
         point: Array1<f64>,
     ) -> Result<FeasibleParetoCandidate> {
+        let key = self
+            .observations
+            .as_ref()
+            .map(|_| owned_design_key(point.view()));
+        if let Some((observations, key)) = self.observations.as_ref().zip(key.as_ref())
+            && let Some(known) = observations.get(key)
+        {
+            self.reused += 1;
+            return Ok(known.clone());
+        }
         if self.reserved_rows == 0
             && self
                 .reserve_batch(1, problem.constraints.is_some())
@@ -5542,12 +5968,17 @@ impl<'a> PhysicalParetoRun<'a> {
                 "Pareto proposal failed projected-domain verification".into(),
             ));
         }
-        self.reservation
-            .as_mut()
-            .expect("paired operation was reserved")
-            .begin_objective(1)?;
-        self.counts = self.ledger.counts();
-        let values = problem.objective.evaluate(point.view())?;
+        let constraints_first =
+            self.feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip;
+        let mut values = None;
+        if !constraints_first {
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved")
+                .begin_objective(1)?;
+            self.counts = self.ledger.counts();
+            values = Some(problem.objective.evaluate(point.view())?);
+        }
         let (residuals, physical, violation) =
             if let Some(constraints) = problem.constraints.as_mut() {
                 self.reservation
@@ -5566,32 +5997,53 @@ impl<'a> PhysicalParetoRun<'a> {
                     0.0,
                 )
             };
+        // Constraints first: the objective of a design that violates a residual is not needed.
+        if constraints_first && physical {
+            self.reservation
+                .as_mut()
+                .expect("paired operation was reserved")
+                .begin_objective(1)?;
+            self.counts = self.ledger.counts();
+            values = Some(problem.objective.evaluate(point.view())?);
+        }
         self.reserved_rows -= 1;
         self.counts = self.ledger.counts();
-        if values.len() < 2 || self.expected.is_some_and(|n| n != values.len()) {
-            return input_error("Pareto objectives require a stable vector length of at least two");
-        }
-        self.expected = Some(values.len());
-        let objectives = if values.iter().all(|x| x.is_finite()) {
-            Some(values)
-        } else {
-            if self.options.invalid_objective != InvalidObjectivePolicy::Reject {
-                return Err(DesignOptError::Evaluation(
-                    "Pareto objective vector must be finite".into(),
-                ));
+        let objective_skipped = values.is_none();
+        let objectives = match values {
+            None => None,
+            Some(values) => {
+                if values.len() < 2 || self.expected.is_some_and(|n| n != values.len()) {
+                    return input_error(
+                        "Pareto objectives require a stable vector length of at least two",
+                    );
+                }
+                self.expected = Some(values.len());
+                if values.iter().all(|x| x.is_finite()) {
+                    Some(values)
+                } else {
+                    if self.options.invalid_objective != InvalidObjectivePolicy::Reject {
+                        return Err(DesignOptError::Evaluation(
+                            "Pareto objective vector must be finite".into(),
+                        ));
+                    }
+                    self.invalid += 1;
+                    None
+                }
             }
-            self.invalid += 1;
-            None
         };
         let candidate = FeasibleParetoCandidate {
             point,
             objectives,
+            objective_skipped,
             domain_feasible,
             physically_feasible: physical && domain_feasible,
             raw_violation: residuals.violation(),
             residuals,
             violation,
         };
+        if let Some((observations, key)) = self.observations.as_mut().zip(key) {
+            observations.insert(key, candidate.clone());
+        }
         if self
             .best_violation
             .as_ref()
@@ -5622,20 +6074,42 @@ fn pareto_violation_order(
 }
 
 /// Rank physically feasible fronts before infeasible violation levels, with invalid vectors explicit.
+///
+/// Inputs: the candidates, the nonnegative dominance tolerance, the violation tie rule, and
+/// optionally the known ranks of these candidates. Output: one rank and one crowding distance per
+/// candidate; an infeasible candidate has crowding `-violation`. Errors: a front span overflows.
+///
+/// Known ranks: survivor selection keeps a prefix of the combined order by rank, then by crowding.
+/// Every dominator of a feasible survivor has a lower rank, so it survived too, and its rank among
+/// the survivors is the same. An infeasible row survives only when every feasible row survives,
+/// so the first infeasible rank is the same. The infeasible survivors hold the smallest
+/// violations, so their sorted violations are a prefix of the combined sorted violations, and
+/// the dense ranks of that prefix are the same. With known ranks, only the crowding distances of
+/// the feasible fronts are computed again, in the order of the candidates.
 fn physical_pareto_ranking(
     state: &[FeasibleParetoCandidate],
     tolerance: f64,
     ties: ParetoViolationTies,
+    known_ranks: Option<Vec<usize>>,
 ) -> Result<(Vec<usize>, Vec<f64>)> {
     let feasible: Vec<_> = state
         .iter()
         .enumerate()
         .filter_map(|(i, x)| x.physically_feasible.then_some(i))
         .collect();
-    let values: Vec<_> = feasible
+    let values: Vec<Option<&Array1<f64>>> = feasible
         .iter()
-        .map(|&i| state[i].objectives.clone())
+        .map(|&i| state[i].objectives.as_ref())
         .collect();
+    if let Some(ranks) = known_ranks {
+        let local_ranks: Vec<usize> = feasible.iter().map(|&i| ranks[i]).collect();
+        let local_crowding = front_crowding(&values, &lexicographic_order(&values), &local_ranks)?;
+        let mut crowding: Vec<f64> = state.iter().map(|x| -x.violation).collect();
+        for (j, &i) in feasible.iter().enumerate() {
+            crowding[i] = local_crowding[j];
+        }
+        return Ok((ranks, crowding));
+    }
     let (local_ranks, local_crowding) = rank_and_crowding(&values, tolerance)?;
     let mut ranks = vec![0; state.len()];
     let mut crowding = vec![0.0; state.len()];
@@ -5689,49 +6163,74 @@ fn pareto_violations_close(
 }
 
 /// Merge only finite physically feasible observations into a nondominated archive; retain full residuals.
+///
+/// Inputs: the archive, the evaluated candidates, and the Pareto options (dominance tolerance and
+/// optional row cap). Output: the rows that the merge removed and added, as for `merge_archive`.
+/// Errors: the crowding span of a capped archive overflows.
 fn merge_physical_archive(
     archive: &mut Vec<FeasibleParetoCandidate>,
     state: &[FeasibleParetoCandidate],
     options: &ParetoSearchOptions,
-) -> Result<()> {
+) -> Result<ArchiveUpdate> {
+    // Rows `..old` were in the archive before this merge; they always stay in front of new rows.
+    let mut old = archive.len();
+    let mut removed = Vec::new();
+    let mut added = false;
     for candidate in state
         .iter()
         .filter(|x| x.physically_feasible && x.objectives.is_some())
     {
         let value = candidate.objectives.as_ref().unwrap();
-        if archive.iter().any(|old| {
-            old.objectives.as_ref().unwrap() == value
+        if archive.iter().any(|row| {
+            archived_objectives(row) == value
                 || dominates(
-                    old.objectives.as_ref().unwrap().view(),
+                    archived_objectives(row).view(),
                     value.view(),
                     options.front_tolerance,
                 )
         }) {
             continue;
         }
-        archive.retain(|old| {
-            !dominates(
+        // Remove the rows that the new row dominates. Keep the objectives of the earlier rows.
+        let dominated = |row: &mut FeasibleParetoCandidate| {
+            dominates(
                 value.view(),
-                old.objectives.as_ref().unwrap().view(),
+                archived_objectives(row).view(),
                 options.front_tolerance,
             )
-        });
+        };
+        let before = archive.len();
+        removed.extend(
+            archive
+                .extract_if(..old, dominated)
+                .map(|row| row.objectives.expect("archive rows hold finite vectors")),
+        );
+        old -= before - archive.len();
+        archive.extract_if(old.., dominated).for_each(drop);
         archive.push(candidate.clone());
+        added = true;
     }
-    if let Some(limit) = options
-        .archive_size_limit
-        .filter(|&limit| archive.len() > limit)
-    {
-        let values: Vec<_> = archive
-            .iter()
-            .map(|x| x.objectives.as_ref().unwrap().clone())
-            .collect();
-        let crowding = crowding_distances(&values)?;
-        let mut order: Vec<_> = (0..archive.len()).collect();
-        order.sort_by(|&a, &b| crowding[b].total_cmp(&crowding[a]));
-        *archive = order[..limit].iter().map(|&i| archive[i].clone()).collect();
-    }
-    Ok(())
+    let inserted = cap_archive(
+        archive,
+        options.archive_size_limit,
+        old,
+        &mut removed,
+        archived_objectives,
+        |row| row.objectives.expect("archive rows hold finite vectors"),
+    )?;
+    Ok(ArchiveUpdate {
+        removed,
+        inserted,
+        added,
+    })
+}
+
+/// Return the objective vector of a physical archive row. Archive rows always hold a finite vector.
+fn archived_objectives(candidate: &FeasibleParetoCandidate) -> &Array1<f64> {
+    candidate
+        .objectives
+        .as_ref()
+        .expect("archive rows hold finite vectors")
 }
 
 /// Internal scalar work state shares accounting, not algorithm decisions.
@@ -5833,6 +6332,19 @@ impl<'a> ScalarRun<'a> {
         details: Option<PopulationDetails>,
         progress: &mut Option<&mut PopulationProgressCallback<'_>>,
     ) -> bool {
+        self.record_with(iteration, || state.clone(), details, progress)
+    }
+
+    /// Record a completed iteration as `record` does, with a population snapshot built on demand.
+    /// `population` runs only when a record exists and `history.populations` is true, and the
+    /// record keeps the snapshot that it returns. Return the requested stop decision.
+    fn record_with(
+        &mut self,
+        iteration: usize,
+        population: impl FnOnce() -> ScalarPopulation,
+        details: Option<PopulationDetails>,
+        progress: &mut Option<&mut PopulationProgressCallback<'_>>,
+    ) -> bool {
         self.completed = iteration;
         if !self.options.history.retain && progress.is_none() {
             return false;
@@ -5844,7 +6356,7 @@ impl<'a> ScalarRun<'a> {
             evaluations: self.ledger.counts().objective,
             invalid_evaluations: self.invalid,
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
-            population: self.options.history.populations.then(|| state.clone()),
+            population: self.options.history.populations.then(population),
             details,
         };
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
@@ -6104,22 +6616,67 @@ fn scalar_spread(values: &[Option<f64>], tolerance: Option<f64>) -> bool {
 
 /// Find the first equal source row for each changed proposal after domain projection.
 /// Inputs contain finite aligned rows and one changed flag per proposal. New siblings are not cached.
+/// Output: for each proposal, the first index of an equal source row, or None.
+///
+/// A map from each source row to its first index replaces a scan of all source rows for each
+/// proposal, so the search costs O(n d) expected work instead of O(n^2 d). See `DesignKey` for
+/// why the map finds the same rows as the scan.
 fn matching_population_rows(
     candidates: &Array2<f64>,
     starting: &Array2<f64>,
     changed: &[bool],
 ) -> Vec<Option<usize>> {
+    let mut first_rows: HashMap<DesignKey<'_>, usize> = HashMap::with_capacity(starting.nrows());
+    for (index, row) in starting.rows().into_iter().enumerate() {
+        first_rows.entry(DesignKey(row)).or_insert(index);
+    }
     candidates
         .rows()
         .into_iter()
         .enumerate()
         .map(|(row, point)| {
             if changed[row] {
-                starting.rows().into_iter().position(|known| known == point)
+                first_rows.get(&DesignKey(point)).copied()
             } else {
                 None
             }
         })
+        .collect()
+}
+
+/// Borrow a finite design row as an exact map key.
+///
+/// Two keys are equal when the rows are numerically equal (`==`). The hash reads the bit pattern
+/// of each coordinate, with `-0.0` hashed as `0.0`, so equal finite rows have equal hashes.
+/// Use it only for finite rows: NaN is not equal to itself, which a map key requires.
+struct DesignKey<'a>(ArrayView1<'a, f64>);
+
+impl std::hash::Hash for DesignKey<'_> {
+    /// Hash the coordinate bit patterns, with negative zero as positive zero.
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        for &value in self.0 {
+            if value == 0.0 { 0.0_f64 } else { value }
+                .to_bits()
+                .hash(state);
+        }
+    }
+}
+
+impl PartialEq for DesignKey<'_> {
+    /// Compare the rows numerically, coordinate by coordinate.
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl Eq for DesignKey<'_> {}
+
+/// Return an owned exact key of a finite design, with the equality of `DesignKey`: one bit
+/// pattern per coordinate, with `-0.0` as `0.0`. Equal keys mean numerically equal designs.
+fn owned_design_key(point: ArrayView1<'_, f64>) -> Vec<u64> {
+    point
+        .iter()
+        .map(|&value| if value == 0.0 { 0.0_f64 } else { value }.to_bits())
         .collect()
 }
 

@@ -43,6 +43,22 @@ impl HypervolumeTarget {
     }
 }
 
+/// Choose optional preprocessing for `pareto_hypervolume_with_options`.
+///
+/// The default keeps every row, so it gives the same value as `pareto_hypervolume`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HypervolumeOptions {
+    /// Remove each row whose box another row contains before the slicing. Default: false.
+    ///
+    /// A contained row adds no measure, so the exact measure does not change. The slicing then
+    /// sorts and visits fewer rows. Tradeoff: the sum has other terms in another order, so the
+    /// value can differ in the last bits, and a value near a target can change a stop decision.
+    /// A removed row also cannot make the result unavailable, so the result can be a value where
+    /// the default gives `None`. The filter costs at most `n^2 * m` comparisons for `n` rows and
+    /// `m` objectives, which can exceed the work that it saves when few rows are contained.
+    pub remove_dominated_rows: bool,
+}
+
 /// Return the hypervolume that the rows of `objectives` dominate up to `reference`.
 ///
 /// Inputs: one minimized objective vector per row (finite values, at least one column), and one
@@ -80,6 +96,21 @@ pub fn pareto_hypervolume(
     objectives: ArrayView2<'_, f64>,
     reference: ArrayView1<'_, f64>,
 ) -> Result<Option<f64>> {
+    pareto_hypervolume_with_options(objectives, reference, &HypervolumeOptions::default())
+}
+
+/// Return the hypervolume of `pareto_hypervolume`, with optional row preprocessing.
+///
+/// Inputs, output, errors, and the slicing method are those of `pareto_hypervolume`. `options`
+/// selects the preprocessing; the default options give the same value as `pareto_hypervolume`.
+/// With `remove_dominated_rows`, the rows that another row contains are removed after the
+/// distances are formed. Of several equal rows, the first one stays. See `HypervolumeOptions`
+/// for the effect on rounding and on the unavailable signal.
+pub fn pareto_hypervolume_with_options(
+    objectives: ArrayView2<'_, f64>,
+    reference: ArrayView1<'_, f64>,
+    options: &HypervolumeOptions,
+) -> Result<Option<f64>> {
     let columns = objectives.ncols();
     if columns == 0
         || reference.len() != columns
@@ -92,49 +123,55 @@ pub fn pareto_hypervolume(
         ));
     }
     // Distances to the reference point of the rows that dominate it strictly in every objective.
-    let mut distances: Vec<Vec<f64>> = objectives
-        .rows()
-        .into_iter()
-        .filter(|row| {
-            row.iter()
-                .zip(reference)
-                .all(|(value, limit)| value < limit)
-        })
-        .map(|row| {
-            row.iter()
-                .zip(reference)
-                .map(|(value, limit)| limit - value)
-                .collect()
-        })
-        .collect();
+    // Row `i` occupies `distances[i * columns..(i + 1) * columns]` (row-major order).
+    let mut distances: Vec<f64> = Vec::with_capacity(objectives.len());
+    for row in objectives.rows() {
+        if row
+            .iter()
+            .zip(reference)
+            .all(|(value, limit)| value < limit)
+        {
+            distances.extend(
+                row.iter()
+                    .zip(reference)
+                    .map(|(value, limit)| limit - value),
+            );
+        }
+    }
     if distances.is_empty() {
         return Ok(Some(0.0));
     }
     // A finite difference of finite values can still overflow, for example 1e308 - (-1e308).
-    if distances.iter().flatten().any(|value| !value.is_finite()) {
+    if distances.iter().any(|value| !value.is_finite()) {
         return Ok(None);
     }
+    if options.remove_dominated_rows {
+        distances = without_contained_rows(&distances, columns);
+    }
+    let count = distances.len() / columns;
     // Scale each objective exactly by a power of two so that its largest distance lies in [1, 2).
+    // A contained row never holds a column maximum alone, so the filter keeps every scale.
     let mut total_exponent = 0_i64;
     for column in 0..columns {
         let largest = distances
             .iter()
-            .map(|row| row[column])
-            .fold(0.0_f64, f64::max);
+            .skip(column)
+            .step_by(columns)
+            .fold(0.0_f64, |high, value| high.max(*value));
         let exponent = binary_exponent(largest);
         total_exponent += i64::from(exponent);
-        for row in &mut distances {
-            row[column] = scale_by_power_of_two(row[column], -exponent);
+        // The same exact factors, in the same order, as `scale_by_power_of_two(value, -exponent)`.
+        let factors = power_of_two_factors(-exponent);
+        for value in distances.iter_mut().skip(column).step_by(columns) {
+            *value = factors
+                .iter()
+                .fold(*value, |scaled, factor| scaled * factor);
         }
     }
-    if distances
-        .iter()
-        .flatten()
-        .any(|value| *value < f64::MIN_POSITIVE)
-    {
+    if distances.iter().any(|value| *value < f64::MIN_POSITIVE) {
         return Ok(None);
     }
-    let Some(scaled) = sliced_hypervolume(&mut distances, columns) else {
+    let Some(scaled) = sliced_hypervolume(&distances, columns, count) else {
         return Ok(None);
     };
     let exponent = i32::try_from(total_exponent).unwrap_or(if total_exponent > 0 {
@@ -146,46 +183,96 @@ pub fn pareto_hypervolume(
     Ok(value.is_normal().then_some(value))
 }
 
-/// Return the measure of the union of the boxes `[0, row]` over the first `columns` coordinates.
-/// Rows hold positive scaled distances. The order of `rows` changes during the computation.
-/// Return `None` when a positive slice product falls below the normal range, because its
-/// contribution can be lost.
-fn sliced_hypervolume(rows: &mut [Vec<f64>], columns: usize) -> Option<f64> {
-    if rows.is_empty() {
-        return Some(0.0);
-    }
-    if columns == 1 {
-        return Some(rows.iter().map(|row| row[0]).fold(0.0, f64::max));
-    }
-    if columns == 2 {
-        // Staircase sweep along the first objective, in decreasing order of the first distance.
-        rows.sort_by(|first, second| second[0].total_cmp(&first[0]));
-        let mut height = 0.0_f64;
-        let mut area = 0.0;
-        for row in rows.iter() {
-            if row[1] > height {
-                let slice = row[0] * (row[1] - height);
-                if slice < f64::MIN_POSITIVE {
-                    return None;
-                }
-                area += slice;
-                height = row[1];
-            }
+/// Return the row-major distance rows without the rows whose box another row contains.
+///
+/// Input: `count = distances.len() / columns` rows of positive distances, row-major.
+/// Output: the kept rows in their input order. Row `i` is removed when another row `j` has
+/// `a_j >= a_i` in every column, and either differs from `a_i` or comes first (`j < i`).
+/// The box `[0, a_i]` then lies inside `[0, a_j]`, so the union and its measure do not change.
+fn without_contained_rows(distances: &[f64], columns: usize) -> Vec<f64> {
+    let rows: Vec<&[f64]> = distances.chunks_exact(columns).collect();
+    let mut kept = Vec::with_capacity(distances.len());
+    for (i, row) in rows.iter().enumerate() {
+        let contained = rows.iter().enumerate().any(|(j, other)| {
+            j != i && other.iter().zip(row.iter()).all(|(a, b)| a >= b) && (j < i || other != row)
+        });
+        if !contained {
+            kept.extend_from_slice(row);
         }
-        return Some(area);
     }
-    let last = columns - 1;
-    // Largest last distance first. Equal values keep their input order.
-    rows.sort_by(|first, second| second[last].total_cmp(&first[last]));
-    // Slice: rows 0..=k lie above the level of row k + 1, so they form the cross-section there.
+    kept
+}
+
+/// Return the measure of the union of the boxes `[0, row]` of `count` row-major distance rows.
+///
+/// Inputs: `count` rows of `columns` positive scaled distances (at least `f64::MIN_POSITIVE`).
+/// Output: `Some(measure)`, or `None` when a positive slice product falls below the normal range,
+/// because its contribution can be lost.
+///
+/// Behavior: the rows stay in place. Each recursion depth works on a list of row indices. The
+/// top level sorts the indices once by its sort key: the first distance for two objectives,
+/// otherwise the last distance, largest first. A stable sort keeps equal values in input order.
+fn sliced_hypervolume(distances: &[f64], columns: usize, count: usize) -> Option<f64> {
+    let value = |row: usize, column: usize| distances[row * columns + column];
+    if columns == 1 {
+        return Some((0..count).map(|row| value(row, 0)).fold(0.0, f64::max));
+    }
+    let key = if columns == 2 { 0 } else { columns - 1 };
+    let mut sorted: Vec<usize> = (0..count).collect();
+    sorted.sort_by(|&first, &second| value(second, key).total_cmp(&value(first, key)));
+    if columns == 2 {
+        return staircase_area(distances, columns, &mut sorted);
+    }
+    // One reusable section list per slicing depth from three columns up to `columns`.
+    let mut sections: Vec<Vec<usize>> = (2..columns).map(|_| Vec::with_capacity(count)).collect();
+    sliced_measure(distances, columns, &sorted, columns, &mut sections)
+}
+
+/// Return the measure over the first `depth >= 3` columns of the rows in `sorted`.
+///
+/// Inputs: row-major distances with `width` columns per row, the rows of this cross-section
+/// sorted by column `depth - 1` with the largest value first (equal values in their stable sort
+/// order), and one section list per lower depth: `sections[depth - 3]` belongs to this depth.
+/// Output: as for `sliced_hypervolume`.
+///
+/// Behavior (slicing): between the level of row `k` and the level of row `k + 1` in `sorted`, the
+/// cross-section is the union of the boxes of the rows `sorted[..=k]`. Its measure over the first
+/// `depth - 1` columns times the slice thickness is the slice volume.
+///
+/// The section list holds `sorted[..=k]` sorted by the sort key of the next depth. Row `k` enters
+/// behind every entry with an equal or larger key, which is where a stable sort of the prefix puts
+/// it, because it is the latest row of the prefix. So the list is the stable sort of the prefix,
+/// and the next depth adds the same terms in the same order as a sort of a copied prefix would.
+fn sliced_measure(
+    distances: &[f64],
+    width: usize,
+    sorted: &[usize],
+    depth: usize,
+    sections: &mut [Vec<usize>],
+) -> Option<f64> {
+    let value = |row: usize, column: usize| distances[row * width + column];
+    let last = depth - 1;
+    // The next depth sorts by its first distance when it has two columns, else by its last one.
+    let next_key = if depth == 3 { 0 } else { depth - 2 };
+    let (lower_sections, own) = sections.split_at_mut(depth - 3);
+    let section = &mut own[0];
+    section.clear();
     let mut volume = 0.0;
-    for k in 0..rows.len() {
-        let upper = rows[k][last];
-        let lower = rows.get(k + 1).map_or(0.0, |row| row[last]);
+    for k in 0..sorted.len() {
+        let row = sorted[k];
+        let entering = value(row, next_key);
+        let position = section.partition_point(|&other| value(other, next_key) >= entering);
+        section.insert(position, row);
+        let upper = value(row, last);
+        let lower = sorted.get(k + 1).map_or(0.0, |&next| value(next, last));
         let thickness = upper - lower;
         if thickness > 0.0 {
-            let mut section: Vec<Vec<f64>> = rows[..=k].to_vec();
-            let slice = thickness * sliced_hypervolume(&mut section, last)?;
+            let measure = if depth == 3 {
+                staircase_area(distances, width, section)?
+            } else {
+                sliced_measure(distances, width, section, depth - 1, lower_sections)?
+            };
+            let slice = thickness * measure;
             if slice < f64::MIN_POSITIVE {
                 return None;
             }
@@ -193,6 +280,38 @@ fn sliced_hypervolume(rows: &mut [Vec<f64>], columns: usize) -> Option<f64> {
         }
     }
     Some(volume)
+}
+
+/// Return the staircase area over the first two columns of the rows in `sorted`.
+///
+/// Inputs: row-major distances with `width` columns per row, and the rows sorted by the first
+/// distance with the largest value first. Output: as for `sliced_hypervolume`.
+///
+/// Behavior: sweep the rows in order. A row that raises the running height `h` adds
+/// `a_1 * (a_2 - h)`. The list keeps only these rows. A removed row stays useless while rows only
+/// enter the list: the rows in front of it stay, so the height in front of it cannot fall. The
+/// three-column slicing adds rows to the same list between sweeps, so later sweeps skip the
+/// removed rows. A removed row adds no term, so every sweep adds the same terms in the same order.
+fn staircase_area(distances: &[f64], width: usize, sorted: &mut Vec<usize>) -> Option<f64> {
+    let mut height = 0.0_f64;
+    let mut area = 0.0;
+    let mut kept = 0;
+    for position in 0..sorted.len() {
+        let row = sorted[position];
+        let top = distances[row * width + 1];
+        if top > height {
+            let slice = distances[row * width] * (top - height);
+            if slice < f64::MIN_POSITIVE {
+                return None;
+            }
+            area += slice;
+            height = top;
+            sorted[kept] = row;
+            kept += 1;
+        }
+    }
+    sorted.truncate(kept);
+    Some(area)
 }
 
 /// Return the exponent `e` with `2^e <= value < 2^(e+1)` for a positive finite value.
@@ -210,14 +329,26 @@ fn binary_exponent(value: f64) -> i32 {
 
 /// Multiply `value` by `2^exponent`. Each step uses an exact power of two, and every step moves in
 /// the same direction, so the product is exact whenever the result is a normal double.
-fn scale_by_power_of_two(mut value: f64, mut exponent: i32) -> f64 {
+fn scale_by_power_of_two(value: f64, exponent: i32) -> f64 {
+    power_of_two_factors(exponent)
+        .iter()
+        .fold(value, |scaled, factor| scaled * factor)
+}
+
+/// Return the exact power-of-two factors whose product, applied in order, is `2^exponent`.
+///
+/// Input: any `i32`. Output: steps of `2^1000` or `2^-1000`, then one factor `2^e` with
+/// `|e| <= 1000`. Every factor is a normal double, and all factors move in the same direction.
+fn power_of_two_factors(mut exponent: i32) -> Vec<f64> {
+    let mut factors = Vec::with_capacity(2);
     while exponent > 1000 {
-        value *= 2.0_f64.powi(1000);
+        factors.push(2.0_f64.powi(1000));
         exponent -= 1000;
     }
     while exponent < -1000 {
-        value *= 2.0_f64.powi(-1000);
+        factors.push(2.0_f64.powi(-1000));
         exponent += 1000;
     }
-    value * 2.0_f64.powi(exponent)
+    factors.push(2.0_f64.powi(exponent));
+    factors
 }

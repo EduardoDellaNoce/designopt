@@ -12,7 +12,9 @@ use designopt_point::OptimizationStatus;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
 };
-use designopt_point::hypervolume::{HypervolumeTarget, pareto_hypervolume};
+use designopt_point::hypervolume::{
+    HypervolumeOptions, HypervolumeTarget, pareto_hypervolume, pareto_hypervolume_with_options,
+};
 use designopt_point::population::*;
 use ndarray::{Array1, Array2, ArrayView1, array};
 use rand::{Rng, SeedableRng};
@@ -136,6 +138,32 @@ fn invalid_hypervolume_inputs_raise_errors() {
         };
         assert!(target.validate().is_err());
     }
+}
+
+/// The dominated-row filter keeps the measure and removes contained rows before the slicing, so a
+/// contained row with a distance below the normal range no longer makes the value unavailable.
+/// It protects the default, which keeps every row, and the filter of contained and equal rows.
+#[test]
+fn dominated_row_filter_keeps_the_measure() {
+    let filter = HypervolumeOptions {
+        remove_dominated_rows: true,
+    };
+    let front = array![[1.0, 3.0], [2.0, 2.0], [3.0, 1.0], [2.5, 2.5], [2.0, 2.0]];
+    let reference = array![4.0, 4.0];
+    assert_eq!(
+        pareto_hypervolume_with_options(front.view(), reference.view(), &filter).unwrap(),
+        Some(6.0)
+    );
+    let tiny = array![[-1.0, -1.0], [-1e-310, -1e-310]];
+    let origin = array![0.0, 0.0];
+    assert_eq!(
+        pareto_hypervolume(tiny.view(), origin.view()).unwrap(),
+        None
+    );
+    assert_eq!(
+        pareto_hypervolume_with_options(tiny.view(), origin.view(), &filter).unwrap(),
+        Some(1.0)
+    );
 }
 
 /// A thin box keeps its measure when the product of its narrow sides alone would underflow.
