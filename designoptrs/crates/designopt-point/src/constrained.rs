@@ -898,6 +898,29 @@ impl StationarityOptions {
     }
 }
 
+/// Select the finite-difference stencil of the numerical first derivatives that drive the iterations.
+///
+/// The scheme applies to the derivative sweeps of SLP, SQP, and MMA iterations, to the analytic-merit
+/// gradients of penalty and augmented-Lagrangian inner solves, and to the barrier step adaptation.
+/// The final feasible-direction check, the augmented-Lagrangian stationarity test, and the start
+/// gradients of their thresholds always use central differences. The convergence evidence therefore
+/// keeps its accuracy. Analytic derivative providers do not use a stencil.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DifferenceScheme {
+    /// Use both available sides of each free coordinate: two probes, truncation error `O(h^2)`.
+    /// A coordinate at a bound uses its one available side. This is the default.
+    #[default]
+    Central,
+    /// Use one probe per free coordinate: the upper side when it is available, else the lower side.
+    ///
+    /// A sweep then costs about half the callback rows. Its truncation error is `O(h)`, so it needs a
+    /// smaller relative step, near `sqrt(eps) = 1.5e-8`, than the central default `6.06e-6` of
+    /// `gradient_step` and `jacobian_step`. This scheme does not change these steps. Tradeoff: less
+    /// accurate derivatives can change the iterates, the iteration count, and a status near a tolerance.
+    /// A rejected probe leaves no second side, so the derivative is then unavailable.
+    OneSided,
+}
+
 /// Configure outer work limits, physical derivative controls, stopping evidence, and diagnostic retention.
 /// Numerical tolerances are finite and nonnegative; a missing evaluation cap permits unlimited work.
 #[derive(Clone, Debug)]
@@ -914,6 +937,8 @@ pub struct ConstrainedOptions {
     pub gradient_step: f64,
     /// Positive relative step for bound-aware numerical constraint Jacobians.
     pub jacobian_step: f64,
+    /// Stencil of the numerical first derivatives of the iterations. The default is central differences.
+    pub difference_scheme: DifferenceScheme,
     /// Nonnegative tolerance for the projected Lagrangian-gradient infinity norm.
     pub stationarity_tolerance: f64,
     /// Nonnegative tolerance for `max(abs(lambda_i * c_i))`.
@@ -940,6 +965,7 @@ impl Default for ConstrainedOptions {
             max_evaluations: None,
             gradient_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
             jacobian_step: crate::differentiation::DEFAULT_GRADIENT_STEP,
+            difference_scheme: DifferenceScheme::Central,
             stationarity_tolerance: 1e-5,
             complementarity_tolerance: 1e-6,
             inner_solver: None,
@@ -1260,8 +1286,13 @@ struct ModelPoint {
 impl ModelPoint {
     /// Identify raw rejection. NaN and negative infinite objectives have already raised errors.
     fn rejected(&self) -> bool {
-        !self.objective.is_finite() || self.residuals.rejected()
+        observation_rejected(self.objective, &self.residuals)
     }
+}
+
+/// Identify a raw rejection from one objective value and its residuals.
+fn observation_rejected(objective: f64, residuals: &ConstraintResiduals) -> bool {
+    !objective.is_finite() || residuals.rejected()
 }
 
 /// Distinguish an admitted objective from a complete physical observation.
@@ -1405,25 +1436,29 @@ impl ModelCalls<'_, '_> {
     }
 
     /// Evaluate a derivative batch in target channel order, preserving any charged objective work.
-    fn evaluate_batch(&mut self, points: ArrayView2<'_, f64>) -> Result<Option<Vec<ModelPoint>>> {
+    ///
+    /// Return one `(objective, residuals)` pair per row. The consumers read only these values,
+    /// so the rows are not copied. Only the last row becomes `latest`, with its point.
+    fn evaluate_batch(
+        &mut self,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Option<Vec<(f64, ConstraintResiduals)>>> {
         let Some(objectives) = self.objective_batch(points)? else {
             return Ok(None);
         };
         let Some(residuals) = self.constraint_batch(points)? else {
             return Ok(None);
         };
-        let values: Vec<_> = points
-            .rows()
-            .into_iter()
-            .zip(objectives)
-            .zip(residuals)
-            .map(|((point, objective), residuals)| ModelPoint {
+        let values: Vec<_> = objectives.into_iter().zip(residuals).collect();
+        // An empty batch leaves no latest observation.
+        self.latest = values
+            .last()
+            .zip(points.rows().into_iter().next_back())
+            .map(|((objective, residuals), point)| ModelPoint {
                 point: point.to_owned(),
-                objective,
-                residuals,
-            })
-            .collect();
-        self.latest = values.last().cloned();
+                objective: *objective,
+                residuals: residuals.clone(),
+            });
         Ok(Some(values))
     }
 }
@@ -1490,10 +1525,12 @@ fn scalar_callback<T>(
                         })?;
                     Ok(match &context {
                         ScalarContext::Lagrangian(inequality, equality) => {
-                            lagrangian(&value, inequality, equality).unwrap_or(f64::INFINITY)
+                            lagrangian(value.objective, &value.residuals, inequality, equality)
+                                .unwrap_or(f64::INFINITY)
                         }
                         ScalarContext::Transformed(merit) => {
-                            let (scalar, clipped) = finite_merit(merit.raw_value(&value)?);
+                            let (scalar, clipped) =
+                                finite_merit(merit.raw_value(value.objective, &value.residuals)?);
                             calls.clips += usize::from(clipped);
                             scalar
                         }
@@ -1517,8 +1554,8 @@ fn scalar_callback<T>(
                 unreachable!()
             };
             let mut scalars = Array1::zeros(values.len());
-            for (index, value) in values.iter().enumerate() {
-                let (scalar, clipped) = finite_merit(merit.raw_value(value)?);
+            for (index, (objective, residuals)) in values.iter().enumerate() {
+                let (scalar, clipped) = finite_merit(merit.raw_value(*objective, residuals)?);
                 calls.clips += usize::from(clipped);
                 scalars[index] = scalar;
             }
@@ -1538,24 +1575,24 @@ fn scalar_callback<T>(
 
 impl Merit<'_> {
     /// Compute an unmodified transformed scalar. Infinity remains rejection or arithmetic failure.
-    fn raw_value(&self, value: &ModelPoint) -> Result<f64> {
-        if value.rejected() {
+    fn raw_value(&self, objective: f64, residuals: &ConstraintResiduals) -> Result<f64> {
+        if observation_rejected(objective, residuals) {
             return Ok(f64::INFINITY);
         }
-        let mut merit = value.objective;
+        let mut merit = objective;
         match self {
             Self::Penalty {
                 factor,
                 mode,
                 transform,
             } => {
-                let terms = inequality_transform(&value.residuals.inequality, *mode, *transform)?;
+                let terms = inequality_transform(&residuals.inequality, *mode, *transform)?;
                 merit += if *mode == PenaltyMode::Exterior {
                     terms.sum() / factor
                 } else {
                     factor * terms.sum()
                 };
-                for &h in &value.residuals.equality {
+                for &h in &residuals.equality {
                     merit += h * h / factor;
                 }
             }
@@ -1564,14 +1601,14 @@ impl Merit<'_> {
                 inequality,
                 equality,
             } => {
-                for (&c, &lambda) in value.residuals.inequality.iter().zip(*inequality) {
+                for (&c, &lambda) in residuals.inequality.iter().zip(*inequality) {
                     if c == f64::NEG_INFINITY {
                         continue;
                     }
                     let shifted = (lambda + penalty * c).max(0.0);
                     merit += (shifted - lambda) * ((shifted + lambda) / (2.0 * penalty));
                 }
-                for (&h, &mu) in value.residuals.equality.iter().zip(*equality) {
+                for (&h, &mu) in residuals.equality.iter().zip(*equality) {
                     merit += mu * h + 0.5 * penalty * h * h;
                 }
             }
@@ -1677,12 +1714,16 @@ fn finite_merit(raw: f64) -> (f64, bool) {
 }
 
 /// Run the inner algorithm. Return None for denied work or unavailable physical derivative evidence.
+///
+/// `scheme` is the stencil of the physical derivatives of the barrier step adaptation and of an
+/// analytic merit gradient.
 fn inner_solve(
     calls: &mut ModelCalls<'_, '_>,
     accepted: &ModelPoint,
     bounds: &PointBounds,
     solver: &ConstrainedInnerSolver,
     merit: &Merit<'_>,
+    scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<ConstrainedInnerResult>> {
     let point = &accepted.point;
@@ -1702,9 +1743,13 @@ fn inner_solve(
             .iter()
             .copied()
             .fold(f64::INFINITY, f64::min);
-        if let Some(derivative) =
-            model_derivatives(calls, base, bounds, smallest_step, smallest_step, callbacks)?
-        {
+        // The distance reads only the inequality Jacobian, so no objective gradient is estimated.
+        let derivative = if base.rejected() {
+            None
+        } else {
+            constraint_derivative(calls, base, bounds, smallest_step, scheme, callbacks)?
+        };
+        if let Some(derivative) = derivative {
             let mut distance = f64::INFINITY;
             for (i, &c) in base.residuals.inequality.iter().enumerate() {
                 let slope: f64 = derivative.inequality.row(i).iter().map(|g| g.abs()).sum();
@@ -1755,8 +1800,8 @@ fn inner_solve(
             return Ok(None);
         };
         let mut scalars = Array1::zeros(values.len());
-        for (index, value) in values.iter().enumerate() {
-            let (scalar, clipped) = finite_merit(merit.raw_value(value)?);
+        for (index, (objective, residuals)) in values.iter().enumerate() {
+            let (scalar, clipped) = finite_merit(merit.raw_value(*objective, residuals)?);
             calls.clips += usize::from(clipped);
             scalars[index] = scalar;
         }
@@ -1785,7 +1830,7 @@ fn inner_solve(
                 DesignOptError::Evaluation("inner gradient exhausted its physical budget".into())
             })?
         };
-        let raw = merit.raw_value(&value)?;
+        let raw = merit.raw_value(value.objective, &value.residuals)?;
         if value.rejected() || raw.is_nan() || raw.abs() >= FINITE_MERIT_LIMIT {
             return Ok(Array1::zeros(value.point.len()));
         }
@@ -1800,6 +1845,7 @@ fn inner_solve(
             bounds,
             smallest_step,
             smallest_step,
+            scheme,
             &mut callbacks_cell.borrow_mut(),
         )?;
         let Some(derivative) = derivative else {
@@ -1840,7 +1886,7 @@ fn merit_gradient(
 ) -> Result<Array1<f64>> {
     // The finite inner scalar is constant beyond its clipping limit.
     // Physical stationarity still uses the original, unclipped derivative providers.
-    if merit.raw_value(value)?.abs() >= FINITE_MERIT_LIMIT {
+    if merit.raw_value(value.objective, &value.residuals)?.abs() >= FINITE_MERIT_LIMIT {
         return Ok(Array1::zeros(value.point.len()));
     }
     let mut lambda = Array1::zeros(value.residuals.inequality.len());
@@ -1889,17 +1935,22 @@ fn merit_gradient(
 }
 
 /// Add fixed physical multipliers to a raw model scalar. Inactive zero-weight rows are omitted.
-fn lagrangian(value: &ModelPoint, inequality: &Array1<f64>, equality: &Array1<f64>) -> Option<f64> {
-    if value.rejected() {
+fn lagrangian(
+    objective: f64,
+    residuals: &ConstraintResiduals,
+    inequality: &Array1<f64>,
+    equality: &Array1<f64>,
+) -> Option<f64> {
+    if observation_rejected(objective, residuals) {
         return None;
     }
-    let mut scalar = value.objective;
-    for (&c, &lambda) in value.residuals.inequality.iter().zip(inequality) {
+    let mut scalar = objective;
+    for (&c, &lambda) in residuals.inequality.iter().zip(inequality) {
         if lambda != 0.0 {
             scalar += lambda * c;
         }
     }
-    for (&h, &mu) in value.residuals.equality.iter().zip(equality) {
+    for (&h, &mu) in residuals.equality.iter().zip(equality) {
         if mu != 0.0 {
             scalar += mu * h;
         }
@@ -1909,7 +1960,8 @@ fn lagrangian(value: &ModelPoint, inequality: &Array1<f64>, equality: &Array1<f6
 
 /// Measure physical first-order stationarity using bounded differences of the original Lagrangian.
 ///
-/// Central differences use both available sides. A bound or rejected side permits a one-sided difference.
+/// Central differences use both available sides, whatever the difference scheme of the iterations.
+/// A bound or rejected side permits a one-sided difference.
 /// Fixed coordinates have zero feasible motion. Missing probes never produce convergence evidence.
 #[allow(
     clippy::too_many_arguments,
@@ -1931,6 +1983,7 @@ fn stationarity(
         bounds,
         gradient_step,
         jacobian_step,
+        DifferenceScheme::Central,
         callbacks,
     )?
     else {
@@ -2068,9 +2121,20 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 
 /// Measure first-order descent in the linearized feasible cone over a one-norm ball.
 ///
+/// Inputs are the final observation `value`, the start observation `initial` and its optional
+/// gradient, the options, the providers, and the barrier multipliers. The output is
+/// `(measure, threshold, passed)`, or None when derivative evidence is unavailable.
+///
 /// Split d into nonnegative positive and negative parts. Active bounds remove blocked
 /// parts. Inactive bounds do not truncate directions. The one-norm ball makes the
 /// unconstrained descent rate equal to the projected-gradient infinity norm.
+/// The threshold is `tolerance * scale` with `scale = max(1, projected start-gradient norm)`.
+///
+/// The derivatives at the final design use central differences.
+/// Without multipliers, a start gradient, and an evaluation budget, the LP runs first. The scale
+/// is at least one, so a measure within the unscaled threshold passes for every start gradient.
+/// The start gradient is then not estimated, and the reported threshold is the unscaled one.
+/// With a budget, the start sweep stays first, so the order of denied work does not change.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep initial/current observations, derivative controls, bounds, and activation multipliers explicit in the verification LP."
@@ -2089,17 +2153,6 @@ fn feasible_direction_stationarity(
     if (0..bounds.dimension()).all(|j| bounds.lower()[j] == bounds.upper()[j]) {
         return Ok(Some((0.0, 0.0, true)));
     }
-    let initial_gradient = if let Some(g) = initial_gradient {
-        g.clone()
-    } else {
-        let Some(g) =
-            objective_gradient_at(calls, initial, bounds, options.gradient_step, callbacks)?
-        else {
-            return Ok(None);
-        };
-        g
-    };
-    let scale = projected_gradient_norm(&initial.point, &initial_gradient, bounds).max(1.0);
     let tolerance = calls
         .constraints
         .tolerances
@@ -2115,14 +2168,30 @@ fn feasible_direction_stationarity(
     } else {
         DEFAULT_CONSTRAINT_TOLERANCE
     };
-    let threshold = policy.tolerance.unwrap_or(tolerance.sqrt().max(1e-6)) * scale;
+    let base_threshold = policy.tolerance.unwrap_or(tolerance.sqrt().max(1e-6));
     let activity = policy.active_set_tolerance.unwrap_or(tolerance.max(1e-8));
+    let defer_scale =
+        initial_gradient.is_none() && multipliers.is_none() && options.max_evaluations.is_none();
+    let scale = if defer_scale {
+        1.0
+    } else {
+        let Some(scale) =
+            start_gradient_scale(calls, initial, initial_gradient, bounds, options, callbacks)?
+        else {
+            return Ok(None);
+        };
+        scale
+    };
+    let threshold = base_threshold * scale;
+    // The full sweep also probes inactive rows. A rejected or nonfinite probe there makes the
+    // derivative evidence unavailable, which the check reports instead of a stationarity verdict.
     let Some(derivatives) = model_derivatives(
         calls,
         value,
         bounds,
         options.gradient_step,
         options.jacobian_step,
+        DifferenceScheme::Central,
         callbacks,
     )?
     else {
@@ -2198,11 +2267,46 @@ fn feasible_direction_stationarity(
         .objective_value
         .filter(|v| v.is_finite())
         .map_or(f64::NAN, |v| (-v).max(0.0) / policy.radius);
-    Ok(Some((
-        measure,
-        threshold,
-        result.status == OptimizationStatus::Optimal && measure.is_finite() && measure <= threshold,
-    )))
+    let optimal = result.status == OptimizationStatus::Optimal && measure.is_finite();
+    if defer_scale && !(optimal && measure <= threshold) {
+        // The unscaled test failed, so the scale decides. The start gradient is estimated now.
+        let Some(scale) = start_gradient_scale(calls, initial, None, bounds, options, callbacks)?
+        else {
+            return Ok(None);
+        };
+        let threshold = base_threshold * scale;
+        return Ok(Some((measure, threshold, optimal && measure <= threshold)));
+    }
+    Ok(Some((measure, threshold, optimal && measure <= threshold)))
+}
+
+/// Return `max(1, projected start-gradient norm)`, the scale of the stationarity threshold.
+///
+/// A supplied start gradient is used directly. Otherwise the gradient at `initial` is estimated
+/// with central differences or with the analytic provider. Return None for budget exhaustion.
+fn start_gradient_scale(
+    calls: &mut ModelCalls<'_, '_>,
+    initial: &ModelPoint,
+    initial_gradient: Option<&Array1<f64>>,
+    bounds: &PointBounds,
+    options: &ConstrainedOptions,
+    callbacks: &mut ConstrainedCallbacks<'_>,
+) -> Result<Option<f64>> {
+    let estimated;
+    let gradient = if let Some(g) = initial_gradient {
+        g
+    } else {
+        let Some(g) =
+            objective_gradient_at(calls, initial, bounds, options.gradient_step, callbacks)?
+        else {
+            return Ok(None);
+        };
+        estimated = g;
+        &estimated
+    };
+    Ok(Some(
+        projected_gradient_norm(&initial.point, gradient, bounds).max(1.0),
+    ))
 }
 
 /// Estimate only the objective gradient, reusing its known center and selected provider.
@@ -2231,11 +2335,19 @@ fn objective_gradient_at(
         return Ok(result);
     }
     let base = Array1::from_vec(vec![value.objective]);
-    let result = numeric_rows(&value.point, &base, bounds, relative_step, |points| {
-        calls
-            .objective_batch(points)
-            .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
-    })?;
+    // This gradient scales convergence thresholds, so it keeps the central stencil.
+    let result = numeric_rows(
+        &value.point,
+        &base,
+        bounds,
+        relative_step,
+        DifferenceScheme::Central,
+        |points| {
+            calls
+                .objective_batch(points)
+                .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
+        },
+    )?;
     if result.is_some() {
         calls.counts.gradient += 1;
     }
@@ -2551,6 +2663,7 @@ pub fn penalty_barrier_with_callbacks(
                 bounds,
                 &inner_solver,
                 &merit,
+                controls.difference_scheme,
                 callbacks,
             )?
             else {
@@ -2830,6 +2943,7 @@ fn augmented_lagrangian_impl(
             bounds,
             &inner_solver,
             &merit,
+            controls.difference_scheme,
             callbacks,
         )?
         else {
@@ -3340,6 +3454,16 @@ pub struct SequentialOptions {
     pub quadratic_program_options: ActiveSetOptions,
     /// Default SQP scalar search controls.
     pub line_search_options: crate::line_search::GoldenSectionOptions,
+    /// Select Armijo backtracking for the native SQP merit search. `None`, the default, keeps the
+    /// golden-section search with `line_search_options`. A `line_search` callback replaces both.
+    ///
+    /// Backtracking accepts the first trial with `merit <= start + fraction * step * slope`. The
+    /// slope is the directional derivative of the L1 merit model, formed from the known gradient,
+    /// Jacobians, residuals, and merit weights, so it needs no model call. An improving full step
+    /// then costs one merit sample instead of about nine. Tradeoff: backtracking accepts a
+    /// sufficient decrease, not the interval minimum of golden section. Steps, iteration counts,
+    /// and a status near a tolerance can change.
+    pub armijo_line_search: Option<crate::line_search::BacktrackingOptions>,
 }
 impl Default for SequentialOptions {
     /// Use the target SLP steering and SQP diagonal-shift defaults.
@@ -3369,6 +3493,7 @@ impl Default for SequentialOptions {
             initial_equality_multipliers: None,
             quadratic_program_options: ActiveSetOptions::default(),
             line_search_options: Default::default(),
+            armijo_line_search: None,
         }
     }
 }
@@ -3399,6 +3524,9 @@ impl SequentialOptions {
         }
         self.simplex_options.validate()?;
         self.line_search_options.validate()?;
+        if let Some(armijo) = &self.armijo_line_search {
+            armijo.validate()?;
+        }
         self.quadratic_program_options.validate()
     }
 }
@@ -3451,22 +3579,59 @@ struct ModelDerivatives {
 }
 
 /// Estimate all physical first derivatives in one sweep, without using the finite merit view.
-/// The objective uses `gradient_step`, and the residuals use `jacobian_step`.
+/// The objective uses `gradient_step`, and the residuals use `jacobian_step`. `scheme` selects the
+/// stencil of the numerical parts. A sweep adds one to `counts.gradient`.
 ///
 /// Return None for unavailable finite evidence or budget exhaustion. Negative infinite inequalities stay inactive.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the observation, both derivative steps, and the stencil explicit at each derivative sweep."
+)]
 fn model_derivatives(
     calls: &mut ModelCalls<'_, '_>,
     value: &ModelPoint,
     bounds: &PointBounds,
     gradient_step: f64,
     jacobian_step: f64,
+    scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
 ) -> Result<Option<ModelDerivatives>> {
     if value.rejected() {
         return Ok(None);
     }
+    let Some(objective) =
+        objective_derivative(calls, value, bounds, gradient_step, scheme, callbacks)?
+    else {
+        return Ok(None);
+    };
+    let Some(jacobians) =
+        constraint_derivative(calls, value, bounds, jacobian_step, scheme, callbacks)?
+    else {
+        return Ok(None);
+    };
+    calls.counts.gradient += 1;
+    Ok(Some(ModelDerivatives {
+        objective,
+        inequality: jacobians.inequality,
+        equality: jacobians.equality,
+    }))
+}
+
+/// Estimate the physical objective gradient of a sweep, with zero entries for fixed coordinates.
+///
+/// The analytic provider runs when it exists. Otherwise bounded differences with `gradient_step`
+/// and `scheme` probe the objective. Return None for budget exhaustion. This part of a sweep does
+/// not change `counts.gradient`; [`model_derivatives`] counts the complete sweep.
+fn objective_derivative(
+    calls: &mut ModelCalls<'_, '_>,
+    value: &ModelPoint,
+    bounds: &PointBounds,
+    gradient_step: f64,
+    scheme: DifferenceScheme,
+    callbacks: &mut ConstrainedCallbacks<'_>,
+) -> Result<Option<Array1<f64>>> {
     let n = value.point.len();
-    let objective = if let Some(provider) = callbacks.gradient.as_deref_mut() {
+    let mut objective = if let Some(provider) = callbacks.gradient.as_deref_mut() {
         *calls.counts.analytic_gradient.get_or_insert(0) += 1;
         let Some(gradient) = scalar_callback(calls, bounds, ScalarContext::Objective, |scalar| {
             provider.evaluate_with_objective(scalar, value.point.view())
@@ -3482,16 +3647,46 @@ fn model_derivatives(
         gradient
     } else {
         let base = Array1::from_vec(vec![value.objective]);
-        let Some(matrix) = numeric_rows(&value.point, &base, bounds, gradient_step, |points| {
-            calls
-                .objective_batch(points)
-                .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
-        })?
+        let Some(matrix) = numeric_rows(
+            &value.point,
+            &base,
+            bounds,
+            gradient_step,
+            scheme,
+            |points| {
+                calls
+                    .objective_batch(points)
+                    .map(|v| v.map(|f| f.insert_axis(ndarray::Axis(1))))
+            },
+        )?
         else {
             return Ok(None);
         };
         matrix.row(0).to_owned()
     };
+    for j in 0..n {
+        if bounds.lower()[j] == bounds.upper()[j] {
+            objective[j] = 0.0;
+        }
+    }
+    Ok(Some(objective))
+}
+
+/// Estimate the physical residual Jacobians of a sweep.
+///
+/// The analytic provider runs when it exists. Otherwise bounded differences with `jacobian_step`
+/// and `scheme` probe the residual callback. Fixed-coordinate columns and the rows of inactive
+/// negative-infinite inequalities are zero. Return None for unavailable finite evidence or budget
+/// exhaustion. This part of a sweep does not change `counts.gradient`.
+fn constraint_derivative(
+    calls: &mut ModelCalls<'_, '_>,
+    value: &ModelPoint,
+    bounds: &PointBounds,
+    jacobian_step: f64,
+    scheme: DifferenceScheme,
+    callbacks: &mut ConstrainedCallbacks<'_>,
+) -> Result<Option<ConstraintJacobians>> {
+    let n = value.point.len();
     let (mi, me) = (
         value.residuals.inequality.len(),
         value.residuals.equality.len(),
@@ -3533,19 +3728,26 @@ fn model_derivatives(
                 .chain(&value.residuals.equality)
                 .copied(),
         );
-        let Some(matrix) = numeric_rows(&value.point, &base, bounds, jacobian_step, |points| {
-            calls.constraint_batch(points).map(|values| {
-                values.map(|rows| {
-                    Array2::from_shape_fn((rows.len(), mi + me), |(i, j)| {
-                        if j < mi {
-                            rows[i].inequality[j]
-                        } else {
-                            rows[i].equality[j - mi]
-                        }
+        let Some(matrix) = numeric_rows(
+            &value.point,
+            &base,
+            bounds,
+            jacobian_step,
+            scheme,
+            |points| {
+                calls.constraint_batch(points).map(|values| {
+                    values.map(|rows| {
+                        Array2::from_shape_fn((rows.len(), mi + me), |(i, j)| {
+                            if j < mi {
+                                rows[i].inequality[j]
+                            } else {
+                                rows[i].equality[j - mi]
+                            }
+                        })
                     })
                 })
-            })
-        })?
+            },
+        )?
         else {
             return Ok(None);
         };
@@ -3554,10 +3756,8 @@ fn model_derivatives(
             equality: Array2::from_shape_fn((me, n), |(i, j)| matrix[(mi + i, j)]),
         }
     };
-    let mut objective = objective;
     for j in 0..n {
         if bounds.lower()[j] == bounds.upper()[j] {
-            objective[j] = 0.0;
             jacobians.inequality.column_mut(j).fill(0.0);
             jacobians.equality.column_mut(j).fill(0.0);
         }
@@ -3567,21 +3767,20 @@ fn model_derivatives(
             jacobians.inequality.row_mut(i).fill(0.0);
         }
     }
-    calls.counts.gradient += 1;
-    Ok(Some(ModelDerivatives {
-        objective,
-        inequality: jacobians.inequality,
-        equality: jacobians.equality,
-    }))
+    Ok(Some(jacobians))
 }
 
 /// Differentiate finite physical rows with bounded central or one-sided probes, reusing the base value.
+///
+/// `scheme` selects central probes on both available sides, or one probe per coordinate.
+/// A coordinate at a bound always uses its one available side, and a fixed coordinate has a zero row.
 /// Negative infinite base rows remain inactive only when their available probes remain inactive.
 fn numeric_rows(
     point: &Array1<f64>,
     base: &Array1<f64>,
     bounds: &PointBounds,
     relative_step: f64,
+    scheme: DifferenceScheme,
     mut evaluate: impl FnMut(ArrayView2<'_, f64>) -> Result<Option<Array2<f64>>>,
 ) -> Result<Option<Array2<f64>>> {
     let mut result = Array2::zeros((base.len(), point.len()));
@@ -3604,7 +3803,9 @@ fn numeric_rows(
         let right = (x + step).min(bounds.upper()[j]);
         let mut minus = None;
         let mut plus = None;
-        if left < x {
+        // A one-sided stencil takes the lower probe only when no upper probe exists.
+        let lower_needed = scheme == DifferenceScheme::Central || right <= x;
+        if left < x && lower_needed {
             let mut probe = point.clone();
             probe[j] = left;
             minus = Some((x - left, probes.len()));
@@ -3903,6 +4104,11 @@ fn linear_violation(value: &ModelPoint, derivative: &ModelDerivatives, step: &Ar
 /// Run elastic sequential linear programming (SLP) with feasibility steering and actual/predicted merit-ratio acceptance.
 /// Use physical callbacks and finite move boxes inside the supplied point bounds.
 /// Return the accepted endpoint and retain any failed elastic LP with an outer NumericalError status.
+///
+/// Steering at an infeasible design compares the linearized violation `v` of a step with the
+/// tolerance. A step with `v <= tolerance` is feasible for every best reachable violation, so the
+/// violation-only LP (infinite weight) runs only in the first steering pass of a trial with
+/// `v > tolerance`. Later passes of the same trial reuse its value.
 fn slp_impl(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -3959,6 +4165,7 @@ fn slp_impl(
             bounds,
             controls.gradient_step,
             controls.jacobian_step,
+            controls.difference_scheme,
             callbacks,
         )?
         else {
@@ -3969,7 +4176,8 @@ fn slp_impl(
             };
             break;
         };
-        if initial_gradient.is_none() {
+        // The final check scales its threshold with this gradient, so only a central one is kept.
+        if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
         let violation = l1_violation(&value.residuals);
@@ -4014,27 +4222,41 @@ fn slp_impl(
             };
             let mut result = result;
             if violation > tolerance {
-                let (best, best_result) = elastic_step(
-                    value,
-                    &derivative,
-                    &moves,
-                    f64::INFINITY,
-                    options,
-                    callbacks,
-                    &mut calls,
-                )?;
-                let Some(best) = best else {
-                    status = OptimizationStatus::NumericalError;
-                    failed = Some((iteration, best_result));
-                    break 'outer;
-                };
-                let best_violation = linear_violation(value, &derivative, &best);
+                // The smallest linearized violation in the move box, from the violation-only LP.
+                let mut best_violation: Option<f64> = None;
                 for _ in 0..10 {
                     let v = linear_violation(value, &derivative, &candidate);
-                    let feasible = if best_violation <= tolerance {
-                        v <= tolerance
+                    // With `v <= tolerance` the step is feasible for every best violation:
+                    // a best violation at or below the tolerance accepts it directly, and a larger
+                    // one gives `violation - v > violation - best >= 0.1 * (violation - best)`.
+                    let feasible = if v <= tolerance {
+                        true
                     } else {
-                        violation - v >= 0.1 * (violation - best_violation)
+                        let best = match best_violation {
+                            Some(best) => best,
+                            None => {
+                                let (best, best_result) = elastic_step(
+                                    value,
+                                    &derivative,
+                                    &moves,
+                                    f64::INFINITY,
+                                    options,
+                                    callbacks,
+                                    &mut calls,
+                                )?;
+                                let Some(best) = best else {
+                                    status = OptimizationStatus::NumericalError;
+                                    failed = Some((iteration, best_result));
+                                    break 'outer;
+                                };
+                                *best_violation.insert(linear_violation(value, &derivative, &best))
+                            }
+                        };
+                        if best <= tolerance {
+                            false
+                        } else {
+                            violation - v >= 0.1 * (violation - best)
+                        }
                     };
                     let decrease =
                         weight * violation - (derivative.objective.dot(&candidate) + weight * v);
@@ -4249,11 +4471,12 @@ fn shift_curvature(matrix: &Array2<f64>, floor: f64) -> Result<(Array2<f64>, f64
         ));
     }
     let scale = symmetric.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    // Only the smallest eigenvalue is needed, so no eigenvectors are accumulated.
     let minimum = if scale == 0.0 {
         0.0
     } else {
-        nalgebra::SymmetricEigen::new(DMatrix::from_fn(n, n, |i, j| symmetric[(i, j)] / scale))
-            .eigenvalues
+        DMatrix::from_fn(n, n, |i, j| symmetric[(i, j)] / scale)
+            .symmetric_eigenvalues()
             .iter()
             .copied()
             .fold(f64::INFINITY, f64::min)
@@ -4309,7 +4532,7 @@ fn sqp_hessian(
         let center = if matches!(context, ScalarContext::Objective) {
             value.objective
         } else {
-            let Some(center) = lagrangian(value, lambda, mu) else {
+            let Some(center) = lagrangian(value.objective, &value.residuals, lambda, mu) else {
                 return Ok(HessianOutcome::Exhausted);
             };
             center
@@ -4323,11 +4546,11 @@ fn sqp_hessian(
                 let Some(values) = calls.evaluate_batch(points)? else {
                     return Ok(None);
                 };
-                Some(Array1::from_iter(
-                    values
-                        .iter()
-                        .map(|v| lagrangian(v, lambda, mu).unwrap_or(f64::INFINITY)),
-                ))
+                Some(Array1::from_iter(values.iter().map(
+                    |(objective, residuals)| {
+                        lagrangian(*objective, residuals, lambda, mu).unwrap_or(f64::INFINITY)
+                    },
+                )))
             };
             // A rejected probe has no curvature, and the stencil needs finite values.
             if values
@@ -4398,6 +4621,41 @@ fn sqp_merit(value: &ModelPoint, inequality: &Array1<f64>, equality: &Array1<f64
             .zip(equality)
             .map(|(h, w)| h.abs() * w)
             .sum::<f64>()
+}
+
+/// Return the directional derivative of the row-wise L1 merit model along `direction`.
+///
+/// Inputs are the current observation, its derivatives, the merit weights, and a finite direction.
+/// The merit is `f + sum(w max(c, 0)) + sum(e abs(h))`. Its one-sided slope along `d` is
+/// `g d + sum(w s_c) + sum(e s_h)`, where a violated row gives `s_c = a d`, a row at zero gives
+/// `s_c = max(a d, 0)`, and a satisfied row gives zero. An equality gives `s_h = sign(h) b d`, or
+/// `abs(b d)` at zero. Here `a` and `b` are the Jacobian rows. The result needs no model call.
+fn sqp_merit_slope(
+    value: &ModelPoint,
+    derivatives: &ModelDerivatives,
+    inequality: &Array1<f64>,
+    equality: &Array1<f64>,
+    direction: &Array1<f64>,
+) -> f64 {
+    let mut slope = derivatives.objective.dot(direction);
+    for (i, &c) in value.residuals.inequality.iter().enumerate() {
+        let change = derivatives.inequality.row(i).dot(direction);
+        if c > 0.0 {
+            slope += inequality[i] * change;
+        } else if c == 0.0 {
+            slope += inequality[i] * change.max(0.0);
+        }
+    }
+    for (k, &h) in value.residuals.equality.iter().enumerate() {
+        let change = derivatives.equality.row(k).dot(direction);
+        slope += equality[k]
+            * if h == 0.0 {
+                change.abs()
+            } else {
+                h.signum() * change
+            };
+    }
+    slope
 }
 
 /// Validate a multiplier seed against physical row count and sign.
@@ -4580,6 +4838,7 @@ fn sqp_impl(
             bounds,
             controls.gradient_step,
             controls.jacobian_step,
+            controls.difference_scheme,
             callbacks,
         )?
         else {
@@ -4590,7 +4849,8 @@ fn sqp_impl(
             };
             break;
         };
-        if initial_gradient.is_none() {
+        // The final check scales its threshold with this gradient, so only a central one is kept.
+        if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
         let mut bfgs = None;
@@ -4793,6 +5053,23 @@ fn sqp_impl(
                 };
                 if let Some(provider) = callbacks.line_search.as_deref_mut() {
                     provider.search(&mut merit, point.view(), direction.view(), maximum)
+                } else if let Some(armijo) = &options.armijo_line_search {
+                    let slope = sqp_merit_slope(value, &derivative, &iw, &ew, &direction);
+                    // A nonfinite model slope lets the search estimate the slope by differences.
+                    crate::line_search::backtracking_search(
+                        &mut merit,
+                        point.view(),
+                        direction.view(),
+                        maximum,
+                        Some(bounds),
+                        slope.is_finite().then_some(slope),
+                        armijo,
+                        Some(start_merit),
+                    )
+                    .map(|search| {
+                        last_trial_step = Some(search.last_trial_step);
+                        search.into()
+                    })
                 } else {
                     crate::line_search::golden_section_search(
                         &mut merit,
@@ -4836,9 +5113,28 @@ fn sqp_impl(
             step_size = if rejected { 0.0 } else { outcome.step_size };
             if !rejected {
                 let candidate = bounds.clip((&point + step_size * &direction).view())?;
-                let Some(endpoint) = calls.evaluate(&candidate)?.complete() else {
-                    status = OptimizationStatus::MaxEvaluations;
-                    break;
+                // A native search accepts only its last sample. That sample used the same clipped
+                // point arithmetic, so its observation is the endpoint. A custom search can return
+                // a step that it did not evaluate last, so its endpoint is evaluated again.
+                let reused = callbacks
+                    .line_search
+                    .is_none()
+                    .then(|| {
+                        calls
+                            .latest
+                            .as_ref()
+                            .filter(|latest| latest.point == candidate)
+                    })
+                    .flatten()
+                    .cloned();
+                let endpoint = if let Some(endpoint) = reused {
+                    endpoint
+                } else {
+                    let Some(endpoint) = calls.evaluate(&candidate)?.complete() else {
+                        status = OptimizationStatus::MaxEvaluations;
+                        break;
+                    };
+                    endpoint
                 };
                 if endpoint.rejected() {
                     status = OptimizationStatus::NoFeasibleStep;
@@ -4968,6 +5264,7 @@ fn sqp_impl(
 /// Supply one finite initial point, point bounds, physical residual callbacks, and sequential controls.
 /// Return accepted physical endpoints, elastic-model evidence, callback counts, and optional history.
 /// Feasibility steering increases exact-penalty weights when the current design is infeasible.
+/// A trial solves the violation-only elastic LP only when its weighted step leaves linearized violation above the tolerance.
 /// Actual/predicted merit ratios adapt finite move boxes. A final feasible-direction LP qualifies convergence.
 /// Infinite global bounds are valid when relative moves or a custom callback produce a finite move box.
 /// A failed elastic LP returns NumericalError at the last accepted design.
@@ -5000,6 +5297,9 @@ pub fn sequential_linear_programming(
 /// Empty nonlinear channels select the same bound-only SQP model; no residual row is synthesized.
 /// Solve full displacement models with hard affine residual constraints. Apply the chosen curvature policy.
 /// Damped BFGS is optional. Both secant gradients use the newest multipliers.
+/// The merit search is golden section by default, or Armijo backtracking with `armijo_line_search`.
+/// A native search evaluates its accepted step last, and that observation is the new design.
+/// A custom `line_search` endpoint is evaluated again.
 /// Explicit line-search rejection retains the design. A final feasible-direction LP qualifies a stopping claim.
 pub fn sequential_quadratic_programming(
     objective: &mut dyn Objective,
@@ -5288,6 +5588,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             bounds,
             controls.gradient_step,
             controls.jacobian_step,
+            controls.difference_scheme,
             callbacks,
         )?
         else {
@@ -5298,7 +5599,8 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             };
             break;
         };
-        if initial_gradient.is_none() {
+        // The final check scales its threshold with this gradient, so only a central one is kept.
+        if initial_gradient.is_none() && controls.difference_scheme == DifferenceScheme::Central {
             initial_gradient = Some(derivative.objective.clone());
         }
         for &j in &free {
@@ -5385,9 +5687,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         }
         let problem = MmaSubproblem {
             initial_point: Array1::from_iter(free.iter().map(|&j| point[j])),
-            positive_coefficients: p.clone(),
-            negative_coefficients: q.clone(),
-            constants: constants.clone(),
+            positive_coefficients: p,
+            negative_coefficients: q,
+            constants,
             lower_asymptote: Array1::from_iter(free.iter().map(|&j| lower[j])),
             upper_asymptote: Array1::from_iter(free.iter().map(|&j| upper[j])),
             bounds: DesignBox::new(
@@ -5406,6 +5708,13 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         } else {
             mma_subproblem(&problem, &options.subproblem_options(), None)?
         };
+        // The solve borrowed the model. Its coefficients return for the optional diagnostics.
+        let MmaSubproblem {
+            positive_coefficients: p,
+            negative_coefficients: q,
+            constants,
+            ..
+        } = problem;
         if approximation.success == Some(false) {
             approximation_failure = Some(approximation);
             status = OptimizationStatus::NumericalError;
@@ -5436,33 +5745,36 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 mu[i] = l[mi + i] - l[mi + me + i];
             }
         }
-        let mut full_p = Array2::zeros((1 + lambda.len(), n));
-        let mut full_q = full_p.clone();
-        let mut full_r = Array1::from_elem(1 + lambda.len(), f64::NEG_INFINITY);
-        full_r[0] = constants[0];
-        for row in 0..rows {
-            let physical = if row == 0 { 0 } else { active[row - 1] + 1 };
-            full_r[physical] = constants[row];
-            for (k, &j) in free.iter().enumerate() {
-                full_p[(physical, j)] = p[(row, k)];
-                full_q[(physical, j)] = q[(row, k)];
+        // The physical-order model copies serve only a retained record or a progress callback.
+        let diagnostic = (controls.retain_history || progress.is_some()).then(|| {
+            let mut full_p = Array2::zeros((1 + lambda.len(), n));
+            let mut full_q = full_p.clone();
+            let mut full_r = Array1::from_elem(1 + lambda.len(), f64::NEG_INFINITY);
+            full_r[0] = constants[0];
+            for row in 0..rows {
+                let physical = if row == 0 { 0 } else { active[row - 1] + 1 };
+                full_r[physical] = constants[row];
+                for (k, &j) in free.iter().enumerate() {
+                    full_p[(physical, j)] = p[(row, k)];
+                    full_q[(physical, j)] = q[(row, k)];
+                }
             }
-        }
-        let diagnostic = MovingAsymptotesDiagnostics {
-            free_coordinates: free.clone(),
-            matching_point: point.clone(),
-            lower_poles: Array1::from_iter(
-                (0..n).map(|j| if widths[j] > 0.0 { lower[j] } else { f64::NAN }),
-            ),
-            upper_poles: Array1::from_iter(
-                (0..n).map(|j| if widths[j] > 0.0 { upper[j] } else { f64::NAN }),
-            ),
-            move_lower: alpha,
-            move_upper: beta,
-            positive_coefficients: full_p,
-            negative_coefficients: full_q,
-            constant: full_r,
-        };
+            MovingAsymptotesDiagnostics {
+                free_coordinates: free.clone(),
+                matching_point: point.clone(),
+                lower_poles: Array1::from_iter(
+                    (0..n).map(|j| if widths[j] > 0.0 { lower[j] } else { f64::NAN }),
+                ),
+                upper_poles: Array1::from_iter(
+                    (0..n).map(|j| if widths[j] > 0.0 { upper[j] } else { f64::NAN }),
+                ),
+                move_lower: alpha,
+                move_upper: beta,
+                positive_coefficients: full_p,
+                negative_coefficients: full_q,
+                constant: full_r,
+            }
+        });
         let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         let requested = if let Some(rule) = callbacks.convergence.as_deref_mut() {
             rule(
@@ -5495,7 +5807,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             inner_result: None,
             program_result: None,
             approximation_result: Some(Box::new(approximation)),
-            moving_asymptotes: Some(diagnostic),
+            moving_asymptotes: diagnostic,
             counts: calls.counts,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };

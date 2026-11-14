@@ -9,7 +9,7 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use nalgebra::{DMatrix, DVector};
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, Axis, Slice};
 
 use crate::programming::ProgramBounds;
 
@@ -304,14 +304,23 @@ pub fn mma_subproblem(
 }
 
 /// Store reciprocal and affine rows in the reduced free-coordinate system.
+///
+/// The `m` soft rows are the `mi` reciprocal inequalities, then `me` affine rows `+g x + r`, then
+/// the `me` mirrored rows `-g x - r` of the equalities. Only the inequality rows have reciprocal
+/// coefficients, and only the equality rows have affine coefficients, so each part stores its own
+/// rows. Products with the absent zero rows are not computed.
 #[derive(Clone, Debug)]
 struct Model {
     p0: Array1<f64>,
     q0: Array1<f64>,
     r0: f64,
+    /// Upper reciprocal coefficients of the inequality rows, shape `(mi,n)`.
     p: Array2<f64>,
+    /// Lower reciprocal coefficients of the inequality rows, shape `(mi,n)`.
     q: Array2<f64>,
-    a: Array2<f64>,
+    /// Equality gradients `g`, shape `(me,n)`. Row `mi+k` uses `+g[k]` and row `mi+me+k` uses `-g[k]`.
+    equality: Array2<f64>,
+    /// Constants of all `m` soft rows.
     r: Array1<f64>,
     lower: Array1<f64>,
     upper: Array1<f64>,
@@ -322,19 +331,11 @@ struct Model {
 impl Model {
     /// Assemble inequality rows and the positive/negative affine equality rows.
     fn new(problem: &MmaSubproblem, options: &MmaSubproblemOptions) -> Self {
-        let n = problem.bounds.dimension();
         let mi = problem.constants.len() - 1;
         let me = problem.equality_initial_values.len();
         let m = mi + 2 * me;
-        let mut p = Array2::zeros((m, n));
-        let mut q = p.clone();
-        let mut a = p.clone();
         let mut r = Array1::zeros(m);
         for i in 0..mi {
-            p.row_mut(i)
-                .assign(&problem.positive_coefficients.row(i + 1));
-            q.row_mut(i)
-                .assign(&problem.negative_coefficients.row(i + 1));
             r[i] = problem.constants[i + 1];
         }
         for i in 0..me {
@@ -345,18 +346,21 @@ impl Model {
                     .dot(&problem.initial_point);
             r[mi + i] = value;
             r[mi + me + i] = -value;
-            for j in 0..n {
-                a[(mi + i, j)] = problem.equality_gradients[(i, j)];
-                a[(mi + me + i, j)] = -problem.equality_gradients[(i, j)];
-            }
         }
+        let rows = Slice::from(1..mi + 1);
         Self {
             p0: problem.positive_coefficients.row(0).to_owned(),
             q0: problem.negative_coefficients.row(0).to_owned(),
             r0: problem.constants[0],
-            p,
-            q,
-            a,
+            p: problem
+                .positive_coefficients
+                .slice_axis(Axis(0), rows)
+                .to_owned(),
+            q: problem
+                .negative_coefficients
+                .slice_axis(Axis(0), rows)
+                .to_owned(),
+            equality: problem.equality_gradients.clone(),
             r,
             lower: problem.lower_asymptote.clone(),
             upper: problem.upper_asymptote.clone(),
@@ -372,6 +376,10 @@ impl Model {
     fn m(&self) -> usize {
         self.r.len()
     }
+    /// Return the number of reciprocal inequality rows.
+    fn inequalities(&self) -> usize {
+        self.p.nrows()
+    }
     /// Evaluate the reciprocal objective without artificial costs.
     fn objective(&self, x: &Array1<f64>) -> f64 {
         self.r0
@@ -380,10 +388,25 @@ impl Model {
     }
     /// Evaluate reciprocal and affine inequalities before subtracting artificial variables.
     fn approximation(&self, x: &Array1<f64>) -> Array1<f64> {
-        &self.r
-            + self.p.dot(&(&self.upper - x).mapv(|v| 1.0 / v))
-            + self.q.dot(&(x - &self.lower).mapv(|v| 1.0 / v))
-            + self.a.dot(x)
+        let (mi, me) = (self.inequalities(), self.equality.nrows());
+        let mut rows = self.r.clone();
+        let reciprocal = self.p.dot(&(&self.upper - x).mapv(|v| 1.0 / v))
+            + self.q.dot(&(x - &self.lower).mapv(|v| 1.0 / v));
+        let affine = self.equality.dot(x);
+        for i in 0..mi {
+            rows[i] += reciprocal[i];
+        }
+        for k in 0..me {
+            rows[mi + k] += affine[k];
+            rows[mi + me + k] -= affine[k];
+        }
+        rows
+    }
+    /// Return `Aᵀλ` of the affine rows, where the mirrored rows enter with opposite signs.
+    fn affine_transpose_dot(&self, lambda: &Array1<f64>) -> Array1<f64> {
+        let (mi, me) = (self.inequalities(), self.equality.nrows());
+        let net = Array1::from_iter((0..me).map(|k| lambda[mi + k] - lambda[mi + me + k]));
+        self.equality.t().dot(&net)
     }
 }
 
@@ -414,17 +437,71 @@ impl State {
     }
 }
 
+/// Hold the reciprocal terms that one state shares between its residual and its Newton step.
+///
+/// Both functions need the pole distances, the multiplier-weighted coefficients, and the
+/// approximated rows at the same design. The interior-point loop computes them once per state.
+/// This removes repeated matrix-vector products. Both uses see the same values.
+struct StateTerms {
+    /// Distances `U - x` to the upper poles.
+    up: Array1<f64>,
+    /// Distances `x - L` to the lower poles.
+    down: Array1<f64>,
+    /// Reciprocal squares `1 / (U - x)^2`.
+    inverse_up_squared: Array1<f64>,
+    /// Reciprocal squares `1 / (x - L)^2`.
+    inverse_down_squared: Array1<f64>,
+    /// Weighted upper coefficients `p = p0 + Pᵀλ`.
+    p: Array1<f64>,
+    /// Weighted lower coefficients `q = q0 + Qᵀλ`.
+    q: Array1<f64>,
+    /// Lagrangian design gradient `p/(U-x)^2 - q/(x-L)^2 + Aᵀλ`, before bound multipliers.
+    gradient: Array1<f64>,
+    /// Approximated soft rows before the artificial variables are subtracted.
+    approximation: Array1<f64>,
+}
+
+impl StateTerms {
+    /// Compute the shared terms of `state`. The design must lie strictly between the poles.
+    fn new(model: &Model, state: &State) -> Self {
+        let mi = model.inequalities();
+        let up = &model.upper - &state.x;
+        let down = &state.x - &model.lower;
+        let inverse_up_squared = up.mapv(|v| 1.0 / (v * v));
+        let inverse_down_squared = down.mapv(|v| 1.0 / (v * v));
+        let reciprocal_lambda = state.lambda.slice_axis(Axis(0), Slice::from(..mi));
+        let p = &model.p0 + model.p.t().dot(&reciprocal_lambda);
+        let q = &model.q0 + model.q.t().dot(&reciprocal_lambda);
+        let gradient = &p * &inverse_up_squared - &q * &inverse_down_squared
+            + model.affine_transpose_dot(&state.lambda);
+        let approximation = model.approximation(&state.x);
+        Self {
+            up,
+            down,
+            inverse_up_squared,
+            inverse_down_squared,
+            p,
+            q,
+            gradient,
+            approximation,
+        }
+    }
+}
+
 /// Assemble stationarity, primal feasibility, and perturbed complementarity residuals.
-fn residual(model: &Model, bounds: &DesignBox, state: &State, epsilon: f64) -> Array1<f64> {
-    let up = &model.upper - &state.x;
-    let down = &state.x - &model.lower;
-    let p = &model.p0 + model.p.t().dot(&state.lambda);
-    let q = &model.q0 + model.q.t().dot(&state.lambda);
-    let rx = &p / &up.mapv(|v| v * v) - &q / &down.mapv(|v| v * v) + model.a.t().dot(&state.lambda)
-        - &state.xi
-        + &state.eta;
+///
+/// `terms` must belong to `state`. The output has `3n + 4m` entries in the order
+/// stationarity in `x` and `y`, the soft rows, then the four complementarity groups.
+fn residual(
+    model: &Model,
+    bounds: &DesignBox,
+    state: &State,
+    terms: &StateTerms,
+    epsilon: f64,
+) -> Array1<f64> {
+    let rx = &terms.gradient - &state.xi + &state.eta;
     let ry = model.c + model.d * &state.y - &state.lambda - &state.mu;
-    let rg = model.approximation(&state.x) - &state.y + &state.s;
+    let rg = &terms.approximation - &state.y + &state.s;
     let rxi = &state.xi * (&state.x - bounds.lower()) - epsilon;
     let reta = &state.eta * (bounds.upper() - &state.x) - epsilon;
     let rmu = &state.mu * &state.y - epsilon;
@@ -441,53 +518,110 @@ fn residual(model: &Model, bounds: &DesignBox, state: &State, epsilon: f64) -> A
     )
 }
 
-/// Solve the reduced quasi-definite Newton system for the primal and multiplier changes.
-fn newton_change(model: &Model, bounds: &DesignBox, state: &State, epsilon: f64) -> Option<State> {
+/// Solve the Newton system of the perturbed KKT equations for one change of all variables.
+///
+/// Inputs are a strictly interior state, its shared `terms`, and the barrier parameter `epsilon`.
+/// The output is the change of every variable group, or None when the system has a nonfinite
+/// entry, its reduced matrix is singular, or the change is not finite.
+///
+/// The bound, artificial-variable, and slack changes have closed forms. Their elimination leaves
+/// the quasi-definite system in the design change `dx` and the multiplier change `dλ`:
+///
+/// ```text
+/// [ D   Jᵀ ] [dx]   [ bx ]      bx = -rx
+/// [ J  -M  ] [dλ] = [ bλ ],     bλ = -rg - ry / dy_diag
+/// ```
+///
+/// `D` (n values) and `M` (m values) are diagonal and positive in the interior. `J` is the m-by-n
+/// Jacobian of the soft rows. The function eliminates one diagonal block. This is the Schur
+/// complement method of Svanberg's reference subproblem solver:
+/// - for `m <= n`, solve `(M + J D⁻¹ Jᵀ) dλ = J D⁻¹ bx - bλ`, then `dx = D⁻¹ (bx - Jᵀ dλ)`;
+/// - for `m > n`, solve `(D + Jᵀ M⁻¹ J) dx = bx + Jᵀ M⁻¹ bλ`, then `dλ = M⁻¹ (J dx - bλ)`.
+///
+/// The reduced matrix has the size `min(n,m)`, so a step costs `O(min(n,m)^2 max(n,m))`
+/// instead of `O((n+m)^3)`. For positive `D` and `M` the reduced matrix is symmetric positive definite.
+/// LU with partial pivoting solves it. LU fails only on an exact zero pivot, as for the full system.
+/// Cholesky would also fail on a rounding-level negative pivot, which can occur when the two
+/// mirrored rows of an equality make `J D⁻¹ Jᵀ` nearly singular.
+fn newton_change(
+    model: &Model,
+    bounds: &DesignBox,
+    state: &State,
+    terms: &StateTerms,
+    epsilon: f64,
+) -> Option<State> {
     let n = model.n();
     let m = model.m();
-    let up = &model.upper - &state.x;
-    let down = &state.x - &model.lower;
+    let (mi, me) = (model.inequalities(), model.equality.nrows());
     let low = &state.x - bounds.lower();
     let high = bounds.upper() - &state.x;
-    let p = &model.p0 + model.p.t().dot(&state.lambda);
-    let q = &model.q0 + model.q.t().dot(&state.lambda);
-    let diagonal = 2.0 * &p / &up.mapv(|v| v * v * v)
-        + 2.0 * &q / &down.mapv(|v| v * v * v)
+    let diagonal = 2.0 * &terms.p * &terms.inverse_up_squared / &terms.up
+        + 2.0 * &terms.q * &terms.inverse_down_squared / &terms.down
         + &state.xi / &low
         + &state.eta / &high;
-    let rx = &p / &up.mapv(|v| v * v) - &q / &down.mapv(|v| v * v) + model.a.t().dot(&state.lambda)
-        - epsilon / &low
-        + epsilon / &high;
+    let rx = &terms.gradient - epsilon / &low + epsilon / &high;
     let dy_diag = model.d + &state.mu / &state.y;
     let ry = model.c + model.d * &state.y - &state.lambda - epsilon / &state.y;
-    let rg = model.approximation(&state.x) - &state.y + epsilon / &state.lambda;
+    let rg = &terms.approximation - &state.y + epsilon / &state.lambda;
     let multiplier_diag = &state.s / &state.lambda + dy_diag.mapv(|v| 1.0 / v);
     let jacobian = Array2::from_shape_fn((m, n), |(i, j)| {
-        model.p[(i, j)] / up[j].powi(2) - model.q[(i, j)] / down[j].powi(2) + model.a[(i, j)]
-    });
-    let mut matrix = DMatrix::zeros(n + m, n + m);
-    let mut rhs = DVector::zeros(n + m);
-    for j in 0..n {
-        matrix[(j, j)] = diagonal[j];
-        rhs[j] = -rx[j];
-    }
-    for i in 0..m {
-        matrix[(n + i, n + i)] = -multiplier_diag[i];
-        rhs[n + i] = -rg[i] - ry[i] / dy_diag[i];
-        for j in 0..n {
-            matrix[(j, n + i)] = jacobian[(i, j)];
-            matrix[(n + i, j)] = jacobian[(i, j)];
+        if i < mi {
+            model.p[(i, j)] * terms.inverse_up_squared[j]
+                - model.q[(i, j)] * terms.inverse_down_squared[j]
+        } else if i < mi + me {
+            model.equality[(i - mi, j)]
+        } else {
+            -model.equality[(i - mi - me, j)]
         }
-    }
-    if matrix.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
+    });
+    let bx = -&rx;
+    let bl = -&rg - &ry / &dy_diag;
+    if diagonal
+        .iter()
+        .chain(&multiplier_diag)
+        .chain(&jacobian)
+        .chain(&bx)
+        .chain(&bl)
+        .any(|v| !v.is_finite())
+    {
         return None;
     }
-    let direction = matrix.lu().solve(&rhs)?;
-    if direction.iter().any(|v| !v.is_finite()) {
+    let (dx, dl) = if m == 0 {
+        // Without soft rows, the system is the diagonal design block alone.
+        (&bx / &diagonal, Array1::zeros(0))
+    } else if m <= n {
+        // Eliminate dx: W = J D⁻¹ has the shape of J.
+        let weighted = Array2::from_shape_fn((m, n), |(i, j)| jacobian[(i, j)] / diagonal[j]);
+        let schur = DMatrix::from_fn(m, m, |i, k| {
+            weighted.row(i).dot(&jacobian.row(k)) + if i == k { multiplier_diag[i] } else { 0.0 }
+        });
+        let rhs = DVector::from_iterator(m, (0..m).map(|i| weighted.row(i).dot(&bx) - bl[i]));
+        if schur.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
+            return None;
+        }
+        let solved = schur.lu().solve(&rhs)?;
+        let dl = Array1::from_iter(solved.iter().copied());
+        let dx = (&bx - jacobian.t().dot(&dl)) / &diagonal;
+        (dx, dl)
+    } else {
+        // Eliminate dλ: V = M⁻¹ J has the shape of J.
+        let weighted =
+            Array2::from_shape_fn((m, n), |(i, j)| jacobian[(i, j)] / multiplier_diag[i]);
+        let schur = DMatrix::from_fn(n, n, |j, k| {
+            jacobian.column(j).dot(&weighted.column(k)) + if j == k { diagonal[j] } else { 0.0 }
+        });
+        let rhs = DVector::from_iterator(n, (0..n).map(|j| bx[j] + weighted.column(j).dot(&bl)));
+        if schur.iter().chain(rhs.iter()).any(|v| !v.is_finite()) {
+            return None;
+        }
+        let solved = schur.lu().solve(&rhs)?;
+        let dx = Array1::from_iter(solved.iter().copied());
+        let dl = (jacobian.dot(&dx) - &bl) / &multiplier_diag;
+        (dx, dl)
+    };
+    if dx.iter().chain(&dl).any(|v| !v.is_finite()) {
         return None;
     }
-    let dx = Array1::from_iter((0..n).map(|j| direction[j]));
-    let dl = Array1::from_iter((0..m).map(|i| direction[n + i]));
     let dy = (&dl - &ry) / &dy_diag;
     let dxi = -&state.xi + epsilon / &low - &state.xi * &dx / &low;
     let deta = -&state.eta + epsilon / &high + &state.eta * &dx / &high;
@@ -527,14 +661,16 @@ fn interior_point(
     let mut iterations = 0usize;
     let mut message = "Interior-point barrier path completed.".to_string();
     let mut r;
+    // The terms depend on the state only, so they stay valid across barrier levels.
+    let mut terms = StateTerms::new(model, &state);
     loop {
-        r = residual(model, bounds, &state, epsilon);
+        r = residual(model, bounds, &state, &terms, epsilon);
         for _ in 0..options.max_iterations {
             if max_abs(&r) <= 0.9 * epsilon {
                 break;
             }
             iterations += 1;
-            let Some(change) = newton_change(model, bounds, &state, epsilon) else {
+            let Some(change) = newton_change(model, bounds, &state, &terms, epsilon) else {
                 message = "The reduced Newton system is singular or nonfinite.".into();
                 r.fill(f64::INFINITY);
                 break;
@@ -559,16 +695,19 @@ fn interior_point(
             let mut step = 1.0 / ratio;
             let norm = l2(&r);
             let mut trial = state.step(&change, step);
-            let mut trial_r = residual(model, bounds, &trial, epsilon);
+            let mut trial_terms = StateTerms::new(model, &trial);
+            let mut trial_r = residual(model, bounds, &trial, &trial_terms, epsilon);
             for attempt in 0..50 {
                 if l2(&trial_r) < norm || attempt == 49 {
                     break;
                 }
                 step *= 0.5;
                 trial = state.step(&change, step);
-                trial_r = residual(model, bounds, &trial, epsilon);
+                trial_terms = StateTerms::new(model, &trial);
+                trial_r = residual(model, bounds, &trial, &trial_terms, epsilon);
             }
             state = trial;
+            terms = trial_terms;
             r = trial_r;
         }
         if r.iter().any(|v| !v.is_finite()) || epsilon <= options.tolerance {
@@ -616,8 +755,37 @@ fn max_abs(values: &Array1<f64>) -> f64 {
 }
 
 /// Compute a stable Euclidean residual norm for Newton step acceptance.
+///
+/// The input is any vector. The output is its Euclidean norm, which is infinite for an infinite
+/// entry, NaN for a NaN entry without an infinite entry, and otherwise finite unless the true norm
+/// exceeds the floating-point range. These are the results of a fold with `hypot`.
+/// The largest magnitude scales each entry before it is squared, so the sum cannot overflow or
+/// underflow. This scaled sum of squares (the method of the reference BLAS `nrm2`) needs two plain
+/// passes instead of one `hypot` library call per entry. Its rounding differs in the last bits.
 fn l2(values: &Array1<f64>) -> f64 {
-    values.iter().fold(0.0_f64, |a, v| a.hypot(*v))
+    let mut largest = 0.0_f64;
+    let mut invalid = false;
+    for &value in values {
+        if value.is_infinite() {
+            return f64::INFINITY;
+        }
+        invalid |= value.is_nan();
+        largest = largest.max(value.abs());
+    }
+    if invalid {
+        return f64::NAN;
+    }
+    if largest == 0.0 {
+        return 0.0;
+    }
+    let sum: f64 = values
+        .iter()
+        .map(|value| {
+            let scaled = value / largest;
+            scaled * scaled
+        })
+        .sum();
+    largest * sum.sqrt()
 }
 
 /// Return an invalid-input error for a malformed coefficient model or callback candidate.

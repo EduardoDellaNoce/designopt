@@ -505,6 +505,9 @@ struct Tableau {
     rows: DMatrix<f64>,
     /// Basic column of each remaining constraint row. Cleanup can delete a redundant row.
     basis: Vec<usize>,
+    /// Output buffer of the next pivot. After a successful pivot it holds the previous rows.
+    /// Its shape follows `rows`, so a pivot allocates only after the shape changed.
+    scratch: DMatrix<f64>,
 }
 
 /// Share the inputs, the pivot count, and the retained history across all phases of one solve.
@@ -639,9 +642,7 @@ pub fn solve_linear_program(
     if phase_two_started {
         let artificial_count = model.matrix.ncols() - model.first_artificial;
         if artificial_count > 0 {
-            tableau.rows = tableau
-                .rows
-                .clone()
+            tableau.rows = std::mem::replace(&mut tableau.rows, DMatrix::zeros(0, 0))
                 .remove_columns(model.first_artificial, artificial_count);
         }
         set_objective_row(&mut tableau, &model.cost);
@@ -735,8 +736,12 @@ pub fn solve_linear_program(
         }
     }
     result.success = result.status == OptimizationStatus::Optimal && result.feasible == Some(true);
-    let tight_rows = constraint_model(&program.constraints, &program.bounds);
-    mark_tight_rows(&mut result, &tight_rows, options.feasibility_tolerance);
+    mark_tight_program_rows(
+        &mut result,
+        &program.constraints,
+        &program.bounds,
+        options.feasibility_tolerance,
+    );
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
@@ -751,7 +756,9 @@ pub fn solve_linear_program(
 ///
 /// # Algorithm and limits
 /// Keep independent active rows as a working set. Tangent directions preserve these rows.
-/// Solve the reduced quadratic with symmetric eigenvectors and independently resolved positive curvature.
+/// One orthonormal row basis of the working set per iteration gives the tangent basis and the blocking-row test.
+/// When a shifted Cholesky factorization certifies clearly positive reduced curvature, it gives the Newton step.
+/// Otherwise, solve the reduced quadratic with symmetric eigenvectors and independently resolved positive curvature.
 /// Retain tiny positive curvature when cancellation does not obscure its sign.
 /// An exact floating-point expansion must certify flatness before a descending component defines a ray.
 /// Unresolved curvature returns numerical failure, rather than a false unbounded certificate.
@@ -771,13 +778,19 @@ pub fn solve_quadratic_program(
     options: &ActiveSetOptions,
 ) -> Result<ProgramResult> {
     let started = Instant::now();
-    program.validate()?;
-    options.validate()?;
+    // These two checks are `program.validate()`. The second one also returns the symmetric part.
+    validate_model(
+        &program.linear,
+        program.constant,
+        &program.bounds,
+        &program.constraints,
+    )?;
     let n = program.linear.len();
+    let (q, minimum) = checked_quadratic(&program.quadratic, n)?;
+    options.validate()?;
     if initial_point.len() != n || initial_point.iter().any(|v| !v.is_finite()) {
         return invalid("initial_point must be a matching finite vector");
     }
-    let (q, minimum) = checked_quadratic(&program.quadratic, n)?;
     let h = &q * 2.0;
     if h.iter().any(|v| !v.is_finite()) {
         return Err(DesignOptError::Numerical(
@@ -890,14 +903,18 @@ pub fn solve_quadratic_program(
     }
     let mut x = vector(&result.point);
     let mut active = Vec::new();
-    let equality_rows = independent_rows(&model.e, options.rank_tolerance);
+    // The basis grows with each accepted row, so it stays the row basis of the working matrix.
+    let (equality_rows, mut initial_basis) = independent_rows(&model.e, options.rank_tolerance);
     for i in 0..model.a.nrows() {
         let slack = model.b[i] - row_dot(&model.a, i, &x);
-        if slack.abs() <= options.feasibility_tolerance * (1.0 + model.b[i].abs()) {
-            let w = working_matrix(&model, &equality_rows, &active);
-            if independent_of(&w, &model.a.row(i).transpose(), options.rank_tolerance) {
-                active.push(i);
-            }
+        if slack.abs() <= options.feasibility_tolerance * (1.0 + model.b[i].abs())
+            && add_independent_row(
+                &mut initial_basis,
+                model.a.row(i).transpose(),
+                options.rank_tolerance,
+            )
+        {
+            active.push(i);
         }
     }
     result.status = OptimizationStatus::MaxIterations;
@@ -910,7 +927,9 @@ pub fn solve_quadratic_program(
             break;
         }
         let w = working_matrix(&model, &equality_rows, &active);
-        let z = null_space(&w, options.rank_tolerance);
+        // One orthonormal row basis per iteration serves the tangent basis and the blocking-row test.
+        let mut basis = row_basis(&w, options.rank_tolerance);
+        let z = null_space(&basis, n, options.rank_tolerance);
         let (direction, ray) = match tangent_direction(&h, &gradient, &z) {
             Some(value) => value,
             None => {
@@ -1008,8 +1027,13 @@ pub fn solve_quadratic_program(
         if take_step {
             let mut alpha = if ray { f64::INFINITY } else { 1.0 };
             let mut blocker = None;
-            for i in 0..model.a.nrows() {
-                if active.contains(&i) {
+            // A mask marks the working rows, so each row needs no search of the working set.
+            let mut working = vec![false; model.a.nrows()];
+            for &i in &active {
+                working[i] = true;
+            }
+            for (i, &in_working) in working.iter().enumerate() {
+                if in_working {
                     continue;
                 }
                 let slope = row_dot(&model.a, i, &direction);
@@ -1116,8 +1140,12 @@ pub fn solve_quadratic_program(
             }
             step_size = alpha;
             if let Some(i) = blocker {
-                let w = working_matrix(&model, &equality_rows, &active);
-                if independent_of(&w, &model.a.row(i).transpose(), options.rank_tolerance) {
+                // A step leaves `active` unchanged, so `basis` is still the row basis of `w`.
+                if add_independent_row(
+                    &mut basis,
+                    model.a.row(i).transpose(),
+                    options.rank_tolerance,
+                ) {
                     active.push(i);
                 } else if alpha == 0.0 {
                     result.status = OptimizationStatus::NumericalError;
@@ -1149,7 +1177,11 @@ pub fn solve_quadratic_program(
     if result.status != OptimizationStatus::Optimal {
         let gradient = &h * &x + &c;
         let w = working_matrix(&model, &equality_rows, &active);
-        let z = null_space(&w, options.rank_tolerance);
+        let z = null_space(
+            &row_basis(&w, options.rank_tolerance),
+            n,
+            options.rank_tolerance,
+        );
         // An unresolved tangent solve leaves no correction, so the multipliers use the plain gradient.
         let corrected = tangent_direction(&h, &gradient, &z)
             .map_or_else(|| gradient.clone(), |(p, _)| &gradient + &h * p);
@@ -1253,8 +1285,8 @@ fn checked_quadratic(q: &Array2<f64>, n: usize) -> Result<(DMatrix<f64>, Option<
     if balanced.iter().any(|v| !v.is_finite()) {
         return invalid("quadratic balancing overflowed; the model is not numerically convex");
     }
-    let eigen = SymmetricEigen::new(balanced);
-    let minimum = eigen.eigenvalues.min();
+    // Only the eigenvalues are needed. They do not depend on the accumulation of eigenvectors.
+    let minimum = balanced.symmetric_eigenvalues().min();
     if !minimum.is_finite() || minimum < -128.0 * f64::EPSILON * n as f64 {
         return invalid("quadratic symmetric part must be positive semidefinite");
     }
@@ -1530,6 +1562,7 @@ fn initial_tableau(model: &SimplexModel) -> Tableau {
     Tableau {
         rows,
         basis: model.initial_basis.clone(),
+        scratch: DMatrix::zeros(0, 0),
     }
 }
 
@@ -1583,31 +1616,50 @@ fn basic_reduced_costs_vanish(tableau: &Tableau, tolerance: f64) -> bool {
 /// The solve uses all model rows, also after cleanup deleted a tableau row. A tableau row is a combination of model rows,
 /// so its position does not name a redundant model row. The basis has full column rank on all rows, so the weights exist.
 /// Three steps of iterative refinement reduce the linear residual of `y`.
-/// A basic slack column has a zero cost and one nonzero row entry, so the weight of its row is exactly zero.
+///
+/// A basic slack column has a zero cost and one nonzero entry, in its own row. Its equation is
+/// `sign * y[row] = 0`, so the weight of that row is exactly zero. Every caller passes a zero slack cost.
+/// The solve therefore removes these equations and these weights before the factorization. It
+/// factors only the `k`-column system of the rows whose slack is not basic, and writes zero for the
+/// removed rows. In exact arithmetic the minimum-norm solution is the same as that of the full system.
+/// For many rows with basic slacks, such as the upper-bound rows of a box-constrained program,
+/// this reduces the cubic cost of the factorization from all model rows to `k`.
+/// The cutoff keeps the factor of all model rows, so the reduced solve drops a direction no later.
 fn basis_dual(
     model: &SimplexModel,
     tableau: &Tableau,
     cost: &DVector<f64>,
 ) -> Option<DVector<f64>> {
-    let size = tableau.basis.len();
-    if size == 0 {
-        return Some(DVector::zeros(model.rhs.len()));
-    }
-    let transposed = DMatrix::from_fn(size, model.rhs.len(), |i, k| {
-        model.matrix[(k, tableau.basis[i])]
-    });
-    let target = DVector::from_iterator(size, tableau.basis.iter().map(|&j| cost[j]));
-    let factor = SVD::try_new(transposed.clone(), true, true, f64::EPSILON, 10_000)?;
-    let cutoff = factor.singular_values.max() * model.rhs.len() as f64 * f64::EPSILON;
-    let mut dual = factor.solve(&target, cutoff).ok()?;
-    for _ in 0..3 {
-        let residual = &target - &transposed * &dual;
-        dual += factor.solve(&residual, cutoff).ok()?;
-    }
+    let rows = model.rhs.len();
+    let slack_columns = model.design_columns..model.first_artificial;
+    let mut slack_basic = vec![false; rows];
+    let mut equations = Vec::with_capacity(tableau.basis.len());
     for &j in &tableau.basis {
-        if (model.design_columns..model.first_artificial).contains(&j) {
-            dual[j - model.design_columns] = 0.0;
+        if slack_columns.contains(&j) {
+            slack_basic[j - model.design_columns] = true;
+        } else {
+            equations.push(j);
         }
+    }
+    let unknowns: Vec<usize> = (0..rows).filter(|&row| !slack_basic[row]).collect();
+    let mut dual = DVector::zeros(rows);
+    // Without an equation, no weight is constrained, and the minimum-norm weights are zero.
+    if equations.is_empty() {
+        return Some(dual);
+    }
+    let transposed = DMatrix::from_fn(equations.len(), unknowns.len(), |i, k| {
+        model.matrix[(unknowns[k], equations[i])]
+    });
+    let target = DVector::from_iterator(equations.len(), equations.iter().map(|&j| cost[j]));
+    let factor = SVD::try_new(transposed.clone(), true, true, f64::EPSILON, 10_000)?;
+    let cutoff = factor.singular_values.max() * rows as f64 * f64::EPSILON;
+    let mut reduced = factor.solve(&target, cutoff).ok()?;
+    for _ in 0..3 {
+        let residual = &target - &transposed * &reduced;
+        reduced += factor.solve(&residual, cutoff).ok()?;
+    }
+    for (k, &row) in unknowns.iter().enumerate() {
+        dual[row] = reduced[k];
     }
     dual.iter().all(|value| value.is_finite()).then_some(dual)
 }
@@ -1616,28 +1668,44 @@ fn basis_dual(
 ///
 /// Inputs are a constraint row and a tableau column. Output is false for a zero or nonfinite pivot or
 /// for a nonfinite result. The tableau then keeps its state from before the pivot.
+/// Each new column is `old - entering * (old[leaving] / pivot)`, and its leaving entry becomes
+/// `old[leaving] / pivot`. The update reads the old rows and writes the scratch buffer, so the old
+/// entering column stays available. A successful pivot swaps the two buffers.
 fn pivot(tableau: &mut Tableau, leaving: usize, entering: usize) -> bool {
     let value = tableau.rows[(leaving, entering)];
     if value == 0.0 || !value.is_finite() {
         return false;
     }
-    let mut rows = tableau.rows.clone();
-    let row_count = rows.nrows();
-    let entering_column = tableau.rows.column(entering);
-    // The storage holds one column after another. Each column applies the same update to all rows.
-    for column in rows.as_mut_slice().chunks_exact_mut(row_count) {
-        let normalized = column[leaving] / value;
-        if normalized != 0.0 {
-            for (entry, factor) in column.iter_mut().zip(entering_column.iter()) {
-                *entry -= factor * normalized;
-            }
-        }
-        column[leaving] = normalized;
+    let shape = tableau.rows.shape();
+    if tableau.scratch.shape() != shape {
+        tableau.scratch = DMatrix::zeros(shape.0, shape.1);
     }
-    if rows.iter().any(|entry| !entry.is_finite()) {
+    let row_count = shape.0;
+    let entering_column = tableau.rows.column(entering);
+    let mut finite = true;
+    // The storage holds one column after another. Each column applies the same update to all rows.
+    for (old, new) in tableau
+        .rows
+        .as_slice()
+        .chunks_exact(row_count)
+        .zip(tableau.scratch.as_mut_slice().chunks_exact_mut(row_count))
+    {
+        let normalized = old[leaving] / value;
+        if normalized != 0.0 {
+            for ((entry, &previous), factor) in new.iter_mut().zip(old).zip(entering_column.iter())
+            {
+                *entry = previous - factor * normalized;
+            }
+        } else {
+            new.copy_from_slice(old);
+        }
+        new[leaving] = normalized;
+        finite &= new.iter().all(|entry| entry.is_finite());
+    }
+    if !finite {
         return false;
     }
-    tableau.rows = rows;
+    std::mem::swap(&mut tableau.rows, &mut tableau.scratch);
     tableau.basis[leaving] = entering;
     true
 }
@@ -1788,7 +1856,8 @@ fn remove_artificial_basis(tableau: &mut Tableau, run: &mut SimplexRun<'_>) -> P
             run.pivots += 1;
             record_pivot(tableau, run, 1, 0.0);
         } else if (0..first_artificial).all(|j| tableau.rows[(row, j)].abs() <= tolerance) {
-            tableau.rows = tableau.rows.clone().remove_row(row);
+            tableau.rows =
+                std::mem::replace(&mut tableau.rows, DMatrix::zeros(0, 0)).remove_row(row);
             tableau.basis.remove(row);
         } else {
             return PhaseEnd::Numerical;
@@ -2369,14 +2438,71 @@ fn mark_tight_rows(result: &mut ProgramResult, model: &ConstraintModel, toleranc
     let n = result.point.len();
     for (i, location) in model.locations.iter().enumerate() {
         let value = row_dot(&model.a, i, &point);
-        let scale = 1.0 + model.b[i].abs() + value.abs();
-        if value.is_finite() && (value - model.b[i]).abs() <= tolerance * scale {
+        if row_is_tight(value, model.b[i], tolerance) {
             let index = match *location {
                 BoundLocation::Inequality(j) => j,
                 BoundLocation::Upper(j) => m + j,
                 BoundLocation::Lower(j) => m + n + j,
             };
             result.active_inequalities[index] = true;
+        }
+    }
+}
+
+/// Return true when a normalized row value equals its normalized right-hand side within `tolerance`.
+///
+/// The allowance is `tolerance * (1 + abs(rhs) + abs(value))`. A nonfinite value is never tight.
+fn row_is_tight(value: f64, rhs: f64, tolerance: f64) -> bool {
+    let scale = 1.0 + rhs.abs() + value.abs();
+    value.is_finite() && (value - rhs).abs() <= tolerance * scale
+}
+
+/// Mark the tight rows of a linear program without the dense bound rows of [`constraint_model`].
+///
+/// Inputs are the final point in `result`, the caller rows, the bounds, and the relative `tolerance`.
+/// The rows, their normalization, and the mask layout are those of [`mark_tight_rows`] on the dense model.
+/// A bound row there has one nonzero coefficient `±1 / max(1, abs(bound))`. Its value is therefore one product,
+/// and the zero products of the dense row change at most the sign of a zero value. The mask is the same.
+/// A nonfinite point coordinate makes every dense row value NaN, so then no row is tight.
+fn mark_tight_program_rows(
+    result: &mut ProgramResult,
+    constraints: &LinearConstraints,
+    bounds: &ProgramBounds,
+    tolerance: f64,
+) {
+    result.active_inequalities.fill(false);
+    let point = &result.point;
+    if point.iter().any(|value| !value.is_finite()) {
+        return;
+    }
+    let m = constraints.inequality_rhs.len();
+    let n = point.len();
+    // The row scale of `constraint_model`: the largest coefficient or right-hand-side magnitude, or one.
+    let row_scale = |largest_coefficient: f64, rhs: f64| {
+        let scale = largest_coefficient.max(rhs.abs());
+        if scale > 0.0 { scale } else { 1.0 }
+    };
+    for k in 0..m {
+        let row = constraints.inequality_matrix.row(k);
+        let rhs = constraints.inequality_rhs[k];
+        let scale = row_scale(max_abs(row.iter().copied()), rhs);
+        let value: f64 = (0..n).map(|j| (row[j] / scale) * point[j]).sum();
+        result.active_inequalities[k] = row_is_tight(value, rhs / scale, tolerance);
+    }
+    for j in 0..n {
+        let upper = bounds.upper[j];
+        if upper.is_finite() {
+            let scale = row_scale(1.0, upper);
+            result.active_inequalities[m + j] =
+                row_is_tight((1.0 / scale) * point[j], upper / scale, tolerance);
+        }
+    }
+    for j in 0..n {
+        let lower = bounds.lower[j];
+        if lower.is_finite() {
+            let scale = row_scale(1.0, lower);
+            result.active_inequalities[m + n + j] =
+                row_is_tight((-1.0 / scale) * point[j], -lower / scale, tolerance);
         }
     }
 }
@@ -2985,17 +3111,32 @@ fn grow_exact_sum(expansion: &mut Vec<f64>, mut value: f64) -> bool {
     true
 }
 
+/// Subtract the component of `v` along the unit vector `q` in place: `v -= q * (v · q)`.
+fn subtract_projection(v: &mut DVector<f64>, q: &DVector<f64>) {
+    let coefficient = v.dot(q);
+    for (entry, unit) in v.iter_mut().zip(q.iter()) {
+        *entry -= unit * coefficient;
+    }
+}
+
+/// Remove the components of `v` along the orthonormal `vectors` with two Gram-Schmidt passes.
+///
+/// The second pass removes the rounding left by the first pass, so the result stays orthogonal to the vectors.
+fn project_out(v: &mut DVector<f64>, vectors: &[DVector<f64>]) {
+    for _ in 0..2 {
+        for q in vectors {
+            subtract_projection(v, q);
+        }
+    }
+}
+
 /// Orthonormalize independent matrix rows with two projection passes for numerical stability.
 fn row_basis(matrix: &DMatrix<f64>, tolerance: f64) -> Vec<DVector<f64>> {
     let mut basis: Vec<DVector<f64>> = Vec::new();
     for row in matrix.row_iter() {
         let mut v = row.transpose();
         let original = v.norm();
-        for _ in 0..2 {
-            for q in &basis {
-                v -= q * v.dot(q);
-            }
-        }
+        project_out(&mut v, &basis);
         let length = v.norm();
         if length > tolerance * original && length > 0.0 {
             basis.push(v / length);
@@ -3004,32 +3145,36 @@ fn row_basis(matrix: &DMatrix<f64>, tolerance: f64) -> Vec<DVector<f64>> {
     basis
 }
 
-/// Select the original indices of independent rows using twice-projected Gram-Schmidt.
-fn independent_rows(matrix: &DMatrix<f64>, tolerance: f64) -> Vec<usize> {
-    let mut indices = Vec::new();
-    let mut selected = DMatrix::zeros(0, matrix.ncols());
-    for i in 0..matrix.nrows() {
-        if independent_of(&selected, &matrix.row(i).transpose(), tolerance) {
-            indices.push(i);
-            selected = DMatrix::from_fn(indices.len(), matrix.ncols(), |r, c| {
-                matrix[(indices[r], c)]
-            });
-        }
+/// Test whether a row adds a resolved component outside the span of an orthonormal row `basis`.
+///
+/// A resolved component has a norm above `tolerance` times the norm of the nonzero row.
+/// An independent row appends its normalized component to `basis`, which then spans the row too.
+/// The appended vector is the one that [`row_basis`] computes for the matrix with this row last,
+/// so a basis grown row by row equals the basis of the whole working matrix.
+fn add_independent_row(basis: &mut Vec<DVector<f64>>, row: DVector<f64>, tolerance: f64) -> bool {
+    let original = row.norm();
+    let mut v = row;
+    project_out(&mut v, basis);
+    let length = v.norm();
+    let independent = length > tolerance * original && original > 0.0;
+    if independent {
+        basis.push(v / length);
     }
-    indices
+    independent
 }
 
-/// Test whether a row adds a resolved component outside the supplied matrix row space.
-fn independent_of(matrix: &DMatrix<f64>, row: &DVector<f64>, tolerance: f64) -> bool {
-    let original = row.norm();
-    let mut v = row.clone();
-    let basis = row_basis(matrix, tolerance);
-    for _ in 0..2 {
-        for q in &basis {
-            v -= q * v.dot(q);
+/// Select the original indices of independent rows using twice-projected Gram-Schmidt.
+///
+/// Return the indices and the orthonormal basis of the selected rows, in row order.
+fn independent_rows(matrix: &DMatrix<f64>, tolerance: f64) -> (Vec<usize>, Vec<DVector<f64>>) {
+    let mut indices = Vec::new();
+    let mut basis = Vec::new();
+    for i in 0..matrix.nrows() {
+        if add_independent_row(&mut basis, matrix.row(i).transpose(), tolerance) {
+            indices.push(i);
         }
     }
-    v.norm() > tolerance * original && original > 0.0
+    (indices, basis)
 }
 
 /// Stack selected equality and active inequality rows into the current working matrix.
@@ -3044,16 +3189,17 @@ fn working_matrix(model: &ConstraintModel, equalities: &[usize], active: &[usize
 }
 
 /// Construct an orthonormal tangent basis by projecting coordinate axes outside the row space.
-fn null_space(matrix: &DMatrix<f64>, tolerance: f64) -> DMatrix<f64> {
-    let rows = row_basis(matrix, tolerance);
-    let n = matrix.ncols();
+///
+/// Input `rows` is the orthonormal [`row_basis`] of the working matrix with `n` columns.
+/// Each axis is projected against the row basis and then against the accepted tangent columns.
+fn null_space(rows: &[DVector<f64>], n: usize, tolerance: f64) -> DMatrix<f64> {
     let mut columns: Vec<DVector<f64>> = Vec::new();
     for j in 0..n {
         let mut v = DVector::zeros(n);
         v[j] = 1.0;
         for _ in 0..2 {
             for q in rows.iter().chain(columns.iter()) {
-                v -= q * v.dot(q);
+                subtract_projection(&mut v, q);
             }
         }
         let norm = v.norm();
@@ -3163,6 +3309,13 @@ fn multiplier_release(
 }
 
 /// Solve resolved positive tangent curvature and detect independently certified flat linear descent.
+///
+/// Inputs are the Hessian, the gradient, and an orthonormal tangent basis `z`. The output is the
+/// tangent step and a flag that marks a recession ray, or None for unresolved curvature.
+/// A certified flat projected gradient gives a ray first. Clearly positive curvature in every
+/// direction ([`certified_positive_step`]) gives the Newton step. Otherwise each eigen-direction
+/// of the reduced Hessian is resolved separately: resolved positive curvature gives a Newton
+/// component, an exactly flat direction gives a ray component, and any other direction gives None.
 fn tangent_direction(
     h: &DMatrix<f64>,
     gradient: &DVector<f64>,
@@ -3205,6 +3358,14 @@ fn tangent_direction(
     } else {
         reduced.clone()
     };
+    // Clearly positive curvature in every tangent direction gives the Newton step directly.
+    if let Some(step) = certified_positive_step(h, &scaled, scale, &projected_gradient) {
+        let direction = z * step;
+        return direction
+            .iter()
+            .all(|v| v.is_finite())
+            .then_some((direction, false));
+    }
     let eigen = SymmetricEigen::new(scaled);
     let projected = eigen.eigenvectors.transpose() * projected_gradient;
     let mut step = DVector::zeros(z.ncols());
@@ -3244,6 +3405,50 @@ fn tangent_direction(
     } else {
         None
     }
+}
+
+/// Return the reduced Newton step `-R⁻¹ g` by Cholesky when all reduced curvature is clearly positive.
+///
+/// Inputs are the full Hessian `h`, the reduced Hessian `R = Zᵀ h Z` divided by its largest
+/// magnitude `scale`, and the projected gradient `g = Zᵀ gradient`. The output is the step in
+/// tangent coordinates, or None when the curvature certificate fails. The caller then uses its
+/// eigenvector path, which resolves weak, flat, and uncertain curvature direction by direction.
+///
+/// The eigenvector path accepts a unit direction `a` when its curvature exceeds the rounding bound
+/// `64 eps n² sum |a_r h_rc a_c|`. This sum is at most `n max|h|`, so `E = 64 eps n³ max|h|` (with a
+/// one percent margin for the unit length) bounds the test for every direction. The rounding of
+/// `R` and of each curvature sum is below `E / 32`. The certificate requires `λmin(R) > 4E`, so every
+/// eigen-direction keeps a computed curvature above its bound with margin. Then the eigenvector path
+/// would take a full Newton step in every direction, and its step equals `-R⁻¹ g` up to rounding.
+///
+/// A completed floating-point Cholesky factorization of `A` is exact for some `A + ΔA` with
+/// `‖ΔA‖₂ <= d (d + 1) eps max(diag A)` (to first order). So the success of Cholesky for
+/// `R - τ I` with `τ = 4E + 2 d (d + 1) eps max(diag R)` proves `λmin(R) > 4E`.
+/// A second Cholesky factorization of `R` itself gives the step. Both cost `d³/3` operations,
+/// against about `9 d³` for the eigendecomposition and `d n²` for the per-direction checks.
+fn certified_positive_step(
+    h: &DMatrix<f64>,
+    scaled: &DMatrix<f64>,
+    scale: f64,
+    projected_gradient: &DVector<f64>,
+) -> Option<DVector<f64>> {
+    let (n, d) = (h.nrows() as f64, scaled.nrows());
+    // A zero reduced Hessian gives a nonfinite shift, which ends the certificate.
+    let curvature_bound = 1.01 * 64.0 * f64::EPSILON * n * n * n * max_abs(h.iter().copied());
+    let largest_diagonal = (0..d).map(|i| scaled[(i, i)]).fold(0.0_f64, f64::max);
+    let shift = 4.0 * curvature_bound / scale
+        + 2.0 * (d * (d + 1)) as f64 * f64::EPSILON * largest_diagonal;
+    if !shift.is_finite() {
+        return None;
+    }
+    let mut shifted = scaled.clone();
+    for i in 0..d {
+        shifted[(i, i)] -= shift;
+    }
+    shifted.cholesky()?;
+    let factor = scaled.clone().cholesky()?;
+    let step = factor.solve(&(-projected_gradient / scale));
+    step.iter().all(|v| v.is_finite()).then_some(step)
 }
 
 /// Solve `Wᵀ multipliers = -gradient` in the least-squares sense by Householder QR.
