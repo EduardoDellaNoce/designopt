@@ -199,16 +199,16 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
         if !segment.level.is_finite() || segment.points.iter().flatten().any(|v| !v.is_finite()) {
             return Err(invalid("contour geometry must be finite"));
         }
-        let found = series
-            .iter()
-            .position(|s| s.label == segment.level.to_string());
+        // Format the level once per segment. The series search compares this one label.
+        let label = segment.level.to_string();
+        let found = series.iter().position(|s| s.label == label);
         if found.is_none() && series.len() >= 64 {
             return Err(invalid("contour display exceeds 64 levels"));
         }
         let index = found.unwrap_or_else(|| {
             let index = series.len();
             series.push(Series2d {
-                label: segment.level.to_string(),
+                label,
                 points: Vec::new(),
                 color: palette(index),
                 style: SeriesStyle::Line(CoordinateOrder::AsProvided),
@@ -244,6 +244,7 @@ pub fn contour_svg(data: &ContourData, options: &PlotOptions) -> Result<SvgPlot>
 
 /// Extract finite scalar levels from a grid indexed `[z,y,x]`, using marching tetrahedra.
 /// Each voxel is split into six tetrahedra around the 000-to-111 body diagonal.
+/// A voxel with all eight corners on one side of a level has no crossing and is skipped for that level.
 /// Linear edge intersections form one triangle or a consistently split quadrilateral per tetrahedron.
 /// Missing corners omit the whole voxel. Flat on-level volumes do not define a unique surface.
 /// Returned triangles describe the sampled interpolant, without an error bound for the original model.
@@ -287,6 +288,12 @@ pub fn isosurfaces_3d(
                     continue;
                 }
                 for (level_index, &level) in levels.iter().enumerate() {
+                    // The level surface crosses a voxel only when its corners lie on both sides.
+                    // Otherwise every tetrahedron has zero or four corners below and emits nothing.
+                    let below_voxel = v.iter().filter(|&&value| value < level).count();
+                    if below_voxel == 0 || below_voxel == 8 {
+                        continue;
+                    }
                     for t in [
                         [0, 1, 2, 6],
                         [0, 2, 3, 6],
@@ -295,33 +302,45 @@ pub fn isosurfaces_3d(
                         [0, 4, 5, 6],
                         [0, 5, 1, 6],
                     ] {
-                        let below: Vec<_> = t.into_iter().filter(|&a| v[a] < level).collect();
-                        let above: Vec<_> = t.into_iter().filter(|&a| v[a] >= level).collect();
-                        let mut triangles = Vec::new();
-                        if below.len() == 1 || above.len() == 1 {
-                            let (single, other) = if below.len() == 1 {
+                        // Split the four corners by side, in tetrahedron order. Fixed arrays avoid heap use.
+                        let mut below = [0usize; 4];
+                        let mut above = [0usize; 4];
+                        let (mut below_count, mut above_count) = (0, 0);
+                        for a in t {
+                            if v[a] < level {
+                                below[below_count] = a;
+                                below_count += 1;
+                            } else {
+                                above[above_count] = a;
+                                above_count += 1;
+                            }
+                        }
+                        let mut triangles = [[[0.0; 3]; 3]; 2];
+                        let mut triangle_count = 0;
+                        if below_count == 1 || above_count == 1 {
+                            let (single, other) = if below_count == 1 {
                                 (&below, &above)
                             } else {
                                 (&above, &below)
                             };
-                            if other.len() == 3 {
-                                let a = single[0];
-                                triangles.push([
-                                    interpolate(p[a], p[other[0]], v[a], v[other[0]], level)?,
-                                    interpolate(p[a], p[other[1]], v[a], v[other[1]], level)?,
-                                    interpolate(p[a], p[other[2]], v[a], v[other[2]], level)?,
-                                ]);
-                            }
-                        } else if below.len() == 2 {
+                            let a = single[0];
+                            triangles[0] = [
+                                interpolate(p[a], p[other[0]], v[a], v[other[0]], level)?,
+                                interpolate(p[a], p[other[1]], v[a], v[other[1]], level)?,
+                                interpolate(p[a], p[other[2]], v[a], v[other[2]], level)?,
+                            ];
+                            triangle_count = 1;
+                        } else if below_count == 2 {
                             let [a, b] = [below[0], below[1]];
                             let [c, d] = [above[0], above[1]];
                             let ac = interpolate(p[a], p[c], v[a], v[c], level)?;
                             let ad = interpolate(p[a], p[d], v[a], v[d], level)?;
                             let bc = interpolate(p[b], p[c], v[b], v[c], level)?;
                             let bd = interpolate(p[b], p[d], v[b], v[d], level)?;
-                            triangles.extend([[ac, ad, bd], [ac, bd, bc]]);
+                            triangles = [[ac, ad, bd], [ac, bd, bc]];
+                            triangle_count = 2;
                         }
-                        for points in triangles {
+                        for &points in &triangles[..triangle_count] {
                             if points[0] == points[1]
                                 || points[1] == points[2]
                                 || points[0] == points[2]

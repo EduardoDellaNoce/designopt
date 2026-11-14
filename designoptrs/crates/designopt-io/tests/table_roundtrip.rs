@@ -70,6 +70,63 @@ fn csv_retains_quotes_missing_and_special_numbers() {
     assert!(write_numeric_csv(Vec::new(), &[vec![]], &CsvOptions::default()).is_err());
 }
 
+/// A ragged numerical table reports its shape error even when an earlier field is not a number.
+/// A CSV limit error in a later record takes precedence over both.
+/// This regression protects the error priority of the single-pass numerical reader.
+#[test]
+fn numerical_csv_errors_keep_shape_and_limit_priority() {
+    let ragged = CsvOptions {
+        rectangular: false,
+        ..CsvOptions::default()
+    };
+    let error = read_numeric_csv(b"x,1\n2\n".as_slice(), &ragged).unwrap_err();
+    assert!(error.to_string().contains("rectangular"), "{error}");
+    let limited = CsvOptions {
+        max_rows: 2,
+        ..ragged
+    };
+    let error = read_numeric_csv(b"x,1\n2\n3\n".as_slice(), &limited).unwrap_err();
+    assert!(
+        error.to_string().contains("row, column, or field limit"),
+        "{error}"
+    );
+    let error = read_numeric_csv(b"1,x\n2,3\n".as_slice(), &CsvOptions::default()).unwrap_err();
+    assert!(error.to_string().contains("\"x\""), "{error}");
+}
+
+/// The writer counts one cell for a sheet without written cells, as the reader preflight does.
+/// It rejects such a workbook at the cell limit, and a workbook that it accepts reads back.
+/// This regression protects agreement of the write-time and read-time cell limits.
+#[test]
+fn workbook_write_and_read_agree_at_the_cell_limit() {
+    let data = WorkbookData {
+        sheets: vec![
+            Sheet {
+                name: "Values".into(),
+                rows: vec![vec![CellValue::Number(1.0)]],
+            },
+            Sheet {
+                name: "Empty".into(),
+                rows: Vec::new(),
+            },
+        ],
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("limit.xlsx");
+    let at_limit = WorkbookLimits {
+        max_cells: 2,
+        ..WorkbookLimits::default()
+    };
+    write_xlsx(&path, &data, &at_limit).unwrap();
+    assert_eq!(read_xlsx(&path, &at_limit).unwrap().sheets.len(), 2);
+    let below = WorkbookLimits {
+        max_cells: 1,
+        ..WorkbookLimits::default()
+    };
+    assert!(write_xlsx(folder.path().join("below.xlsx"), &data, &below).is_err());
+    assert!(read_xlsx(&path, &below).is_err());
+}
+
 /// Retain typed workbook values and leading blank positions without interpreting formulas as executable text.
 #[test]
 fn workbook_retains_types_positions_and_escaped_markers() {

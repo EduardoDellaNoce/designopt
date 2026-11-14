@@ -5,7 +5,7 @@
 //! The manifest rejects unknown fields and invalid scalar tags. Files are never extracted.
 
 pub use crate::bounded_zip::ZipLimits;
-use crate::bounded_zip::{checked_zip, read_bounded};
+use crate::bounded_zip::{checked_zip, read_bounded, read_bounded_expected};
 use crate::{Result, invalid, io_error};
 use ndarray::{ArrayD, ArrayViewD, IxDyn};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,25 @@ use zip::write::SimpleFileOptions;
 
 /// Archive schema implemented by this crate. Other versions are rejected.
 pub const ARCHIVE_SCHEMA: u32 = 1;
+
+/// Number of array values that the encoder converts to bytes before one ZIP write.
+/// The chunk size changes only the count of writer calls, not the archive bytes.
+const VALUES_PER_WRITE: usize = 8192;
+
+/// ZIP compression method for every entry that the encoder writes.
+///
+/// The reader accepts both methods. It reads each entry by name and checks its expanded size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArchiveCompression {
+    /// Compress with deflate. This is the default and gives the smallest files.
+    /// Labels, repeated values, and infinite deficits compress well. Random coordinates compress little.
+    #[default]
+    Deflated,
+    /// Store bytes without compression. Encoding is faster, and the file is larger.
+    /// A larger file reaches the `max_file_bytes` limit sooner.
+    /// The encoder can then reject an archive whose deflated form fits the same limit.
+    Stored,
+}
 
 /// A tagged scalar. JSON never has to approximate a nonfinite floating-point value.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -271,7 +290,7 @@ pub fn decode_archive(bytes: &[u8], limits: &ArchiveLimits) -> Result<RunArchive
         if entry.size() != expected as u64 {
             return Err(invalid("array byte length does not match its shape"));
         }
-        let data = read_bounded(entry, expected)?;
+        let data = read_bounded_expected(entry, expected, expected)?;
         if data.len() != expected {
             return Err(invalid("truncated numerical array"));
         }
@@ -295,9 +314,24 @@ pub fn decode_archive(bytes: &[u8], limits: &ArchiveLimits) -> Result<RunArchive
     })
 }
 
-/// Encode typed metadata and row-major arrays into a bounded schema-1 ZIP container.
+/// Encode typed metadata and row-major arrays into a bounded, deflated schema-1 ZIP container.
 /// All floating-point array bit patterns are preserved. Invalid shapes and limits return errors.
+/// This is `encode_archive_with_compression` with `ArchiveCompression::Deflated`.
 pub fn encode_archive(run: &RunArchive, limits: &ArchiveLimits) -> Result<Vec<u8>> {
+    encode_archive_with_compression(run, limits, ArchiveCompression::Deflated)
+}
+
+/// Encode typed metadata and row-major arrays with the selected ZIP compression method.
+///
+/// `run` holds the metadata and arrays. `limits` bounds item counts, manifest size, entry sizes,
+/// the expanded total, and the final compressed file size. `compression` applies to every entry.
+/// Return the ZIP bytes, or an error for invalid names, shapes, or exceeded limits.
+/// All floating-point array bit patterns are preserved with either method.
+pub fn encode_archive_with_compression(
+    run: &RunArchive,
+    limits: &ArchiveLimits,
+    compression: ArchiveCompression,
+) -> Result<Vec<u8>> {
     limits.validate()?;
     if run.arrays.len() > limits.max_arrays
         || run.metadata.len() > limits.max_metadata
@@ -369,16 +403,26 @@ pub fn encode_archive(run: &RunArchive, limits: &ArchiveLimits) -> Result<Vec<u8
         return Err(invalid("archive exceeds its expanded byte limit"));
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let method = match compression {
+        ArchiveCompression::Deflated => zip::CompressionMethod::Deflated,
+        ArchiveCompression::Stored => zip::CompressionMethod::Stored,
+    };
+    let options = SimpleFileOptions::default().compression_method(method);
     zip.start_file("manifest.json", options)
         .map_err(|e| io_error("write manifest entry", e))?;
     zip.write_all(&json)
         .map_err(|e| io_error("write manifest data", e))?;
+    // Convert values to little-endian bytes in chunks. One write per chunk keeps writer calls few.
+    let mut chunk_bytes = Vec::new();
     for (name, array) in &run.arrays {
         zip.start_file(format!("arrays/{name}.f64le"), options)
             .map_err(|e| io_error("write array entry", e))?;
-        for &value in &array.values {
-            zip.write_all(&value.to_le_bytes())
+        for chunk in array.values.chunks(VALUES_PER_WRITE) {
+            chunk_bytes.clear();
+            for value in chunk {
+                chunk_bytes.extend_from_slice(&value.to_le_bytes());
+            }
+            zip.write_all(&chunk_bytes)
                 .map_err(|e| io_error("write numerical value", e))?;
         }
     }
@@ -392,13 +436,26 @@ pub fn encode_archive(run: &RunArchive, limits: &ArchiveLimits) -> Result<Vec<u8
     Ok(bytes)
 }
 
-/// Validate and encode a run, then replace `path` with its ZIP bytes.
+/// Validate and encode a deflated run, then replace `path` with its ZIP bytes.
 /// The caller owns the destination. Parent directories must already exist.
+/// This is `write_archive_with_compression` with `ArchiveCompression::Deflated`.
 pub fn write_archive(
     path: impl AsRef<Path>,
     run: &RunArchive,
     limits: &ArchiveLimits,
 ) -> Result<()> {
-    let bytes = encode_archive(run, limits)?;
+    write_archive_with_compression(path, run, limits, ArchiveCompression::Deflated)
+}
+
+/// Validate and encode a run with the selected compression, then replace `path` with its ZIP bytes.
+/// Inputs and limits follow `encode_archive_with_compression`. Parent directories must already exist.
+/// An encoding error returns before the destination changes.
+pub fn write_archive_with_compression(
+    path: impl AsRef<Path>,
+    run: &RunArchive,
+    limits: &ArchiveLimits,
+    compression: ArchiveCompression,
+) -> Result<()> {
+    let bytes = encode_archive_with_compression(run, limits, compression)?;
     std::fs::write(path, bytes).map_err(|e| io_error("write run archive", e))
 }

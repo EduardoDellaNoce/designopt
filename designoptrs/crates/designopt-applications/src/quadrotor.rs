@@ -655,7 +655,12 @@ fn component_cost(
     validate_samples(designs, columns, name)?;
     let mut costs = Array1::zeros(designs.nrows());
     for (sample, value) in designs.column(0).iter().copied().enumerate() {
-        costs[sample] = positive_finite(formula(value), &format!("{name} cost at row {sample}"))?;
+        let cost = formula(value);
+        // Apply the `positive_finite` domain test first. Format the row label only for an error.
+        if !cost.is_finite() || cost <= 0.0 {
+            positive_finite(cost, &format!("{name} cost at row {sample}"))?;
+        }
+        costs[sample] = cost;
     }
     Ok(costs)
 }

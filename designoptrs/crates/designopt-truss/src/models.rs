@@ -6,12 +6,12 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
-use crate::analysis::{validate_boundary_data, validate_source};
+use crate::analysis::{SupportLoads, solve_prepared, validate_boundary_data, validate_source};
 use crate::{
-    ElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussError, TrussModel, TrussResult,
-    analyze_truss_with_options, prepare_truss_geometry,
+    ElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussError, TrussGeometry,
+    TrussModel, TrussResult, prepare_truss_geometry,
 };
 
 /// Shared truss geometry, prescribed supports, and applied nodal loads.
@@ -81,6 +81,11 @@ impl TrussApplicationDefinition {
             self.node_forces.clone(),
             self.prescribed_displacements.clone(),
         )
+    }
+
+    /// Return the support classification and flattened loads that every design row shares.
+    fn support_loads(&self) -> SupportLoads {
+        SupportLoads::new(&self.prescribed_displacements, &self.node_forces)
     }
 }
 
@@ -157,6 +162,10 @@ impl SampleElementValues {
 
 /// A mutable material model returning one finite physical feasibility deficit per element.
 /// A nonpositive deficit satisfies the material condition. No thread-safety requirement is imposed.
+///
+/// The tube evaluators make one `estimate_batch` call per nonempty batch, after the structural solves.
+/// The default `estimate_batch` calls `estimate` once per design row, in row order.
+/// Override `estimate_batch` to evaluate all rows in one call, for example in a vectorized model.
 pub trait MaterialFeasibilityEstimator {
     /// Evaluate finite modulus and density vectors of equal element length.
     /// Nonpositive design values reject their design row but still reach this callback.
@@ -166,6 +175,30 @@ pub trait MaterialFeasibilityEstimator {
         modulus: ArrayView1<'_, f64>,
         density: ArrayView1<'_, f64>,
     ) -> TrussAnalysisResult<Array1<f64>>;
+
+    /// Evaluate finite sample-by-element modulus and density matrices of equal shape.
+    ///
+    /// Each row is one design, including rows that nonpositive values or thick walls reject.
+    /// Return a sample-by-element matrix of finite deficits or a typed callback failure.
+    /// The default calls `estimate` for each row in order and stops at the first failure.
+    /// It rejects a row with a wrong length or a nonfinite deficit before it calls the next row.
+    fn estimate_batch(
+        &mut self,
+        modulus: ArrayView2<'_, f64>,
+        density: ArrayView2<'_, f64>,
+    ) -> TrussAnalysisResult<Array2<f64>> {
+        let mut deficits = Array2::zeros(modulus.dim());
+        for (sample, mut deficit_row) in deficits.rows_mut().into_iter().enumerate() {
+            let scores = self.estimate(modulus.row(sample), density.row(sample))?;
+            if scores.len() != modulus.ncols() || scores.iter().any(|value| !value.is_finite()) {
+                return Err(TrussError::InvalidInput(
+                    "material estimator must return one finite deficit per element".into(),
+                ));
+            }
+            deficit_row.assign(&scores);
+        }
+        Ok(deficits)
+    }
 }
 
 impl<F> MaterialFeasibilityEstimator for F
@@ -467,27 +500,32 @@ pub fn evaluate_movable_node_truss_with_options(
         })
         .collect();
     let mut result = empty_mapping(designs.nrows(), names, 1, options.keep_diagnostics);
+    // Supports, loads, and properties are shared. Each row supplies only its node coordinates.
+    let supports = definition.support_loads();
+    let analysis_options = TrussAnalysisOptions {
+        keep_diagnostics: options.keep_diagnostics,
+    };
     for sample in 0..designs.nrows() {
+        // Finite design values replace every NaN placeholder, so the coordinates are finite.
         let mut positions = definition.node_positions.clone();
         for (column, index) in movable.iter().copied().enumerate() {
             positions[index] = designs[[sample, column]];
         }
-        let model = TrussModel::new(
-            positions,
-            definition.connectivity.clone(),
-            areas.clone(),
-            moduli.clone(),
-            definition.node_forces.clone(),
-            definition.prescribed_displacements.clone(),
-        )?;
         let response = (|| {
-            let geometry = prepare_truss_geometry(&model)?;
-            let response = analyze_truss_with_options(
-                &model,
-                Some(&geometry),
-                &TrussAnalysisOptions {
-                    keep_diagnostics: options.keep_diagnostics,
-                },
+            let geometry = TrussGeometry::new(
+                positions,
+                definition.connectivity.clone(),
+                Some(supports.fixed().clone()),
+            )?;
+            let analysis_started = Instant::now();
+            let response = solve_prepared(
+                &geometry,
+                &supports,
+                areas.view(),
+                moduli.view(),
+                true,
+                analysis_started,
+                &analysis_options,
             )?;
             let mut measures = vec![load_direction_displacement(
                 &response.displacements,
@@ -533,6 +571,8 @@ struct TubeProperties {
 
 /// Prepare fixed geometry once, then rebuild each tube design's section properties and sparse stiffness.
 /// Area is `pi*t*(2*r-t)`. Inertia is `A*(r^2+(r-t)^2)/4`. Euler load is `pi^2*E*I/L^2`.
+/// The geometry, its stiffness pattern, and the support and load record are shared by all rows.
+/// Each row supplies only its areas and moduli to the sparse solve.
 /// Return independent accepted/rejected rows; callback and numerical failures abort the call.
 fn evaluate_tubes(
     definition: &TrussApplicationDefinition,
@@ -545,6 +585,10 @@ fn evaluate_tubes(
     let unit = Array1::ones(elements);
     let unit_model = definition.model(unit.clone(), unit)?;
     let geometry = prepare_truss_geometry(&unit_model)?;
+    let supports = definition.support_loads();
+    let analysis_options = TrussAnalysisOptions {
+        keep_diagnostics: options.keep_diagnostics,
+    };
     let material_columns = if material_estimator.is_some() {
         elements
     } else {
@@ -607,7 +651,7 @@ fn evaluate_tubes(
             }
             continue;
         }
-        let area = section_area.row(sample).to_owned();
+        let area = section_area.row(sample);
         let mut euler_load = Array1::zeros(elements);
         let mut mass = 0.0;
         for element in 0..elements {
@@ -618,13 +662,15 @@ fn evaluate_tubes(
             require_positive_response(euler_load[element], "Euler buckling load")?;
             mass += properties.density[[sample, element]] * area[element] * length;
         }
-        let model = definition.model(area, properties.modulus.row(sample).to_owned())?;
-        let response = analyze_truss_with_options(
-            &model,
-            Some(&geometry),
-            &TrussAnalysisOptions {
-                keep_diagnostics: options.keep_diagnostics,
-            },
+        // A physical row has positive finite areas and moduli, the domain that `TrussModel` checks.
+        let response = solve_prepared(
+            &geometry,
+            &supports,
+            area,
+            properties.modulus.row(sample),
+            true,
+            Instant::now(),
+            &analysis_options,
         );
         let response = response.and_then(|response| {
             let mut measures = vec![
@@ -644,21 +690,23 @@ fn evaluate_tubes(
         store_design_response(&mut result, sample, response)?;
     }
     // Material conditions apply even to rejected tube walls or equilibrium responses.
-    if let Some(estimator) = &mut material_estimator {
-        for sample in 0..samples {
-            let scores = estimator.estimate(
-                properties.modulus.row(sample),
-                properties.density.row(sample),
-            )?;
-            if scores.len() != elements || scores.iter().any(|value| !value.is_finite()) {
-                return Err(TrussError::InvalidInput(
-                    "material estimator must return one finite deficit per element".into(),
-                ));
-            }
-            for element in 0..elements {
-                result.physical_feasibility[[sample, elements + element]] = scores[element];
-            }
+    // One batch call receives every row. An empty batch makes no call.
+    if let Some(estimator) = &mut material_estimator
+        && samples > 0
+    {
+        let deficits =
+            estimator.estimate_batch(properties.modulus.view(), properties.density.view())?;
+        if deficits.dim() != (samples, elements) || deficits.iter().any(|value| !value.is_finite())
+        {
+            return Err(TrussError::InvalidInput(
+                "material estimator batch must return one finite deficit per sample and element"
+                    .into(),
+            ));
         }
+        result
+            .physical_feasibility
+            .slice_axis_mut(Axis(1), Slice::from(elements..2 * elements))
+            .assign(&deficits);
     }
     if let Some(diagnostics) = &mut result.diagnostics {
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();

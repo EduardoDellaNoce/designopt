@@ -117,6 +117,7 @@ pub struct CandidateSliceData {
 ///
 /// 1D joins inside runs and interpolates endpoints only from finite sign-consistent neighbor scores.
 /// 2D fills a marching-squares interpolant. Saddle connectivity uses the sign of the mean corner score.
+/// Consecutive cells with four accepted corners in one grid row become one rectangle of two triangles.
 /// 3D reuses native marching tetrahedra on a unit grid, clips an outside layer, then maps the vertices to physical coordinates.
 /// Affine scores are exact where preprocessing preserves their values. In 2D/3D an accepted exact zero becomes -spacing(border).
 /// Its crossing toward a positive score s moves by e/(e+s) of the edge, where e=spacing(border).
@@ -305,6 +306,11 @@ fn zero_crossing<const K: usize>(a: [f64; K], b: [f64; K], va: f64, vb: f64) -> 
 }
 
 /// Fill each marching-squares cell. The repeated outside-layer coordinates close the envelope without widening it.
+///
+/// A cell with four accepted corners lies wholly inside the interpolated region.
+/// Consecutive such cells in one grid row form a run. Each run gives one rectangle of two triangles.
+/// The rectangle has the same union as the cell triangles, so the filled area does not change.
+/// Cells with a crossing keep the per-cell marching-squares rule.
 fn filled_region(coordinates: &Array2<f64>, inside: &[bool], scores: &[f64]) -> Vec<[[f64; 2]; 3]> {
     if !inside.iter().any(|&accepted| accepted) {
         return Vec::new();
@@ -312,6 +318,7 @@ fn filled_region(coordinates: &Array2<f64>, inside: &[bool], scores: &[f64]) -> 
     let n = coordinates.nrows();
     let (prepared, border) = contour_scores(inside, scores);
     let index = |coordinate: usize| coordinate.saturating_sub(1).min(n - 1);
+    let point = |x: usize, y: usize| [coordinates[(index(x), 0)], coordinates[(index(y), 1)]];
     let value = |x: usize, y: usize| {
         if x == 0 || y == 0 || x == n + 1 || y == n + 1 {
             border
@@ -321,12 +328,21 @@ fn filled_region(coordinates: &Array2<f64>, inside: &[bool], scores: &[f64]) -> 
     };
     let mut result = Vec::new();
     for y in 0..n + 1 {
+        // First cell of the current run of fully accepted cells in this row.
+        let mut run_start = None;
         for x in 0..n + 1 {
             let xy = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]];
-            let points = xy.map(|[a, b]| [coordinates[(index(a), 0)], coordinates[(index(b), 1)]]);
+            let points = xy.map(|[a, b]| point(a, b));
             let values = xy.map(|[a, b]| value(a, b));
             let accepted = values.map(|score| score <= 0.0);
             let count = accepted.iter().filter(|&&label| label).count();
+            if count == 4 {
+                run_start.get_or_insert(x);
+                continue;
+            }
+            if let Some(first) = run_start.take() {
+                emit_run(&mut result, point, first, x, y);
+            }
             if count == 0 {
                 continue;
             }
@@ -358,29 +374,57 @@ fn filled_region(coordinates: &Array2<f64>, inside: &[bool], scores: &[f64]) -> 
                     }
                 }
             } else {
-                let mut polygon = Vec::new();
+                // Each corner adds at most itself and one edge crossing, so eight points suffice.
+                let mut polygon = [[0.0; 2]; 8];
+                let mut length = 0;
                 for corner in 0..4 {
                     let next = (corner + 1) % 4;
                     if accepted[corner] {
-                        polygon.push(points[corner]);
+                        polygon[length] = points[corner];
+                        length += 1;
                     }
                     if accepted[corner] != accepted[next] {
-                        polygon.push(zero_crossing(
+                        polygon[length] = zero_crossing(
                             points[corner],
                             points[next],
                             values[corner],
                             values[next],
-                        ));
+                        );
+                        length += 1;
                     }
                 }
-                emit_polygon(&mut result, &polygon);
+                emit_polygon(&mut result, &polygon[..length]);
             }
+        }
+        if let Some(first) = run_start {
+            emit_run(&mut result, point, first, n + 1, y);
         }
     }
     result
 }
 
-/// Triangulate one convex clipped square and omit collapsed triangles from fixed envelope intervals.
+/// Fill the fully accepted cells `first..end` of grid row `y` as one rectangle.
+/// `point(x, y)` returns the physical coordinates of padded grid node `(x, y)`.
+/// The corner order matches one cell, so the two triangles keep the cell orientation.
+fn emit_run(
+    output: &mut Vec<[[f64; 2]; 3]>,
+    point: impl Fn(usize, usize) -> [f64; 2],
+    first: usize,
+    end: usize,
+    y: usize,
+) {
+    emit_polygon(
+        output,
+        &[
+            point(first, y),
+            point(end, y),
+            point(end, y + 1),
+            point(first, y + 1),
+        ],
+    );
+}
+
+/// Triangulate one convex clipped square or row rectangle and omit collapsed triangles from fixed envelope intervals.
 fn emit_polygon(output: &mut Vec<[[f64; 2]; 3]>, polygon: &[[f64; 2]]) {
     for index in 1..polygon.len().saturating_sub(1) {
         let triangle = [polygon[0], polygon[index], polygon[index + 1]];

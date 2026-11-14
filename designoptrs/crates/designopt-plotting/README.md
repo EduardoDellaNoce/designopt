@@ -222,6 +222,7 @@ The node cap excludes synthetic outside layers. Planning checks counts before gr
 
 Membership labels determine inside/outside status. Scores locate crossings between differently labeled nodes.
 One dimension joins inside intervals. Two dimensions use marching squares with mean-corner-sign saddle decisions.
+Inside cells of one grid row merge into one rectangle of two triangles.
 Three dimensions use six-tetrahedron cell subdivision.
 In two and three dimensions, accepted exact-zero scores become `-spacing(border)`.
 This preprocessing can shift a crossing by nearly one grid step for very small neighboring scores.

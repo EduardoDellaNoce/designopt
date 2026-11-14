@@ -8,9 +8,11 @@ use std::time::Instant;
 use faer::dyn_stack::{MemBuffer, MemStack};
 use faer::linalg::solvers::Solve;
 use faer::sparse::linalg::qr::{QrSymbolicParams, factorize_symbolic_qr};
-use faer::sparse::linalg::solvers::Llt;
+use faer::sparse::linalg::solvers::{Llt, SymbolicLlt};
 use faer::sparse::linalg::{LltError, SupernodalThreshold};
-use faer::sparse::{SparseColMat, Triplet};
+use faer::sparse::{
+    Argsort, CreationError, Pair, SparseColMat, SparseColMatRef, SymbolicSparseColMat, Triplet,
+};
 use faer::{Mat, Par, Side};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use serde::Serialize;
@@ -214,10 +216,10 @@ pub struct RigidityEvidence {
     pub compatibility_nonzeros: usize,
 }
 
-/// Prepared lengths, unit projections, and optional cached support rigidity.
+/// Prepared lengths, unit projections, and optional cached support rigidity and stiffness pattern.
 ///
 /// This record owns immutable source geometry. Areas, moduli, and loads remain per-design data.
-/// Every analysis rebuilds material stiffness and its factorization.
+/// Every analysis rebuilds the numerical stiffness values and their numerical Cholesky factor.
 #[derive(Debug, Clone)]
 pub struct TrussGeometry {
     node_positions: Array2<f64>,
@@ -228,6 +230,24 @@ pub struct TrussGeometry {
     projections: Array2<f64>,
     fixed_dofs: Option<Array1<bool>>,
     rigidity: Option<RigidityEvidence>,
+    stiffness_pattern: Option<StiffnessPattern>,
+}
+
+/// Material-independent sparsity of the free stiffness for the support mask of one geometry.
+///
+/// The free stiffness has an entry where two free coordinates share a bar with nonzero projections.
+/// This entry pattern depends only on connectivity, zero projections, and supports.
+/// Areas and moduli change only the entry values, so all designs of one geometry share the pattern.
+/// `argsort` maps the assembly entry order to compressed columns and fixes the summation order of repeats.
+/// `cholesky` is the symbolic analysis: fill-reducing ordering, elimination tree, and factor storage.
+/// `entries` counts the assembly entries, including repeats, before they are summed.
+/// Faer builds a matrix from triplets with the same two steps, so reuse keeps every value bit-identical.
+#[derive(Debug, Clone)]
+struct StiffnessPattern {
+    symbolic: SymbolicSparseColMat<usize>,
+    argsort: Argsort<usize>,
+    cholesky: SymbolicLlt<usize>,
+    entries: usize,
 }
 
 impl TrussGeometry {
@@ -235,6 +255,8 @@ impl TrussGeometry {
     ///
     /// Reject element lengths unresolved at endpoint precision and supported structural mechanisms.
     /// A supplied mask has one Boolean per coordinate in node-row order.
+    /// For a supplied mask, also cache the free stiffness pattern and its symbolic Cholesky analysis.
+    /// Analyses with the same mask then repeat only the numerical assembly and factorization.
     /// The Euclidean norm uses `hypot` to avoid premature square overflow.
     pub fn new(
         node_positions: Array2<f64>,
@@ -305,9 +327,11 @@ impl TrussGeometry {
             projections,
             fixed_dofs,
             rigidity: None,
+            stiffness_pattern: None,
         };
         if let Some(fixed) = &prepared.fixed_dofs {
             prepared.rigidity = Some(require_rigidity(&prepared, fixed)?);
+            prepared.stiffness_pattern = stiffness_pattern(&prepared, fixed);
         }
         Ok(prepared)
     }
@@ -427,6 +451,7 @@ pub fn analyze_truss(
 /// A scaled condition above `1/f64::EPSILON` rejects a response that rounding can decide.
 /// One iterative-refinement correction reduces the residual using the same factors.
 /// Both stiffness equations and recovered bar forces must satisfy a componentwise error of `1e-8`.
+/// A supplied geometry with the model's support mask also supplies its cached stiffness pattern.
 /// No dense fallback, diagonal regularization, Python, or external numerical solver is used.
 pub fn analyze_truss_with_options(
     model: &TrussModel,
@@ -448,26 +473,89 @@ pub fn analyze_truss_with_options(
         owned_geometry = prepare_truss_geometry(model)?;
         &owned_geometry
     };
-    let fixed = Array1::from_iter(
-        model
-            .prescribed_displacements
-            .iter()
-            .map(|value| !value.is_nan()),
-    );
-    let (free, free_index) = free_coordinates(&fixed);
-    let cached_rigidity = prepared
-        .rigidity
-        .as_ref()
-        .filter(|_| prepared.fixed_dofs.as_ref() == Some(&fixed));
+    let supports = SupportLoads::new(&model.prescribed_displacements, &model.node_forces);
+    solve_prepared(
+        prepared,
+        &supports,
+        model.cross_section_areas.view(),
+        model.young_moduli.view(),
+        geometry.is_some(),
+        started,
+        options,
+    )
+}
+
+/// Support classification, free-coordinate maps, and flattened loads of one boundary state.
+///
+/// Designs that share supports and loads, such as the rows of a tube batch, share one record.
+/// `fixed` marks prescribed coordinates in node-row order. `free` lists the free coordinates.
+/// `free_index` maps a global coordinate to its free position, or to `usize::MAX` when it is prescribed.
+/// `prescribed` holds the prescribed displacement values, with zero at free coordinates.
+pub(crate) struct SupportLoads {
+    shape: (usize, usize),
+    fixed: Array1<bool>,
+    free: Vec<usize>,
+    free_index: Vec<usize>,
+    force: Vec<f64>,
+    prescribed: Vec<f64>,
+}
+
+impl SupportLoads {
+    /// Flatten validated supports and loads of equal `(nodes, dimension)` shape in node-row order.
+    /// A NaN support marks a free coordinate. A finite support prescribes that displacement.
+    /// Return the record. The caller has validated finite loads and finite-or-NaN supports.
+    pub(crate) fn new(prescribed_displacements: &Array2<f64>, node_forces: &Array2<f64>) -> Self {
+        let fixed = Array1::from_iter(prescribed_displacements.iter().map(|value| !value.is_nan()));
+        let (free, free_index) = free_coordinates(&fixed);
+        Self {
+            shape: prescribed_displacements.dim(),
+            fixed,
+            free,
+            free_index,
+            force: node_forces.iter().copied().collect(),
+            prescribed: prescribed_displacements
+                .iter()
+                .map(|value| if value.is_nan() { 0.0 } else { *value })
+                .collect(),
+        }
+    }
+
+    /// Return the Boolean prescribed-coordinate mask, one entry per coordinate in node-row order.
+    pub(crate) fn fixed(&self) -> &Array1<bool> {
+        &self.fixed
+    }
+}
+
+/// Solve one design from prepared geometry, its support record, and element properties.
+///
+/// `areas` and `moduli` hold one positive finite value per element in connectivity order.
+/// `supports` has the shape of the geometry coordinates. A validated `TrussModel` guarantees both.
+/// `geometry_supplied` states whether the caller reused prepared geometry. `started` starts the timing.
+/// The steps, result signals, and evidence are those of `analyze_truss_with_options`.
+/// Batch models call this function directly. They skip the per-design model copy and its repeated checks.
+pub(crate) fn solve_prepared(
+    prepared: &TrussGeometry,
+    supports: &SupportLoads,
+    areas: ArrayView1<'_, f64>,
+    moduli: ArrayView1<'_, f64>,
+    geometry_supplied: bool,
+    started: Instant,
+    options: &TrussAnalysisOptions,
+) -> TrussAnalysisResult<TrussResult> {
+    let fixed = &supports.fixed;
+    let free = &supports.free;
+    // The cached rigidity certificate and stiffness pattern are valid only for the mask they used.
+    let same_mask = prepared.fixed_dofs.as_ref() == Some(fixed);
+    let cached_rigidity = prepared.rigidity.as_ref().filter(|_| same_mask);
     let rigidity_cached = cached_rigidity.is_some();
     let rigidity = match cached_rigidity {
         Some(certificate) => certificate.clone(),
-        None => require_rigidity(prepared, &fixed)?,
+        None => require_rigidity(prepared, fixed)?,
     };
+    let pattern = prepared.stiffness_pattern.as_ref().filter(|_| same_mask);
     let mut element_stiffness = Array1::zeros(prepared.lengths.len());
     for element in 0..element_stiffness.len() {
-        let stiffness = model.young_moduli[element] * model.cross_section_areas[element]
-            / prepared.lengths[element];
+        let stiffness = moduli[element] * areas[element] / prepared.lengths[element];
         if !stiffness.is_finite() || stiffness <= 0.0 {
             return Err(TrussError::Numerical(
                 "element stiffness E*A/L is outside the floating-point range".into(),
@@ -475,22 +563,19 @@ pub fn analyze_truss_with_options(
         }
         element_stiffness[element] = stiffness;
     }
-    let force: Vec<f64> = model.node_forces.iter().copied().collect();
-    let mut displacement: Vec<f64> = model
-        .prescribed_displacements
-        .iter()
-        .map(|value| if value.is_nan() { 0.0 } else { *value })
-        .collect();
+    let force = &supports.force;
+    let mut displacement = supports.prescribed.clone();
     let mut conditioning_estimate = 1.0;
     let mut stiffness_error = 0.0;
     let mut stiffness_nonzeros = 0;
     if !free.is_empty() {
         let (stiffness, rhs) = assemble_free_stiffness(
             prepared,
+            pattern,
             &element_stiffness,
-            &free,
-            &free_index,
-            &force,
+            free,
+            &supports.free_index,
+            force,
             &displacement,
         )?;
         stiffness_nonzeros = stiffness.val().len();
@@ -507,7 +592,8 @@ pub fn analyze_truss_with_options(
                 ));
             }
         }
-        let mut scaled_entries = Vec::with_capacity(stiffness.val().len());
+        // Diagonal scaling changes values only. The scaled matrix keeps the pattern of `stiffness`.
+        let mut scaled_values = Vec::with_capacity(stiffness.val().len());
         for column in 0..free.len() {
             for index in stiffness.col_ptr()[column]..stiffness.col_ptr()[column + 1] {
                 let row = stiffness.row_idx()[index];
@@ -517,22 +603,28 @@ pub fn analyze_truss_with_options(
                         "scaled stiffness is not finite".into(),
                     ));
                 }
-                scaled_entries.push(Triplet::new(row, column, value));
+                scaled_values.push(value);
             }
         }
-        let scaled = sparse_matrix(free.len(), free.len(), &scaled_entries)?;
+        let scaled = SparseColMatRef::new(stiffness.symbolic(), &scaled_values);
         let scaled_rhs: Vec<f64> = rhs
             .iter()
             .zip(&scale)
             .map(|(value, scale)| value / scale)
             .collect();
         require_finite(&scaled_rhs, "scaled equilibrium load")?;
-        let factor = scaled.sp_cholesky(Side::Lower).map_err(|error| match error {
+        // The symbolic analysis depends only on the pattern. A cached analysis skips its repetition.
+        let backend = |error| TrussError::Numerical(format!("sparse Cholesky backend: {error:?}"));
+        let symbolic = match pattern {
+            Some(pattern) => pattern.cholesky.clone(),
+            None => SymbolicLlt::try_new(scaled.symbolic(), Side::Lower).map_err(backend)?,
+        };
+        let factor = Llt::try_new_with_symbolic(symbolic, scaled, Side::Lower).map_err(|error| match error {
             LltError::Numeric(_) => TrussError::DesignRejected("free stiffness is not numerically positive definite; check supports and mechanisms".into()),
-            LltError::Generic(error) => TrussError::Numerical(format!("sparse Cholesky backend: {error:?}")),
+            LltError::Generic(error) => backend(error),
         })?;
         let (scaled_condition, unscaled_condition) =
-            condition_numbers(&stiffness, &scaled, &scale, &factor);
+            condition_numbers(stiffness.as_ref(), scaled, &scale, &factor);
         if !scaled_condition.is_finite() || scaled_condition > 1.0 / f64::EPSILON {
             return Err(TrussError::DesignRejected(
                 "scaled free stiffness is numerically singular; rounding decides the response"
@@ -541,7 +633,7 @@ pub fn analyze_truss_with_options(
         }
         conditioning_estimate = unscaled_condition;
         let mut scaled_solution = factor_solve(&factor, &scaled_rhs)?;
-        let image = sparse_action(&scaled, &scaled_solution, false);
+        let image = sparse_action(scaled, &scaled_solution, false);
         let residual: Vec<f64> = scaled_rhs
             .iter()
             .zip(&image)
@@ -552,7 +644,7 @@ pub fn analyze_truss_with_options(
             *value += correction;
         }
         require_finite(&scaled_solution, "refined scaled displacement")?;
-        stiffness_error = stiffness_backward_error(&scaled, &scaled_solution, &scaled_rhs)?;
+        stiffness_error = stiffness_backward_error(scaled, &scaled_solution, &scaled_rhs)?;
         if stiffness_error > 1e-8 {
             return Err(TrussError::DesignRejected(
                 "stiffness solve did not satisfy equilibrium".into(),
@@ -563,6 +655,7 @@ pub fn analyze_truss_with_options(
         }
         require_finite(&displacement, "nodal displacement")?;
     }
+    let dimension = prepared.directions.ncols();
     let mut axial_force = Array1::zeros(element_stiffness.len());
     let mut stress = Array1::zeros(element_stiffness.len());
     let mut strain = Array1::zeros(element_stiffness.len());
@@ -572,16 +665,16 @@ pub fn analyze_truss_with_options(
         let mut extension = 0.0;
         let mut magnitude = 0.0;
         // Compute relative endpoint motion first. This preserves translation cancellation.
-        for axis in 0..model.node_positions.ncols() {
+        for axis in 0..dimension {
             let first = prepared.element_dofs[[element, axis]];
-            let second = prepared.element_dofs[[element, axis + model.node_positions.ncols()]];
+            let second = prepared.element_dofs[[element, axis + dimension]];
             let direction = prepared.directions[[element, axis]];
             extension += direction * (displacement[second] - displacement[first]);
             magnitude += direction.abs() * (displacement[first].abs() + displacement[second].abs());
         }
         axial_force[element] = element_stiffness[element] * extension;
-        stress[element] = axial_force[element] / model.cross_section_areas[element];
-        strain[element] = stress[element] / model.young_moduli[element];
+        stress[element] = axial_force[element] / areas[element];
+        strain[element] = stress[element] / moduli[element];
         let element_scale = element_stiffness[element] * magnitude;
         for local in 0..prepared.element_dofs.ncols() {
             let global = prepared.element_dofs[[element, local]];
@@ -601,7 +694,7 @@ pub fn analyze_truss_with_options(
     }
     require_finite(&internal, "internal nodal force")?;
     let mut recovered_error = 0.0_f64;
-    for global in &free {
+    for global in free {
         let denominator = recovery_scale[*global] + force[*global].abs();
         if !denominator.is_finite() {
             return Err(TrussError::Numerical(
@@ -630,7 +723,7 @@ pub fn analyze_truss_with_options(
         })
         .collect();
     require_finite(&reactions, "support reaction")?;
-    let shape = model.node_positions.dim();
+    let shape = supports.shape;
     let displacements = Array2::from_shape_vec(shape, displacement)
         .map_err(|error| TrussError::Numerical(error.to_string()))?;
     let reactions = Array2::from_shape_vec(shape, reactions)
@@ -650,7 +743,7 @@ pub fn analyze_truss_with_options(
             stiffness_backward_error: stiffness_error,
             recovered_force_backward_error: recovered_error,
             rigidity,
-            rigidity_reused: geometry.is_some() && rigidity_cached,
+            rigidity_reused: geometry_supplied && rigidity_cached,
         }),
     })
 }
@@ -925,17 +1018,74 @@ fn find_root(parent: &mut [usize], mut index: usize) -> usize {
     index
 }
 
+/// Visit every free stiffness contribution `k * c_row * c_column` in one fixed assembly order.
+///
+/// The visitor receives the element, the free row and column, and the row and column projections.
+/// Prescribed coordinates and exactly zero projections add no entry, so the free pattern stays minimal.
+/// The visited `(row, column)` sequence depends only on geometry and supports, not on stiffness values.
+/// The cached `StiffnessPattern` relies on this property to place values without a new sort.
+fn visit_free_stiffness_entries(
+    geometry: &TrussGeometry,
+    inverse: &[usize],
+    mut visit: impl FnMut(usize, usize, usize, f64, f64),
+) {
+    for element in 0..geometry.lengths.len() {
+        for local_row in 0..geometry.element_dofs.ncols() {
+            let row = inverse[geometry.element_dofs[[element, local_row]]];
+            let row_projection = geometry.projections[[element, local_row]];
+            if row == usize::MAX || row_projection == 0.0 {
+                continue;
+            }
+            for local_column in 0..geometry.element_dofs.ncols() {
+                let column = inverse[geometry.element_dofs[[element, local_column]]];
+                let column_projection = geometry.projections[[element, local_column]];
+                if column != usize::MAX && column_projection != 0.0 {
+                    visit(element, row, column, row_projection, column_projection);
+                }
+            }
+        }
+    }
+}
+
+/// Build the cached free stiffness pattern and its symbolic Cholesky analysis for one support mask.
+///
+/// `fixed` has one Boolean per coordinate and passed the rigidity check of `geometry`.
+/// Return `None` when no coordinate is free or when the sparse backend fails.
+/// Each analysis then builds its own pattern and reports a backend failure at the same step as before.
+fn stiffness_pattern(geometry: &TrussGeometry, fixed: &Array1<bool>) -> Option<StiffnessPattern> {
+    let (free, inverse) = free_coordinates(fixed);
+    if free.is_empty() {
+        return None;
+    }
+    let mut indices = Vec::new();
+    visit_free_stiffness_entries(geometry, &inverse, |_, row, column, _, _| {
+        indices.push(Pair { row, col: column });
+    });
+    let (symbolic, argsort) =
+        SymbolicSparseColMat::try_new_from_indices(free.len(), free.len(), &indices).ok()?;
+    let cholesky = SymbolicLlt::try_new(symbolic.as_ref(), Side::Lower).ok()?;
+    Some(StiffnessPattern {
+        symbolic,
+        argsort,
+        cholesky,
+        entries: indices.len(),
+    })
+}
+
 /// Assemble only free stiffness and prescribed-displacement load terms from positive finite bar stiffness.
+///
+/// `pattern` is the cached pattern of the same support mask, or `None` to sort the entries again.
+/// Both paths sum repeated entries in the same order, so they return bit-identical matrices.
 /// No full nodal dense matrix is allocated. Return finite sparse coefficients and a finite load vector.
 fn assemble_free_stiffness(
     geometry: &TrussGeometry,
+    pattern: Option<&StiffnessPattern>,
     element_stiffness: &Array1<f64>,
     free: &[usize],
     inverse: &[usize],
     force: &[f64],
     prescribed: &[f64],
 ) -> TrussAnalysisResult<(SparseColMat<usize, f64>, Vec<f64>)> {
-    let mut entries = Vec::new();
     let mut rhs: Vec<f64> = free.iter().map(|index| force[*index]).collect();
     for element in 0..element_stiffness.len() {
         let stiffness = element_stiffness[element];
@@ -953,27 +1103,45 @@ fn assemble_free_stiffness(
                 continue;
             }
             rhs[row] -= stiffness * row_projection * prescribed_extension;
-            for local_column in 0..geometry.element_dofs.ncols() {
-                let column = inverse[geometry.element_dofs[[element, local_column]]];
-                let column_projection = geometry.projections[[element, local_column]];
-                if column != usize::MAX && column_projection != 0.0 {
-                    entries.push(Triplet::new(
-                        row,
-                        column,
-                        stiffness * row_projection * column_projection,
-                    ));
-                }
-            }
         }
     }
-    let matrix = sparse_matrix(free.len(), free.len(), &entries)?;
+    let matrix = match pattern {
+        Some(pattern) => {
+            let mut values = Vec::with_capacity(pattern.entries);
+            visit_free_stiffness_entries(geometry, inverse, |element, _, _, row, column| {
+                values.push(element_stiffness[element] * row * column);
+            });
+            SparseColMat::new_from_argsort(pattern.symbolic.clone(), &pattern.argsort, &values)
+                .map_err(|error| {
+                    TrussError::Numerical(format!(
+                        "sparse assembly: {:?}",
+                        CreationError::Generic(error)
+                    ))
+                })?
+        }
+        None => {
+            let mut entries = Vec::new();
+            visit_free_stiffness_entries(geometry, inverse, |element, row, column, a, b| {
+                entries.push(Triplet::new(
+                    row,
+                    column,
+                    element_stiffness[element] * a * b,
+                ));
+            });
+            sparse_matrix(free.len(), free.len(), &entries)?
+        }
+    };
     require_finite(matrix.val(), "assembled stiffness")?;
     require_finite(&rhs, "free equilibrium load")?;
     Ok((matrix, rhs))
 }
 
 /// Multiply a sparse matrix by a matching vector, optionally using absolute values of both factors.
-fn sparse_action(matrix: &SparseColMat<usize, f64>, vector: &[f64], absolute: bool) -> Vec<f64> {
+fn sparse_action(
+    matrix: SparseColMatRef<'_, usize, f64>,
+    vector: &[f64],
+    absolute: bool,
+) -> Vec<f64> {
     let mut output = vec![0.0; matrix.nrows()];
     for (column, component) in vector.iter().copied().enumerate() {
         for index in matrix.col_ptr()[column]..matrix.col_ptr()[column + 1] {
@@ -999,7 +1167,7 @@ fn factor_solve(factor: &Llt<usize, f64>, rhs: &[f64]) -> TrussAnalysisResult<Ve
 
 /// Return maximum `|A x-b| / (|A| |x|+|b|)` for finite matching inputs and a finite denominator.
 fn stiffness_backward_error(
-    matrix: &SparseColMat<usize, f64>,
+    matrix: SparseColMatRef<'_, usize, f64>,
     solution: &[f64],
     rhs: &[f64],
 ) -> TrussAnalysisResult<f64> {
@@ -1036,8 +1204,8 @@ fn relative_residual(residual: f64, denominator: f64) -> f64 {
 /// The largest absolute column sum is the one-norm, so all columns give its exact value up to rounding.
 /// Uniform normalization of unscaled stiffness prevents engineering-unit changes from overflowing an otherwise usable inverse.
 fn condition_numbers(
-    matrix: &SparseColMat<usize, f64>,
-    scaled: &SparseColMat<usize, f64>,
+    matrix: SparseColMatRef<'_, usize, f64>,
+    scaled: SparseColMatRef<'_, usize, f64>,
     scale: &[f64],
     factor: &Llt<usize, f64>,
 ) -> (f64, f64) {

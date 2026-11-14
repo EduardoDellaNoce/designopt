@@ -96,11 +96,15 @@ Call `prepare_truss_geometry(&model)` once.
 Pass the returned geometry to `analyze_truss(&next_model, Some(&geometry))`.
 Coordinates and connectivity must match exactly. Mismatches are input errors.
 Lengths and projections are reused. A rigidity certificate is reused only for the same fixed/free support pattern.
+The same condition applies to the cached free stiffness pattern and its symbolic Cholesky analysis.
+The symbolic analysis is the fill-reducing ordering, the elimination tree, and the factor storage plan.
+These steps depend only on which free coordinates share a bar, not on areas or moduli.
 Changed support values preserve that pattern when their finite/NaN classification stays unchanged.
-Changed support patterns trigger a new rigidity check.
+Changed support patterns trigger a new rigidity check and a new stiffness pattern.
 
 `model.with_properties_and_loads(areas, moduli, forces)` builds a validated next model.
-Every solve rebuilds material stiffness and factorization from its current areas and moduli.
+Every solve rebuilds the stiffness values and the numerical factorization from its current areas and moduli.
+Pattern reuse gives the same values, sums, and factors as a fresh assembly, bit for bit.
 Every solve uses its current loads and prescribed displacement values.
 Geometry reuse never freezes these per-design inputs.
 
@@ -121,6 +125,8 @@ Movable-node properties use `MovableNodeProperties`. Optional density enables ma
 Their Euler-load numerator `pi*pi*E*I` is prepared once per batch because the material properties do not change.
 Each accepted geometry supplies its lengths. Positive finite Euler-load checks remain after the structural solve.
 Each function has a `_with_options` variant accepting `TrussEvaluationOptions { keep_diagnostics: true }`.
+Tube batches prepare one geometry, one stiffness pattern, and one support and load record for all rows.
+Movable-node batches share the support and load record. Each row prepares its own geometry.
 Optional batch diagnostics retain accepted responses, row rejection reasons, and elapsed time.
 
 Tube formulas use outer radius `r`, wall thickness `t`, and length `L`:
@@ -138,6 +144,8 @@ The row receives positive-infinite geometry deficits, performance, and structura
 NaN or infinite designs remain call errors. Fixed material density and yield strength must be positive and finite.
 Every valid section must produce positive finite area and inertia before unrelated row rejection can skip its solve.
 The material callback receives modulus and density for every row, including nonpositive values and rejected walls.
+`MaterialFeasibilityEstimator::estimate_batch` receives all rows in one sample-by-element call.
+Its default calls `estimate` once per row. A vectorized model can override it and evaluate the batch at once.
 A material-only deficit does not suppress otherwise valid physical response predictions.
 It returns one finite physical deficit per element. Nonpositive deficits satisfy the material conditions.
 

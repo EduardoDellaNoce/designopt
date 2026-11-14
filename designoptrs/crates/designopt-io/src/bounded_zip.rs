@@ -51,10 +51,24 @@ impl ZipLimits {
 
 /// Read at most `limit` bytes from `reader`. A sentinel byte detects an oversized input.
 pub(crate) fn read_bounded(reader: impl Read, limit: usize) -> Result<Vec<u8>> {
+    read_bounded_into(reader, limit, Vec::new())
+}
+
+/// Read at most `limit` bytes like `read_bounded`, with storage for `expected` bytes reserved first.
+/// A correct `expected` length avoids repeated buffer growth. The bytes and errors do not change.
+pub(crate) fn read_bounded_expected(
+    reader: impl Read,
+    limit: usize,
+    expected: usize,
+) -> Result<Vec<u8>> {
+    read_bounded_into(reader, limit, Vec::with_capacity(expected.min(limit)))
+}
+
+/// Append at most `limit` bytes from `reader` to the empty buffer `bytes` and return the buffer.
+fn read_bounded_into(reader: impl Read, limit: usize, mut bytes: Vec<u8>) -> Result<Vec<u8>> {
     let sentinel = limit
         .checked_add(1)
         .ok_or_else(|| invalid("byte limit is too large"))?;
-    let mut bytes = Vec::new();
     reader
         .take(sentinel as u64)
         .read_to_end(&mut bytes)

@@ -87,6 +87,8 @@ fn interval_crossings_and_membership_batches_preserve_raw_scores() {
 }
 
 /// Authoritative all-inside labels draw a complete square even when every interpolation score is NaN.
+/// The interior fill uses two triangles per grid row, not two per cell.
+/// This regression protects the filled area and the size bound of 2D slice geometry and its SVG.
 #[test]
 fn unknown_scores_keep_the_entire_inside_envelope() {
     let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
@@ -116,6 +118,8 @@ fn unknown_scores_keep_the_entire_inside_envelope() {
         })
         .sum();
     assert!((area - 1.0).abs() < 1e-12);
+    // Three nodes per axis give two rows of interior cells.
+    assert_eq!(data.filled_triangles.len(), 4);
 }
 
 /// Affine scores place the closed plane exactly; a collapsed envelope produces one sheet or no drawable surface.

@@ -6,12 +6,13 @@
 use std::f64::consts::PI;
 
 use designopt_truss::{
-    MovableNodeProperties, TrussApplicationDefinition, TrussError, TrussEvaluationOptions,
-    evaluate_movable_node_truss, evaluate_movable_node_truss_with_options,
-    evaluate_truss_bar_properties, evaluate_truss_bar_properties_fixed_material,
-    evaluate_truss_bar_properties_with_options, two_bar_definition,
+    MaterialFeasibilityEstimator, MovableNodeProperties, TrussAnalysisResult,
+    TrussApplicationDefinition, TrussError, TrussEvaluationOptions, evaluate_movable_node_truss,
+    evaluate_movable_node_truss_with_options, evaluate_truss_bar_properties,
+    evaluate_truss_bar_properties_fixed_material, evaluate_truss_bar_properties_with_options,
+    two_bar_definition,
 };
-use ndarray::{Array1, Array2, ArrayView1, array};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
 /// Require agreement relative to a finite expected engineering value.
 fn close(actual: f64, expected: f64) {
@@ -98,6 +99,64 @@ fn invalid_tube_rows_reject_and_material_conditions_still_run() {
     close(result.physical_feasibility[[0, 1]], -0.5);
     close(result.physical_feasibility[[1, 1]], 0.5);
     assert_eq!(result.physical_feasibility[[1, 2]], f64::NEG_INFINITY);
+}
+
+/// A material model that evaluates every design row in one batch call and counts its calls.
+/// `short` makes the batch result one row too short.
+struct BatchMaterial {
+    batch_calls: usize,
+    rows: usize,
+    short: bool,
+}
+
+impl MaterialFeasibilityEstimator for BatchMaterial {
+    /// Fail, because the tube evaluators must use the batch method of this model.
+    fn estimate(
+        &mut self,
+        _modulus: ArrayView1<'_, f64>,
+        _density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>> {
+        Err(TrussError::Numerical("row call".into()))
+    }
+
+    /// Return density minus 3.5 for every row, or for all rows but the last when `short` is set.
+    fn estimate_batch(
+        &mut self,
+        _modulus: ArrayView2<'_, f64>,
+        density: ArrayView2<'_, f64>,
+    ) -> TrussAnalysisResult<Array2<f64>> {
+        self.batch_calls += 1;
+        self.rows = density.nrows();
+        let returned = density.nrows() - usize::from(self.short);
+        Ok(density
+            .slice_axis(Axis(0), Slice::from(0..returned))
+            .mapv(|value| value - 3.5))
+    }
+}
+
+/// A batch material model gets one call with every row, including rejected rows.
+/// A batch result of the wrong shape is an input error, not a set of material deficits.
+/// This regression protects the one-call contract that vectorized host models rely on.
+#[test]
+fn batch_material_model_gets_one_call_with_every_row() {
+    let definition = axial_definition(false);
+    let designs = array![[0.2, 0.3, 100.0, 3.0, 50.0], [0.2, 0.05, 100.0, 4.0, 50.0]];
+    let mut material = BatchMaterial {
+        batch_calls: 0,
+        rows: 0,
+        short: false,
+    };
+    let result =
+        evaluate_truss_bar_properties(designs.view(), &definition, Some(&mut material)).unwrap();
+    assert_eq!((material.batch_calls, material.rows), (1, 2));
+    close(result.physical_feasibility[[0, 1]], -0.5);
+    close(result.physical_feasibility[[1, 1]], 0.5);
+    assert_eq!(result.physical_feasibility[[0, 2]], f64::INFINITY);
+    material.short = true;
+    assert!(matches!(
+        evaluate_truss_bar_properties(designs.view(), &definition, Some(&mut material)),
+        Err(TrussError::InvalidInput(_))
+    ));
 }
 
 /// Verify scalar, element-vector, and per-design fixed properties give the intended sample-specific measures.

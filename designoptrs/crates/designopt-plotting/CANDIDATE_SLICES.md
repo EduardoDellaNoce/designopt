@@ -60,6 +60,10 @@ The border is `max(1, max(abs(finite scores)))`.
 The two-dimensional renderer fills marching-squares cells.
 It places crossings by linear interpolation along square edges.
 Saddle connectivity uses the sign of the mean corner score.
+A cell with four inside corners has no crossing.
+Consecutive such cells in one grid row form one rectangle of two triangles.
+This keeps the filled area and bounds the triangle count by the boundary cells plus two per grid row.
+The default grid then gives thousands of triangles for a simple region, not millions.
 An outside layer repeats the envelope endpoints, so closing cells do not widen the envelope.
 
 The three-dimensional renderer reuses the native marching-tetrahedra engine.

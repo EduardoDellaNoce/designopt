@@ -1,8 +1,8 @@
 //! Archive behavior: exact numerical bits, missing metadata, schema checks, and bounded input.
 
 use designopt_io::archive::{
-    ArchiveLimits, MetadataValue, Number, NumericArray, RunArchive, decode_archive, encode_archive,
-    read_archive, write_archive,
+    ArchiveCompression, ArchiveLimits, MetadataValue, Number, NumericArray, RunArchive,
+    decode_archive, encode_archive, encode_archive_with_compression, read_archive, write_archive,
 };
 use std::io::{Cursor, Write};
 
@@ -59,6 +59,45 @@ fn run_archive_preserves_numerical_bits_and_missing_values() {
         values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
     );
     assert!(restored.arrays["unprocessed"].values.is_empty());
+}
+
+/// A stored archive decodes to the same bits as a deflated archive and is larger for repeated values.
+/// The compressed byte limit applies to the stored size, so it can reject a stored archive that fits deflated.
+/// This regression protects the uncompressed encoding option and its file-size limit.
+#[test]
+fn stored_archives_keep_bits_and_their_larger_size_meets_the_file_limit() {
+    let values: Vec<f64> = (0..4096)
+        .map(|index| {
+            if index % 3 == 0 {
+                f64::NEG_INFINITY
+            } else {
+                -0.0
+            }
+        })
+        .collect();
+    let mut run = RunArchive::default();
+    run.arrays.insert(
+        "deficits".into(),
+        NumericArray::new(vec![4096], values.clone()).unwrap(),
+    );
+    let limits = ArchiveLimits::default();
+    let deflated = encode_archive(&run, &limits).unwrap();
+    let stored =
+        encode_archive_with_compression(&run, &limits, ArchiveCompression::Stored).unwrap();
+    assert!(stored.len() > 8 * values.len() && deflated.len() < stored.len());
+    let restored = decode_archive(&stored, &limits).unwrap();
+    assert_eq!(
+        restored.arrays["deficits"]
+            .values
+            .iter()
+            .map(|v| v.to_bits())
+            .collect::<Vec<_>>(),
+        values.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    );
+    let mut limited = limits.clone();
+    limited.zip.max_file_bytes = deflated.len();
+    assert!(encode_archive(&run, &limited).is_ok());
+    assert!(encode_archive_with_compression(&run, &limited, ArchiveCompression::Stored).is_err());
 }
 
 /// Reject traversal, unknown fields, wrong types, unsupported schema, and inconsistent array lengths.

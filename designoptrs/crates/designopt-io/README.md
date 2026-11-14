@@ -65,6 +65,13 @@ Use `archive::{RunArchive, NumericArray, MetadataValue, ArchiveLimits}`.
 Call `write_archive(path, &run, &limits)` or `read_archive(path, &limits)`.
 Use `encode_archive` and `decode_archive` for in-memory ZIP bytes.
 
+The writers deflate every entry by default.
+`encode_archive_with_compression` and `write_archive_with_compression` accept `ArchiveCompression::Stored`.
+A stored archive is faster to write and larger. The reader accepts both methods.
+Deflate shrinks uniformly sampled coordinates only slightly, because their mantissa bits look random.
+It shrinks 0/1 labels and deficit columns with many infinite values much more.
+The `max_file_bytes` limit applies to the stored size, so a stored archive reaches it sooner.
+
 Schema 1 contains exactly one `manifest.json` and the numerical arrays it declares.
 Each array has type `f64-le`, a shape, and an `arrays/NAME.f64le` entry.
 Values use row-major order and little-endian double-precision bytes.
@@ -129,6 +136,10 @@ The cell-table interface does not retain formatting, formulas, links, macros, me
 It creates a fresh workbook rather than modifying an existing workbook in place.
 
 Before calamine runs, bounded ZIP expansion scans XML dimensions and explicit or inferred cell coordinates.
+The writer does not expand its own output again. It checks sheets, rows, columns, cells, and text before encoding.
+After encoding, it checks the ZIP limits from the ZIP directory, as the reader does.
+A sheet without written cells counts as one cell, because the encoded sheet dimension is A1.
+The reader preflight counts this cell too, so a workbook that the writer accepts passes the same limits on reading.
 The scan also limits shared-string allocation hints and rejects XML document types.
 These checks prevent sparse coordinates and declared string counts from requesting an excessive allocation.
 Borrowed shared-string cells avoid duplicating their text inside the workbook dependency.

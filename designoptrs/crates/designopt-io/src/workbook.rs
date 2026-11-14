@@ -854,9 +854,42 @@ pub(crate) fn validate_data(data: &WorkbookData, limits: &WorkbookLimits) -> Res
     Ok(())
 }
 
+/// Return the cell count that the reader preflight assigns to a workbook that `write_xlsx` encodes.
+///
+/// The writer, rust_xlsxwriter 0.101, records each sheet dimension from A1 to its last written cell.
+/// An `Empty` cell and empty text are not written. A sheet without a written cell has dimension A1,
+/// so the preflight counts one cell for it. `validate_data` counts zero cells for such a sheet.
+/// Return the sum of these rectangles over all sheets. The caller has validated the dimensions.
+fn preflight_cell_count(data: &WorkbookData) -> usize {
+    data.sheets
+        .iter()
+        .map(|sheet| {
+            let mut extent = (1, 1);
+            for (row_index, row) in sheet.rows.iter().enumerate() {
+                for (col_index, cell) in row.iter().enumerate() {
+                    let written = match cell {
+                        CellValue::Empty => false,
+                        CellValue::Text(text) => !text.is_empty(),
+                        _ => true,
+                    };
+                    if written {
+                        extent.0 = extent.0.max(row_index + 1);
+                        extent.1 = extent.1.max(col_index + 1);
+                    }
+                }
+            }
+            extent.0 * extent.1
+        })
+        .sum()
+}
+
 /// Write a fresh XLSX workbook from typed cells within `limits`.
 /// Nonfinite numbers, errors, dates, and marker-prefixed text use escaped text markers.
 /// This cell-table export preserves values. It does not preserve Excel formatting or formulas.
+///
+/// Before the file is written, the encoded bytes pass the same ZIP limits as the reader.
+/// The cell checks of `validate_data` and `preflight_cell_count` match the reader preflight
+/// for this writer, so the bytes are not inflated and scanned again. The reader still checks every file.
 pub fn write_xlsx(
     path: impl AsRef<Path>,
     data: &WorkbookData,
@@ -916,6 +949,10 @@ pub fn write_xlsx(
     let bytes = workbook
         .save_to_buffer()
         .map_err(|e| io_error("encode XLSX workbook", e))?;
-    preflight(&bytes, limits)?;
+    // Check the compressed size, entry names, entry count, and expanded sizes from the ZIP directory.
+    checked_zip(&bytes, &limits.zip)?;
+    if preflight_cell_count(data) > limits.max_cells {
+        return Err(invalid("workbook sheet or cell count exceeds its limit"));
+    }
     std::fs::write(path, bytes).map_err(|e| io_error("write XLSX workbook", e))
 }
