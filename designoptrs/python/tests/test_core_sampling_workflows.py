@@ -166,6 +166,27 @@ class CoreSamplingWorkflows(unittest.TestCase):
         self.assertIsNone(zero["sampling"]["history"])
         self.assertIsNone(zero["latin_batches"])
 
+    def test_need_sized_uniform_batches_keep_the_samples_with_fewer_proposals(self) -> None:
+        """Protect the adaptive_batch_size option: same samples as the default, fewer labeled rows, Latin rejected.
+
+        About 90 percent of the box passes the criterion. The default labels a second batch of 100 rows to find the
+        last missing rows. The option sizes that batch by the missing rows. Both keep the first accepted rows of one
+        uniform proposal stream, so the samples are equal.
+        """
+        bounds = DesignBox([0.0], [1.0])
+
+        def below(rows: FloatArray) -> BoolArray:
+            """Accept each row with a coordinate below 0.9, independently of the other rows."""
+            return rows[:, 0] < 0.9
+
+        default = sample_box_region(bounds, 100, criterion=below, seed=4)["sampling"]
+        adaptive = sample_box_region(bounds, 100, criterion=below, options={"adaptive_batch_size": True}, seed=4)["sampling"]
+        np.testing.assert_array_equal(default["samples"], adaptive["samples"])
+        self.assertEqual(default["proposals"], 200)
+        self.assertLess(adaptive["proposals"], 150)
+        with self.assertRaises(ValueError):
+            sample_box_region(bounds, 3, criterion=below, method="latin-hypercube", options={"adaptive_batch_size": True})
+
 
 if __name__ == "__main__":
     unittest.main()

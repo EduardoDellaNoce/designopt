@@ -161,6 +161,11 @@ Overflow and nonzero product underflow return numerical errors. Solver tolerance
 `sample_full_factorial` enumerates all combinations, with the first coordinate changing fastest.
 `sample_box_region` selects uniform or Latin proposals with the source utility's complete-batch iteration controls.
 Each iteration proposes the original target row count, shortened by any remaining `max_proposals` allowance.
+`adaptive_batch_size`, default false, sizes each uniform batch after an accepted row by the rows still missing instead
+(`need_sized_batch`: `ceil(1.25 * missing * proposals / accepted)`, between the missing count and the target count).
+For a criterion that labels each row by itself, the samples are those of the default, and the criterion labels fewer
+discarded rows. The counts, the history, and the generator state after the call differ. A Latin method rejects the option.
+The region sampler of designopt-regions uses the same rule for its option of the same name.
 The proposal cap defaults to `None`; the iteration limit defaults to 1,000.
 Rejected rows consume the cap. Accepted rows retain their original order.
 An absent criterion accepts every proposal. A zero target makes no random draws or criterion calls.

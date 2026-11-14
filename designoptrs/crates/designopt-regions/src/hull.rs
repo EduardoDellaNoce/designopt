@@ -27,6 +27,7 @@ use serde::Serialize;
 #[path = "hull_classification.rs"]
 mod classification;
 pub use classification::HullRegionOptions;
+pub(crate) use classification::PreparedHullTrials;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One simplicial hull facet. Its inequality is `normal · unit_point <= offset`.

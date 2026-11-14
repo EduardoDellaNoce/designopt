@@ -331,6 +331,135 @@ fn face_moves(
     moves
 }
 
+/// The face data of one trimming state that do not depend on the pass anchor.
+///
+/// A state is the current box, the rows inside it, and the target row. Its face moves and their counts follow from
+/// the inside rows and the target (`face_moves`). The ranking statistics of a face follow from the moved box and
+/// those counts. The anchor only decides which faces a pass may select.
+struct StateFaces {
+    /// One `[lower face, upper face]` pair per dimension, from `face_moves`.
+    moves: Vec<[FaceMove; 2]>,
+    /// Ranking statistics of each face, filled at the first use of that face.
+    /// A face that no pass examines needs no measure call.
+    statistics: Vec<[Option<(f64, usize, usize)>; 2]>,
+}
+
+impl StateFaces {
+    /// Hold the face moves of one state, with no statistics yet.
+    fn new(moves: Vec<[FaceMove; 2]>) -> Self {
+        let statistics = vec![[None; 2]; moves.len()];
+        Self { moves, statistics }
+    }
+}
+
+/// Exact key of one trimming state: the inside flags (one bit per row), the bit patterns of the box bounds, and the target.
+///
+/// Equal keys mean an equal inside set, a bitwise equal box, and the same target, so the face data are equal.
+#[derive(PartialEq, Eq, Hash)]
+struct StateKey {
+    inside: Vec<u64>,
+    bounds: Vec<u64>,
+    target: usize,
+}
+
+/// Bounded store of the face data of the trimming states of one trim call.
+///
+/// Anchored passes resume where their unanchored pass removed the anchor. Anchors that leave at the same step start
+/// from the same state, and they stay on equal states while they select the same faces. In the default box searches
+/// about half of the states repeat a stored state (49 to 64 percent measured in Full mode, 2 to 6 coordinates).
+/// A repeated state reuses its face moves and the statistics of the faces examined before, so it needs no pass over
+/// the inside rows and no repeated measure call. A face that a pass examines for the first time is measured then.
+/// The measure calls therefore remain a subsequence of those of the search without the store, and for a measure
+/// that meets the contract of `trim_box_with_measure` the selected faces and every result are the same.
+///
+/// The store keeps states until its estimated size reaches `STATE_STORE_BYTES` (32 MiB, as in DesignOptPy).
+/// It computes a later new state without keeping it. It is used only when anchored passes can run.
+struct StateStore {
+    /// Whether states are kept. False when at most one pass per order can run.
+    enabled: bool,
+    states: std::collections::HashMap<StateKey, StateFaces>,
+    /// Estimated bytes of the kept states.
+    bytes: usize,
+    /// The face data of the current state when it is not kept.
+    transient: Option<StateFaces>,
+}
+
+/// Byte limit of the trimming state store. A later new state is computed and not kept.
+const STATE_STORE_BYTES: usize = 32 << 20;
+
+impl StateStore {
+    /// Start an empty store. `enabled` false keeps no state.
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            states: std::collections::HashMap::new(),
+            bytes: 0,
+            transient: None,
+        }
+    }
+
+    /// Return the face data of the state `(inside, current, target)`, from the store or from `compute`.
+    ///
+    /// `compute` returns the face moves of the state. A new state is kept while the store stays below its byte limit.
+    fn faces(
+        &mut self,
+        inside: &[bool],
+        current: &DesignBox,
+        target: usize,
+        compute: impl FnOnce() -> Vec<[FaceMove; 2]>,
+    ) -> &mut StateFaces {
+        if !self.enabled {
+            return self.transient.insert(StateFaces::new(compute()));
+        }
+        let mut flags = vec![0u64; inside.len().div_ceil(64)];
+        for (i, &flag) in inside.iter().enumerate() {
+            flags[i / 64] |= u64::from(flag) << (i % 64);
+        }
+        let key = StateKey {
+            inside: flags,
+            bounds: current
+                .lower()
+                .iter()
+                .chain(current.upper())
+                .map(|value| value.to_bits())
+                .collect(),
+            target,
+        };
+        if self.states.contains_key(&key) {
+            return self.states.get_mut(&key).expect("state is stored");
+        }
+        let faces = StateFaces::new(compute());
+        let size = std::mem::size_of::<(StateKey, StateFaces)>()
+            + 8 * (key.inside.len() + key.bounds.len())
+            + faces.moves.len()
+                * (std::mem::size_of::<[FaceMove; 2]>()
+                    + std::mem::size_of::<[Option<(f64, usize, usize)>; 2]>());
+        if self.bytes + size > STATE_STORE_BYTES {
+            return self.transient.insert(faces);
+        }
+        self.bytes += size;
+        self.states.entry(key).or_insert(faces)
+    }
+}
+
+/// Return the current box with one face moved to `bound`: the lower face when `lower_face` is true, else the upper face.
+/// The bound must keep the box valid. Errors are those of `DesignBox::new`.
+fn moved_box(
+    current: &DesignBox,
+    dimension: usize,
+    lower_face: bool,
+    bound: f64,
+) -> Result<DesignBox> {
+    let mut lower = current.lower().clone();
+    let mut upper = current.upper().clone();
+    if lower_face {
+        lower[dimension] = bound;
+    } else {
+        upper[dimension] = bound;
+    }
+    DesignBox::new(lower, upper)
+}
+
 /// Prefer greater measure, then fewer residual exclusions, then more viable rows. Exact ties keep the first candidate.
 fn better(candidate: (f64, usize, usize), current: (f64, usize, usize)) -> bool {
     candidate.0 > current.0
@@ -395,6 +524,8 @@ pub fn trim_box(
 ///
 /// The measure must return the same value for the same box and viable fraction in `[0, 1]`.
 /// Reuse makes its calls a subsequence of those from passes restarted at the input box.
+/// When anchored passes can run, a repeated state (the same box, inside rows, and target) also reuses the face moves
+/// and the face statistics that an earlier pass computed for it, so a face is measured at most once per state.
 /// Errors from calls that execute propagate unchanged. Call-count-dependent outputs or errors are unsupported.
 ///
 /// An anchored pass starts where its unanchored pass first removes the anchor.
@@ -436,6 +567,8 @@ pub fn trim_box_with_measure(
     let keep_replay = options.passes != TrimmingPasses::Single
         && !anchor_candidates.is_empty()
         && options.maximum_passes.is_none_or(|cap| cap > orders.len());
+    // Anchored passes revisit states of their unanchored passes, so the store pays off only when they can run.
+    let mut states = StateStore::new(keep_replay);
     let mut unanchored: Vec<UnanchoredPass> = vec![];
     let mut covered = vec![false; samples.nrows()];
     let mut best_box = candidate.clone();
@@ -498,21 +631,26 @@ pub fn trim_box_with_measure(
                 if !inside[*remove_index] {
                     continue;
                 }
-                let inside_rows: Vec<usize> = (0..samples.nrows()).filter(|&i| inside[i]).collect();
-                let moves = face_moves(
-                    samples,
-                    viable,
-                    &requested,
-                    &inside_rows,
-                    *remove_index,
-                    options.slack,
-                );
+                // The face data of a state do not depend on the anchor, so a repeated state reuses them.
+                let faces = states.faces(&inside, &current, *remove_index, || {
+                    let inside_rows: Vec<usize> =
+                        (0..samples.nrows()).filter(|&i| inside[i]).collect();
+                    face_moves(
+                        samples,
+                        viable,
+                        &requested,
+                        &inside_rows,
+                        *remove_index,
+                        options.slack,
+                    )
+                });
                 // The selected face, with its dimension, its side (true for the lower face), and its new bound.
-                let mut chosen: Option<(DesignBox, usize, bool, f64)> = None;
+                let mut chosen: Option<(usize, bool, f64)> = None;
                 let mut chosen_stats = (f64::NEG_INFINITY, 0, usize::MAX);
                 // This order defines deterministic ties: dimension first, then lower face before upper face.
-                for (dimension, faces) in moves.iter().enumerate() {
-                    for (lower_face, face) in [(true, &faces[0]), (false, &faces[1])] {
+                for dimension in 0..faces.moves.len() {
+                    for (side, lower_face) in [(0, true), (1, false)] {
+                        let face = &faces.moves[dimension][side];
                         let new_bound = face.bound;
                         if anchor.is_some_and(|i| {
                             if lower_face {
@@ -523,31 +661,35 @@ pub fn trim_box_with_measure(
                         }) {
                             continue;
                         }
-                        let mut lower = current.lower().clone();
-                        let mut upper = current.upper().clone();
-                        if lower_face {
-                            lower[dimension] = new_bound;
-                        } else {
-                            upper[dimension] = new_bound;
-                        }
-                        if lower.iter().zip(&upper).any(|(a, b)| a > b) {
+                        // The other coordinates keep the bounds of the current valid box, so only the moved
+                        // coordinate can cross its opposite bound.
+                        if (lower_face && new_bound > current.upper()[dimension])
+                            || (!lower_face && current.lower()[dimension] > new_bound)
+                        {
                             continue;
                         }
-                        let trial = DesignBox::new(lower, upper)?;
-                        let trial_stats = counted_statistics(
-                            &trial,
-                            face.inside,
-                            face.viable,
-                            face.requested,
-                            measure,
-                        )?;
+                        let trial_stats = match faces.statistics[dimension][side] {
+                            Some(value) => value,
+                            None => {
+                                let value = counted_statistics(
+                                    &moved_box(&current, dimension, lower_face, new_bound)?,
+                                    face.inside,
+                                    face.viable,
+                                    face.requested,
+                                    measure,
+                                )?;
+                                faces.statistics[dimension][side] = Some(value);
+                                value
+                            }
+                        };
                         if better(trial_stats, chosen_stats) {
-                            chosen = Some((trial, dimension, lower_face, new_bound));
+                            chosen = Some((dimension, lower_face, new_bound));
                             chosen_stats = trial_stats;
                         }
                     }
                 }
-                if let Some((bounds, dimension, lower_face, new_bound)) = chosen {
+                if let Some((dimension, lower_face, new_bound)) = chosen {
+                    let bounds = moved_box(&current, dimension, lower_face, new_bound)?;
                     // Only the selected face needs its membership mask.
                     let mask: Vec<bool> = inside
                         .iter()

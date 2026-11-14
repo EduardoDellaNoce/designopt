@@ -74,6 +74,7 @@ fn py_rejection<'py>(
     let options = BoxRegionSamplingOptions {
         max_iterations,
         max_proposals,
+        adaptive_batch_size: false,
         retain_history,
     };
     let errors = RefCell::new(None);

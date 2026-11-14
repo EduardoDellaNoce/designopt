@@ -68,6 +68,7 @@ pub(super) fn register(registry: &mut Registry) {
                     .optional("max_proposals")
                     .map(Value::as_usize)
                     .transpose()?,
+                adaptive_batch_size: false,
                 retain_history: bool_or(a, "retain_history", false)?,
             };
             let mut rng = ChaCha8Rng::seed_from_u64(seed(a)?);

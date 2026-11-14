@@ -34,11 +34,34 @@ pub enum BoxSamplingMethod {
 /// The defaults are 1000 batches and no proposal cap, as in DesignOptPy. The batch limit bounds the work of a region with a tiny acceptance rate.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BoxRegionSamplingOptions {
-    /// Positive maximum number of proposal batches. Each batch contains the original target row count.
+    /// Positive maximum number of proposal batches. By default each batch contains the original target row count.
     pub max_iterations: usize,
     /// Hard total proposed-row cap, including rejected rows. None leaves this cap disabled.
     /// A cap bounds the number of criterion evaluations exactly. This matters for an expensive criterion.
     pub max_proposals: Option<usize>,
+    /// Size each uniform batch after the first by the rows still missing. Default false.
+    ///
+    /// False: every batch proposes `count` rows, shortened only by the remaining proposal budget, as in DesignOptPy.
+    /// True: a batch that follows at least one accepted row proposes `need_sized_batch(missing, proposals,
+    /// accepted, count)` rows: `ceil(1.25 * missing * proposals / accepted)`, at least `missing` and at most `count`.
+    /// The remaining proposal budget still shortens it. `missing` is the count of rows still needed, and
+    /// `proposals / accepted` is the inverse of the acceptance fraction observed so far.
+    /// The option applies to `BoxSamplingMethod::Uniform` only. A Latin batch is one stratified design of its
+    /// full size, so the option with a Latin method is an input error.
+    /// `RegionSamplingOptions::adaptive_batch_size` of the region sampler uses the same rule.
+    ///
+    /// Theory: rows after the last needed accepted row are discarded. At acceptance fraction 0.9 and 1000 rows,
+    /// the second full batch makes the criterion label 1000 rows to find about 100. A batch sized by the need
+    /// labels about 140 rows instead. Uniform rows are drawn one after another from one generator, so the batches only
+    /// cut one proposal stream at other places. For a criterion whose label of a row does not depend on the other rows
+    /// of its call, both modes keep the first accepted rows of that stream, so the samples are the same.
+    ///
+    /// Tradeoff: the generator advances less, so later draws of the caller from the same generator differ, and a
+    /// seeded run that continues with that generator changes. `proposals`, `batches`, and the history differ, and
+    /// the criterion receives more calls with fewer rows. A short batch needs one more batch, so `max_iterations`
+    /// can stop a request that the default would complete.
+    #[serde(default)]
+    pub adaptive_batch_size: bool,
     /// Retain all proposed rows and their region labels, including unused accepted rows in the last batch.
     pub retain_history: bool,
 }
@@ -48,9 +71,28 @@ impl Default for BoxRegionSamplingOptions {
         Self {
             max_iterations: 1000,
             max_proposals: None,
+            adaptive_batch_size: false,
             retain_history: false,
         }
     }
+}
+
+/// Return the size of a rejection batch sized by the remaining need, after at least one accepted row.
+///
+/// Inputs: the `missing` rows still needed, the `proposals` and `accepted` rows so far (`accepted > 0`),
+/// and the default batch size `full_batch`. Output: `ceil(1.25 * missing * proposals / accepted)`, at least
+/// `missing` and at most `full_batch`. The ratio `proposals / accepted` estimates the proposals per accepted row,
+/// and the factor 1.25 makes a batch that falls short of the need less likely.
+/// `BoxRegionSamplingOptions::adaptive_batch_size` and the region sampler's `adaptive_batch_size` use this rule.
+pub fn need_sized_batch(
+    missing: usize,
+    proposals: usize,
+    accepted: usize,
+    full_batch: usize,
+) -> usize {
+    let estimate = (1.25 * missing as f64 * proposals as f64 / accepted as f64).ceil();
+    // The cast saturates for a value beyond the range of usize, and the cap then applies.
+    (estimate as usize).max(missing).min(full_batch)
 }
 
 /// Accepted samples and optional evidence for complete Latin proposal searches.
@@ -67,6 +109,7 @@ pub struct BoxRegionSamplingResult {
 ///
 /// The finite validated box determines the coordinate width. `count` is the target accepted row count.
 /// Each iteration proposes `count` rows, shortened only by the remaining optional proposal budget.
+/// With `adaptive_batch_size`, a uniform batch after an accepted row is sized by the rows still missing instead.
 /// A criterion returns one Boolean per proposed row. None accepts all proposed rows.
 /// Retain accepted rows in proposal order and truncate the last batch to the remaining target.
 /// A zero target validates options, returns an empty design, and makes no random draws or criterion calls.
@@ -109,6 +152,11 @@ pub fn sample_box_region(
         validate_shape(maximum_proposals, dimension)?;
     }
     if let BoxSamplingMethod::LatinHypercube(latin_options) = method {
+        if options.adaptive_batch_size {
+            return Err(DesignOptError::InvalidInput(
+                "adaptive_batch_size applies to uniform proposals only".into(),
+            ));
+        }
         // The zero-count path validates backend controls without drawing random values.
         sample_latin_hypercube_with_options(bounds, 0, rng, latin_options)?;
     }
@@ -124,7 +172,13 @@ pub fn sample_box_region(
     let mut proposals = 0;
     let mut batches = 0;
     while accepted_rows < count && batches < options.max_iterations {
-        let batch_count = count.min(
+        // The option is checked above, so only uniform batches reach the need-sized rule.
+        let target_batch = if options.adaptive_batch_size && accepted_rows > 0 {
+            need_sized_batch(count - accepted_rows, proposals, accepted_rows, count)
+        } else {
+            count
+        };
+        let batch_count = target_batch.min(
             options
                 .max_proposals
                 .map_or(usize::MAX, |cap| cap.saturating_sub(proposals)),

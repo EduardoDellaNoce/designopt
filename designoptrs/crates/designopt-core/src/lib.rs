@@ -43,7 +43,7 @@ pub use region_growth::{RegionGrowthResult, grow_positive_label_region};
 mod box_region_sampling;
 pub use box_region_sampling::{
     BoxRegionCriterion, BoxRegionSamplingOptions, BoxRegionSamplingResult, BoxSamplingMethod,
-    sample_box_region,
+    need_sized_batch, sample_box_region,
 };
 mod classification_membership;
 mod conversion;

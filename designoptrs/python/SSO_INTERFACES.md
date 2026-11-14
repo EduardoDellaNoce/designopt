@@ -119,6 +119,7 @@ class RegionSamplingOptions(TypedDict, total=False):
     maximum_proposals: int | None
     maximum_batches: int | None
     batch_size: int
+    adaptive_batch_size: bool
     maximum_padding: int
     retain_history: bool
 

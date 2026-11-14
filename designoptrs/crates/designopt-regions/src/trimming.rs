@@ -9,6 +9,7 @@
 use crate::base::{
     check_work, finite_row_key, projection_rounding_factor, unavailable, validate_points,
 };
+use crate::hull::PreparedHullTrials;
 use crate::{
     CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
     RegionResult,
@@ -688,25 +689,13 @@ impl Region {
             return Ok(Self::Dynamic(updated));
         }
         validate_points(samples, self.bounds().dimension())?;
-        if retained.len() != samples.nrows() {
-            return Err(RegionError::InvalidInput(
-                "retained labels must match sample rows".into(),
-            ));
-        }
+        check_retained_labels(retained, samples.nrows())?;
         if let Self::ConvexHull(hull) = self
             && !hull.is_fitted()
         {
             return Ok(Self::ConvexHull(hull.refit(samples, retained, policy)?));
         }
-        if cuts.iter().any(|cut| match cut {
-            RegionCut::Planar(value) => value.anchor().len() != self.bounds().dimension(),
-            RegionCut::Corner(value) => value.anchor().len() != self.bounds().dimension(),
-            RegionCut::Dynamic(_) => true,
-        }) {
-            return Err(RegionError::InvalidInput(
-                "all trimming cut dimensions must match the region".into(),
-            ));
-        }
+        check_cut_dimensions(cuts, self.bounds().dimension())?;
         match self {
             Self::BoundingBox(region) => {
                 if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
@@ -717,11 +706,7 @@ impl Region {
                 Ok(Self::BoundingBox(region.trimmed(samples, retained, trial)?))
             }
             Self::ConvexHull(region) => {
-                if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
-                    return Err(RegionError::InvalidInput(
-                        "box/hull trimming requires planar cuts".into(),
-                    ));
-                }
+                check_hull_cuts(cuts)?;
                 Ok(Self::ConvexHull(region.refit(samples, retained, policy)?))
             }
             Self::Planar(region) => {
@@ -821,21 +806,8 @@ impl Region {
             );
         }
         validate_points(samples, self.bounds().dimension())?;
-        if retained.len() != samples.nrows() {
-            return Err(RegionError::InvalidInput(
-                "retained labels must match sample rows".into(),
-            ));
-        }
-        let cut_dimension = match cut {
-            RegionCut::Planar(value) => value.anchor().len(),
-            RegionCut::Corner(value) => value.anchor().len(),
-            RegionCut::Dynamic(_) => 0,
-        };
-        if cut_dimension != self.bounds().dimension() {
-            return Err(RegionError::InvalidInput(
-                "cut dimension differs from the region".into(),
-            ));
-        }
+        check_retained_labels(retained, samples.nrows())?;
+        check_cut_dimension(cut, self.bounds().dimension())?;
         match (self, cut) {
             (Self::BoundingBox(region), RegionCut::Planar(_)) => {
                 Ok(Self::BoundingBox(region.trimmed(samples, retained, trial)?))
@@ -860,6 +832,170 @@ impl Region {
             )),
         }
     }
+}
+
+/// Label-independent work of the trimming trials of one region on one sample matrix.
+///
+/// Component trimming and leanness try many proposals of one target. Every trial updates the same region with the
+/// same rows, and only the retained labels change. For a convex hull, this value prepares the parts of the hull
+/// update and of its `fast_trial_membership` shortcuts that do not depend on the labels, once at their first use,
+/// and shares them between the trials: the prior rows, one sort of the merged rows, the domain test, the fit
+/// coordinates of the guard, and the search of the prior inside rows. Other variants hold no prepared data.
+///
+/// Each method returns what the matching method of `Region` returns for the stored rows, bit for bit, also its
+/// errors. A hull whose rows fail `validate_points`, or whose prepared part fails, runs the method of `Region`.
+/// The value borrows the region and the rows, so it cannot outlive them or serve another region.
+/// It belongs to one search step: build it again after the region changes.
+pub struct PreparedTrimmingTrials<'a> {
+    region: &'a Region,
+    samples: ArrayView2<'a, f64>,
+    /// Prepared hull trials. None for other variants, and for rows that fail `validate_points`.
+    hull: Option<PreparedHullTrials<'a>>,
+}
+
+impl Region {
+    /// Prepare the trimming trials of this region on finite `samples` (see `PreparedTrimmingTrials`).
+    ///
+    /// The preparation is lazy. It validates the rows of a hull now, and it prepares nothing else until a trial needs it.
+    pub fn prepare_trimming_trials<'a>(
+        &'a self,
+        samples: ArrayView2<'a, f64>,
+    ) -> PreparedTrimmingTrials<'a> {
+        let hull = match self {
+            Self::ConvexHull(region) => region.prepare_trials(samples).ok(),
+            _ => None,
+        };
+        PreparedTrimmingTrials {
+            region: self,
+            samples,
+            hull,
+        }
+    }
+}
+
+impl<'a> PreparedTrimmingTrials<'a> {
+    /// Return the region of these trials.
+    pub fn region(&self) -> &'a Region {
+        self.region
+    }
+
+    /// Return the sample rows of these trials.
+    pub fn samples(&self) -> ArrayView2<'a, f64> {
+        self.samples
+    }
+
+    /// Return `Region::trimming_trial_membership` of the stored rows with the labels `retained`.
+    pub fn trimming_trial_membership(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Option<TrialMembership>> {
+        match &self.hull {
+            Some(hull) => hull.trial_membership(retained, policy),
+            None => self
+                .region
+                .trimming_trial_membership(self.samples, retained, policy),
+        }
+    }
+
+    /// Return `Region::apply_trimmings_trial` of the stored rows with the labels `retained` and the `cuts`.
+    ///
+    /// A hull runs the checks of that method in its order, and then the prepared refit. A hull update ignores `trial`.
+    pub fn apply_trimmings_trial(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        trial: bool,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Region> {
+        let Some(hull) = &self.hull else {
+            return self
+                .region
+                .apply_trimmings_trial(self.samples, retained, cuts, trial, policy);
+        };
+        // The rows passed `validate_points` at preparation.
+        check_retained_labels(retained, self.samples.nrows())?;
+        // A pending hull refits without a cut check, as in `Region::apply_trimmings_trial`.
+        if hull.region().is_fitted() {
+            check_cut_dimensions(cuts, self.region.bounds().dimension())?;
+            check_hull_cuts(cuts)?;
+        }
+        Ok(Region::ConvexHull(hull.refit(retained, policy)?))
+    }
+
+    /// Return `Region::apply_trimming` of the stored rows with the labels `retained` and one `cut`.
+    ///
+    /// A hull runs the checks of `Region::apply_trimming_trial` in its order, and then the prepared refit.
+    pub fn apply_trimming(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        cut: &RegionCut,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Region> {
+        let Some(hull) = &self.hull else {
+            return self
+                .region
+                .apply_trimming(self.samples, retained, cut, policy);
+        };
+        // The rows passed `validate_points` at preparation.
+        check_retained_labels(retained, self.samples.nrows())?;
+        check_cut_dimension(cut, self.region.bounds().dimension())?;
+        if !matches!(cut, RegionCut::Planar(_)) {
+            return Err(RegionError::InvalidInput(
+                "cut type does not match region geometry".into(),
+            ));
+        }
+        Ok(Region::ConvexHull(hull.refit(retained, policy)?))
+    }
+}
+
+/// Require one retained label per sample row. Return no transformed data.
+fn check_retained_labels(retained: ArrayView1<'_, bool>, rows: usize) -> RegionResult<()> {
+    if retained.len() != rows {
+        return Err(RegionError::InvalidInput(
+            "retained labels must match sample rows".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Require native cuts of the region dimension in a multi-cut update. A provider cut never matches.
+fn check_cut_dimensions(cuts: &[RegionCut], dimension: usize) -> RegionResult<()> {
+    if cuts.iter().any(|cut| match cut {
+        RegionCut::Planar(value) => value.anchor().len() != dimension,
+        RegionCut::Corner(value) => value.anchor().len() != dimension,
+        RegionCut::Dynamic(_) => true,
+    }) {
+        return Err(RegionError::InvalidInput(
+            "all trimming cut dimensions must match the region".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Require a native cut of the region dimension in a one-cut update. A provider cut has no native dimension.
+fn check_cut_dimension(cut: &RegionCut, dimension: usize) -> RegionResult<()> {
+    let cut_dimension = match cut {
+        RegionCut::Planar(value) => value.anchor().len(),
+        RegionCut::Corner(value) => value.anchor().len(),
+        RegionCut::Dynamic(_) => 0,
+    };
+    if cut_dimension != dimension {
+        return Err(RegionError::InvalidInput(
+            "cut dimension differs from the region".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Require planar cuts for a fitted hull update. The hull refits its retained labels, so a planar cut only selects rows.
+fn check_hull_cuts(cuts: &[RegionCut]) -> RegionResult<()> {
+    if cuts.iter().any(|cut| !matches!(cut, RegionCut::Planar(_))) {
+        return Err(RegionError::InvalidInput(
+            "box/hull trimming requires planar cuts".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Validate finite nonempty proposal evidence, aligned keep labels, a target index, and slack in `[0,1]`.

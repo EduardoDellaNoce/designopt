@@ -265,9 +265,16 @@ Adaptation and distance thinning do not guarantee independent or uniformly distr
 Criterion membership should be deterministic for meaningful feasibility and boundary evidence.
 `thinning_distance_metric` uses the existing flat `DistanceOptions` dictionary.
 
-Region-filtered box sampling always proposes the original requested count per batch.
+Region-filtered box sampling proposes the original requested count per batch by default.
 It keeps accepted rows in proposal order and truncates the final batch.
-Iteration exhaustion returns an explicit partial result.
+Exhausting `max_iterations` or `max_proposals` raises an error and returns no partial sample.
+The option `adaptive_batch_size` (default false) sizes each uniform batch after an accepted row by the rows still missing:
+`ceil(1.25 * missing * proposals / accepted)` rows, at least the missing count and at most the requested count.
+For a criterion that labels each row by itself, the samples are those of the default, because both rules keep the
+first accepted rows of one proposal stream. The criterion labels fewer discarded rows. The counts, the history, and
+the state of the seeded generator after the call differ, and more, shorter batches can reach `max_iterations` sooner.
+The option with `method="latin-hypercube"` raises an error, because a Latin batch is one design of its full size.
+Region sampling options accept the same `adaptive_batch_size` rule.
 Uniform proposals give rejection sampling for deterministic positive-volume regions.
 Rejection, truncation, and combined batches can remove Latin or orthogonal-array balance.
 Latin candidate history and region proposal history are independent options.
@@ -370,10 +377,11 @@ class CoreHitAndRunResult(TypedDict):
     history: CoreHitAndRunHistory | None
 
 class BoxRegionSamplingOptions(TypedDict, total=False):
-    """Positive complete-batch cap and independent region proposal-history retention."""
+    """Positive complete-batch cap, optional need-sized uniform batches, and independent proposal-history retention."""
     max_iterations: int
     retain_history: bool
     max_proposals: int | None
+    adaptive_batch_size: bool
 
 class BoxRegionSamplingResult(TypedDict):
     """Accepted rows and independent optional Latin candidate-search evidence."""

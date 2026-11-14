@@ -16,8 +16,9 @@ use crate::models::TrimmingTimings;
 use crate::{BoxOrdering, TrimmingPasses, trimming_order_with};
 use designopt_core::{DesignOptError, Result};
 use designopt_regions::{
-    CandidateRegion, DynamicWorkEvidence, GeometryStatus, MeasureEstimate, Region, RegionCut,
-    RegionError, TrialMembershipRule, TrimmingProposal, estimate_measure, geometry_is_subset,
+    CandidateRegion, DynamicWorkEvidence, GeometryStatus, MeasureEstimate, PreparedTrimmingTrials,
+    Region, RegionCut, RegionError, TrialMembershipRule, TrimmingProposal, estimate_measure,
+    geometry_is_subset,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::RngCore;
@@ -736,16 +737,16 @@ impl Tracker {
         Ok(())
     }
     /// Return box labels, or hull labels from a `fast_trial_membership` shortcut, when the region offers them.
+    /// `trials` holds the source region and the rows of the step. `retained` holds the labels of the trial.
     /// The single-fit shortcut fits one region. The guard and the box rule fit none.
     /// A hull shortcut skips fits whose failures are then not recorded, so it adds to `shortcut_trials`.
     fn trial_membership(
         &mut self,
-        source: &Region,
-        samples: ArrayView2<'_, f64>,
+        trials: &PreparedTrimmingTrials<'_>,
         retained: ArrayView1<'_, bool>,
     ) -> ComponentStrategyResult<Option<Array1<bool>>> {
         let Some(trial) =
-            source.trimming_trial_membership(samples, retained, &self.options.geometry_work)?
+            trials.trimming_trial_membership(retained, &self.options.geometry_work)?
         else {
             return Ok(None);
         };
@@ -780,6 +781,24 @@ impl Tracker {
             trial,
             &self.options.geometry_work,
         )?)
+    }
+    /// Apply supplied cuts to the region of `trials` with its rows, and count one construction.
+    ///
+    /// The result equals `apply` with that region and those rows. A hull trial reuses the prepared label-independent
+    /// work of its step (see `PreparedTrimmingTrials`), so the proposals of one target share it.
+    fn apply_prepared(
+        &mut self,
+        trials: &PreparedTrimmingTrials<'_>,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        trial: bool,
+    ) -> ComponentStrategyResult<Region> {
+        if trial {
+            self.work.trial_regions += 1;
+        } else {
+            self.work.final_regions += 1;
+        }
+        Ok(trials.apply_trimmings_trial(retained, cuts, trial, &self.options.geometry_work)?)
     }
     /// Return the region's proposals, in their defining order, and record their proposal time.
     fn propose(
@@ -1105,6 +1124,9 @@ struct TrialContext<'a> {
     members: Option<ArrayView2<'a, f64>>,
     /// Pass geometry and peer measures that the proposals of this target share, or `None` to measure each proposal on its own.
     shared: Option<&'a RefCell<SharedPassMeasures>>,
+    /// The current region of the component and `samples`, with the label-independent trial work of this step.
+    /// Every proposal of the target updates this region with these rows, so its hull trials share that work.
+    trials: &'a PreparedTrimmingTrials<'a>,
 }
 
 /// The pass geometry of one target step and the measures of its components, shared by the proposals of that step.
@@ -1137,13 +1159,9 @@ impl Candidate {
                 Vec::new()
             };
             cuts.push(self.cut.clone());
-            self.trial = Some(tracker.apply(
-                &context.state.regions[self.component],
-                context.samples,
-                self.retained.view(),
-                &cuts,
-                true,
-            ));
+            // `context.trials` holds `context.state.regions[self.component]` and `context.samples`.
+            self.trial =
+                Some(tracker.apply_prepared(context.trials, self.retained.view(), &cuts, true));
         }
         match self.trial.as_ref().expect("trial cache initialized") {
             Ok(region) => Ok(region),
@@ -1502,12 +1520,15 @@ fn native_trim_with_initial(
                     if !reused {
                         tracker.work.proposals_generated += proposals.len();
                     }
+                    // The region and the rows stay fixed for every proposal of this target.
+                    let trials = state.regions[component].prepare_trimming_trials(local.view());
                     let context = TrialContext {
                         state: &state,
                         samples: local.view(),
                         indices: &indices,
                         members: members.as_ref().map(|rows| rows.view()),
                         shared: shared.as_ref(),
+                        trials: &trials,
                     };
                     let mut selected: Option<(Vec<f64>, Candidate)> = None;
                     // A box or hull trial refits the retained labels. It checks only the type and width of a planar cut.
@@ -1931,7 +1952,7 @@ fn usable_candidate(
     };
     if candidate.source == MembershipSource::Trial {
         let labels = if let Some(labels) =
-            tracker.trial_membership(region, context.samples, candidate.retained.view())?
+            tracker.trial_membership(context.trials, candidate.retained.view())?
         {
             candidate.source = MembershipSource::Helper;
             Array1::from_shape_fn(rows, |i| component_members[i] && labels[i])

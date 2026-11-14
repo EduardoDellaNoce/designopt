@@ -638,6 +638,7 @@ fn sample_box_region<'py>(
             match name.as_str() {
                 "max_iterations" => settings.max_iterations = checked_extract(&value)?,
                 "max_proposals" => settings.max_proposals = checked_extract(&value)?,
+                "adaptive_batch_size" => settings.adaptive_batch_size = checked_extract(&value)?,
                 "retain_history" => settings.retain_history = checked_extract(&value)?,
                 _ => {
                     return Err(PyValueError::new_err(format!(

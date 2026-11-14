@@ -11,7 +11,7 @@ use crate::base::{check_work, checked_volume, unavailable};
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, Region, RegionError, RegionResult,
 };
-use designopt_core::{DesignBox, sample_box};
+use designopt_core::{DesignBox, need_sized_batch, sample_box};
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -33,7 +33,8 @@ pub struct RegionSamplingOptions {
     ///
     /// False: every batch holds `min(count, batch_size, remaining proposals)` rows, as in DesignOptPy.
     /// True: a batch after the first that follows at least one accepted row holds
-    /// `ceil(1.25 * missing * proposals / accepted)` rows, at least `missing` and at most the default batch size.
+    /// `ceil(1.25 * missing * proposals / accepted)` rows, at least `missing` and at most the default batch size
+    /// (`designopt_core::need_sized_batch`, the rule of `BoxRegionSamplingOptions::adaptive_batch_size`).
     /// `missing` is the count of rows still needed, and `proposals / accepted` is the inverse of the observed
     /// acceptance fraction. The factor 1.25 makes a short batch less likely.
     ///
@@ -939,17 +940,6 @@ fn line_intervals(
         }
     }
     Ok(intervals)
-}
-
-/// Return the batch size of `RegionSamplingOptions::adaptive_batch_size` after at least one accepted row.
-///
-/// Inputs: the `missing` rows still needed, the `proposals` and `accepted` rows so far (`accepted > 0`),
-/// and the default batch size `full_batch`. Output: `ceil(1.25 * missing * proposals / accepted)`, at least
-/// `missing` and at most `full_batch`. The ratio `proposals / accepted` estimates the proposals per accepted row.
-fn need_sized_batch(missing: usize, proposals: usize, accepted: usize, full_batch: usize) -> usize {
-    let estimate = (1.25 * missing as f64 * proposals as f64 / accepted as f64).ceil();
-    // The cast saturates for a value beyond the range of usize, and the cap then applies.
-    (estimate as usize).max(missing).min(full_batch)
 }
 
 /// Convert a flat finite row buffer into a sample-major matrix of known positive width.

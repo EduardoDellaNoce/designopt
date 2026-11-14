@@ -340,7 +340,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "sample_box_region",
-        "Draw full-count native proposal batches and keep the accepted prefix. Rejection and combined batches can remove Latin balance. Preserve complete-batch work and optional Latin evidence.",
+        "Draw full-count native proposal batches and keep the accepted prefix. The option adaptive_batch_size (default false) sizes later uniform batches by the rows still missing. Rejection and combined batches can remove Latin balance. Preserve complete-batch work and optional Latin evidence.",
         const {
             &[
                 req("bounds", ParamKind::Object),
@@ -375,7 +375,12 @@ pub(super) fn register(registry: &mut Registry) {
             for (key, v) in options(
                 a.optional("options"),
                 "box-region sampling",
-                &["max_iterations", "max_proposals", "retain_history"],
+                &[
+                    "max_iterations",
+                    "max_proposals",
+                    "adaptive_batch_size",
+                    "retain_history",
+                ],
             )? {
                 match key.as_str() {
                     "max_iterations" => o.max_iterations = v.as_usize()?,
@@ -386,6 +391,7 @@ pub(super) fn register(registry: &mut Registry) {
                             Some(v.as_usize()?)
                         }
                     }
+                    "adaptive_batch_size" => o.adaptive_batch_size = v.as_bool()?,
                     "retain_history" => o.retain_history = v.as_bool()?,
                     _ => unreachable!("checked keys"),
                 }

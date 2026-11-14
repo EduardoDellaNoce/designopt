@@ -1338,10 +1338,11 @@ class CoreHitAndRunResult(TypedDict):
     history: CoreHitAndRunHistory | None
 
 class BoxRegionSamplingOptions(TypedDict, total=False):
-    """Positive complete-batch cap and independent region proposal-history retention."""
+    """Positive complete-batch cap, optional need-sized uniform batches, and independent proposal-history retention."""
     max_iterations: int
     retain_history: bool
     max_proposals: int | None
+    adaptive_batch_size: bool
 
 class BoxRegionSamplingResult(TypedDict):
     """Accepted rows and independent optional Latin candidate-search evidence."""
@@ -2301,6 +2302,7 @@ class RegionSamplingOptions(TypedDict, total=False):
     maximum_proposals: int | None
     maximum_batches: int | None
     batch_size: int
+    adaptive_batch_size: bool
     maximum_padding: int
     retain_history: bool
 

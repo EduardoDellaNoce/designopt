@@ -5,8 +5,8 @@
 
 use super::ConvexHullRegion;
 use crate::base::{
-    compare_rows, merge_labeled_rows, projection_rounding_factor, unavailable, validate_domain,
-    validate_points,
+    compare_rows, merge_labeled_rows, projection_rounding_factor, sorted_unique_last_rows,
+    unavailable, validate_domain, validate_points,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionError, RegionResult,
@@ -15,6 +15,7 @@ use crate::{
 use designopt_core::DesignBox;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
+use std::cell::OnceCell;
 
 /// Hull fit, membership, and growth choices. Fitting retains the native incremental hull algorithm.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -473,19 +474,10 @@ impl ConvexHullRegion {
         if prior.nrows() == 0 {
             return Ok(None);
         }
-        // Find each prior inside row among the trial rows by binary search over the sorted trial rows.
-        // `compare_rows` returns `Equal` exactly for rows equal under `==`, so the search answers the same
-        // question as a scan of every trial row, with `(P + S) log S` row comparisons instead of `P * S`.
         let mut order: Vec<usize> = (0..samples.nrows()).collect();
         order.sort_by(|&first, &second| compare_rows(samples.row(first), samples.row(second)));
-        for (row, inside) in prior.rows().into_iter().zip(&prior_labels) {
-            if *inside
-                && order
-                    .binary_search_by(|&index| compare_rows(samples.row(index), row))
-                    .is_err()
-            {
-                return Ok(None);
-            }
+        if !prior_inside_rows_occur(samples, &order, prior.view(), prior_labels.view()) {
+            return Ok(None);
         }
         // The full update first fits the kept rows in trial order. When they fail the rank test of that fit,
         // the trial is rank-deficient, and the full trial must decide it. The single fit sees the rows in sorted
@@ -532,6 +524,17 @@ impl ConvexHullRegion {
         retained: ArrayView1<'_, bool>,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<bool> {
+        let Some((points, scale)) = self.guard_coordinates(samples) else {
+            return Ok(false);
+        };
+        Ok(self.guard_proves_labels(points.view(), scale, retained, policy))
+    }
+    /// Return the fit coordinates of the trial rows and the distance bound `E` of the guard.
+    ///
+    /// `samples` holds validated finite rows. The result is None when the guard does not apply: for a variant score,
+    /// a positive `classification_tolerance`, or more than three coordinates. The coordinates and `E` depend only
+    /// on the rows and the hull options, not on the trial labels (see `guard_proves_trial_labels`).
+    fn guard_coordinates(&self, samples: ArrayView2<'_, f64>) -> Option<(Array2<f64>, f64)> {
         let dimension = self.bounds.dimension();
         if self.options.scoring.enabled
             || self
@@ -540,11 +543,11 @@ impl ConvexHullRegion {
                 .is_some_and(|value| value != 0.0)
             || dimension > 3
         {
-            return Ok(false);
+            return None;
         }
         let lower = self.bounds.lower();
         let upper = self.bounds.upper();
-        let (points, scale) = if self.options.normalize_variables {
+        Some(if self.options.normalize_variables {
             let widths = self.bounds.lengths();
             let unit = Array2::from_shape_fn(samples.dim(), |(i, j)| {
                 (samples[[i, j]] - lower[j]) / widths[j]
@@ -555,21 +558,33 @@ impl ConvexHullRegion {
                 norm.hypot(lower[j].abs().max(upper[j].abs()))
             });
             (samples.to_owned(), 2.0 * largest)
-        };
+        })
+    }
+    /// Return whether the guard proves the trial labels, from the coordinates of `guard_coordinates`.
+    ///
+    /// `points` holds the fit coordinates of the trial rows, `scale` is `E`, and `retained` holds mixed labels.
+    /// The kept rows and the removed rows follow from the labels. The rest is `removed_rows_leave_kept_hull`.
+    fn guard_proves_labels(
+        &self,
+        points: ArrayView2<'_, f64>,
+        scale: f64,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> bool {
         let definition_rows = self
             .definition
             .as_ref()
             .map_or(0, |definition| definition.samples().nrows());
-        let trial_rows = samples.nrows() + definition_rows + (1_usize << dimension);
-        let kept: Vec<usize> = (0..samples.nrows()).filter(|&i| retained[i]).collect();
-        let removed: Vec<usize> = (0..samples.nrows()).filter(|&i| !retained[i]).collect();
-        Ok(removed_rows_leave_kept_hull(
+        let trial_rows = points.nrows() + definition_rows + (1_usize << self.bounds.dimension());
+        let kept: Vec<usize> = (0..points.nrows()).filter(|&i| retained[i]).collect();
+        let removed: Vec<usize> = (0..points.nrows()).filter(|&i| !retained[i]).collect();
+        removed_rows_leave_kept_hull(
             points.select(Axis(0), &kept).view(),
             points.select(Axis(0), &removed).view(),
             scale,
             trial_rows,
             policy,
-        ))
+        )
     }
     /// Merge new labeled evidence, restricting prior inside rows by a fresh hull only for mixed new labels.
     /// Latest labels win at duplicate points. Preserve pending seed corners until the first real fit.
@@ -612,26 +627,59 @@ impl ConvexHullRegion {
         }
         let (prior, mut prior_labels) = self.refit_prior()?;
         if prior.nrows() > 0 && has_mixed_labels(retained) {
-            let fresh = Self::fit_with_options(
-                self.bounds.clone(),
-                samples,
-                retained,
-                policy,
-                self.options.clone(),
-            )?;
-            // The restriction can only clear a label, so only the prior rows still labeled inside are classified.
-            // Each row is classified on its own, so their labels equal those of a classification of all rows.
-            let candidates: Vec<usize> = (0..prior_labels.len())
-                .filter(|&i| prior_labels[i])
-                .collect();
-            if !candidates.is_empty() {
-                let allowed = fresh.inside_labels(prior.select(Axis(0), &candidates).view())?;
-                for (position, &i) in candidates.iter().enumerate() {
-                    prior_labels[i] = allowed[position];
-                }
-            }
+            self.restrict_prior_labels(samples, retained, prior.view(), &mut prior_labels, policy)?;
         }
         merge_labeled_rows(prior.view(), prior_labels.view(), samples, retained)
+    }
+    /// Restrict the prior inside rows by a fresh hull of the new inside rows: the preliminary fit of an update.
+    ///
+    /// `samples` and `retained` are the validated rows and mixed labels of the update. `prior` and `prior_labels`
+    /// come from `refit_prior`. A prior row stays inside only when the fresh hull accepts it.
+    /// The restriction can only clear a label, so only the prior rows still labeled inside are classified.
+    /// Each row is classified on its own, so their labels equal those of a classification of all rows.
+    /// A failure of the fresh fit or of that classification returns its error.
+    fn restrict_prior_labels(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        retained: ArrayView1<'_, bool>,
+        prior: ArrayView2<'_, f64>,
+        prior_labels: &mut Array1<bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<()> {
+        let fresh = Self::fit_with_options(
+            self.bounds.clone(),
+            samples,
+            retained,
+            policy,
+            self.options.clone(),
+        )?;
+        let candidates: Vec<usize> = (0..prior_labels.len())
+            .filter(|&i| prior_labels[i])
+            .collect();
+        if !candidates.is_empty() {
+            let allowed = fresh.inside_labels(prior.select(Axis(0), &candidates).view())?;
+            for (position, &i) in candidates.iter().enumerate() {
+                prior_labels[i] = allowed[position];
+            }
+        }
+        Ok(())
+    }
+    /// Prepare the label-independent work of the update trials of this hull on `samples`.
+    ///
+    /// `samples` must hold finite rows of the domain dimension, else this returns the error of `validate_points`.
+    /// The result prepares its parts at their first use (see `PreparedHullTrials`).
+    pub(crate) fn prepare_trials<'a>(
+        &'a self,
+        samples: ArrayView2<'a, f64>,
+    ) -> RegionResult<PreparedHullTrials<'a>> {
+        validate_points(samples, self.bounds.dimension())?;
+        Ok(PreparedHullTrials {
+            region: self,
+            samples,
+            update: OnceCell::new(),
+            guard: OnceCell::new(),
+            single_fit: OnceCell::new(),
+        })
     }
     /// Return whether the update `refit(samples, retained)` is rank-deficient.
     ///
@@ -681,6 +729,272 @@ impl ConvexHullRegion {
 /// Return whether the labels hold at least one inside row and at least one outside row.
 fn has_mixed_labels(labels: ArrayView1<'_, bool>) -> bool {
     labels.iter().any(|value| *value) && labels.iter().any(|value| !*value)
+}
+
+/// Return whether every prior row labeled inside occurs among the trial rows.
+///
+/// `sorted` lists trial rows in the order of `compare_rows` and holds at least one row of each group of equal rows.
+/// The function finds each prior inside row by binary search over these rows. `compare_rows` returns `Equal` exactly
+/// for rows equal under `==`, so the search answers the same question as a scan of every trial row, with
+/// `(P + S) log S` row comparisons instead of `P * S`. The answer depends on coordinates only, not on trial labels.
+fn prior_inside_rows_occur(
+    samples: ArrayView2<'_, f64>,
+    sorted: &[usize],
+    prior: ArrayView2<'_, f64>,
+    prior_labels: ArrayView1<'_, bool>,
+) -> bool {
+    prior
+        .rows()
+        .into_iter()
+        .zip(prior_labels)
+        .all(|(row, inside)| {
+            !*inside
+                || sorted
+                    .binary_search_by(|&index| compare_rows(samples.row(index), row))
+                    .is_ok()
+        })
+}
+
+/// Label-independent work of the update trials of one hull on one sample matrix.
+///
+/// Component trimming and leanness update one hull with the same rows for many proposals of one target.
+/// Only the retained labels change between these trials. This value prepares, at its first use, the parts that
+/// depend only on the hull and the rows, and every later trial reuses them:
+/// - for the full update (`refit`): the prior rows and labels of `refit_prior`, and the sorted unique rows of the
+///   prior rows followed by the trial rows, with the position of each unique row in that joined list;
+/// - for the shortcuts of `fast_trial_membership`: the domain test of the rows, the fit coordinates of the guard,
+///   the answer whether every prior inside row occurs among the trial rows, and the sorted unique trial rows.
+///
+/// Each method returns what the matching method of the hull returns for the same rows and labels, bit for bit,
+/// also its errors. A part whose preparation fails is not kept. Each call then runs the matching method of the
+/// hull, which reports that failure in its own order. The rows passed `validate_points` at preparation.
+///
+/// Theory. The merge of an update sorts its rows by their coordinates. The order and the groups of equal rows
+/// depend only on the coordinates, so one sort serves every label vector. The latest label still wins at equal
+/// rows, because each trial selects its own labels at the stored positions. This saves, per trial after the
+/// first, the copy of the prior rows and an `O((P + S) log(P + S))` sort with two row views per comparison.
+pub(crate) struct PreparedHullTrials<'a> {
+    region: &'a ConvexHullRegion,
+    samples: ArrayView2<'a, f64>,
+    /// Parts of the full update, or None when `refit_prior` failed.
+    update: OnceCell<Option<PreparedUpdate>>,
+    /// Parts of the guarded shortcut, or None when the domain test failed.
+    guard: OnceCell<Option<PreparedGuard>>,
+    /// Parts of the single-fit shortcut, or None when `refit_prior` failed.
+    /// They are prepared only when a guard fails, as `trial_membership` reaches these steps only then.
+    single_fit: OnceCell<Option<PreparedSingleFit>>,
+}
+
+/// Label-independent parts of the full update `refit`.
+struct PreparedUpdate {
+    /// Prior rows of `refit_prior`.
+    prior: Array2<f64>,
+    /// Labels of the prior rows before the restriction of a mixed-label update.
+    prior_labels: Array1<bool>,
+    /// Sorted unique rows of the prior rows followed by the trial rows: the rows of the merged fit.
+    merged_rows: Array2<f64>,
+    /// Position of each merged row in the joined list: a prior row below `prior.nrows()`, a trial row otherwise.
+    merged_sources: Vec<usize>,
+}
+
+/// Label-independent parts of the guarded shortcut of `trial_membership`.
+struct PreparedGuard {
+    /// Whether every trial row lies in the domain.
+    in_domain: bool,
+    /// Fit coordinates and distance bound of `guard_coordinates`, or None when the guard does not apply.
+    coordinates: Option<(Array2<f64>, f64)>,
+}
+
+/// Label-independent parts of the single-fit shortcut of `trial_membership`.
+struct PreparedSingleFit {
+    /// Whether `refit_prior` returned rows.
+    has_prior_rows: bool,
+    /// Whether every prior inside row occurs among the trial rows (`prior_inside_rows_occur`).
+    prior_inside_rows_occur: bool,
+    /// Sorted unique trial rows: the rows of the single fit.
+    unique_rows: Array2<f64>,
+    /// Position of each unique row among the trial rows.
+    unique_sources: Vec<usize>,
+}
+
+impl PreparedHullTrials<'_> {
+    /// Return the parts of the full update, preparing them at the first call. None means that `refit_prior` failed.
+    ///
+    /// The steps are those of `merge_labeled_rows`: join the prior rows and the trial rows, then keep the latest
+    /// row of each group of equal rows in sorted order (`sorted_unique_last_rows`).
+    fn update(&self) -> Option<&PreparedUpdate> {
+        self.update
+            .get_or_init(|| {
+                let (prior, prior_labels) = self.region.refit_prior().ok()?;
+                let joined = ndarray::concatenate(Axis(0), &[prior.view(), self.samples]).ok()?;
+                let merged_sources = sorted_unique_last_rows(joined.view());
+                Some(PreparedUpdate {
+                    merged_rows: joined.select(Axis(0), &merged_sources),
+                    prior,
+                    prior_labels,
+                    merged_sources,
+                })
+            })
+            .as_ref()
+    }
+
+    /// Return the parts of the guarded shortcut, preparing them at the first call.
+    /// None means that the domain test failed.
+    fn guard(&self) -> Option<&PreparedGuard> {
+        self.guard
+            .get_or_init(|| {
+                let region = self.region;
+                let in_domain = region
+                    .bounds
+                    .contains(self.samples)
+                    .ok()?
+                    .iter()
+                    .all(|inside| *inside);
+                Some(PreparedGuard {
+                    in_domain,
+                    coordinates: region.guard_coordinates(self.samples),
+                })
+            })
+            .as_ref()
+    }
+
+    /// Return the parts of the single-fit shortcut, preparing them at the first call.
+    /// None means that `refit_prior` failed.
+    ///
+    /// One sort of the trial rows serves both the search of the prior inside rows and the single fit,
+    /// because its unique rows hold one row of each group of equal rows.
+    fn single_fit(&self) -> Option<&PreparedSingleFit> {
+        self.single_fit
+            .get_or_init(|| {
+                let (prior, prior_labels) = self.region.refit_prior().ok()?;
+                let unique_sources = sorted_unique_last_rows(self.samples);
+                Some(PreparedSingleFit {
+                    has_prior_rows: prior.nrows() > 0,
+                    prior_inside_rows_occur: prior_inside_rows_occur(
+                        self.samples,
+                        &unique_sources,
+                        prior.view(),
+                        prior_labels.view(),
+                    ),
+                    unique_rows: self.samples.select(Axis(0), &unique_sources),
+                    unique_sources,
+                })
+            })
+            .as_ref()
+    }
+
+    /// Return the hull of these trials.
+    pub(crate) fn region(&self) -> &ConvexHullRegion {
+        self.region
+    }
+
+    /// Return `ConvexHullRegion::refit(samples, retained, policy)` for the prepared rows.
+    ///
+    /// The steps are those of `refit`: check the labels, restrict the prior inside rows by the preliminary fit of a
+    /// mixed-label update, select the labels of the sorted unique merged rows, and fit those rows.
+    pub(crate) fn refit(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<ConvexHullRegion> {
+        let region = self.region;
+        let Some(update) = self.update() else {
+            return region.refit(self.samples, retained, policy);
+        };
+        if self.samples.nrows() != retained.len() {
+            return Err(RegionError::InvalidInput(
+                "hull labels must match rows".into(),
+            ));
+        }
+        let mut prior_labels = update.prior_labels.clone();
+        if update.prior.nrows() > 0 && has_mixed_labels(retained) {
+            region.restrict_prior_labels(
+                self.samples,
+                retained,
+                update.prior.view(),
+                &mut prior_labels,
+                policy,
+            )?;
+        }
+        // The labels of the joined list are the prior labels followed by the trial labels.
+        let prior_count = update.prior.nrows();
+        let labels = Array1::from_iter(update.merged_sources.iter().map(|&source| {
+            if source < prior_count {
+                prior_labels[source]
+            } else {
+                retained[source - prior_count]
+            }
+        }));
+        ConvexHullRegion::fit_with_options(
+            region.bounds.clone(),
+            update.merged_rows.view(),
+            labels.view(),
+            policy,
+            region.options.clone(),
+        )
+    }
+
+    /// Return `ConvexHullRegion::trial_membership(samples, retained, policy)` for the prepared rows.
+    ///
+    /// The steps and their order are those of `trial_membership`: the option test, the label checks, the domain
+    /// test, the guarded shortcut, the prior rows and their search among the trial rows, the rank test of the
+    /// preliminary fit, and the single fit of the sorted unique trial rows.
+    pub(crate) fn trial_membership(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<Option<TrialMembership>> {
+        let region = self.region;
+        if !region.options.fast_trial_membership {
+            return Ok(None);
+        }
+        let Some(guard) = self.guard() else {
+            return region.trial_membership(self.samples, retained, policy);
+        };
+        if self.samples.nrows() != retained.len() {
+            return Err(RegionError::InvalidInput(
+                "hull labels must match rows".into(),
+            ));
+        }
+        if !has_mixed_labels(retained) || !guard.in_domain {
+            return Ok(None);
+        }
+        if let Some((points, scale)) = &guard.coordinates
+            && region.guard_proves_labels(points.view(), *scale, retained, policy)
+        {
+            return Ok(Some(TrialMembership {
+                is_inside: retained.to_owned(),
+                rule: TrialMembershipRule::HullGuard,
+            }));
+        }
+        // The ordinary method reports a failure of `refit_prior` at this step.
+        let Some(parts) = self.single_fit() else {
+            return region.trial_membership(self.samples, retained, policy);
+        };
+        if !parts.has_prior_rows || !parts.prior_inside_rows_occur {
+            return Ok(None);
+        }
+        if !super::inside_rows_span(
+            &region.bounds,
+            self.samples,
+            retained,
+            region.options.normalize_variables,
+        )? {
+            return Ok(None);
+        }
+        let labels = retained.select(Axis(0), &parts.unique_sources);
+        let fitted = ConvexHullRegion::fit_with_options(
+            region.bounds.clone(),
+            parts.unique_rows.view(),
+            labels.view(),
+            policy,
+            region.options.clone(),
+        )?;
+        Ok(Some(TrialMembership {
+            is_inside: fitted.classify(self.samples)?.is_inside,
+            rule: TrialMembershipRule::HullSingleFit,
+        }))
+    }
 }
 
 /// Return whether a separation proof shows that a hull trial keeps exactly the rows labeled inside.

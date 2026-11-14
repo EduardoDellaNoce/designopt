@@ -130,3 +130,54 @@ fn box_region_budgets_and_empty_targets_preserve_truthful_signals() {
         Err(DesignOptError::InvalidInput(_))
     ));
 }
+
+/// Protects the `adaptive_batch_size` contract: need-sized uniform batches return the samples of the default rule with
+/// fewer criterion rows, the generator advances less, and a Latin method rejects the option.
+///
+/// About 90 percent of the box passes the criterion. The default labels a second full batch of 1000 rows to find the
+/// last missing rows. The option sizes that batch by the missing rows. Both rules keep the first accepted rows of one
+/// uniform proposal stream, so the samples are equal.
+#[test]
+fn need_sized_uniform_batches_keep_the_samples_with_fewer_proposals() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let draw = |adaptive_batch_size: bool| {
+        let mut rng = ChaCha8Rng::seed_from_u64(3);
+        let mut criterion = |points: ArrayView2<'_, f64>| {
+            Ok(Array1::from_shape_fn(points.nrows(), |i| {
+                points[[i, 0]] + points[[i, 1]] <= 1.55
+            }))
+        };
+        let options = BoxRegionSamplingOptions {
+            adaptive_batch_size,
+            ..Default::default()
+        };
+        let result = sample_box_region(
+            &bounds,
+            1000,
+            &mut rng,
+            Some(&mut criterion),
+            &BoxSamplingMethod::Uniform,
+            &options,
+        )
+        .unwrap();
+        (result.sampling, rng.next_u64())
+    };
+    let (default, default_next) = draw(false);
+    let (adaptive, adaptive_next) = draw(true);
+    assert_eq!(default.samples, adaptive.samples);
+    assert_eq!(default.proposals, 2000);
+    assert!(adaptive.proposals < 1500, "{}", adaptive.proposals);
+    assert_ne!(default_next, adaptive_next);
+    let latin = sample_box_region(
+        &bounds,
+        4,
+        &mut ChaCha8Rng::seed_from_u64(3),
+        None,
+        &BoxSamplingMethod::LatinHypercube(LatinHypercubeOptions::default()),
+        &BoxRegionSamplingOptions {
+            adaptive_batch_size: true,
+            ..Default::default()
+        },
+    );
+    assert!(matches!(latin, Err(DesignOptError::InvalidInput(_))));
+}

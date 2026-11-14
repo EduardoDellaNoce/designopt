@@ -137,6 +137,16 @@ Reuse gives it an ordered subsequence of its previous calls.
 Its outputs and errors must not depend on call count. Errors from invoked calls still propagate.
 Replay storage is allocated only when anchored passes can run under the configured cap.
 
+Anchored passes also revisit trimming states: anchors that leave at the same step start from the same box, inside rows,
+and target, and they stay on equal states while they select the same faces. In Full mode about half of the states repeat
+(49 to 64 percent measured in 2 to 6 coordinates). When anchored passes can run, trimming therefore keeps the face moves
+of each state and the statistics of each examined face, keyed by the inside flags, the bit patterns of the box bounds,
+and the target. A repeated state needs no pass over its inside rows, and a face is measured at most once per state.
+A face that a pass examines for the first time is measured then, so the measure calls stay an ordered subsequence of
+the calls without this store. The store keeps states up to an estimated 32 MiB, as DesignOptPy does, and then computes
+new states without keeping them. Results are bit-identical. Measured: box SSO with 300 samples, 2.3 s to 1.1 s in six
+coordinates and 1.3 s to 0.7 s in four coordinates (Full mode, three seeds), and about 11 percent less in Reduced mode.
+
 `ComponentTrimResult.timings` retains `TrimmingTimings` with `propose`, `rank`, and `apply` seconds.
 `ComponentIterationRecord.trimming_timings` retains this summary independently of detailed trimming history.
 Progress receives it even when iteration history is also disabled.

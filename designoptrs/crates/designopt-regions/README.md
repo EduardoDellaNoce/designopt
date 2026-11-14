@@ -148,6 +148,15 @@ Both shortcuts need mixed labels and rows inside the domain. They skip fits of t
 skipped fit are not recorded. The guard also assumes a facet bound that hull fitting does not certify.
 Component trimming counts the trials of both shortcuts in `shortcut_trials`.
 
+`Region::prepare_trimming_trials` returns a `PreparedTrimmingTrials` value for one region and one sample matrix.
+Its methods `trimming_trial_membership`, `apply_trimmings_trial`, and `apply_trimming` take only the labels of a trial,
+and they return what the methods of `Region` with the same name return for those rows, bit for bit, also the errors.
+For a hull, the value prepares at first use the work that does not depend on the labels: the prior rows, one sort of
+the merged rows, the domain test, the guard coordinates, and the search of the prior inside rows. The trials of one target
+then share that work. Other variants call the methods of `Region`. Component trimming and leanness build one value per
+target and component. Measured per exact hull trial: about 6 to 11 percent less time in two and three coordinates,
+and no change in four coordinates, where the fits dominate.
+
 A hull trial is rank-deficient when the inside rows of one of its fits cannot span a full-dimensional hull:
 at most `dimension` rows, or rows that fail the rank test of a hull fit. The fits are the preliminary fit of the kept
 rows and the fit of the merged rows. The trial geometry is then a point, a segment, or another set of zero measure,

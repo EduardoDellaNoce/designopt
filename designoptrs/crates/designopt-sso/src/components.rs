@@ -1144,6 +1144,9 @@ fn run_leanness_exclusions(
                 Region::BoundingBox(_) | Region::ConvexHull(_)
             );
             let mut tried_masks: HashSet<Array1<bool>> = HashSet::new();
+            // Every trial of this target updates the same region with the same rows, so a hull prepares the
+            // label-independent part of these updates once (see `PreparedTrimmingTrials`).
+            let prepared = current[component].prepare_trimming_trials(local_all.view());
             for proposal in proposals {
                 if !proposal.removal[position] {
                     continue;
@@ -1164,11 +1167,8 @@ fn run_leanness_exclusions(
                     });
                     continue;
                 }
-                let helper = current[component].trimming_trial_membership(
-                    local_all.view(),
-                    labels.view(),
-                    &options.geometry_work,
-                );
+                let helper =
+                    prepared.trimming_trial_membership(labels.view(), &options.geometry_work);
                 let observed = match helper {
                     Ok(Some(trial)) => {
                         // A hull shortcut skips fits of the full update. The single fit is one construction.
@@ -1181,13 +1181,8 @@ fn run_leanness_exclusions(
                     Ok(None) => {
                         // The safety decision needs the membership of the final update, so this is not a trial=true update.
                         result.candidates_evaluated += 1;
-                        current[component]
-                            .apply_trimming(
-                                local_all.view(),
-                                labels.view(),
-                                &proposal.cut,
-                                &options.geometry_work,
-                            )
+                        prepared
+                            .apply_trimming(labels.view(), &proposal.cut, &options.geometry_work)
                             .and_then(|region| {
                                 let inside = region.inside_labels(local_all.view())?;
                                 Ok((inside, Some(region)))
