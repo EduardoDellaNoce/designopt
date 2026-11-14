@@ -294,7 +294,10 @@ Optional history retains stage states and derivatives. Numerical failures return
 `integrate_ode_runge_kutta_with_outputs` accepts derivatives and optional auxiliary output vectors.
 Auxiliary evaluations use stored states, stored times, and the external-input row at that exact time.
 Automatic, required, and disabled output policies follow Python's default and explicit controls.
-Additional output calls are counted separately from derivative stages.
+The first stage of each interval evaluates the model at the stored interval start, so its output is reused.
+Only the last time row needs an additional output call, when the first tableau node is zero.
+With `n` times and `s` stages, the model calls drop from `s * (n - 1) + n` to `s * (n - 1) + 1`.
+Additional output calls are counted separately from derivative stages, in `output_evaluations`.
 
 ## Numerical differentiation
 
@@ -416,6 +419,9 @@ Mahalanobis covariance and inverse covariance require a Cholesky factor and reci
 Their symmetry allowance is `100 * spacing(max(abs(matrix)))`, measured over the complete matrix.
 A supplied inverse covariance is already inverted. Preparation does not invert it again.
 `pairwise_distances` returns one row per first point and one column per second point.
+`PreparedDistanceMetric::distances_from` compares one query with each row of a matrix.
+Each of its values has the bits of the scalar `distance`, and the first failing row decides the error.
+Decision algorithms that need the scalar rounding, such as nearest-neighbor paths, use it.
 Stable norm and scaled cosine reductions support extreme representable distances.
 Unrepresentable positive weighted products and squared distances return numerical errors instead of exact zero distances.
 

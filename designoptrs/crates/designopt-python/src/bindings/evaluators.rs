@@ -13,7 +13,7 @@ use designopt_core::{
 };
 use designopt_sso::LabelScorers;
 use designopt_sso::evaluation::*;
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 use numpy::IntoPyArray;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -229,6 +229,47 @@ impl CompensationDistance for PythonDistance {
     }
 }
 
+/// Adapt a mutable one-to-many A-coordinate distance callback: one Python call per native distance request.
+/// The callback receives an owned query vector and an owned candidate matrix with one row per candidate.
+/// It returns one real distance per candidate row. Native code validates the length and every value.
+struct PythonDistanceBatch {
+    callback: Py<PyAny>,
+    errors: ErrorSlot,
+}
+impl CompensationDistance for PythonDistanceBatch {
+    /// Answer one pair as a single-row batch request and return its only distance.
+    fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64> {
+        let distances = self.distance_batch(first, second.insert_axis(Axis(0)))?;
+        if distances.len() != 1 {
+            return Err(DesignOptError::Numerical(
+                "custom compensation distances must hold one value per candidate row".into(),
+            ));
+        }
+        Ok(distances[0])
+    }
+    /// Pass the owned query and candidate matrix once and copy the returned real vector.
+    fn distance_batch(
+        &mut self,
+        query: ArrayView1<'_, f64>,
+        candidates: ArrayView2<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        Python::attach(|py| {
+            match self
+                .callback
+                .bind(py)
+                .call1((
+                    query.to_owned().into_pyarray(py),
+                    candidates.to_owned().into_pyarray(py),
+                ))
+                .and_then(|value| Ok(value.extract::<RealArray1>()?.0))
+            {
+                Ok(value) => Ok(value),
+                Err(error) => callback_failure(&self.errors, error),
+            }
+        })
+    }
+}
+
 /// Own independent score and distance hooks for one compensation evaluator.
 #[derive(Default)]
 struct CallbackSet {
@@ -236,7 +277,8 @@ struct CallbackSet {
     performance_bad: Option<PythonScore>,
     physical_good: Option<PythonScore>,
     physical_bad: Option<PythonScore>,
-    distance: Option<PythonDistance>,
+    /// A pair or batch Python distance. The two forms have different callback signatures.
+    distance: Option<Box<dyn CompensationDistance>>,
 }
 impl CallbackSet {
     /// Borrow callback trait objects without Send, Sync, global state, or retained Python array views.
@@ -263,7 +305,7 @@ impl CallbackSet {
             distance: self
                 .distance
                 .as_mut()
-                .map(|value| value as &mut dyn CompensationDistance),
+                .map(|value| &mut **value as &mut dyn CompensationDistance),
         }
     }
 }
@@ -541,8 +583,11 @@ impl PyNativeEvaluator {
     /// Boolean a_mask selects A-space coordinates. Bounds cover B-space coordinates or the full design.
     /// The default native sequential quadratic solver can follow different trajectories from SciPy SLSQP.
     /// Custom scorers change ranking only. Custom distance receives copied A vectors and returns a real scalar.
+    /// `distance_batch(query, candidates)` is the one-to-many form: one call per native distance request,
+    /// returning one real per candidate row. It gives the same distances with fewer Python calls.
+    /// Supply at most one of `distance` and `distance_batch`.
     #[staticmethod]
-    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, scorers=None))]
+    #[pyo3(signature = (base, a_mask, lower, upper, *, options=None, precomputed_designs=None, distance=None, distance_batch=None, scorers=None))]
     #[allow(
         clippy::too_many_arguments,
         reason = "Independent Python keywords expose model, partition, solver, and hooks."
@@ -555,17 +600,32 @@ impl PyNativeEvaluator {
         options: Option<&Bound<'_, PyDict>>,
         precomputed_designs: Option<RealArray2>,
         distance: Option<Py<PyAny>>,
+        distance_batch: Option<Py<PyAny>>,
         scorers: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let space =
             CompensationSpace::new(a_mask.0.to_vec(), lower.0, upper.0).map_err(native_error)?;
         let options = compensation_options(options)?;
         let errors = ErrorSlot::default();
-        let mut callbacks = CallbackSet {
-            distance: distance.map(|callback| PythonDistance {
+        // The pair form receives two A vectors. The batch form receives one query and a candidate matrix.
+        let distance: Option<Box<dyn CompensationDistance>> = match (distance, distance_batch) {
+            (Some(_), Some(_)) => {
+                return Err(PyValueError::new_err(
+                    "supply distance or distance_batch, not both",
+                ));
+            }
+            (Some(callback), None) => Some(Box::new(PythonDistance {
                 callback,
                 errors: errors.clone(),
-            }),
+            })),
+            (None, Some(callback)) => Some(Box::new(PythonDistanceBatch {
+                callback,
+                errors: errors.clone(),
+            })),
+            (None, None) => None,
+        };
+        let mut callbacks = CallbackSet {
+            distance,
             ..CallbackSet::default()
         };
         if let Some(scorers) = scorers {
@@ -862,6 +922,9 @@ fn compensation_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Comp
                 "use_additional" => options.use_additional = checked_extract(&value)?,
                 "do_not_optimize_if_initial_is_valid" => {
                     options.do_not_optimize_if_initial_is_valid = checked_extract(&value)?
+                }
+                "batch_start_evaluation" => {
+                    options.batch_start_evaluation = checked_extract(&value)?
                 }
                 "maximum_optimizations" => options.maximum_optimizations = checked_extract(&value)?,
                 "maximum_closest" => options.maximum_closest = checked_extract(&value)?,

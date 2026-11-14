@@ -115,6 +115,24 @@ When false, maximum speed is exactly zero. Hover duration still reports the posi
 Treat that duration as achievable only when `can_hover` is true.
 The energy formula alone does not establish that installed propulsion can provide the required power and thrust.
 
+### Repeated component blocks
+
+```text
+QuadrotorModel::new(config, &catalogues, options)
+model.evaluate(designs.view())
+model.evaluate_fleet(designs.view(), &fleet)
+```
+
+`QuadrotorModel` binds one configuration, one set of catalogues, and fixed options.
+It returns the same results as `quadrotor_uav_model_with_options` and `drone_individual_design_model_with_options`.
+A catalogue score depends only on the block coordinates, the catalogue, and the tolerance.
+The model therefore reuses the score of a component block that equals an earlier block bit for bit.
+It compares each block with the block of the previous row, and the first row with the last block of the previous call.
+Only the other rows are classified, in one catalogue call per component. The physics still runs for every row.
+Searches gain when blocks repeat, for example with a fixed shared design in every row (about 2.3 times faster
+in a 300-row batch test with the example catalogues). All-distinct rows cost a few comparisons more per row.
+`evaluate_fleet` requires a fleet configuration with the bound payload and voltage.
+
 ### Physical algorithm
 
 The implementation keeps these steps visible in `src/quadrotor.rs`:

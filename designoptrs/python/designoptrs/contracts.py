@@ -2740,6 +2740,7 @@ class CompensationOptions(TypedDict, total=False):
     use_center: bool
     use_additional: bool
     do_not_optimize_if_initial_is_valid: bool
+    batch_start_evaluation: bool
     maximum_optimizations: int | None
     maximum_closest: int | None
     append_new_closest: bool

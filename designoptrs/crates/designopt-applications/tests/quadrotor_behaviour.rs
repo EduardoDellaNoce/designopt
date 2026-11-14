@@ -6,7 +6,7 @@
 
 use designopt_applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
-    QuadrotorConfig, QuadrotorOptions, battery_cost, drone_individual_design_model,
+    QuadrotorConfig, QuadrotorModel, QuadrotorOptions, battery_cost, drone_individual_design_model,
     drone_individual_design_model_with_options, esc_cost, frame_cost, motor_cost, propeller_cost,
     quadrotor_uav_model, quadrotor_uav_model_with_options, reference_quadrotor_design,
 };
@@ -564,4 +564,55 @@ fn voltage_limits_speed_and_fleet_forwarding_preserves_physical_responses() {
                 .is_err()
         );
     }
+}
+
+/// The score-reusing model returns the plain model results for repeated, changed, and remembered blocks.
+/// This regression protects the reuse contract: reuse changes work only, never scores or responses.
+#[test]
+fn score_reusing_model_equals_the_plain_model_for_repeated_blocks() {
+    let catalogues = analytic_boundaries(2.0, 6000.0);
+    let config = QuadrotorConfig::new(150.0).unwrap();
+    let reference = reference_quadrotor_design();
+    // Rows 0-1 repeat every block. Row 2 changes the propeller. Row 3 changes the motor and leaves the
+    // catalogue box in one coordinate, so its motor score is positive.
+    let mut designs = Array2::from_shape_fn((4, 13), |(_, column)| reference[[0, column]]);
+    designs[[2, 10]] = 6.0;
+    designs[[3, 0]] = 9000.0;
+    let mut model = QuadrotorModel::new(config, &catalogues, QuadrotorOptions::default());
+    let bits = |values: &Array2<f64>| {
+        values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>()
+    };
+    // The second call starts with the remembered last block; the third reverses the row order.
+    let reversed = designs
+        .slice_axis(Axis(0), Slice::new(0, None, -1))
+        .to_owned();
+    for batch in [designs.clone(), designs.clone(), reversed] {
+        let plain = quadrotor_uav_model(batch.view(), &config, &catalogues).unwrap();
+        let reused = model.evaluate(batch.view()).unwrap();
+        assert_eq!(bits(reused.performance()), bits(plain.performance()));
+        assert_eq!(
+            bits(reused.physical_feasibility()),
+            bits(plain.physical_feasibility())
+        );
+        assert_eq!(reused.can_hover(), plain.can_hover());
+    }
+    assert!(
+        model
+            .evaluate(designs.view())
+            .unwrap()
+            .physical_feasibility()[[3, 0]]
+            > 0.0
+    );
+    let fleet = FleetConfig::new(150.0, 3, -0.1).unwrap();
+    let plain = drone_individual_design_model(designs.view(), &fleet, &catalogues).unwrap();
+    let reused = model.evaluate_fleet(designs.view(), &fleet).unwrap();
+    assert_eq!(bits(reused.performance()), bits(plain.performance()));
+    let other_payload = FleetConfig::new(151.0, 3, -0.1).unwrap();
+    assert!(matches!(
+        model.evaluate_fleet(designs.view(), &other_payload),
+        Err(DesignOptError::InvalidInput(_))
+    ));
 }

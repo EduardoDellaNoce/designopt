@@ -18,7 +18,7 @@ use designopt_truss::{
     evaluate_truss_bar_properties_fixed_material_with_options,
     evaluate_truss_bar_properties_with_options, prepare_truss_geometry, two_bar_definition,
 };
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 /// Keep physical rejection separate from input and arithmetic failures.
 fn truss_error(error: TrussError) -> BridgeError {
@@ -242,7 +242,8 @@ fn performance_names(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     ))
 }
 
-/// Host material model. It receives copied modulus and density vectors and returns element-aligned deficits.
+/// Host per-row material model. It receives copied modulus and density vectors and returns element-aligned deficits.
+/// The native default of `estimate_batch` calls it once per design row.
 struct HostMaterial<'a> {
     callback: &'a CallbackRef,
     latch: &'a FailureLatch,
@@ -270,6 +271,83 @@ impl MaterialFeasibilityEstimator for HostMaterial<'_> {
             TrussError::Numerical(error.message)
         })
     }
+}
+
+/// Host batch material model: one host call per evaluated batch.
+/// It receives copied sample-by-element modulus and density matrices and returns a sample-by-element deficit matrix.
+/// Native code checks the returned shape and that every deficit is finite.
+struct HostMaterialBatch<'a> {
+    callback: &'a CallbackRef,
+    latch: &'a FailureLatch,
+}
+impl MaterialFeasibilityEstimator for HostMaterialBatch<'_> {
+    /// Answer one design row as a single-row batch and return its deficit row.
+    fn estimate(
+        &mut self,
+        modulus: ArrayView1<'_, f64>,
+        density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>> {
+        let deficits =
+            self.estimate_batch(modulus.insert_axis(Axis(0)), density.insert_axis(Axis(0)))?;
+        if deficits.nrows() != 1 {
+            return Err(TrussError::InvalidInput(
+                "material estimator batch must return one finite deficit per sample and element"
+                    .into(),
+            ));
+        }
+        Ok(deficits.row(0).to_owned())
+    }
+    /// Send both matrices in one host call. A host failure stays in the operation latch.
+    fn estimate_batch(
+        &mut self,
+        modulus: ArrayView2<'_, f64>,
+        density: ArrayView2<'_, f64>,
+    ) -> TrussAnalysisResult<Array2<f64>> {
+        let values = Value::List(vec![array_value(&modulus), array_value(&density)]);
+        let result = self
+            .callback
+            .call(values, &mut CallScope::new(self.latch.clone(), None))
+            .and_then(|value| {
+                let (shape, data) = value.as_real_array()?;
+                let [rows, columns] = shape else {
+                    return Err(BridgeError::invalid(
+                        "batch material deficits need two axes (samples, elements)",
+                    ));
+                };
+                Array2::from_shape_vec((*rows, *columns), data.to_vec())
+                    .map_err(|error| BridgeError::invalid(error.to_string()))
+            });
+        result.map_err(|error| {
+            self.latch.capture(HostFailure::new(error.message.clone()));
+            TrussError::Numerical(error.message)
+        })
+    }
+}
+
+/// Read the optional per-row or batch material callback. The two forms have different signatures.
+/// Supplying both is an input error.
+fn material_estimator<'a>(
+    args: &'a Args,
+    latch: &'a FailureLatch,
+) -> BridgeResult<Option<Box<dyn MaterialFeasibilityEstimator + 'a>>> {
+    let per_row = args
+        .optional("material_feasibility_estimator")
+        .map(Value::as_callback)
+        .transpose()?;
+    let batch = args
+        .optional("material_feasibility_estimator_batch")
+        .map(Value::as_callback)
+        .transpose()?;
+    Ok(match (per_row, batch) {
+        (Some(_), Some(_)) => {
+            return Err(BridgeError::invalid(
+                "supply material_feasibility_estimator or material_feasibility_estimator_batch, not both",
+            ));
+        }
+        (Some(callback), None) => Some(Box::new(HostMaterial { callback, latch })),
+        (None, Some(callback)) => Some(Box::new(HostMaterialBatch { callback, latch })),
+        (None, None) => None,
+    })
 }
 
 /// Copy measures, physical deficits, column names, and optional per-row evidence.
@@ -325,21 +403,14 @@ fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
 fn bar_properties(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let designs = matrix(args.required("designs")?)?;
     let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
-    let callback = args
-        .optional("material_feasibility_estimator")
-        .map(Value::as_callback)
-        .transpose()?;
     let latch = context.failure_latch.clone();
-    let mut estimator = callback.map(|callback| HostMaterial {
-        callback,
-        latch: &latch,
-    });
+    let mut estimator = material_estimator(args, &latch)?;
     let result = evaluate_truss_bar_properties_with_options(
         designs.view(),
         &definition,
         estimator
             .as_mut()
-            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+            .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
         &evaluation_options(args)?,
     );
     latch.check()?;
@@ -352,15 +423,8 @@ fn fixed_material(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
     let definition: TrussApplicationDefinition = object(args.required("definition")?)?;
     let density = sample_elements(args.required("density")?, "density")?;
     let strength = sample_elements(args.required("yield_strength")?, "yield_strength")?;
-    let callback = args
-        .optional("material_feasibility_estimator")
-        .map(Value::as_callback)
-        .transpose()?;
     let latch = context.failure_latch.clone();
-    let mut estimator = callback.map(|callback| HostMaterial {
-        callback,
-        latch: &latch,
-    });
+    let mut estimator = material_estimator(args, &latch)?;
     let result = evaluate_truss_bar_properties_fixed_material_with_options(
         designs.view(),
         &definition,
@@ -368,7 +432,7 @@ fn fixed_material(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
         strength,
         estimator
             .as_mut()
-            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+            .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
         &evaluation_options(args)?,
     );
     latch.check()?;
@@ -544,12 +608,17 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "evaluate_truss_bar_properties",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity.",
+                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity. A material callback is either per row, (modulus_row, density_row) -> deficit_row, or batch, (modulus_matrix, density_matrix) -> deficit_matrix of shape (samples, elements), called once per batch. Supply at most one form.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
                     keyword(
                         "material_feasibility_estimator",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword(
+                        "material_feasibility_estimator_batch",
                         Optional(&Callback),
                         "None",
                     ),
@@ -560,7 +629,7 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "evaluate_truss_bar_properties_fixed_material",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength.",
+                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength. The material callback forms are those of evaluate_truss_bar_properties.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -568,6 +637,11 @@ pub(crate) fn register(registry: &mut Registry) {
                     required("yield_strength", Any),
                     keyword(
                         "material_feasibility_estimator",
+                        Optional(&Callback),
+                        "None",
+                    ),
+                    keyword(
+                        "material_feasibility_estimator_batch",
                         Optional(&Callback),
                         "None",
                     ),

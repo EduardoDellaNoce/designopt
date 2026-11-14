@@ -2,7 +2,8 @@
 
 use designopt_io::csv::{CsvOptions, read_csv, read_numeric_csv, write_csv, write_numeric_csv};
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx,
+    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx, read_xlsx_sheet,
+    write_xlsx,
 };
 use std::io::{Cursor, Read, Write};
 
@@ -125,6 +126,40 @@ fn workbook_write_and_read_agree_at_the_cell_limit() {
     };
     assert!(write_xlsx(folder.path().join("below.xlsx"), &data, &below).is_err());
     assert!(read_xlsx(&path, &below).is_err());
+}
+
+/// The one-sheet reader decodes only the selected sheet, by position or by exact name.
+/// An unused sheet that fails only in the decode stage, here by a long text cell, does not block it.
+/// This regression protects the selected-sheet contract that batch tables rely on.
+#[test]
+fn selected_sheet_reader_ignores_decode_limits_of_other_sheets() {
+    let data = WorkbookData {
+        sheets: vec![
+            Sheet {
+                name: "Cases".into(),
+                rows: vec![vec![CellValue::Text("id".into()), CellValue::Number(2.0)]],
+            },
+            Sheet {
+                name: "Notes".into(),
+                rows: vec![vec![CellValue::Text("x".repeat(64))]],
+            },
+        ],
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("two_sheets.xlsx");
+    write_xlsx(&path, &data, &WorkbookLimits::default()).unwrap();
+    let short_text = WorkbookLimits {
+        max_text_bytes: 8,
+        ..WorkbookLimits::default()
+    };
+    assert!(read_xlsx(&path, &short_text).is_err());
+    let first = read_xlsx_sheet(&path, &short_text, SheetSelection::First).unwrap();
+    assert_eq!(first, Some(data.sheets[0].clone()));
+    let named = read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Cases")).unwrap();
+    assert_eq!(named, Some(data.sheets[0].clone()));
+    assert!(read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Notes")).is_err());
+    let missing = read_xlsx_sheet(&path, &short_text, SheetSelection::Named("Other")).unwrap();
+    assert_eq!(missing, None);
 }
 
 /// Retain typed workbook values and leading blank positions without interpreting formulas as executable text.

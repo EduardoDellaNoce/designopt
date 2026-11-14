@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from designoptrs import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
-from designoptrs.contracts import CompensationDiagnostics, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
+from designoptrs.contracts import CompensationDiagnostics, CompensationOptions, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
 
 FloatArray = NDArray[np.float64]
 BooleanArray = NDArray[np.bool_]
@@ -122,6 +122,47 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         assert selected is not None
         self.assertTrue(np.isneginf(selected.performance_deficit[0, 0]))
         self.assertEqual(selected.physical_feasibility_deficit.shape, (1, 0))
+
+    def test_batch_distance_gives_the_pair_path_with_one_call_per_step(self) -> None:
+        """Protect the one-to-many distance contract: the same path as the pair form, one call per path step."""
+        rows = np.array([[0.0], [0.6], [0.2], [0.5], [0.1]])
+        pair_calls = 0
+        batch_shapes: list[tuple[int, ...]] = []
+
+        def pair(first: FloatArray, second: FloatArray) -> float:
+            """Count each pair comparison and return the absolute A-space difference."""
+            nonlocal pair_calls
+            pair_calls += 1
+            return float(abs(first[0] - second[0]))
+
+        def batch(query: FloatArray, candidates: FloatArray) -> FloatArray:
+            """Record each request shape and return one absolute difference per candidate row."""
+            batch_shapes.append(candidates.shape)
+            return np.abs(candidates[:, 0] - query[0])
+
+        def path_order(evaluator: NativeEvaluator) -> list[int] | None:
+            """Evaluate the rows and return the retained path order of the custom distance."""
+            evaluator(rows)
+            diagnostics = cast(CompensationDiagnostics, evaluator.diagnostics)
+            assert diagnostics is not None
+            self.assertTrue(diagnostics["custom_distance"])
+            return diagnostics["a_space_path_order"]
+
+        options: CompensationOptions = {"use_closest": False, "retention": {"path": True}}
+        base = NativeEvaluator.leaf(negative_model)
+        pair_order = path_order(NativeEvaluator.compensation(
+            base, [True, False], [0.0, 0.0], [1.0, 1.0], options=options, distance=pair))
+        batch_order = path_order(NativeEvaluator.compensation(
+            base, [True, False], [0.0, 0.0], [1.0, 1.0], options=options, distance_batch=batch))
+        self.assertEqual(pair_order, [0, 4, 2, 3, 1])
+        self.assertEqual(batch_order, pair_order)
+        self.assertEqual(pair_calls, 10)
+        self.assertEqual(batch_shapes, [(4, 1), (3, 1), (2, 1), (1, 1)])
+        with self.assertRaises(ValueError):
+            NativeEvaluator.compensation(
+                NativeEvaluator.leaf(negative_model), [True, False], [0.0, 0.0], [1.0, 1.0],
+                distance=pair, distance_batch=batch,
+            )
 
     def test_nested_callback_exception_keeps_original_identity_and_frame(self) -> None:
         """The native child error marker never replaces a Python model's original exception."""

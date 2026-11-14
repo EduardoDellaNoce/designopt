@@ -247,6 +247,7 @@ pub struct IntegrationResult {
     /// Number of derivative callback evaluations.
     pub evaluations: usize,
     /// Number of additional model calls used to evaluate auxiliary outputs at stored points.
+    /// An output reused from the first stage of an interval needs no additional call and is not counted.
     pub output_evaluations: usize,
     /// Optional finite sample-major auxiliary outputs at reached times.
     pub outputs: Option<Array2<f64>>,
@@ -278,6 +279,47 @@ pub fn integrate_ode_runge_kutta<F>(
 where
     F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>, f64) -> Result<Array1<f64>>,
 {
+    let mut stage_model = |state: ArrayView1<'_, f64>, input: ArrayView1<'_, f64>, time: f64| {
+        Ok(OdeEvaluation {
+            derivative: ode(state, input, time)?,
+            output: None,
+        })
+    };
+    let (result, _) = integrate_stages(
+        &mut stage_model,
+        times,
+        initial_state,
+        external_input,
+        options,
+    )?;
+    Ok(result)
+}
+
+/// Auxiliary output that the first stage of one interval returned at the stored start point of that interval.
+/// `None` means that the first stage did not evaluate exactly that point, so the output cannot be reused.
+/// `Some(None)` means that the model returned no auxiliary vector there.
+type StartOutput = Option<Option<Array1<f64>>>;
+
+/// Run the fixed-grid explicit Runge-Kutta steps of `integrate_ode_runge_kutta` with an `OdeEvaluation` model.
+///
+/// Inputs and checks are those of `integrate_ode_runge_kutta`. The model returns the derivative and an
+/// optional auxiliary output for each stage. Return the integration result without outputs, and one
+/// `StartOutput` per interval.
+///
+/// The first stage of an interval has no earlier stages, so its state is the stored interval state and its
+/// input row is the interval row. When its computed time also has the bits of the stored interval time,
+/// the first stage evaluated exactly the stored point. Its output is then kept for reuse. A first time
+/// node other than zero, or a start time of negative zero (whose stage time becomes positive zero), keeps nothing.
+fn integrate_stages<F>(
+    ode: &mut F,
+    times: ArrayView1<'_, f64>,
+    initial_state: ArrayView1<'_, f64>,
+    external_input: Option<ArrayView2<'_, f64>>,
+    options: &IntegrationOptions,
+) -> Result<(IntegrationResult, Vec<StartOutput>)>
+where
+    F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>, f64) -> Result<OdeEvaluation>,
+{
     if times.is_empty()
         || initial_state.is_empty()
         || times
@@ -307,6 +349,7 @@ where
     let empty_input = Array1::<f64>::zeros(0);
     let mut evaluations = 0usize;
     let mut history = options.retain_stage_history.then(Vec::new);
+    let mut start_outputs: Vec<StartOutput> = vec![None; times.len() - 1];
     for interval in 0..times.len() - 1 {
         let step = times[interval + 1] - times[interval];
         if !step.is_finite() {
@@ -333,7 +376,7 @@ where
                     "Runge-Kutta stage state or time is not finite".into(),
                 ));
             }
-            let derivative = ode(state.view(), input, time)?;
+            let OdeEvaluation { derivative, output } = ode(state.view(), input, time)?;
             evaluations += 1;
             if derivative.len() != initial_state.len()
                 || derivative.iter().any(|value| !value.is_finite())
@@ -341,6 +384,10 @@ where
                 return Err(DesignOptError::Evaluation(
                     "ODE derivative must be finite and match the state dimension".into(),
                 ));
+            }
+            // Keep the output of an exact evaluation at the stored interval start for later reuse.
+            if stage == 0 && time.to_bits() == times[interval].to_bits() {
+                start_outputs[interval] = Some(output);
             }
             derivatives.row_mut(stage).assign(&derivative);
             if let Some(history) = &mut history {
@@ -367,7 +414,7 @@ where
         }
         states.row_mut(interval + 1).assign(&next);
     }
-    Ok(IntegrationResult {
+    let result = IntegrationResult {
         times: times.to_owned(),
         states,
         evaluations,
@@ -375,7 +422,8 @@ where
         outputs: None,
         elapsed_seconds: started.elapsed().as_secs_f64(),
         history,
-    })
+    };
+    Ok((result, start_outputs))
 }
 
 /// An ordinary differential equation derivative and an optional auxiliary output vector.
@@ -429,13 +477,21 @@ pub enum AuxiliaryOutputPolicy {
 ///
 /// Inputs and numerical integration follow `integrate_ode_runge_kutta`.
 /// The mutable model returns `OdeEvaluation`, containing its derivative and optional auxiliary values.
-/// Extra output evaluations use each stored state, exact stored time, and that time's external-input row.
-/// These input rows can differ from the values held during the preceding interval.
+/// Output row `k` is the model output at the stored state, the exact stored time, and that time's
+/// external-input row. These input rows can differ from the values held during the preceding interval.
+///
+/// The first Runge-Kutta stage of interval `k` evaluates the model at stored row `k`, when the first
+/// tableau node is zero (true for every built-in method) and the stage time has the bits of `times[k]`.
+/// Its output is then reused for row `k`, so no second call at that point is needed. Only the last row,
+/// and each row whose first stage evaluated a different point, need an additional model call.
+/// For `n` times and `s` stages, the model calls drop from `s*(n-1) + n` to `s*(n-1) + 1`.
+/// A deterministic model gives the same outputs either way. A stateful model sees fewer calls.
 ///
 /// `Auto` detects outputs only for multi-time requests, following the Python default.
 /// `Required` also evaluates and validates outputs for a single initial time.
-/// Output presence and width must remain constant. Disabled output evaluation makes no extra calls.
-/// Additional output calls are counted separately from derivative calls, in `output_evaluations`.
+/// Output presence and width must remain constant. Rows are validated in row order after integration,
+/// so an integration error keeps its priority. Disabled output evaluation makes no extra calls.
+/// `output_evaluations` counts only the additional output calls, separately from derivative calls.
 pub fn integrate_ode_runge_kutta_with_outputs<F>(
     ode: &mut F,
     times: ArrayView1<'_, f64>,
@@ -447,18 +503,8 @@ pub fn integrate_ode_runge_kutta_with_outputs<F>(
 where
     F: for<'a, 'b> FnMut(ArrayView1<'a, f64>, ArrayView1<'b, f64>, f64) -> Result<OdeEvaluation>,
 {
-    let mut result = {
-        let mut derivative = |state: ArrayView1<'_, f64>, input: ArrayView1<'_, f64>, time: f64| {
-            Ok(ode(state, input, time)?.derivative)
-        };
-        integrate_ode_runge_kutta(
-            &mut derivative,
-            times,
-            initial_state,
-            external_input,
-            options,
-        )?
-    };
+    let (mut result, start_outputs) =
+        integrate_stages(ode, times, initial_state, external_input, options)?;
     if output_policy == AuxiliaryOutputPolicy::Disabled
         || (output_policy == AuxiliaryOutputPolicy::Auto && times.len() == 1)
     {
@@ -468,13 +514,21 @@ where
     let empty_input = Array1::<f64>::zeros(0);
     let mut values = Vec::new();
     let mut width = None;
+    let mut start_outputs = start_outputs.into_iter();
     for row in 0..result.times.len() {
-        let input = external_input
-            .as_ref()
-            .map_or(empty_input.view(), |inputs| inputs.row(row));
-        let evaluation = ode(result.states.row(row), input, result.times[row])?;
-        result.output_evaluations += 1;
-        let Some(output) = evaluation.output else {
+        // Reuse the first-stage output at this stored point, or evaluate the model there now.
+        let output = match start_outputs.next().flatten() {
+            Some(output) => output,
+            None => {
+                let input = external_input
+                    .as_ref()
+                    .map_or(empty_input.view(), |inputs| inputs.row(row));
+                let evaluation = ode(result.states.row(row), input, result.times[row])?;
+                result.output_evaluations += 1;
+                evaluation.output
+            }
+        };
+        let Some(output) = output else {
             if row == 0 && output_policy == AuxiliaryOutputPolicy::Auto {
                 result.elapsed_seconds += started.elapsed().as_secs_f64();
                 return Ok(result);

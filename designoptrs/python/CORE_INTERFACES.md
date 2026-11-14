@@ -142,6 +142,8 @@ Continuation times must follow the saved time. Native updates retain the effecti
 Output policy `auto` detects outputs during multi-time integration.
 Policy `required` also evaluates a single initial time. Policy `disabled` makes no extra output calls.
 Results separate derivative and output evaluation counts. Auxiliary outputs do not change the state equations.
+The first stage of each interval already evaluates the model at the stored interval start, so its output is reused.
+`output_evaluations` counts only additional calls: usually one, for the last time row.
 The native fixed-grid method assumes sufficient temporal resolution. It does not estimate integration error.
 
 ## Prepared supplied and pooled distances

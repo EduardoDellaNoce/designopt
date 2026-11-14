@@ -105,7 +105,7 @@ class CoreContinuationBehavior(unittest.TestCase):
         outputs = result["outputs"]
         assert outputs is not None
         np.testing.assert_allclose(outputs, result["states"])
-        self.assertEqual(result["output_evaluations"], 3)
+        self.assertEqual(result["output_evaluations"], 1)
         self.assertEqual(result["evaluations"], 2)
 
 

@@ -1046,7 +1046,7 @@ class NativeEvaluator:
         ...
 
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None=None, precomputed_designs: ArrayLike | None=None, distance: Callable[[FloatArray, FloatArray], float] | None=None, scorers: ScorerCallbacks | None=None) -> NativeEvaluator:
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None=None, precomputed_designs: ArrayLike | None=None, distance: Callable[[FloatArray, FloatArray], float] | None=None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, scorers: ScorerCallbacks | None=None) -> NativeEvaluator:
         """Use checked native inputs and return copied evidence for compensation."""
         ...
 
@@ -2802,11 +2802,11 @@ def truss_performance_names(definition: TrussApplicationDefinition, *, normalize
     """Use checked native inputs and return copied evidence for truss_performance_names."""
     ...
 
-def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
     """Use checked native inputs and return copied evidence for evaluate_truss_bar_properties."""
     ...
 
-def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
     """Use checked native inputs and return copied evidence for evaluate_truss_bar_properties_fixed_material."""
     ...
 

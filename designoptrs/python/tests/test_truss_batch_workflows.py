@@ -101,6 +101,32 @@ class TrussBatchBehavior(unittest.TestCase):
         else:
             self.fail("the original material callback exception was not raised")
 
+    def test_batch_material_callback_gives_per_row_deficits_in_one_call(self) -> None:
+        """Protect the batch material contract: one call per batch and the deficits of the per-row form."""
+        definition = two_bar_definition(-1.0)
+        designs = np.array([[0.1, 0.01, 100.0, 2.0, 10.0] * 2, [0.1, 0.01, 50.0, 3.0, 10.0] * 2,
+            [0.1, 0.2, 80.0, 1.0, 10.0] * 2])
+        shapes: list[tuple[int, ...]] = []
+
+        def per_row(moduli: FloatArray, density: FloatArray) -> FloatArray:
+            """Return one row-independent deficit per element."""
+            return density - moduli / 25.0
+
+        def batch(moduli: FloatArray, density: FloatArray) -> FloatArray:
+            """Record the request shape and return the per-row deficits of every row at once."""
+            shapes.append(moduli.shape)
+            return density - moduli / 25.0
+
+        rows = evaluate_truss_bar_properties(designs, definition, material_feasibility_estimator=per_row)
+        batched = evaluate_truss_bar_properties(designs, definition,
+            material_feasibility_estimator_batch=batch)
+        self.assertEqual(shapes, [(3, 2)])
+        np.testing.assert_array_equal(batched["physical_feasibility"], rows["physical_feasibility"])
+        np.testing.assert_array_equal(batched["performance"], rows["performance"])
+        with self.assertRaises(ValueError):
+            evaluate_truss_bar_properties(designs, definition, material_feasibility_estimator=per_row,
+                material_feasibility_estimator_batch=batch)
+
     def test_movable_geometry_rejection_and_optional_columns_stay_row_aligned(self) -> None:
         """A collapsed movable design rejects independently; optional density and inertia add their native columns."""
         fixed = two_bar_definition(-1.0)

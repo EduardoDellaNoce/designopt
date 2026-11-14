@@ -463,7 +463,7 @@ class NativeEvaluator:
     @staticmethod
     def multi_fidelity(low: NativeEvaluator, high: NativeEvaluator, decision: Callable[[FloatArray, DesignEvaluation], ArrayLike], *, physical_policy: Literal["verify-all", "trust-low-fidelity"] = "trust-low-fidelity", retain_evaluations: bool = False) -> NativeEvaluator: ...
     @staticmethod
-    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
+    def compensation(base: NativeEvaluator, a_mask: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, options: CompensationOptions | None = None, precomputed_designs: ArrayLike | None = None, distance: Callable[[FloatArray, FloatArray], float] | None = None, distance_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, scorers: ScorerCallbacks | None = None) -> NativeEvaluator: ...
     def __call__(self, samples: ArrayLike) -> DesignEvaluation: ...
     diagnostics: MultiFidelityDiagnostics | CompensationDiagnostics | FastForwardDiagnostics | None
 
@@ -622,6 +622,7 @@ class CompensationOptions(TypedDict, total=False):
     use_center: bool
     use_additional: bool
     do_not_optimize_if_initial_is_valid: bool
+    batch_start_evaluation: bool
     maximum_optimizations: int | None
     maximum_closest: int | None
     append_new_closest: bool
@@ -706,6 +707,14 @@ class CompensationDiagnostics(TypedDict):
     a_space_path_distance: list[float] | None
 
 ```
+
+A custom compensation distance has two forms. Supply at most one of them.
+`distance(first, second)` receives two A-space vectors and returns one real distance.
+`distance_batch(query, candidates)` receives one A-space vector and a matrix with one candidate per row.
+It returns one real distance per candidate row.
+Native code makes one batch request per nearest-neighbor path step and one per A-space row for nearby starts.
+With `n` rows and one path start, the pair form receives `n(n-1)/2` path calls; the batch form receives `n - 1`.
+Both forms give the same distances, paths, and starts. Every returned value must be finite and nonnegative.
 
 ## Prediction, region proposals, and component leanness additions
 
@@ -1361,8 +1370,8 @@ class TrussApplicationDefinition:
 
 def two_bar_definition(load: float) -> TrussApplicationDefinition: ...
 def truss_performance_names(definition: TrussApplicationDefinition, *, normalized_stress: bool = True) -> list[str]: ...
-def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
-def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
 def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None = None, moments_of_inertia: ArrayLike | None = None, keep_diagnostics: bool = False) -> TrussMappingResult: ...
 
 class TrussEvaluationDiagnostics(TypedDict):
@@ -1395,7 +1404,12 @@ Tube performance columns are load-direction displacement, mass, absolute stress/
 performance_names provides exact aligned zero-based element column labels.
 Physical columns are thickness-radius, optional element material deficits, then structural rejection.
 The optional material estimator receives owned modulus and density vectors and returns finite element-aligned deficits.
-Its original Python exceptions preserve their identity and traceback.
+It is called once per design row.
+The optional batch form, `material_feasibility_estimator_batch`, is called once per batch.
+It receives owned sample-by-element modulus and density matrices and returns a sample-by-element deficit matrix.
+Both forms give the same deficits for a row-independent material model. Supply at most one of them.
+Rejected design rows still reach either form. An empty batch makes no call.
+Original Python exceptions of both forms preserve their identity and traceback.
 
 Movable-node designs replace position NaNs in node-row order. Fixed material inputs are scalar or per-element vectors.
 Their performance columns are displacement, optional mass, absolute stresses, and optional buckling ratios.

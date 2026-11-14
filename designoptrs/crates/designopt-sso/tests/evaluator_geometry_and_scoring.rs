@@ -373,3 +373,57 @@ fn mutable_threshold_scores_preserve_rejection_and_conservative_evidence() {
         array![true]
     );
 }
+
+#[test]
+/// One-call start evaluation keeps the selected designs and row counts of one-row calls.
+/// This regression protects the `batch_start_evaluation` contract for a row-independent model:
+/// the model receives one call per A-space row instead of one call per start.
+fn batched_start_evaluation_keeps_results_with_one_model_call_per_row() {
+    let space = CompensationSpace::new(vec![true, false], array![-1.0], array![1.0]).unwrap();
+    let run = |batch: bool| {
+        let calls = std::cell::RefCell::new(Vec::new());
+        // A row-independent model, satisfied near b = a/2.
+        let model = |samples: ArrayView2<'_, f64>| {
+            calls.borrow_mut().push(samples.nrows());
+            DesignEvaluation::new(
+                Array2::from_shape_fn((samples.nrows(), 1), |(row, _)| {
+                    (samples[(row, 1)] - 0.5 * samples[(row, 0)]).powi(2) - 0.01
+                }),
+                Array2::zeros((samples.nrows(), 0)),
+            )
+        };
+        let options = CompensationOptions {
+            additional_starts: vec![array![-0.5], array![0.25], array![0.9]],
+            do_not_optimize_if_initial_is_valid: false,
+            maximum_optimizations: Some(0),
+            batch_start_evaluation: batch,
+            retention: CompensationRetention {
+                designs: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut evaluator = CompensationEvaluator::new(model, space.clone(), options).unwrap();
+        let evaluation = evaluator
+            .evaluate(array![[0.5], [-0.8], [1.0]].view())
+            .unwrap();
+        let samples = evaluator.diagnostics().unwrap().samples.clone();
+        drop(evaluator);
+        (evaluation, samples, calls.into_inner())
+    };
+    let (single, single_rows, single_calls) = run(false);
+    let (batched, batched_rows, batched_calls) = run(true);
+    assert_eq!(batched.performance_deficit(), single.performance_deficit());
+    for (one, many) in single_rows.iter().zip(&batched_rows) {
+        assert_eq!(many.b_space_selected, one.b_space_selected);
+        assert_eq!(many.number_of_evaluations, one.number_of_evaluations);
+        assert_eq!(many.attempted_starts, one.attempted_starts);
+        assert_eq!(many.termination, one.termination);
+    }
+    assert!(single_calls.iter().all(|&rows| rows == 1));
+    assert_eq!(batched_calls.len(), 3);
+    assert_eq!(
+        batched_calls.iter().sum::<usize>(),
+        single_calls.iter().sum::<usize>()
+    );
+}

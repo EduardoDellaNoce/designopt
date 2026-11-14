@@ -392,15 +392,46 @@ pub fn quadrotor_uav_model_with_options(
     options.catalogue_tolerance.validate()?;
     let mut physical_feasibility = Array2::zeros((designs.nrows(), 5));
     for component in QuadrotorComponent::all() {
-        let first = component.first_column();
-        let query = designs.slice_axis(Axis(1), Slice::from(first..first + component.dimension()));
-        let classification = catalogues
-            .hull(component)
-            .classify(query, options.catalogue_tolerance)?;
+        let classification = catalogues.hull(component).classify(
+            component_block(designs, component),
+            options.catalogue_tolerance,
+        )?;
         physical_feasibility
             .column_mut(component.output_column())
             .assign(&classification.score);
     }
+    quadrotor_physics(
+        designs,
+        config,
+        catalogues,
+        options,
+        physical_feasibility,
+        started,
+    )
+}
+
+/// Return the design columns of one component, in its documented column order.
+fn component_block(
+    designs: ArrayView2<'_, f64>,
+    component: QuadrotorComponent,
+) -> ArrayView2<'_, f64> {
+    let first = component.first_column();
+    designs.slice_axis_move(Axis(1), Slice::from(first..first + component.dimension()))
+}
+
+/// Evaluate the per-row physics of validated 13-variable designs with their five catalogue scores.
+///
+/// `designs` passed `validate_samples`. `physical_feasibility` holds one score per design row and component,
+/// in `QUADROTOR_COMPONENT_NAMES` order, classified with `catalogues` and `options.catalogue_tolerance`.
+/// Return the complete `QuadrotorResult`; diagnostics use `catalogues` and the time since `started`.
+fn quadrotor_physics(
+    designs: ArrayView2<'_, f64>,
+    config: &QuadrotorConfig,
+    catalogues: &QuadrotorCatalogues,
+    options: &QuadrotorOptions,
+    physical_feasibility: Array2<f64>,
+    started: Instant,
+) -> Result<QuadrotorResult> {
     let mut performance = Array2::zeros((designs.nrows(), 5));
     let mut can_hover = Array1::from_elem(designs.nrows(), false);
     let mut speed_diagnostics = QuadrotorSpeedDiagnostics {
@@ -582,6 +613,17 @@ pub fn drone_individual_design_model_with_options(
 ) -> Result<IndividualDesignResult> {
     let started = Instant::now();
     let system = quadrotor_uav_model_with_options(designs, &config.system, catalogues, options)?;
+    fleet_result(designs, config, system, started)
+}
+
+/// Add the fleet component costs of `designs` to the evaluated physical `system` result of the same rows.
+/// Return five scaled costs followed by the five system responses; diagnostics use the time since `started`.
+fn fleet_result(
+    designs: ArrayView2<'_, f64>,
+    config: &FleetConfig,
+    system: QuadrotorResult,
+    started: Instant,
+) -> Result<IndividualDesignResult> {
     let costs = [
         motor_cost(designs.slice_axis(Axis(1), Slice::from(0..3)))?,
         frame_cost(designs.slice_axis(Axis(1), Slice::from(3..5)))?,
@@ -616,6 +658,155 @@ pub fn drone_individual_design_model_with_options(
         speed_diagnostics: system.speed_diagnostics,
         diagnostics,
     })
+}
+
+/// Last classified block of one component and its catalogue score.
+type ScoredBlock = Option<(Array1<f64>, f64)>;
+
+/// A quadrotor model bound to one configuration, one set of catalogues, and fixed options.
+///
+/// It returns the results of `quadrotor_uav_model_with_options` and `drone_individual_design_model_with_options`,
+/// but it reuses a catalogue score when a component block repeats. Searches often repeat blocks:
+/// a fixed shared design in every row, or a probe that changes one coordinate of one component.
+/// A catalogue score depends only on the block coordinates, the catalogue, and the tolerance, so a block
+/// that equals an earlier block bit for bit has the same score. The physics still runs for every row.
+///
+/// The model remembers the last classified block of each component across calls.
+/// Within one call, a block that equals the block of the previous row copies its score.
+/// The first row can copy the remembered block of the previous call. Only the other rows are classified,
+/// in one catalogue call per component and in row order, so the first classification error stays the same.
+pub struct QuadrotorModel<'a> {
+    config: QuadrotorConfig,
+    catalogues: &'a QuadrotorCatalogues,
+    options: QuadrotorOptions,
+    /// Last classified block of each component and its score, in `QUADROTOR_COMPONENT_NAMES` order.
+    last_blocks: [ScoredBlock; 5],
+}
+
+impl<'a> QuadrotorModel<'a> {
+    /// Bind a physical configuration, explicitly supplied catalogues, and options. No design is evaluated.
+    pub fn new(
+        config: QuadrotorConfig,
+        catalogues: &'a QuadrotorCatalogues,
+        options: QuadrotorOptions,
+    ) -> Self {
+        Self {
+            config,
+            catalogues,
+            options,
+            last_blocks: Default::default(),
+        }
+    }
+
+    /// Return the bound physical configuration.
+    pub fn config(&self) -> &QuadrotorConfig {
+        &self.config
+    }
+
+    /// Evaluate positive finite 13-variable rows like `quadrotor_uav_model_with_options` with the bound inputs.
+    /// Return the same responses, scores, labels, and errors. Only the timing diagnostics can differ.
+    pub fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<QuadrotorResult> {
+        let started = Instant::now();
+        validate_samples(designs, 13, "quadrotor designs")?;
+        self.options.catalogue_tolerance.validate()?;
+        let mut physical_feasibility = Array2::zeros((designs.nrows(), 5));
+        for component in QuadrotorComponent::all() {
+            let scores = self.component_scores(component, component_block(designs, component))?;
+            physical_feasibility
+                .column_mut(component.output_column())
+                .assign(&scores);
+        }
+        quadrotor_physics(
+            designs,
+            &self.config,
+            self.catalogues,
+            &self.options,
+            physical_feasibility,
+            started,
+        )
+    }
+
+    /// Evaluate fleet alternatives like `drone_individual_design_model_with_options` with the bound inputs.
+    /// `fleet` must hold the bound physical configuration; otherwise this returns an input error.
+    pub fn evaluate_fleet(
+        &mut self,
+        designs: ArrayView2<'_, f64>,
+        fleet: &FleetConfig,
+    ) -> Result<IndividualDesignResult> {
+        let same_bits = |first: f64, second: f64| first.to_bits() == second.to_bits();
+        if !same_bits(
+            fleet.system.payload_mass_grams,
+            self.config.payload_mass_grams,
+        ) || !same_bits(fleet.system.battery_voltage, self.config.battery_voltage)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "fleet physical configuration must equal the model configuration".into(),
+            ));
+        }
+        let started = Instant::now();
+        let system = self.evaluate(designs)?;
+        fleet_result(designs, fleet, system, started)
+    }
+
+    /// Return the catalogue score of every row of one component block, reusing scores of repeated blocks.
+    ///
+    /// A row equal to the previous row copies its score. The first row copies the remembered score when it
+    /// equals the last block of the previous call. The other rows are classified together, in row order.
+    /// Then the last row's block and score become the remembered block of this component.
+    fn component_scores(
+        &mut self,
+        component: QuadrotorComponent,
+        block: ArrayView2<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        // Indexed comparisons stop at the first differing coordinate, so distinct rows cost little.
+        let width = block.ncols();
+        let same_as_previous_row = |row: usize| {
+            (0..width)
+                .all(|column| block[[row, column]].to_bits() == block[[row - 1, column]].to_bits())
+        };
+        let same_as_block = |row: usize, previous: &Array1<f64>| {
+            (0..width).all(|column| block[[row, column]].to_bits() == previous[column].to_bits())
+        };
+        let last = &mut self.last_blocks[component.output_column()];
+        let rows = block.nrows();
+        let mut scores = Array1::zeros(rows);
+        // Rows that need a classification, and rows that copy the score of the previous row.
+        let mut classified_rows = Vec::new();
+        let mut copies_previous = vec![false; rows];
+        for (row, copies) in copies_previous.iter_mut().enumerate() {
+            if row > 0 && same_as_previous_row(row) {
+                *copies = true;
+            } else if let Some((previous, score)) = last.as_ref()
+                && row == 0
+                && same_as_block(0, previous)
+            {
+                scores[0] = *score;
+            } else {
+                classified_rows.push(row);
+            }
+        }
+        let hull = self.catalogues.hull(component);
+        let tolerance = self.options.catalogue_tolerance;
+        if classified_rows.len() == rows {
+            // No block repeats: classify the whole block and keep its scores without copies.
+            scores = hull.classify(block, tolerance)?.score;
+        } else if !classified_rows.is_empty() {
+            let classification =
+                hull.classify(block.select(Axis(0), &classified_rows).view(), tolerance)?;
+            for (&row, &score) in classified_rows.iter().zip(&classification.score) {
+                scores[row] = score;
+            }
+        }
+        for row in 1..rows {
+            if copies_previous[row] {
+                scores[row] = scores[row - 1];
+            }
+        }
+        if rows > 0 {
+            *last = Some((block.row(rows - 1).to_owned(), scores[rows - 1]));
+        }
+        Ok(scores)
+    }
 }
 
 /// Return the one-row reference design of the quadrotor example in its documented 13-variable units.

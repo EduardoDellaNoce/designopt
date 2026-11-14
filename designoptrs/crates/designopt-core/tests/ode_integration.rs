@@ -25,7 +25,7 @@ fn auxiliary_outputs_use_stored_points_and_report_additional_model_calls() {
     assert!((outputs[(1, 0)] - 2.2).abs() < 1e-14);
     assert!((outputs[(2, 0)] - 10.8).abs() < 1e-14);
     assert_eq!(result.evaluations, 2);
-    assert_eq!(result.output_evaluations, 3);
+    assert_eq!(result.output_evaluations, 1);
     let single = integrate_ode_runge_kutta_with_outputs(
         &mut model,
         array![0.0].view(),

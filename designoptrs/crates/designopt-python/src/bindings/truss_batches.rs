@@ -10,7 +10,7 @@ use designopt_truss::{
     evaluate_truss_bar_properties_fixed_material_with_options,
     evaluate_truss_bar_properties_with_options, two_bar_definition,
 };
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -145,6 +145,88 @@ impl MaterialFeasibilityEstimator for PythonMaterial<'_, '_> {
     }
 }
 
+/// Invoke a mutable Python batch material model once per evaluated batch and retain its original exception.
+/// It receives owned sample-by-element modulus and density matrices and returns a sample-by-element deficit matrix.
+/// Native code checks the returned shape and that every deficit is finite.
+struct PythonMaterialBatch<'a, 'py> {
+    py: Python<'py>,
+    callback: Bound<'py, PyAny>,
+    errors: &'a RefCell<Option<PyErr>>,
+}
+impl MaterialFeasibilityEstimator for PythonMaterialBatch<'_, '_> {
+    /// Answer one design row as a single-row batch and return its deficit row.
+    fn estimate(
+        &mut self,
+        modulus: ArrayView1<'_, f64>,
+        density: ArrayView1<'_, f64>,
+    ) -> TrussAnalysisResult<Array1<f64>> {
+        let deficits =
+            self.estimate_batch(modulus.insert_axis(Axis(0)), density.insert_axis(Axis(0)))?;
+        if deficits.nrows() != 1 {
+            return Err(TrussError::InvalidInput(
+                "material estimator batch must return one finite deficit per sample and element"
+                    .into(),
+            ));
+        }
+        Ok(deficits.row(0).to_owned())
+    }
+    /// Pass both owned matrices in one Python call and copy the returned real matrix.
+    fn estimate_batch(
+        &mut self,
+        modulus: ArrayView2<'_, f64>,
+        density: ArrayView2<'_, f64>,
+    ) -> TrussAnalysisResult<Array2<f64>> {
+        match self
+            .callback
+            .call1((
+                modulus.to_owned().into_pyarray(self.py),
+                density.to_owned().into_pyarray(self.py),
+            ))
+            .and_then(|value| Ok(value.extract::<RealArray2>()?.0))
+        {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                if self.errors.borrow().is_none() {
+                    *self.errors.borrow_mut() = Some(error);
+                }
+                Err(TrussError::Numerical(
+                    "Python material callback raised an exception".into(),
+                ))
+            }
+        }
+    }
+}
+
+/// Select the optional per-row or batch Python material callback. Supplying both raises ValueError.
+fn python_material<'a, 'py>(
+    py: Python<'py>,
+    per_row: Option<Bound<'py, PyAny>>,
+    batch: Option<Bound<'py, PyAny>>,
+    errors: &'a RefCell<Option<PyErr>>,
+) -> PyResult<Option<Box<dyn MaterialFeasibilityEstimator + 'a>>>
+where
+    'py: 'a,
+{
+    Ok(match (per_row, batch) {
+        (Some(_), Some(_)) => {
+            return Err(PyValueError::new_err(
+                "supply material_feasibility_estimator or material_feasibility_estimator_batch, not both",
+            ));
+        }
+        (Some(callback), None) => Some(Box::new(PythonMaterial {
+            py,
+            callback,
+            errors,
+        })),
+        (None, Some(callback)) => Some(Box::new(PythonMaterialBatch {
+            py,
+            callback,
+            errors,
+        })),
+        (None, None) => None,
+    })
+}
+
 /// Copy native engineering measures, structural/material deficits, column names, and optional per-row response evidence.
 fn mapping_to_python<'py>(
     py: Python<'py>,
@@ -195,26 +277,31 @@ fn py_two_bar(
 /// Return displacement, mass, absolute stress/yield ratios, and compression/Euler-load ratios.
 /// Physical columns retain thickness-radius, optional material deficits, and structural rejection.
 /// Rejected rows contain positive infinity. Arithmetic failures raise errors; they never become design rejection.
-#[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, keep_diagnostics=false))]
+/// `material_feasibility_estimator(modulus_row, density_row)` is called once per design row.
+/// `material_feasibility_estimator_batch(modulus, density)` is called once per batch with sample-by-element
+/// matrices and returns a sample-by-element deficit matrix. Supply at most one of them.
+#[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false))]
 fn py_bar_properties<'py>(
     py: Python<'py>,
     designs: RealArray2,
     definition: &PyApplicationDefinition,
     material_feasibility_estimator: Option<Bound<'py, PyAny>>,
+    material_feasibility_estimator_batch: Option<Bound<'py, PyAny>>,
     #[pyo3(from_py_with = checked_extract)] keep_diagnostics: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let errors = RefCell::new(None);
-    let mut estimator = material_feasibility_estimator.map(|callback| PythonMaterial {
+    let mut estimator = python_material(
         py,
-        callback,
-        errors: &errors,
-    });
+        material_feasibility_estimator,
+        material_feasibility_estimator_batch,
+        &errors,
+    )?;
     let result = evaluate_truss_bar_properties_with_options(
         designs.as_array(),
         &definition.inner,
         estimator
             .as_mut()
-            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+            .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
         &TrussEvaluationOptions { keep_diagnostics },
     );
     if let Some(error) = errors.borrow_mut().take() {
@@ -226,7 +313,12 @@ fn py_bar_properties<'py>(
 /// Evaluate positive radius/thickness/modulus blocks with fixed positive density and yield-strength properties.
 /// Designs have shape (samples, 3*elements). Fixed properties accept scalar, element-vector, or sample-element matrix layout.
 /// Return the same native measures and physical deficits as evaluate_truss_bar_properties, including empty-batch validation.
-#[pyfunction(name = "evaluate_truss_bar_properties_fixed_material", signature = (designs, definition, density, yield_strength, *, material_feasibility_estimator=None, keep_diagnostics=false))]
+/// The material callback forms are those of evaluate_truss_bar_properties.
+#[pyfunction(name = "evaluate_truss_bar_properties_fixed_material", signature = (designs, definition, density, yield_strength, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixed material properties and the two material callback forms are independent keywords."
+)]
 fn py_fixed_material<'py>(
     py: Python<'py>,
     designs: RealArray2,
@@ -234,16 +326,18 @@ fn py_fixed_material<'py>(
     density: &Bound<'py, PyAny>,
     yield_strength: &Bound<'py, PyAny>,
     material_feasibility_estimator: Option<Bound<'py, PyAny>>,
+    material_feasibility_estimator_batch: Option<Bound<'py, PyAny>>,
     #[pyo3(from_py_with = checked_extract)] keep_diagnostics: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let density = sample_elements(density, "density")?;
     let strength = sample_elements(yield_strength, "yield_strength")?;
     let errors = RefCell::new(None);
-    let mut estimator = material_feasibility_estimator.map(|callback| PythonMaterial {
+    let mut estimator = python_material(
         py,
-        callback,
-        errors: &errors,
-    });
+        material_feasibility_estimator,
+        material_feasibility_estimator_batch,
+        &errors,
+    )?;
     let result = evaluate_truss_bar_properties_fixed_material_with_options(
         designs.as_array(),
         &definition.inner,
@@ -251,7 +345,7 @@ fn py_fixed_material<'py>(
         strength,
         estimator
             .as_mut()
-            .map(|value| value as &mut dyn MaterialFeasibilityEstimator),
+            .map(|value| &mut **value as &mut dyn MaterialFeasibilityEstimator),
         &TrussEvaluationOptions { keep_diagnostics },
     );
     if let Some(error) = errors.borrow_mut().take() {

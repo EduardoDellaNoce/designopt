@@ -9,7 +9,9 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use designopt_applications::{QuadrotorCatalogues, QuadrotorConfig, quadrotor_uav_model};
+use designopt_applications::{
+    QuadrotorCatalogues, QuadrotorConfig, QuadrotorModel, QuadrotorOptions,
+};
 use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignEvaluation, DesignOptError,
     PreparedDeficitConversion, Result,
@@ -157,9 +159,11 @@ where
 
 /// Model and requirement adapter for one product using explicit caller-owned component catalogues.
 /// The two deficit conversions are checked and expanded once, when the evaluator is built.
+/// The quadrotor model reuses the catalogue score of a repeated component block. Searches repeat
+/// blocks often, for example a fixed A-space part or a probe that changes one coordinate.
+/// The deficits equal those of `quadrotor_uav_model`; only the hull classification work drops.
 pub struct UavVariantEvaluator<'a> {
-    config: QuadrotorConfig,
-    catalogues: &'a QuadrotorCatalogues,
+    model: QuadrotorModel<'a>,
     performance_conversion: PreparedDeficitConversion,
     physical_conversion: PreparedDeficitConversion,
 }
@@ -182,10 +186,10 @@ pub fn uav_variant_evaluator<'a>(
             "UAV variant and five-by-five requirement arrays must agree".into(),
         ));
     }
+    let config = QuadrotorConfig::new(problem.payloads[variant])?
+        .with_battery_voltage(problem.battery_voltage)?;
     Ok(UavVariantEvaluator {
-        config: QuadrotorConfig::new(problem.payloads[variant])?
-            .with_battery_voltage(problem.battery_voltage)?,
-        catalogues,
+        model: QuadrotorModel::new(config, catalogues, QuadrotorOptions::default()),
         performance_conversion: PreparedDeficitConversion::new(&DeficitConversionPolicy {
             lower_limit: Some(problem.performance_lower.row(variant).to_owned()),
             upper_limit: Some(problem.performance_upper.row(variant).to_owned()),
@@ -198,7 +202,7 @@ pub fn uav_variant_evaluator<'a>(
 impl UavSeedEvaluator for UavVariantEvaluator<'_> {
     /// Evaluate finite positive 13-variable quadrotors and return normalized original deficits and raw thrust/weight.
     fn evaluate(&mut self, designs: ArrayView2<'_, f64>) -> Result<UavSeedEvaluation> {
-        let response = quadrotor_uav_model(designs, &self.config, self.catalogues)?;
+        let response = self.model.evaluate(designs)?;
         let performance = self
             .performance_conversion
             .convert(response.performance().view())?

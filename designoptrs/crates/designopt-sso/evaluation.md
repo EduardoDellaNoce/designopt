@@ -216,6 +216,15 @@ For each A-space row, the adapter uses these visible steps:
 
 The selected candidate is an evaluated start or a verified refinement.
 A point that a solver only examines cannot become the selected design, so solver scores do not choose it.
+
+Step 3 evaluates one start per base-evaluator call by default.
+`batch_start_evaluation=true` evaluates all starts of the row in one call instead.
+It applies only with `do_not_optimize_if_initial_is_valid=false`, because only then every start is evaluated.
+The base evaluator must be row independent: each row of a call must get the deficits of a one-row call.
+Under that condition the starts, the selected designs, and `number_of_evaluations` stay the same.
+The base receives one call per A-space row instead of one call per start.
+This saves work for models with a fixed cost per call, such as host-language callbacks.
+A failing call charges all its rows. The default `false` keeps one call per start.
 Both selection policies rank validity first and physical feasibility second.
 `CompensationSelectionPolicy::PerformanceScore` is the default.
 It then prefers lower performance scores, including when both candidates are physically infeasible.
@@ -358,6 +367,18 @@ The callback receives path coordinates after optional path normalization.
 Nearby coordinates follow `normalize_witness_dimensions`.
 It must return a finite nonnegative distance.
 Callback errors remain errors; they do not become rejected model rows.
+
+The adapter asks for distances in batches through `CompensationDistance::distance_batch`.
+One request compares one query vector with a matrix of candidate rows and returns one distance per row.
+Each nearest-neighbor step makes one request, from the current row to all remaining rows in input order.
+Each A-space row makes one nearby-start request, from that row to all stored witnesses.
+The input-order path makes one single-row request per consecutive pair.
+The default `distance_batch` calls `distance` once per candidate row, in row order.
+It stops at the first error or invalid value, so a pair metric sees the same calls as before.
+Override `distance_batch` when one call per request is cheaper, for example across a language boundary.
+For `n` rows and one path start, the path then makes `n - 1` requests instead of `n(n-1)/2` pair calls.
+The batched form returns the same distances, so the path and the starts do not change.
+The built-in metrics use `PreparedDistanceMetric::distances_from`, which keeps the bits of the pair distance.
 Ties in nearby-start selection keep insertion order.
 Unrepresentable distances return a numerical error.
 Rescale A-space coordinates or enable normalization when warm-start distances overflow.

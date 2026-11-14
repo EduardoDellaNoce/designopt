@@ -50,7 +50,8 @@ use std::time::Instant;
 
 use designopt_applications::{
     CatalogueHull, CatalogueTolerance, FleetConfig, QuadrotorCatalogues, QuadrotorComponent,
-    battery_cost, drone_individual_design_model, esc_cost, frame_cost, motor_cost, propeller_cost,
+    QuadrotorModel, QuadrotorOptions, battery_cost, esc_cost, frame_cost, motor_cost,
+    propeller_cost,
 };
 use designopt_core::{
     DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, DistanceMetric, Result,
@@ -2166,14 +2167,18 @@ pub struct IndependentDesigns {
 ///
 /// Constraint values are `limit - response` for each finite lower limit, `response - limit` for
 /// each finite upper limit, then the five hull deficits. A nonpositive value meets its requirement.
+/// `model` holds the physical configuration of `fleet`. It returns the results of
+/// `drone_individual_design_model` and reuses the hull scores of the blocks that a poll step keeps.
 fn independent_response(
     problem: &UavProblem,
     variant: usize,
     fleet: &FleetConfig,
-    catalogues: &QuadrotorCatalogues,
+    model: &RefCell<QuadrotorModel<'_>>,
     design: ArrayView1<'_, f64>,
 ) -> Result<(f64, Vec<f64>, [f64; 5])> {
-    let response = drone_individual_design_model(design.insert_axis(Axis(0)), fleet, catalogues)?;
+    let response = model
+        .borrow_mut()
+        .evaluate_fleet(design.insert_axis(Axis(0)), fleet)?;
     let performance = response.performance().row(0);
     let mut component_costs = [0.0; 5];
     for (component, cost) in component_costs.iter_mut().enumerate() {
@@ -2233,8 +2238,15 @@ pub fn independent_designs(
             problem.economies_of_scale_factor,
         )?
         .with_battery_voltage(problem.battery_voltage())?;
+        // One score-reusing model per product: a poll candidate changes one coordinate, so four
+        // of the five component blocks repeat and keep their hull scores.
+        let model = RefCell::new(QuadrotorModel::new(
+            *fleet.system(),
+            catalogues,
+            QuadrotorOptions::default(),
+        ));
         let response = |design: ArrayView1<'_, f64>| {
-            independent_response(problem, variant, &fleet, catalogues, design)
+            independent_response(problem, variant, &fleet, &model, design)
         };
         let inside = |design: &Array1<f64>| {
             design.iter().enumerate().all(|(column, value)| {

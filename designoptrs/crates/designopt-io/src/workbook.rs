@@ -344,74 +344,139 @@ pub fn read_xlsx_without_sheets(
     limits: &WorkbookLimits,
     skip: &[&str],
 ) -> Result<WorkbookData> {
-    limits.validate()?;
-    let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
-    let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
-    preflight(&bytes, limits)?;
-    let mut workbook =
-        Xlsx::new(Cursor::new(bytes)).map_err(|e| io_error("parse XLSX workbook", e))?;
-    let names = workbook.sheet_names().to_vec();
-    if names.len() > limits.max_sheets {
-        return Err(invalid("workbook sheet count exceeds its limit"));
-    }
+    let (mut workbook, names) = open_checked_workbook(path, limits)?;
     let mut sheets = Vec::with_capacity(names.len());
-    let mut total = 0usize;
-    let mut total_text = 0usize;
+    let mut totals = DecodedTotals::default();
     for name in names {
         if skip.contains(&name.as_str()) {
             continue;
         }
-        let range = workbook
-            .worksheet_range_ref(&name)
-            .map_err(|e| io_error("read XLSX sheet", e))?;
-        let mut rows = Vec::new();
-        if let Some((last_row, last_col)) = range.end() {
-            let height = last_row as usize + 1;
-            let width = last_col as usize + 1;
-            let count = height
-                .checked_mul(width)
-                .ok_or_else(|| invalid("workbook grid size overflow"))?;
-            total = total
-                .checked_add(count)
-                .ok_or_else(|| invalid("workbook cell count overflow"))?;
-            if height > limits.max_rows || width > limits.max_columns || total > limits.max_cells {
-                return Err(invalid("workbook dimensions exceed their limits"));
-            }
-            rows = vec![vec![CellValue::Empty; width]; height];
-            for (row, col, cell) in range.cells() {
-                let (start_row, start_col) = range.start().unwrap_or((0, 0));
-                let text_len = match cell {
-                    DataRef::String(value)
-                    | DataRef::DateTimeIso(value)
-                    | DataRef::DurationIso(value) => value.len(),
-                    DataRef::SharedString(value) => value.len(),
-                    _ => 0,
-                };
-                total_text = total_text
-                    .checked_add(text_len)
-                    .ok_or_else(|| invalid("retained workbook text length overflow"))?;
-                if text_len > limits.max_text_bytes || total_text > limits.zip.max_total_bytes {
-                    return Err(invalid("retained workbook text exceeds its byte limit"));
-                }
-                let value = match cell {
-                    DataRef::Empty => CellValue::Empty,
-                    DataRef::Int(value) => CellValue::Number(*value as f64),
-                    DataRef::Float(value) => CellValue::Number(*value),
-                    DataRef::String(value) => decode_text(value.clone(), limits)?,
-                    DataRef::SharedString(value) => decode_text((*value).to_owned(), limits)?,
-                    DataRef::Bool(value) => CellValue::Bool(*value),
-                    DataRef::Error(value) => CellValue::Error(value.to_string()),
-                    DataRef::DateTime(value) => CellValue::DateTime(value.to_string()),
-                    DataRef::DateTimeIso(value) | DataRef::DurationIso(value) => {
-                        CellValue::DateTime(value.clone())
-                    }
-                };
-                rows[start_row as usize + row][start_col as usize + col] = value;
-            }
-        }
-        sheets.push(Sheet { name, rows });
+        sheets.push(decode_sheet(&mut workbook, name, limits, &mut totals)?);
     }
     Ok(WorkbookData { sheets })
+}
+
+/// Choice of the one sheet that `read_xlsx_sheet` decodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SheetSelection<'a> {
+    /// The first sheet in workbook order.
+    First,
+    /// The sheet whose name matches exactly.
+    Named(&'a str),
+}
+
+/// Read one sheet of a bounded XLSX file, chosen by position or exact name, and leave the others undecoded.
+///
+/// Inputs: the file path, the resource limits, and the sheet selection.
+/// Output: the selected sheet with the cells of `read_xlsx`, or `None` when the workbook has no such sheet.
+/// The file-level ZIP preflight and the sheet count check still inspect the whole file, as in `read_xlsx`.
+/// That preflight is the security bound. Only the selected sheet is decoded, so only its cells count
+/// against the per-sheet dimension, total cell, and retained-text limits.
+/// An unused sheet that would fail only in the decode stage therefore does not block this read.
+/// This saves the decode and the dense cell grid of every other sheet.
+pub fn read_xlsx_sheet(
+    path: impl AsRef<Path>,
+    limits: &WorkbookLimits,
+    selection: SheetSelection<'_>,
+) -> Result<Option<Sheet>> {
+    let (mut workbook, names) = open_checked_workbook(path, limits)?;
+    let selected = match selection {
+        SheetSelection::First => names.into_iter().next(),
+        SheetSelection::Named(wanted) => names.into_iter().find(|name| name == wanted),
+    };
+    selected
+        .map(|name| decode_sheet(&mut workbook, name, limits, &mut DecodedTotals::default()))
+        .transpose()
+}
+
+/// An XLSX parser over the bounded in-memory file bytes.
+type WorkbookParser = Xlsx<Cursor<Vec<u8>>>;
+
+/// Validate the limits, read the bounded file, run the file-level preflight, and parse the workbook.
+/// Return the parser and the sheet names in workbook order. A sheet count above the limit is an error.
+fn open_checked_workbook(
+    path: impl AsRef<Path>,
+    limits: &WorkbookLimits,
+) -> Result<(WorkbookParser, Vec<String>)> {
+    limits.validate()?;
+    let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
+    let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
+    preflight(&bytes, limits)?;
+    let workbook = Xlsx::new(Cursor::new(bytes)).map_err(|e| io_error("parse XLSX workbook", e))?;
+    let names = workbook.sheet_names().to_vec();
+    if names.len() > limits.max_sheets {
+        return Err(invalid("workbook sheet count exceeds its limit"));
+    }
+    Ok((workbook, names))
+}
+
+/// Running dense-cell and retained-text totals over the sheets that one read decodes.
+#[derive(Default)]
+struct DecodedTotals {
+    cells: usize,
+    text_bytes: usize,
+}
+
+/// Decode one named sheet into a dense typed grid that preserves leading blank positions.
+/// Add its bounding rectangle and its text to `totals`, and reject the sheet when a limit is exceeded.
+fn decode_sheet(
+    workbook: &mut WorkbookParser,
+    name: String,
+    limits: &WorkbookLimits,
+    totals: &mut DecodedTotals,
+) -> Result<Sheet> {
+    let range = workbook
+        .worksheet_range_ref(&name)
+        .map_err(|e| io_error("read XLSX sheet", e))?;
+    let mut rows = Vec::new();
+    if let Some((last_row, last_col)) = range.end() {
+        let height = last_row as usize + 1;
+        let width = last_col as usize + 1;
+        let count = height
+            .checked_mul(width)
+            .ok_or_else(|| invalid("workbook grid size overflow"))?;
+        totals.cells = totals
+            .cells
+            .checked_add(count)
+            .ok_or_else(|| invalid("workbook cell count overflow"))?;
+        if height > limits.max_rows || width > limits.max_columns || totals.cells > limits.max_cells
+        {
+            return Err(invalid("workbook dimensions exceed their limits"));
+        }
+        rows = vec![vec![CellValue::Empty; width]; height];
+        for (row, col, cell) in range.cells() {
+            let (start_row, start_col) = range.start().unwrap_or((0, 0));
+            let text_len = match cell {
+                DataRef::String(value)
+                | DataRef::DateTimeIso(value)
+                | DataRef::DurationIso(value) => value.len(),
+                DataRef::SharedString(value) => value.len(),
+                _ => 0,
+            };
+            totals.text_bytes = totals
+                .text_bytes
+                .checked_add(text_len)
+                .ok_or_else(|| invalid("retained workbook text length overflow"))?;
+            if text_len > limits.max_text_bytes || totals.text_bytes > limits.zip.max_total_bytes {
+                return Err(invalid("retained workbook text exceeds its byte limit"));
+            }
+            let value = match cell {
+                DataRef::Empty => CellValue::Empty,
+                DataRef::Int(value) => CellValue::Number(*value as f64),
+                DataRef::Float(value) => CellValue::Number(*value),
+                DataRef::String(value) => decode_text(value.clone(), limits)?,
+                DataRef::SharedString(value) => decode_text((*value).to_owned(), limits)?,
+                DataRef::Bool(value) => CellValue::Bool(*value),
+                DataRef::Error(value) => CellValue::Error(value.to_string()),
+                DataRef::DateTime(value) => CellValue::DateTime(value.to_string()),
+                DataRef::DateTimeIso(value) | DataRef::DurationIso(value) => {
+                    CellValue::DateTime(value.clone())
+                }
+            };
+            rows[start_row as usize + row][start_col as usize + col] = value;
+        }
+    }
+    Ok(Sheet { name, rows })
 }
 
 /// The legacy Excel palette that an `indexed` fill color addresses, as red, green, and blue bytes.

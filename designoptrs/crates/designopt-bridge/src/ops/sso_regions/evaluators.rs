@@ -10,7 +10,7 @@ use designopt_core::{
     StatisticalDistance,
 };
 use designopt_sso::evaluation::*;
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use ndarray::{Array1, ArrayView1, ArrayView2, Axis};
 
 /// Read path_policy inputs with strict typed values and unchanged native defaults.
 fn path_policy(value: &Value) -> BridgeResult<CompensationPathPolicy> {
@@ -133,6 +133,7 @@ fn compensation_options(dictionary: Option<&Value>) -> BridgeResult<Compensation
                 "do_not_optimize_if_initial_is_valid" => {
                     options.do_not_optimize_if_initial_is_valid = read(value)?
                 }
+                "batch_start_evaluation" => options.batch_start_evaluation = read(value)?,
                 "maximum_optimizations" => options.maximum_optimizations = read(value)?,
                 "maximum_closest" => options.maximum_closest = read(value)?,
                 "append_new_closest" => options.append_new_closest = read(value)?,
@@ -361,7 +362,8 @@ impl DeficitScore for HostScore {
             .map_err(native_callback)
     }
 }
-/// Host A-coordinate distance adapter. Native code validates the returned real distance.
+/// Host A-coordinate pair distance adapter. Native code validates the returned real distance.
+/// The native default of `distance_batch` calls it once per candidate row.
 struct HostDistance {
     callback: CallbackRef,
     slot: LatchSlot,
@@ -382,6 +384,43 @@ impl CompensationDistance for HostDistance {
             .map_err(native_callback)
     }
 }
+/// Host A-coordinate batch distance adapter: one host call per native distance request.
+/// The callback receives a copied query vector and a copied candidate matrix with one row per candidate.
+/// It returns one real distance per candidate row. Native code validates the length and every value.
+struct HostDistanceBatch {
+    callback: CallbackRef,
+    slot: LatchSlot,
+}
+impl CompensationDistance for HostDistanceBatch {
+    /// Answer one pair as a single-row batch request and return its only distance.
+    fn distance(
+        &mut self,
+        first: ArrayView1<'_, f64>,
+        second: ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<f64> {
+        let distances = self.distance_batch(first, second.insert_axis(Axis(0)))?;
+        if distances.len() != 1 {
+            return Err(designopt_core::DesignOptError::Numerical(
+                "custom compensation distances must hold one value per candidate row".into(),
+            ));
+        }
+        Ok(distances[0])
+    }
+    /// Pass the copied query vector and candidate matrix once and return the host's real vector.
+    fn distance_batch(
+        &mut self,
+        query: ArrayView1<'_, f64>,
+        candidates: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<Array1<f64>> {
+        self.slot
+            .invoke(
+                &self.callback,
+                vec![array_value(&query), array_value(&candidates)],
+            )
+            .and_then(|value| vector(&value))
+            .map_err(native_callback)
+    }
+}
 /// Independent optional ranking and distance callbacks for a native compensation evaluator.
 #[derive(Default)]
 pub(super) struct CallbackSet {
@@ -389,7 +428,8 @@ pub(super) struct CallbackSet {
     performance_bad: Option<HostScore>,
     physical_good: Option<HostScore>,
     physical_bad: Option<HostScore>,
-    distance: Option<HostDistance>,
+    /// A pair or batch host distance. The two host forms have different callback signatures.
+    distance: Option<Box<dyn CompensationDistance>>,
 }
 impl CallbackSet {
     /// Parse independent scorer keys and preserve None for omitted hooks.
@@ -465,7 +505,7 @@ impl CallbackSet {
             distance: self
                 .distance
                 .as_mut()
-                .map(|v| v as &mut dyn CompensationDistance),
+                .map(|v| &mut **v as &mut dyn CompensationDistance),
         }
     }
 }
@@ -746,15 +786,23 @@ fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let slot = LatchSlot::default();
     slot.activate(context);
     let mut callbacks = CallbackSet::parse(args.optional("scorers"), &slot)?;
-    callbacks.distance = args
-        .optional("distance")
-        .map(|value| {
-            Ok::<_, BridgeError>(HostDistance {
-                callback: value.as_callback()?.clone(),
-                slot: slot.clone(),
-            })
-        })
-        .transpose()?;
+    // The pair form receives two A vectors. The batch form receives one query and a candidate matrix.
+    callbacks.distance = match (args.optional("distance"), args.optional("distance_batch")) {
+        (Some(_), Some(_)) => {
+            return Err(BridgeError::invalid(
+                "supply distance or distance_batch, not both",
+            ));
+        }
+        (Some(value), None) => Some(Box::new(HostDistance {
+            callback: value.as_callback()?.clone(),
+            slot: slot.clone(),
+        }) as Box<dyn CompensationDistance>),
+        (None, Some(value)) => Some(Box::new(HostDistanceBatch {
+            callback: value.as_callback()?.clone(),
+            slot: slot.clone(),
+        }) as Box<dyn CompensationDistance>),
+        (None, None) => None,
+    };
     let precomputed = args
         .optional("precomputed_designs")
         .map(matrix)
@@ -1007,7 +1055,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "NativeEvaluator.compensation",
                 family: "sso_regions",
-                doc: "Optimize native B-space coordinates for fixed A-space rows with the sequential solver. A selected row is an evaluated start or a verified refinement.",
+                doc: "Optimize native B-space coordinates for fixed A-space rows with the sequential solver. A selected row is an evaluated start or a verified refinement. A custom distance is either distance(first, second) -> real, called once per A-space pair, or distance_batch(query, candidates) -> one real per candidate row, called once per native request. Supply at most one form.",
                 params: &[
                     p("base", Object),
                     p("a_mask", BoolArray),
@@ -1016,6 +1064,7 @@ pub(super) fn register(registry: &mut Registry) {
                     k("options", Optional(&Record), "None"),
                     k("precomputed_designs", Optional(&RealArray), "None"),
                     k("distance", Optional(&Callback), "None"),
+                    k("distance_batch", Optional(&Callback), "None"),
                     k("scorers", Optional(&Record), "None"),
                 ],
                 run: compensation,

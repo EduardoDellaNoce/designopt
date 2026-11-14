@@ -19,7 +19,7 @@ use designopt_core::{DesignBox, DesignEvaluator, DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv, write_csv};
 use designopt_io::literals::{LiteralLimits, SpreadsheetValue, parse_spreadsheet_value};
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write_xlsx,
+    CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx_sheet, write_xlsx,
 };
 use designopt_regions::{GeometryStatus, MeasureEstimate, Region};
 use ndarray::Array1;
@@ -153,7 +153,8 @@ fn batch_literal_value(value: SpreadsheetValue) -> BatchOptionValue {
 /// Read literal batch configurations from native CSV or XLSX/XLSM tables.
 /// Require unique exact `id` and `reference_id` headers. Trim identifiers and retain source-row order.
 /// A blank or repeated `id` fails. A nonblank `reference_id` must name an `id` of the same table.
-/// Workbook selection is explicit or uses the first sheet. Readers never evaluate formulas or launch external programs.
+/// Workbook selection is explicit or uses the first sheet. Only the selected sheet is decoded; the file-level
+/// workbook preflight still checks every entry. Readers never evaluate formulas or launch external programs.
 pub fn read_batch_cases(
     path: impl AsRef<Path>,
     options: &BatchTableOptions,
@@ -179,15 +180,12 @@ pub fn read_batch_cases(
                 .collect::<Vec<Vec<CellValue>>>()
         }
         "xlsx" | "xlsm" => {
-            let workbook = read_xlsx(path, &options.workbook)?;
-            let sheet = match &options.sheet {
-                Some(name) => workbook
-                    .sheets
-                    .into_iter()
-                    .find(|sheet| &sheet.name == name),
-                None => workbook.sheets.into_iter().next(),
+            // Decode only the selected sheet. The file-level preflight still checks the whole workbook.
+            let selection = match &options.sheet {
+                Some(name) => SheetSelection::Named(name),
+                None => SheetSelection::First,
             };
-            sheet
+            read_xlsx_sheet(path, &options.workbook, selection)?
                 .ok_or_else(|| {
                     DesignOptError::InvalidInput("batch workbook has no selected sheet".into())
                 })?

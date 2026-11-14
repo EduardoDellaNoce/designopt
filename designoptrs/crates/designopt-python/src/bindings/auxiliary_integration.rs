@@ -52,7 +52,9 @@ impl PyOdeEvaluation {
 /// Native derivative stages use interval-start inputs. Auxiliary calls use each stored
 /// state and that time's input. Auto detects outputs on multi-time requests; required
 /// also evaluates a single initial time; disabled makes no additional output calls.
-/// Return complete reached intervals with separate derivative and output counts.
+/// The first stage of each interval evaluates the stored start point, so its output is reused;
+/// usually only the last time row needs an additional call.
+/// Return complete reached intervals with separate derivative and additional output counts.
 #[pyfunction(name = "integrate_ode_runge_kutta_with_outputs", signature = (ode, times, initial_state, *, external_input=None, options=None, output_policy="auto"))]
 fn py_integrate_outputs<'py>(
     py: Python<'py>,

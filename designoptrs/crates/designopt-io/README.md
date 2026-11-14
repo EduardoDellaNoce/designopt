@@ -114,6 +114,11 @@ Use `workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx, write
 Leading blanks keep their positions. Trailing blank rows and columns are omitted when reading.
 Missing cells remain `Empty`. They do not become zero or NaN.
 
+`read_xlsx_sheet(path, &limits, SheetSelection::First)` or `SheetSelection::Named(name)` decodes one sheet only.
+It returns `None` when no sheet matches. The file-level ZIP preflight still inspects every entry.
+The other sheets are not decoded, so their per-sheet and retained-text limits do not apply.
+`read_xlsx_without_sheets` instead names the sheets to leave unread.
+
 The reader uses [calamine](https://docs.rs/calamine/0.37.0/calamine/).
 The writer uses [rust_xlsxwriter](https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/).
 Both are native Rust libraries. These dependency APIs were checked against their official documentation.

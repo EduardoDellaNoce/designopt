@@ -1563,10 +1563,36 @@ impl Default for CompensationDistancePolicy {
     }
 }
 
-/// Compare two finite, equal-width A-space vectors with a mutable native distance function.
+/// Compare finite, equal-width A-space vectors with a mutable native distance function.
+///
+/// The compensation adapter asks for distances in batches: one query vector against a matrix of candidate rows.
+/// The nearest-neighbor path makes one batch request per step, from the current row to every remaining row.
+/// The nearby-start search makes one batch request per A-space row, from that row to every stored witness.
+/// The input-order path makes one single-row request per consecutive pair.
 pub trait CompensationDistance {
     /// Return a finite nonnegative distance. Path vectors may be normalized; nearby-start vectors follow normalize_witness_dimensions.
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64>;
+
+    /// Return the distance from `query` to each row of `candidates`, in row order.
+    ///
+    /// Inputs: one finite query vector and a finite matrix with one candidate vector of the same width per row.
+    /// Output: one finite nonnegative distance per candidate row.
+    /// The default calls `distance(query, row)` once per row, in row order. It stops at the first error,
+    /// or at the first value that is not finite and nonnegative. It therefore makes the same calls and
+    /// reports the same error as one pair comparison per candidate.
+    /// Override it to answer a whole request in one call, for example across a language boundary.
+    /// A stateful implementation then sees one call per request instead of one call per pair.
+    fn distance_batch(
+        &mut self,
+        query: ArrayView1<'_, f64>,
+        candidates: ArrayView2<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        let mut distances = Array1::zeros(candidates.nrows());
+        for (candidate, distance) in candidates.rows().into_iter().zip(distances.iter_mut()) {
+            *distance = checked_custom_distance(self.distance(query, candidate)?)?;
+        }
+        Ok(distances)
+    }
 }
 
 impl<F> CompensationDistance for F
@@ -1577,6 +1603,16 @@ where
     fn distance(&mut self, first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> Result<f64> {
         self(first, second)
     }
+}
+
+/// Return a custom distance unchanged when it is finite and nonnegative, or a numerical error.
+fn checked_custom_distance(distance: f64) -> Result<f64> {
+    if !distance.is_finite() || distance < 0.0 {
+        return Err(DesignOptError::Numerical(
+            "custom compensation distance must be finite and nonnegative".into(),
+        ));
+    }
+    Ok(distance)
 }
 
 /// Optional mutable scorer and distance callbacks for one compensation operation.
@@ -1609,6 +1645,13 @@ pub struct CompensationOptions {
     pub use_additional: bool,
     /// Stop testing initial starts when one is a valid design.
     pub do_not_optimize_if_initial_is_valid: bool,
+    /// Evaluate all starts of one A-space row in one base-evaluator call. Default false.
+    /// It applies only when `do_not_optimize_if_initial_is_valid` is false, because then every start is evaluated.
+    /// The base evaluator must be row independent: each row of a call must get the deficits of a one-row call.
+    /// Then the selected designs and the row counts stay the same, and the base receives one call per row
+    /// instead of one call per start. A failing call charges all its rows to `number_of_evaluations`.
+    #[serde(default)]
+    pub batch_start_evaluation: bool,
     /// Solver-start cap per A-space row. `None` tries every ranked start until a valid design is found.
     pub maximum_optimizations: Option<usize>,
     /// Nearby cached start cap per A-space row. `None` uses all cached designs.
@@ -1658,6 +1701,7 @@ impl Default for CompensationOptions {
             use_center: true,
             use_additional: true,
             do_not_optimize_if_initial_is_valid: true,
+            batch_start_evaluation: false,
             maximum_optimizations: None,
             maximum_closest: None,
             append_new_closest: false,
@@ -2062,6 +2106,62 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 let mut row_evaluations = 0usize;
                 let mut shortcut = false;
                 let row_result: Result<()> = (|| {
+                    // Option: every start is evaluated, so a row-independent base can answer them in one call.
+                    let batched_starts = if self.options.batch_start_evaluation
+                        && !self.options.do_not_optimize_if_initial_is_valid
+                    {
+                        let mut full = Array2::zeros((
+                            starts.len(),
+                            self.space.a_indices.len() + self.space.b_indices.len(),
+                        ));
+                        for (row, start) in starts.iter().enumerate() {
+                            validate_b(start.view(), &self.space.b_bounds)?;
+                            full.row_mut(row)
+                                .assign(&self.space.full_design(a, start.view())?);
+                        }
+                        // A failing call charges all its rows, as one-row calls charge each attempted row.
+                        row_evaluations += starts.len();
+                        let evaluation = self.base.evaluate(full.view())?;
+                        validate_evaluation_rows(&evaluation, starts.len())?;
+                        let widths = requirement_widths(&evaluation);
+                        if let Some(expected) =
+                            self.options.requirement_widths.or(self.observed_widths)
+                            && expected != widths
+                        {
+                            return Err(DesignOptError::Evaluation(
+                                "compensation model changed declared or observed requirement widths"
+                                    .into(),
+                            ));
+                        }
+                        self.observed_widths = Some(widths);
+                        let mut candidates = Vec::with_capacity(starts.len());
+                        for (row, start) in starts.iter().enumerate() {
+                            let rows = Slice::from(row..row + 1);
+                            let single = DesignEvaluation::new(
+                                evaluation
+                                    .performance_deficit()
+                                    .slice_axis(Axis(0), rows)
+                                    .to_owned(),
+                                evaluation
+                                    .physical_feasibility_deficit()
+                                    .slice_axis(Axis(0), rows)
+                                    .to_owned(),
+                            )?;
+                            let candidate = self.options.scoring.candidate_with_scorers(
+                                start.clone(),
+                                single,
+                                &mut callbacks.scorers,
+                            )?;
+                            if !self.options.noisy_repeats {
+                                evaluation_cache
+                                    .insert(exact_value_key(start.view()), candidate.clone());
+                            }
+                            candidates.push(candidate);
+                        }
+                        Some(candidates)
+                    } else {
+                        None
+                    };
                     let objective_callback =
                         |b: ArrayView1<'_, f64>| -> Result<CompensationCandidate> {
                             validate_b(b, &self.space.b_bounds)?;
@@ -2102,15 +2202,24 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                         physical_weights: self.options.scoring.physical_weights.clone(),
                     };
                     let mut initial = Vec::new();
-                    for start in starts {
-                        let candidate = objective.evaluate(start.view())?;
-                        attempted_starts += 1;
-                        keep_better_candidate(&mut best, &candidate, selection_policy);
-                        shortcut =
-                            candidate.valid && self.options.do_not_optimize_if_initial_is_valid;
-                        initial.push(candidate);
-                        if shortcut {
-                            break;
+                    if let Some(candidates) = batched_starts {
+                        // The shortcut is disabled here, so every start competes, in start order.
+                        for candidate in candidates {
+                            attempted_starts += 1;
+                            keep_better_candidate(&mut best, &candidate, selection_policy);
+                            initial.push(candidate);
+                        }
+                    } else {
+                        for start in starts {
+                            let candidate = objective.evaluate(start.view())?;
+                            attempted_starts += 1;
+                            keep_better_candidate(&mut best, &candidate, selection_policy);
+                            shortcut =
+                                candidate.valid && self.options.do_not_optimize_if_initial_is_valid;
+                            initial.push(candidate);
+                            if shortcut {
+                                break;
+                            }
                         }
                     }
                     if !shortcut {
@@ -2341,19 +2450,12 @@ fn compensation_starts(
             let metric =
                 prepare_compensation_metric(witnesses.view(), &options.distance, custom.is_some())?;
             observed_metric = metric.as_ref().map(|prepared| prepared.metric().clone());
-            let mut distances = (0..cached.len())
-                .map(|row| {
-                    Ok((
-                        row,
-                        compensation_distance(
-                            metric.as_ref(),
-                            custom,
-                            query.row(0),
-                            witnesses.row(row),
-                        )?,
-                    ))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            // One request gives the distance from this A-space row to every stored witness.
+            let mut distances: Vec<(usize, f64)> =
+                compensation_distances(metric.as_ref(), custom, query.row(0), witnesses.view())?
+                    .into_iter()
+                    .enumerate()
+                    .collect();
             // Order by distance, then by insertion index, as a stable sort by distance does.
             // A finite cap selects its nearest rows first, so only those rows are sorted.
             let nearer = |first: &(usize, f64), second: &(usize, f64)| {
@@ -2431,27 +2533,37 @@ fn prepare_compensation_metric(
     }))
 }
 
-/// Compare one finite pair using fixed shared-core parameters or a mutable override, rejecting invalid custom results.
-fn compensation_distance(
+/// Compare one finite query with each finite candidate row, in row order, and return one distance per row.
+///
+/// The prepared shared-core metric answers with the bits of its pair distance and its first pair error.
+/// A custom callback answers through `CompensationDistance::distance_batch`, one call per request.
+/// Its result must have one finite nonnegative value per candidate row; otherwise a numerical error returns.
+/// Built-in results are finite and nonnegative already.
+fn compensation_distances(
     metric: Option<&PreparedDistanceMetric>,
     custom: &mut Option<&mut dyn CompensationDistance>,
-    a: ArrayView1<'_, f64>,
-    b: ArrayView1<'_, f64>,
-) -> Result<f64> {
-    let distance = if let Some(callback) = custom {
-        callback.distance(a, b)?
+    query: ArrayView1<'_, f64>,
+    candidates: ArrayView2<'_, f64>,
+) -> Result<Array1<f64>> {
+    let mut distances = if let Some(callback) = custom {
+        let distances = callback.distance_batch(query, candidates)?;
+        if distances.len() != candidates.nrows() {
+            return Err(DesignOptError::Numerical(
+                "custom compensation distances must hold one value per candidate row".into(),
+            ));
+        }
+        for &distance in &distances {
+            checked_custom_distance(distance)?;
+        }
+        distances
     } else {
         metric
             .expect("a comparison requires a prepared population metric")
-            .distance(a, b)?
+            .distances_from(query, candidates)?
     };
-    if !distance.is_finite() || distance < 0.0 {
-        return Err(DesignOptError::Numerical(
-            "custom compensation distance must be finite and nonnegative".into(),
-        ));
-    }
     // Both signs of zero represent the same distance, so stable ordering must preserve earlier evidence.
-    Ok(if distance == 0.0 { 0.0 } else { distance })
+    distances.mapv_inplace(|distance| if distance == 0.0 { 0.0 } else { distance });
+    Ok(distances)
 }
 
 /// Largest pair-distance table of a nearest-neighbor path with several starts: 2^22 cells, 32 MiB.
@@ -2460,7 +2572,10 @@ const MAXIMUM_PATH_TABLE_CELLS: usize = 1 << 22;
 
 /// Build input-order or configured-metric nearest-neighbor traversal with an explicit starting-row work cap.
 /// Path entries index original input rows. Equal distances prefer the first remaining input row.
+/// Each nearest-neighbor step makes one distance request from the current row to all remaining rows.
+/// A custom callback therefore receives `rows - 1` requests per path start instead of one call per pair.
 /// With several starts and a built-in metric, each ordered pair distance is computed once and reused.
+/// Return the order, the entering-segment distances, and the prepared path metric (`None` for a custom callback).
 fn compensation_path(
     samples: ArrayView2<'_, f64>,
     policy: &CompensationPathPolicy,
@@ -2476,12 +2591,15 @@ fn compensation_path(
             let order: Vec<usize> = (0..samples.nrows()).collect();
             let mut distance = vec![0.0];
             for row in 1..samples.nrows() {
-                distance.push(compensation_distance(
-                    metric.as_ref(),
-                    custom,
-                    samples.row(row - 1),
-                    samples.row(row),
-                )?);
+                // Each consecutive pair is a single-row request.
+                distance.push(
+                    compensation_distances(
+                        metric.as_ref(),
+                        custom,
+                        samples.row(row - 1),
+                        samples.slice_axis(Axis(0), Slice::from(row..row + 1)),
+                    )?[0],
+                );
             }
             return Ok((order, distance, metric));
         }
@@ -2520,8 +2638,9 @@ fn compensation_path(
     let metric = prepare_compensation_metric(coordinates.view(), metric_policy, custom.is_some())?;
     // With several starts, the walks ask for the same ordered pairs again. A built-in metric is a pure
     // function, so one table of the computed distances serves every walk with the same values. NaN
-    // marks a pair not yet computed; a distance is never NaN. A custom callback can hold state, so it is
-    // called for every request as before. The table stays below `MAXIMUM_PATH_TABLE_CELLS`.
+    // marks a pair not yet computed; a distance is never NaN. A step requests only its missing pairs.
+    // A custom callback can hold state, so it receives every request as before. The table stays below
+    // `MAXIMUM_PATH_TABLE_CELLS`.
     let rows = samples.nrows();
     let use_table = starts > 1
         && custom.is_none()
@@ -2536,41 +2655,52 @@ fn compensation_path(
     let mut best = None;
     let mut best_maximum = f64::INFINITY;
     for initial in 0..starts {
-        let mut remaining = vec![true; samples.nrows()];
-        remaining[initial] = false;
+        // Unvisited rows, kept in input order so that ties prefer the earliest remaining input row.
+        let mut remaining: Vec<usize> = (0..rows).filter(|&row| row != initial).collect();
         let mut order = vec![initial];
         let mut distances = vec![0.0_f64];
-        while order.len() < samples.nrows() {
+        while !remaining.is_empty() {
             let current = *order.last().expect("path has a starting row");
-            let mut nearest: Option<(usize, f64)> = None;
-            for (candidate, &unvisited) in remaining.iter().enumerate() {
-                if unvisited {
-                    let mut pair_distance = || {
-                        compensation_distance(
-                            metric.as_ref(),
-                            custom,
-                            coordinates.row(current),
-                            coordinates.row(candidate),
-                        )
-                    };
-                    let distance = if use_table {
-                        let cell = &mut table[current * rows + candidate];
-                        if cell.is_nan() {
-                            *cell = pair_distance()?;
-                        }
-                        *cell
-                    } else {
-                        pair_distance()?
-                    };
-                    if nearest.is_none_or(|old| distance < old.1) {
-                        nearest = Some((candidate, distance));
+            // One request gives the distances from the current row to every remaining row.
+            let step = if use_table {
+                let missing: Vec<usize> = remaining
+                    .iter()
+                    .copied()
+                    .filter(|&candidate| table[current * rows + candidate].is_nan())
+                    .collect();
+                if !missing.is_empty() {
+                    let computed = compensation_distances(
+                        metric.as_ref(),
+                        custom,
+                        coordinates.row(current),
+                        coordinates.select(Axis(0), &missing).view(),
+                    )?;
+                    for (&candidate, &distance) in missing.iter().zip(&computed) {
+                        table[current * rows + candidate] = distance;
                     }
                 }
+                Array1::from_iter(
+                    remaining
+                        .iter()
+                        .map(|&candidate| table[current * rows + candidate]),
+                )
+            } else {
+                compensation_distances(
+                    metric.as_ref(),
+                    custom,
+                    coordinates.row(current),
+                    coordinates.select(Axis(0), &remaining).view(),
+                )?
+            };
+            // The nearest row is the first strict minimum, so equal distances keep the earlier row.
+            let mut nearest = 0;
+            for position in 1..step.len() {
+                if step[position] < step[nearest] {
+                    nearest = position;
+                }
             }
-            let (next, distance) = nearest.expect("an unvisited row exists");
-            remaining[next] = false;
-            order.push(next);
-            distances.push(distance);
+            order.push(remaining.remove(nearest));
+            distances.push(step[nearest]);
         }
         let maximum = distances.iter().copied().fold(0.0, f64::max);
         if maximum < best_maximum {

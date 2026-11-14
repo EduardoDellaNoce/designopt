@@ -132,6 +132,46 @@ impl PreparedDistanceMetric {
         self.distance_prevalidated(first, second, &mut workspace)
     }
 
+    /// Compare one query vector with each row of a point matrix and return one distance per row, in row order.
+    ///
+    /// Inputs: a query of the prepared dimension and a matrix with one candidate point per row.
+    /// Both must hold finite values. An empty matrix returns an empty vector without any check.
+    /// Output: finite nonnegative distances. Each value has the bits of `distance(query, row)`.
+    /// The first failing row decides the error, so the error equals that of a loop of `distance` calls.
+    ///
+    /// The query is checked once, before the first row. Each row is checked when its comparison starts.
+    /// One temporary workspace serves all rows. Compared with repeated `distance` calls, this removes
+    /// one vector check and one workspace per pair. The arithmetic of each pair does not change.
+    pub fn distances_from(
+        &self,
+        query: ArrayView1<'_, f64>,
+        points: ArrayView2<'_, f64>,
+    ) -> Result<Array1<f64>> {
+        let mut distances = Array1::zeros(points.nrows());
+        if points.nrows() == 0 {
+            return Ok(distances);
+        }
+        let invalid = || {
+            DesignOptError::InvalidInput(
+                "distance points must be finite vectors matching the prepared dimension".into(),
+            )
+        };
+        if query.len() != self.dimension
+            || points.ncols() != self.dimension
+            || query.iter().any(|value| !value.is_finite())
+        {
+            return Err(invalid());
+        }
+        let mut workspace = DistanceWorkspace::new(self);
+        for (point, distance) in points.rows().into_iter().zip(distances.iter_mut()) {
+            if point.iter().any(|value| !value.is_finite()) {
+                return Err(invalid());
+            }
+            *distance = self.distance_prevalidated(query, point, &mut workspace)?;
+        }
+        Ok(distances)
+    }
+
     /// Compare finite vectors whose lengths match this metric's dimension.
     /// Callers validate both vectors. Use any workspace; it only holds Minkowski differences.
     /// Return the same finite nonnegative distance or numerical error as `distance`.
