@@ -105,6 +105,7 @@ impl PreparedDistanceMetric {
             dimension,
             metric: DistanceMetric::Mahalanobis { inverse_covariance },
             transform: Some(transform),
+            standard_deviations: None,
         })
     }
 

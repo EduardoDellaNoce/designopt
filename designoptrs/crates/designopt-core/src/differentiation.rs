@@ -132,6 +132,8 @@ pub fn finite_differences_coefficients(
 /// Return one derivative per input value. Shift the full stencil near either endpoint.
 /// Subtract each target's base value before applying nonzero-order weights to reduce cancellation.
 /// Polynomial reproduction assumes uniform sample spacing and sufficient smoothness across every stencil.
+/// The weights depend only on the target position inside its stencil, so at most `stencil_width` weight sets exist.
+/// Each set is solved once, at its first target, and reused for later targets with the same position.
 pub fn finite_differences_derivative(
     values: ArrayView1<'_, f64>,
     step: f64,
@@ -147,14 +149,21 @@ pub fn finite_differences_derivative(
         return Err(DesignOptError::InvalidInput("signal differentiation requires finite values, positive finite spacing, and a valid stencil width".into()));
     }
     let mut derivative = Array1::zeros(values.len());
+    // Index `target - start` selects the weights; interior targets all share one entry.
+    let mut cached_weights: Vec<Option<Array1<f64>>> = vec![None; stencil_width];
     for target in 0..values.len() {
         let start = target
             .saturating_sub(stencil_width / 2)
             .min(values.len() - stencil_width);
-        let offsets = Array1::from_iter(
-            (start..start + stencil_width).map(|index| index as f64 - target as f64),
-        );
-        let weights = finite_differences_coefficients(offsets.view(), order)?;
+        let weights = match &mut cached_weights[target - start] {
+            Some(weights) => weights,
+            empty => {
+                let offsets = Array1::from_iter(
+                    (start..start + stencil_width).map(|index| index as f64 - target as f64),
+                );
+                empty.insert(finite_differences_coefficients(offsets.view(), order)?)
+            }
+        };
         let base = if order == 0 { 0.0 } else { values[target] };
         let mut result = 0.0;
         for (index, weight) in weights.iter().enumerate() {
@@ -196,7 +205,9 @@ pub struct DifferentiationOptions {
     pub bounds: Option<DesignBox>,
     /// Maximum number of evaluated model rows. `None` means no explicit limit.
     pub max_evaluations: Option<usize>,
-    /// Positive maximum rows sent to one model call. Batches do not span different base samples.
+    /// Positive maximum rows sent to one model call. Defaults to 1024.
+    /// One call holds the complete stencil rows of one or more consecutive base samples.
+    /// A stencil with more rows than this size is split over several calls of its own.
     pub evaluation_batch_size: usize,
     /// Retain stencil points, model values, and actual physical steps.
     pub retain_diagnostics: bool,
@@ -265,6 +276,8 @@ pub struct DifferentiationResult {
 ///
 /// The mutable model receives finite design batches and returns one finite output row per design row.
 /// Output width must remain constant. Return only complete sample derivatives when the evaluation budget ends.
+/// A stencil plan does not depend on model values. Plans of consecutive samples therefore share one model call,
+/// up to `evaluation_batch_size` rows. This cuts the per-call cost of host callbacks. Row order stays sample order.
 /// With no evaluated samples, output width is unavailable and represented by zero output columns.
 /// Zero input rows are valid. At least one design coordinate is required.
 ///
@@ -319,125 +332,63 @@ where
         "typical coordinate scale",
     )?;
     let started = Instant::now();
-    let mut base_values = Vec::new();
-    let mut jacobians = Vec::new();
-    let mut hessians = Vec::new();
-    let mut point_history = Vec::new();
-    let mut value_history = Vec::new();
-    let mut step_history = Vec::new();
-    let mut output_width = None;
-    let mut evaluations = 0usize;
-    let mut completed = 0usize;
-    let mut batches = 0usize;
+    let mut work = DerivativeWork {
+        base_values: Vec::new(),
+        jacobians: Vec::new(),
+        hessians: Vec::new(),
+        point_history: Vec::new(),
+        value_history: Vec::new(),
+        step_history: Vec::new(),
+        output_width: None,
+        evaluations: 0,
+        completed: 0,
+        batches: 0,
+    };
     let mut termination = DifferentiationTermination::AllSamplesCompleted;
+    // Plans of consecutive samples wait here until their rows fill one model batch.
+    let mut pending: Vec<StencilPlan> = Vec::new();
+    let mut pending_rows = 0usize;
     for sample in samples.rows() {
-        let plan = stencil_plan(sample, &steps, &typical, order, options)?;
+        let plan = match stencil_plan(sample, &steps, &typical, order, options) {
+            Ok(plan) => plan,
+            Err(error) => {
+                // Earlier samples finish first, so their model and derivative errors keep priority.
+                work.complete_group(&pending, model, order, options)?;
+                return Err(error);
+            }
+        };
+        // A plan does not depend on model values, so the budget is checked before any batch is sent.
         if plan.points.nrows()
             > options
                 .max_evaluations
                 .unwrap_or(usize::MAX)
-                .saturating_sub(evaluations)
+                .saturating_sub(work.evaluations + pending_rows)
         {
             termination = DifferentiationTermination::EvaluationBudgetExhausted;
             break;
         }
-        let mut sample_values = Vec::new();
-        for start in (0..plan.points.nrows()).step_by(options.evaluation_batch_size) {
-            let end = start
-                .saturating_add(options.evaluation_batch_size)
-                .min(plan.points.nrows());
-            let batch = plan.points.slice_axis(Axis(0), Slice::from(start..end));
-            let values = model(batch)?;
-            evaluations += end - start;
-            batches += 1;
-            if values.nrows() != end - start
-                || values.iter().any(|value| !value.is_finite())
-                || output_width.is_some_and(|width| width != values.ncols())
-            {
-                return Err(DesignOptError::Evaluation(
-                    "derivative model requires finite, row-aligned outputs with constant width"
-                        .into(),
-                ));
-            }
-            output_width = Some(values.ncols());
-            sample_values.extend(values.iter().copied());
-        }
-        let outputs = output_width.unwrap_or(0);
-        let values = Array2::from_shape_vec((plan.points.nrows(), outputs), sample_values)
-            .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
-        let mut jacobian = Array2::<f64>::zeros((outputs, dimension));
-        let mut hessian = (order == DerivativeOrder::Hessian)
-            .then(|| Array3::<f64>::zeros((outputs, dimension, dimension)));
-        for coordinate in 0..dimension {
-            let stencil = &plan.stencils[coordinate];
-            for output in 0..outputs {
-                let mut first = 0.0;
-                let mut second = 0.0;
-                for node in 1..stencil.coordinates.len() {
-                    let difference =
-                        values[(plan.axis_indices[coordinate][node], output)] - values[(0, output)];
-                    first += stencil.first[node] * difference;
-                    second += stencil.second[node] * difference;
-                }
-                jacobian[(output, coordinate)] = first / stencil.scale;
-                if let Some(hessian) = &mut hessian {
-                    hessian[(output, coordinate, coordinate)] =
-                        (second / stencil.scale) / stencil.scale;
-                }
-            }
-        }
-        if let Some(hessian) = &mut hessian {
-            for mixed in &plan.mixed {
-                let first_stencil = &plan.stencils[mixed.first];
-                let second_stencil = &plan.stencils[mixed.second];
-                let weight =
-                    first_stencil.first[mixed.first_node] * second_stencil.first[mixed.second_node];
-                for output in 0..outputs {
-                    let difference = (values[(mixed.row, output)]
-                        - values[(plan.axis_indices[mixed.first][mixed.first_node], output)])
-                        - (values[(plan.axis_indices[mixed.second][mixed.second_node], output)]
-                            - values[(0, output)]);
-                    hessian[(output, mixed.first, mixed.second)] += weight * difference;
-                }
-            }
-            for first in 0..dimension {
-                for second in first + 1..dimension {
-                    for output in 0..outputs {
-                        let value = (hessian[(output, first, second)] / plan.stencils[first].scale)
-                            / plan.stencils[second].scale;
-                        hessian[(output, first, second)] = value;
-                        hessian[(output, second, first)] = value;
-                    }
-                }
-            }
-        }
-        if jacobian.iter().any(|value| !value.is_finite())
-            || hessian
-                .as_ref()
-                .is_some_and(|values| values.iter().any(|value| !value.is_finite()))
+        if !pending.is_empty() && pending_rows + plan.points.nrows() > options.evaluation_batch_size
         {
-            return Err(DesignOptError::Numerical(
-                "finite-difference derivative is not representable as finite values".into(),
-            ));
+            work.complete_group(&pending, model, order, options)?;
+            pending.clear();
+            pending_rows = 0;
         }
-        base_values.extend(values.row(0).iter().copied());
-        jacobians.extend(jacobian.iter().copied());
-        if let Some(hessian) = hessian {
-            hessians.extend(hessian.iter().copied());
-        }
-        if options.retain_diagnostics {
-            point_history.extend(plan.points.iter().copied());
-            value_history.extend(values.iter().copied());
-            step_history.extend(plan.stencils.iter().map(|stencil| {
-                if stencil.coordinates.len() == 1 {
-                    0.0
-                } else {
-                    stencil.scale
-                }
-            }));
-        }
-        completed += 1;
+        pending_rows += plan.points.nrows();
+        pending.push(plan);
     }
+    work.complete_group(&pending, model, order, options)?;
+    let DerivativeWork {
+        base_values,
+        jacobians,
+        hessians,
+        point_history,
+        value_history,
+        step_history,
+        output_width,
+        evaluations,
+        completed,
+        batches,
+    } = work;
     let outputs = output_width.unwrap_or(0);
     let shape_error = |error: ndarray::ShapeError| DesignOptError::Numerical(error.to_string());
     Ok(DifferentiationResult {
@@ -469,6 +420,175 @@ where
             None
         },
     })
+}
+
+/// Completed derivative rows, optional evidence, and model-work counts of one `differentiate` call.
+struct DerivativeWork {
+    base_values: Vec<f64>,
+    jacobians: Vec<f64>,
+    hessians: Vec<f64>,
+    point_history: Vec<f64>,
+    value_history: Vec<f64>,
+    step_history: Vec<f64>,
+    output_width: Option<usize>,
+    evaluations: usize,
+    completed: usize,
+    batches: usize,
+}
+
+impl DerivativeWork {
+    /// Evaluate the stencil rows of consecutive sample plans, then complete each sample's derivatives.
+    ///
+    /// Input: plans in sample order whose rows fit one batch, or one plan that is larger than a batch.
+    /// The model receives the rows in plan order, in calls of at most `evaluation_batch_size` rows.
+    /// Each call must return one finite output row per input row with a constant width.
+    /// Output: derivatives, base values, and optional evidence appended in sample order.
+    /// An empty group makes no model call.
+    fn complete_group<F>(
+        &mut self,
+        plans: &[StencilPlan],
+        model: &mut F,
+        order: DerivativeOrder,
+        options: &DifferentiationOptions,
+    ) -> Result<()>
+    where
+        F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array2<f64>>,
+    {
+        if plans.is_empty() {
+            return Ok(());
+        }
+        let joined;
+        let points = if let [plan] = plans {
+            plan.points.view()
+        } else {
+            let views: Vec<_> = plans.iter().map(|plan| plan.points.view()).collect();
+            joined = ndarray::concatenate(Axis(0), &views)
+                .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
+            joined.view()
+        };
+        let mut group_values = Vec::new();
+        for start in (0..points.nrows()).step_by(options.evaluation_batch_size) {
+            let end = start
+                .saturating_add(options.evaluation_batch_size)
+                .min(points.nrows());
+            let batch = points.slice_axis(Axis(0), Slice::from(start..end));
+            let values = model(batch)?;
+            self.evaluations += end - start;
+            self.batches += 1;
+            if values.nrows() != end - start
+                || values.iter().any(|value| !value.is_finite())
+                || self
+                    .output_width
+                    .is_some_and(|width| width != values.ncols())
+            {
+                return Err(DesignOptError::Evaluation(
+                    "derivative model requires finite, row-aligned outputs with constant width"
+                        .into(),
+                ));
+            }
+            self.output_width = Some(values.ncols());
+            group_values.extend(values.iter().copied());
+        }
+        let outputs = self.output_width.unwrap_or(0);
+        let group_values = Array2::from_shape_vec((points.nrows(), outputs), group_values)
+            .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
+        let mut first_row = 0;
+        for plan in plans {
+            let rows = plan.points.nrows();
+            let values = group_values.slice_axis(Axis(0), Slice::from(first_row..first_row + rows));
+            first_row += rows;
+            let (jacobian, hessian) = sample_derivatives(plan, values, order);
+            if jacobian.iter().any(|value| !value.is_finite())
+                || hessian
+                    .as_ref()
+                    .is_some_and(|values| values.iter().any(|value| !value.is_finite()))
+            {
+                return Err(DesignOptError::Numerical(
+                    "finite-difference derivative is not representable as finite values".into(),
+                ));
+            }
+            self.base_values.extend(values.row(0).iter().copied());
+            self.jacobians.extend(jacobian.iter().copied());
+            if let Some(hessian) = hessian {
+                self.hessians.extend(hessian.iter().copied());
+            }
+            if options.retain_diagnostics {
+                self.point_history.extend(plan.points.iter().copied());
+                self.value_history.extend(values.iter().copied());
+                self.step_history
+                    .extend(plan.stencils.iter().map(|stencil| {
+                        if stencil.coordinates.len() == 1 {
+                            0.0
+                        } else {
+                            stencil.scale
+                        }
+                    }));
+            }
+            self.completed += 1;
+        }
+        Ok(())
+    }
+}
+
+/// Combine one sample's stencil responses into its Jacobian and optional Hessian.
+///
+/// Input: the sample's plan and its model values, one row per plan row and one column per output.
+/// Output: the Jacobian, shaped outputs by coordinates, and the Hessian for second-order requests.
+/// Values can be nonfinite when the weighted differences leave the numerical range; the caller checks them.
+fn sample_derivatives(
+    plan: &StencilPlan,
+    values: ArrayView2<'_, f64>,
+    order: DerivativeOrder,
+) -> (Array2<f64>, Option<Array3<f64>>) {
+    let outputs = values.ncols();
+    let dimension = plan.points.ncols();
+    let mut jacobian = Array2::<f64>::zeros((outputs, dimension));
+    let mut hessian = (order == DerivativeOrder::Hessian)
+        .then(|| Array3::<f64>::zeros((outputs, dimension, dimension)));
+    for coordinate in 0..dimension {
+        let stencil = &plan.stencils[coordinate];
+        for output in 0..outputs {
+            let mut first = 0.0;
+            let mut second = 0.0;
+            for node in 1..stencil.coordinates.len() {
+                let difference =
+                    values[(plan.axis_indices[coordinate][node], output)] - values[(0, output)];
+                first += stencil.first[node] * difference;
+                second += stencil.second[node] * difference;
+            }
+            jacobian[(output, coordinate)] = first / stencil.scale;
+            if let Some(hessian) = &mut hessian {
+                hessian[(output, coordinate, coordinate)] =
+                    (second / stencil.scale) / stencil.scale;
+            }
+        }
+    }
+    if let Some(hessian) = &mut hessian {
+        for mixed in &plan.mixed {
+            let first_stencil = &plan.stencils[mixed.first];
+            let second_stencil = &plan.stencils[mixed.second];
+            let weight =
+                first_stencil.first[mixed.first_node] * second_stencil.first[mixed.second_node];
+            for output in 0..outputs {
+                let difference = (values[(mixed.row, output)]
+                    - values[(plan.axis_indices[mixed.first][mixed.first_node], output)])
+                    - (values[(plan.axis_indices[mixed.second][mixed.second_node], output)]
+                        - values[(0, output)]);
+                hessian[(output, mixed.first, mixed.second)] += weight * difference;
+            }
+        }
+        for first in 0..dimension {
+            for second in first + 1..dimension {
+                for output in 0..outputs {
+                    let value = (hessian[(output, first, second)] / plan.stencils[first].scale)
+                        / plan.stencils[second].scale;
+                    hessian[(output, first, second)] = value;
+                    hessian[(output, second, first)] = value;
+                }
+            }
+        }
+    }
+    (jacobian, hessian)
 }
 
 /// One coordinate stencil, with dimensionless weights and a separate physical scale.
@@ -613,15 +733,31 @@ fn stencil_plan(
             scale,
         });
     }
-    let mut points = vec![sample.to_owned()];
+    // Count the rows first, then write each row once: the base row, axial rows, and mixed rows.
+    let perturbations: Vec<usize> = stencils
+        .iter()
+        .map(|stencil| stencil.coordinates.len() - 1)
+        .collect();
+    let mut rows = 1 + perturbations.iter().sum::<usize>();
+    if order == DerivativeOrder::Hessian {
+        for first in 0..dimension {
+            for second in first + 1..dimension {
+                rows += perturbations[first] * perturbations[second];
+            }
+        }
+    }
+    let mut matrix = Array2::zeros((rows, dimension));
+    for row in 0..rows {
+        matrix.row_mut(row).assign(&sample);
+    }
+    let mut next_row = 1;
     let mut axis_indices = Vec::with_capacity(dimension);
     for coordinate in 0..dimension {
         let mut indices = vec![0];
         for &value in stencils[coordinate].coordinates.iter().skip(1) {
-            let mut point = sample.to_owned();
-            point[coordinate] = value;
-            indices.push(points.len());
-            points.push(point);
+            matrix[(next_row, coordinate)] = value;
+            indices.push(next_row);
+            next_row += 1;
         }
         axis_indices.push(indices);
     }
@@ -631,26 +767,22 @@ fn stencil_plan(
             for second in first + 1..dimension {
                 for first_node in 1..stencils[first].coordinates.len() {
                     for second_node in 1..stencils[second].coordinates.len() {
-                        let mut point = sample.to_owned();
-                        point[first] = stencils[first].coordinates[first_node];
-                        point[second] = stencils[second].coordinates[second_node];
+                        matrix[(next_row, first)] = stencils[first].coordinates[first_node];
+                        matrix[(next_row, second)] = stencils[second].coordinates[second_node];
                         mixed.push(MixedPoint {
                             first,
                             second,
                             first_node,
                             second_node,
-                            row: points.len(),
+                            row: next_row,
                         });
-                        points.push(point);
+                        next_row += 1;
                     }
                 }
             }
         }
     }
-    let mut matrix = Array2::zeros((points.len(), dimension));
-    for (row, point) in points.into_iter().enumerate() {
-        matrix.row_mut(row).assign(&point);
-    }
+    debug_assert_eq!(next_row, rows);
     Ok(StencilPlan {
         points: matrix,
         stencils,

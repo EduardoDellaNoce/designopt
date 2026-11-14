@@ -17,7 +17,7 @@ mod matrices;
 
 #[path = "distance_decisions.rs"]
 mod decisions;
-pub(super) use decisions::DecisionDistances;
+pub(super) use decisions::{ColumnDecisions, DecisionDistances};
 
 /// Distance settings for finite point rows.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +54,9 @@ pub struct PreparedDistanceMetric {
     dimension: usize,
     metric: DistanceMetric,
     transform: Option<Array2<f64>>,
+    /// Square roots of standardized-Euclidean variances, computed once. Derived data, not serialized.
+    #[serde(skip)]
+    standard_deviations: Option<Array1<f64>>,
 }
 
 impl PreparedDistanceMetric {
@@ -92,10 +95,15 @@ impl PreparedDistanceMetric {
             }
             _ => None,
         };
+        let standard_deviations = match &metric {
+            DistanceMetric::StandardizedEuclidean { variance } => Some(variance.mapv(f64::sqrt)),
+            _ => None,
+        };
         Ok(Self {
             dimension,
             metric,
             transform: cholesky,
+            standard_deviations,
         })
     }
 
@@ -125,17 +133,20 @@ impl PreparedDistanceMetric {
     }
 
     /// Compare finite vectors whose lengths match this metric's dimension.
-    /// Callers validate both vectors. Use default uncached storage or storage prepared from this same metric.
-    /// Reuse temporary differences and variance roots. Keep all numerical arithmetic checks.
+    /// Callers validate both vectors. Use any workspace; it only holds Minkowski differences.
     /// Return the same finite nonnegative distance or numerical error as `distance`.
+    ///
+    /// Each coordinate difference is checked in coordinate order, so the first coordinate error wins.
+    /// Euclidean, squared, standardized, city-block, and Chebyshev distances reduce while they iterate,
+    /// with the same start values and coordinate order as a reduction over stored differences.
+    /// Minkowski needs the largest magnitude before its power sum, so it stores the differences.
+    /// Standardized distances divide by the square roots cached in the metric.
     pub(super) fn distance_prevalidated(
         &self,
         first: ArrayView1<'_, f64>,
         second: ArrayView1<'_, f64>,
         workspace: &mut DistanceWorkspace,
     ) -> Result<f64> {
-        let differences = &mut workspace.differences;
-        let standard_deviations = workspace.standard_deviations.as_ref();
         let result = match &self.metric {
             DistanceMetric::Cosine => cosine_distance(first, second, false)?,
             DistanceMetric::Correlation => cosine_distance(first, second, true)?,
@@ -167,24 +178,26 @@ impl PreparedDistanceMetric {
                 norm
             }
             _ => {
+                let differences = &mut workspace.differences;
                 differences.clear();
-                differences.reserve(self.dimension);
+                let scales = self.standard_deviations.as_ref();
+                // Start values of the reductions: hypot and maximum folds start at zero.
+                // An iterator sum starts at negative zero, so an empty city-block sum keeps that sign.
+                let mut norm: f64 = 0.0;
+                let mut sum: f64 = -0.0;
+                let mut largest: f64 = 0.0;
                 for coordinate in 0..self.dimension {
                     let difference = first[coordinate] - second[coordinate];
-                    let value =
-                        if let DistanceMetric::StandardizedEuclidean { variance } = &self.metric {
-                            let scale = standard_deviations.map_or_else(
-                                || variance[coordinate].sqrt(),
-                                |scales| scales[coordinate],
-                            );
-                            if difference.is_finite() {
-                                difference / scale
-                            } else {
-                                first[coordinate] / scale - second[coordinate] / scale
-                            }
+                    let value = if let Some(scales) = scales {
+                        let scale = scales[coordinate];
+                        if difference.is_finite() {
+                            difference / scale
                         } else {
-                            difference
-                        };
+                            first[coordinate] / scale - second[coordinate] / scale
+                        }
+                    } else {
+                        difference
+                    };
                     if !value.is_finite() {
                         return Err(DesignOptError::Numerical(
                             "distance coordinate difference is not representable as finite".into(),
@@ -195,11 +208,17 @@ impl PreparedDistanceMetric {
                             "a standardized coordinate difference underflowed".into(),
                         ));
                     }
-                    differences.push(value.abs());
+                    let magnitude = value.abs();
+                    match &self.metric {
+                        DistanceMetric::Manhattan => sum += magnitude,
+                        DistanceMetric::Chebyshev => largest = largest.max(magnitude),
+                        DistanceMetric::Minkowski { .. } => differences.push(magnitude),
+                        _ => norm = norm.hypot(magnitude),
+                    }
                 }
                 match &self.metric {
-                    DistanceMetric::Manhattan => differences.iter().sum(),
-                    DistanceMetric::Chebyshev => differences.iter().copied().fold(0.0, f64::max),
+                    DistanceMetric::Manhattan => sum,
+                    DistanceMetric::Chebyshev => largest,
                     DistanceMetric::Minkowski { power } => {
                         let largest = differences.iter().copied().fold(0.0, f64::max);
                         if largest == 0.0 {
@@ -213,7 +232,6 @@ impl PreparedDistanceMetric {
                         }
                     }
                     _ => {
-                        let norm = differences.iter().copied().fold(0.0, f64::hypot);
                         if matches!(self.metric, DistanceMetric::SquaredEuclidean) {
                             let squared = norm * norm;
                             if squared == 0.0 && norm != 0.0 {
@@ -243,22 +261,14 @@ impl PreparedDistanceMetric {
 #[derive(Default)]
 pub(super) struct DistanceWorkspace {
     differences: Vec<f64>,
-    standard_deviations: Option<Array1<f64>>,
 }
 
 impl DistanceWorkspace {
-    /// Prepare temporary storage and optional variance roots for `metric`.
-    /// The metric already owns validated positive finite variances when applicable.
-    /// Return a workspace that callers must use only with this same fixed metric.
+    /// Prepare temporary difference storage with room for one difference per coordinate of `metric`.
+    /// Return a workspace that callers use with this same fixed metric.
     pub(super) fn new(metric: &PreparedDistanceMetric) -> Self {
         Self {
-            differences: Vec::new(),
-            standard_deviations: match &metric.metric {
-                DistanceMetric::StandardizedEuclidean { variance } => {
-                    Some(variance.mapv(f64::sqrt))
-                }
-                _ => None,
-            },
+            differences: Vec::with_capacity(metric.dimension),
         }
     }
 }
@@ -317,9 +327,9 @@ pub fn pairwise_distances(
     let mut workspace = DistanceWorkspace::new(metric);
     if first.is_standard_layout()
         && second.is_standard_layout()
-        && whole_input_norm_domain(first, second, &workspace)
+        && whole_input_norm_domain(first, second, metric)
     {
-        fill_domain_norms(first, second, metric, &workspace, &mut distances);
+        fill_domain_norms(first, second, metric, &mut distances);
         return Ok(distances);
     }
     for ((row, column), value) in distances.indexed_iter_mut() {
@@ -329,21 +339,21 @@ pub fn pairwise_distances(
 }
 
 /// Check a sufficient input domain for finite, normal sum-of-squares arithmetic without pairwise guards.
-/// Both matrices already contain finite rows of the same positive width. Workspace belongs to their metric.
+/// Both matrices already contain finite rows of the same positive width as `metric`.
 /// Return true only for at most 1024 coordinates and bounded coordinate magnitudes and cached scales.
 /// Distinct bounded binary64 inputs differ by at least `2^-308`. Standardization gives at least `2^-436`.
 /// Scaled magnitudes cannot exceed `2^385`; their squares sum to at most `2^780`.
 fn whole_input_norm_domain(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
-    workspace: &DistanceWorkspace,
+    metric: &PreparedDistanceMetric,
 ) -> bool {
     const MINIMUM_COORDINATE: f64 = f64::from_bits(767_u64 << 52);
     const MAXIMUM_COORDINATE: f64 = f64::from_bits(1279_u64 << 52);
     const MINIMUM_SCALE: f64 = f64::from_bits(895_u64 << 52);
     const MAXIMUM_SCALE: f64 = f64::from_bits(1151_u64 << 52);
     first.ncols() <= 1024
-        && workspace.standard_deviations.as_ref().is_none_or(|scales| {
+        && metric.standard_deviations.as_ref().is_none_or(|scales| {
             scales.as_slice().is_some_and(|values| {
                 values
                     .iter()
@@ -357,14 +367,13 @@ fn whole_input_norm_domain(
 }
 
 /// Fill a nonempty standard-layout output for contiguous inputs in the certified whole-input norm domain.
-/// Input width is positive. Workspace and metric match. Return no error because all arithmetic is representable.
+/// Input width is positive and matches the metric. Return no error because all arithmetic is representable.
 /// Preserve subtraction before division, four coordinate-modulo-four sums, and row-major pair order.
 /// These operations equal the guarded sum path. Exact zero distances retain positive-zero bits.
 fn fill_domain_norms(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
-    workspace: &DistanceWorkspace,
     distances: &mut Array2<f64>,
 ) {
     let width = metric.dimension;
@@ -374,7 +383,7 @@ fn fill_domain_norms(
         .as_slice_mut()
         .expect("pairwise output is contiguous");
     let squared = matches!(metric.metric, DistanceMetric::SquaredEuclidean);
-    if let Some(scales) = &workspace.standard_deviations {
+    if let Some(scales) = &metric.standard_deviations {
         let scales = scales.as_slice().expect("domain scales are contiguous");
         for (first_row, output_row) in first_values
             .chunks_exact(width)
@@ -502,12 +511,65 @@ pub(super) fn pairwise_distances_stable(
             | DistanceMetric::SquaredEuclidean
             | DistanceMetric::StandardizedEuclidean { .. }
     ) {
-        return pairwise_interleaved_norms(first, second, metric, distances);
+        return pairwise_interleaved_norms(first, second, metric, distances, false);
     }
     let mut workspace = DistanceWorkspace::new(metric);
     for ((row, column), value) in distances.indexed_iter_mut() {
         *value =
             metric.distance_prevalidated(first.row(row), second.row(column), &mut workspace)?;
+    }
+    Ok(distances)
+}
+
+/// Return the stable pairwise distances of one point group with itself, as a square matrix.
+///
+/// The width must match the prepared metric. Values and the first error equal
+/// `pairwise_distances_stable(points, points, metric)`, with half of the pair work for most metrics.
+/// When two rows swap, every coordinate difference changes sign exactly, because rounding is symmetric.
+/// Norm, city-block, Chebyshev, Minkowski, and Mahalanobis distances use only absolute values or norms
+/// of these differences, so their matrices are symmetric bit for bit. Only pairs with `column >= row`
+/// are computed, then mirrored. The first failing pair in row-major order always has `column >= row`,
+/// because its mirror fails in the same way, so the reported error does not change.
+/// Cosine and correlation divide in pair order and keep the full matrix computation.
+pub(super) fn self_distances_stable(
+    points: ArrayView2<'_, f64>,
+    metric: &PreparedDistanceMetric,
+) -> Result<Array2<f64>> {
+    if matches!(
+        metric.metric,
+        DistanceMetric::Cosine | DistanceMetric::Correlation
+    ) {
+        return pairwise_distances_stable(points, points, metric);
+    }
+    if points.ncols() != metric.dimension || points.iter().any(|value| !value.is_finite()) {
+        return Err(DesignOptError::InvalidInput(
+            "distance matrices must be finite and match the prepared dimension".into(),
+        ));
+    }
+    let distances = Array2::zeros((points.nrows(), points.nrows()));
+    if distances.is_empty() {
+        return Ok(distances);
+    }
+    if matches!(
+        metric.metric,
+        DistanceMetric::Euclidean
+            | DistanceMetric::SquaredEuclidean
+            | DistanceMetric::StandardizedEuclidean { .. }
+    ) {
+        return pairwise_interleaved_norms(points, points, metric, distances, true);
+    }
+    let mut distances = distances;
+    let mut workspace = DistanceWorkspace::new(metric);
+    for row in 0..points.nrows() {
+        for column in row..points.nrows() {
+            let value = metric.distance_prevalidated(
+                points.row(row),
+                points.row(column),
+                &mut workspace,
+            )?;
+            distances[(row, column)] = value;
+            distances[(column, row)] = value;
+        }
     }
     Ok(distances)
 }
@@ -563,11 +625,8 @@ fn guarded_norm_distance(
     let mut partial = [0.0_f64; 4];
     for coordinate in 0..metric.dimension {
         let difference = first[coordinate] - second[coordinate];
-        let value = if let DistanceMetric::StandardizedEuclidean { variance } = &metric.metric {
-            let scale = workspace
-                .standard_deviations
-                .as_ref()
-                .map_or_else(|| variance[coordinate].sqrt(), |scales| scales[coordinate]);
+        let value = if let Some(scales) = &metric.standard_deviations {
+            let scale = scales[coordinate];
             if difference.is_finite() {
                 difference / scale
             } else {
@@ -826,17 +885,21 @@ enum NormCoordinateFailure {
 /// Return the matrix or the earliest row-major pair error, with its first coordinate error taking priority.
 /// Norm overflow and squared underflow are checked only after that pair's coordinate checks complete.
 /// Four independent norm chains may expose instruction overlap. No speed gain is assumed before measurement.
+/// `symmetric` declares that both inputs are the same rows. Then only pairs with `column >= row` are
+/// computed and each value is mirrored, which `self_distances_stable` justifies.
 fn pairwise_interleaved_norms(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
     mut distances: Array2<f64>,
+    symmetric: bool,
 ) -> Result<Array2<f64>> {
-    let standard_deviations = DistanceWorkspace::new(metric).standard_deviations;
+    let standard_deviations = metric.standard_deviations.as_ref();
     let squared = matches!(metric.metric, DistanceMetric::SquaredEuclidean);
     for row in 0..first.nrows() {
         let first_point = first.row(row);
-        for start in (0..second.nrows()).step_by(4) {
+        let first_column = if symmetric { row } else { 0 };
+        for start in (first_column..second.nrows()).step_by(4) {
             let lanes = (second.nrows() - start).min(4);
             let second_points: [ArrayView1<'_, f64>; 4] =
                 std::array::from_fn(|lane| second.row(start + lane.min(lanes - 1)));
@@ -848,7 +911,7 @@ fn pairwise_interleaved_norms(
                         continue;
                     }
                     let difference = first_point[coordinate] - second_points[lane][coordinate];
-                    let value = if let Some(scales) = &standard_deviations {
+                    let value = if let Some(scales) = standard_deviations {
                         let scale = scales[coordinate];
                         if difference.is_finite() {
                             difference / scale
@@ -901,6 +964,9 @@ fn pairwise_interleaved_norms(
                     ));
                 }
                 distances[(row, start + lane)] = result;
+                if symmetric {
+                    distances[(start + lane, row)] = result;
+                }
             }
         }
     }

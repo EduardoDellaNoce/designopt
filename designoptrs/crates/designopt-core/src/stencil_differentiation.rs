@@ -247,6 +247,8 @@ impl StencilDifferentiationPlan {
         }
 
         let mut cache = HashMap::<Vec<u64>, CachedWeights>::new();
+        // One reused key buffer; a cache hit then needs no key allocation.
+        let mut key = Vec::new();
         let mut layouts = Vec::with_capacity(samples.nrows());
         let mut total_rows = 0usize;
         let mut reciprocal_condition = 1.0_f64;
@@ -263,6 +265,7 @@ impl StencilDifferentiationPlan {
                     steps[(sample_index, coordinate)],
                     order,
                     &mut cache,
+                    &mut key,
                     sample_index,
                     coordinate,
                 )?;
@@ -594,6 +597,7 @@ struct CachedWeights {
 
 /// Fit one finite coordinate inside ordered bounds and return its applied nodes, or None for a fixed coordinate.
 /// Nodes are validated before cached polynomial weights. Only exactly zero weights can omit a node.
+/// `key` is reused scratch storage for the cache key, the bit patterns of the fitted offsets.
 #[allow(clippy::too_many_arguments)]
 fn fit_stencil(
     point: f64,
@@ -603,6 +607,7 @@ fn fit_stencil(
     mut step: f64,
     order: DerivativeOrder,
     cache: &mut HashMap<Vec<u64>, CachedWeights>,
+    key: &mut Vec<u64>,
     sample: usize,
     coordinate: usize,
 ) -> Result<Option<FittedCoordinateStencil>> {
@@ -641,8 +646,9 @@ fn fit_stencil(
             "step_size gives no distinct finite stencil inside the bounds at sample {sample}, coordinate {coordinate}"
         )));
     }
-    let key: Vec<u64> = offsets.iter().map(|offset| offset.to_bits()).collect();
-    if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(key.clone()) {
+    key.clear();
+    key.extend(offsets.iter().map(|offset| offset.to_bits()));
+    if !cache.contains_key(key.as_slice()) {
         let diagnostic = finite_differences_coefficients_with_diagnostics(offsets.view(), 1, 1e-12)
             .map_err(|error| {
                 DesignOptError::Numerical(format!(
@@ -669,14 +675,17 @@ fn fit_stencil(
                 "relative_points weights miss their polynomial moment equations".into(),
             ));
         }
-        entry.insert(CachedWeights {
-            first: diagnostic.coefficients,
-            second,
-            reciprocal_condition: diagnostic.reciprocal_condition,
-            ill_conditioned: diagnostic.ill_conditioned,
-        });
+        cache.insert(
+            key.clone(),
+            CachedWeights {
+                first: diagnostic.coefficients,
+                second,
+                reciprocal_condition: diagnostic.reciprocal_condition,
+                ill_conditioned: diagnostic.ill_conditioned,
+            },
+        );
     }
-    let weights = cache.get(&key).expect("fitted weights have been cached");
+    let weights = &cache[key.as_slice()];
     let used = |i: usize| {
         weights.first[i] != 0.0
             || weights

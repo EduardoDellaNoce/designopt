@@ -137,3 +137,46 @@ fn nonconvex_holes_stay_rejected_by_the_final_proposal_check() {
     assert!(result.accepted_transitions < result.transitions);
     assert!(result.current_point.is_some());
 }
+
+/// The two rays of a directional move share predicate calls, and the optional batched initial ladder keeps every sample.
+/// Protects against one predicate call per ray probe, and against an initial-ladder option that changes returned rows.
+#[test]
+fn directional_ray_probes_share_calls_and_the_batched_ladder_keeps_samples() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let sample = |batched: bool| {
+        let mut calls = 0;
+        let mut rows = 0;
+        let mut criterion = |points: ArrayView2<'_, f64>| {
+            calls += 1;
+            rows += points.nrows();
+            Ok(Array1::from_iter(points.rows().into_iter().map(|row| {
+                (row[0] - 0.5).powi(2) + (row[1] - 0.5).powi(2) <= 0.16
+            })))
+        };
+        let options = HitAndRunOptions {
+            burn_in_steps: 4,
+            thinning_steps: 2,
+            ball_walk_probability: 0.0,
+            line_search_batched_first_search: batched,
+            ..Default::default()
+        };
+        let result = sample_hit_and_run(
+            &bounds,
+            15,
+            &mut ChaCha8Rng::seed_from_u64(5),
+            &mut criterion,
+            &options,
+        )
+        .unwrap();
+        assert_eq!(result.calls, calls);
+        assert_eq!(result.evaluations, rows);
+        result
+    };
+    let sequential = sample(false);
+    let batched = sample(true);
+    // Shared calls hold the probes of both rays, so calls are fewer than evaluated rows.
+    assert!(sequential.calls < sequential.evaluations);
+    assert_eq!(batched.samples, sequential.samples);
+    assert!(batched.calls < sequential.calls);
+    assert!(batched.evaluations >= sequential.evaluations);
+}

@@ -188,6 +188,9 @@ Read [LATIN_HYPERCUBE.md](LATIN_HYPERCUBE.md) for its defining steps, numerical 
 Initialization tests a preferred point, uniform draws, and bounded random ray scans.
 An unsuccessful search reports initialization failure. It does not establish that the region is empty.
 Directional moves probe both rays and refine sampled label changes by bisection.
+The two rays share predicate calls: each call holds the next probe of every unfinished ray.
+Optional `line_search_batched_first_search` evaluates the complete initial probe ladders of both rays in one call.
+It makes fewer calls but evaluates more rows, and it keeps the samples of a row-independent deterministic predicate.
 Every proposed state is checked again. Missed holes in nonconvex regions cannot enter the returned accepted chain.
 The hybrid method also proposes adaptive fixed-radius shell moves in unit box coordinates.
 Defaults use 100 burn-in steps, ten thinning steps, and explicit shell, radius-adaptation, and ray controls.
@@ -303,6 +306,7 @@ Jacobian steps start at `EPSILON.cbrt()`. Hessian steps start at `1e-4`.
 Small steps reduce truncation error but amplify roundoff and model noise.
 Unrepresentable stencils fail before model evaluation. Polynomial-moment checks reject unusable weights.
 The evaluation budget admits only complete sample stencils and returns a completed prefix on exhaustion.
+One model call holds the complete stencils of consecutive samples, up to `evaluation_batch_size` rows.
 Optional diagnostics retain evaluated rows, model values, physical step sizes, and callback batch counts.
 
 `gradient_from_function_values` reconstructs Jacobians from stored finite-difference response blocks without model calls.
@@ -455,8 +459,10 @@ Overlapping or tied candidates receive the original scalar calculation before an
 This preserves first-index ties, selected indices, and returned winning distance bits under that envelope.
 Block-local row and column minima can exclude pairs that cannot win either comparison.
 The original row-major strict updates still select the winners. Block size does not select a cheaper search policy.
+Nearest-distance scans take query rows in blocks of at most one million pairs; only references beyond one million rows stream every pair.
 Farthest-first selection updates its nearest distances after every accepted point.
 Its bounded reference batch can store at most one million distance entries; larger batches retain streaming scans.
+For ordinary norms, its range proof covers the whole query set once instead of once per selected point.
 Extra estimate storage is bounded by the existing boundary block limit or that reference-batch limit.
 Distance paths retain their stable scalar matrix and original tie rules.
 Logical pair counts count compared point pairs. Internal rounding refinement does not count a pair twice.
@@ -480,9 +486,12 @@ Both use `PointDistanceOptions`, which defaults to pooled-box unit coordinates a
 Coordinate normalization precedes metric preparation and changes origin-sensitive geometries such as cosine.
 Fewer path starts reduce work and can worsen path quality. Neither greedy algorithm guarantees a global optimum.
 Results retain effective metric parameters, normalization bounds, and actual pair counts. Path sorting stores the full quadratic-memory distance matrix.
+Except for cosine and correlation, it computes one triangle of that symmetric matrix and mirrors it.
+A start stops early once one of its segments reaches the best longest segment, because it can no longer win.
 
 `region_limit_line_search` probes bounded rays and refines observed state changes with interval halving, called bisection.
 It reuses `RaySearchStrategy` and mutable `BoxRegionCriterion` callbacks, with optional complete row-level history.
+Optional `batched_first_search` evaluates every initial probe in one call. It makes fewer calls but evaluates more rows.
 Initial states can be true or false. Returned endpoint names describe agreement with that initial state.
 No sampled change does not prove constant membership. Multiple crossings and narrow intervals can be missed.
 Per-ray results distinguish absent predicates, undetected transitions, initial search limits, requested tolerance, refinement limits, and representational limits.

@@ -54,17 +54,41 @@ impl InterpolationCurve {
         {
             return Err(DesignOptError::InvalidInput("interpolation requires finite aligned values and strictly increasing nonempty locations".into()));
         }
+        Self::from_support(locations, values, method, extrapolate, None)
+    }
+
+    /// Construct a curve from support vectors that already passed the checks of `new`.
+    ///
+    /// Inputs: finite, equally long, nonempty vectors with strictly increasing locations, and optional
+    /// interval widths. Given widths must be the positive finite differences of consecutive locations;
+    /// a caller computes them once when many curves share the same locations.
+    /// Without widths, each width is computed and checked in interval order, as in `new`.
+    /// Output: the curve, or a numerical error for an unrepresentable width, secant, or support slope.
+    pub(crate) fn from_support(
+        locations: Array1<f64>,
+        values: Array1<f64>,
+        method: InterpolationMethod,
+        extrapolate: bool,
+        widths: Option<&[f64]>,
+    ) -> Result<Self> {
         let mut slopes = Array1::zeros(locations.len());
         if locations.len() > 1 {
-            let mut widths = Vec::with_capacity(locations.len() - 1);
+            let mut computed_widths = Vec::new();
             let mut secants = Vec::with_capacity(locations.len() - 1);
             for index in 0..locations.len() - 1 {
-                let width = locations[index + 1] - locations[index];
-                if !width.is_finite() || width <= 0.0 {
-                    return Err(DesignOptError::Numerical(
-                        "interpolation interval is not positive and finite".into(),
-                    ));
-                }
+                let width = match widths {
+                    Some(widths) => widths[index],
+                    None => {
+                        let width = locations[index + 1] - locations[index];
+                        if !width.is_finite() || width <= 0.0 {
+                            return Err(DesignOptError::Numerical(
+                                "interpolation interval is not positive and finite".into(),
+                            ));
+                        }
+                        computed_widths.push(width);
+                        width
+                    }
+                };
                 let difference = values[index + 1] - values[index];
                 let secant = if difference.is_finite() {
                     difference / width
@@ -76,9 +100,9 @@ impl InterpolationCurve {
                         "interpolation secant slope is unrepresentable".into(),
                     ));
                 }
-                widths.push(width);
                 secants.push(secant);
             }
+            let widths = widths.unwrap_or(&computed_widths);
             if locations.len() == 2 {
                 slopes.fill(secants[0]);
             } else if method == InterpolationMethod::Pchip {
@@ -142,13 +166,47 @@ impl InterpolationCurve {
     /// Cubic intervals use Hermite basis functions and monotonicity-preserving support derivatives.
     /// Shape preservation applies inside the support range. Cubic extrapolation can introduce extrema.
     pub fn evaluate_at(&self, query: f64) -> Result<f64> {
+        match self.locate(query)? {
+            QueryLocation::Value(value) => Ok(value),
+            QueryLocation::Interval(interval) => {
+                self.interval_value(&self.interval_constants(interval), query)
+            }
+        }
+    }
+
+    /// Evaluate finite query locations and return one finite curve value per query.
+    /// Each query gives the same value as `evaluate_at`. The constants of an interval are computed once
+    /// for consecutive queries in that interval, so sorted queries reuse them for long runs.
+    pub fn evaluate(&self, queries: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+        let mut values = Vec::with_capacity(queries.len());
+        let mut constants: Option<IntervalConstants> = None;
+        for &query in queries {
+            values.push(match self.locate(query)? {
+                QueryLocation::Value(value) => value,
+                QueryLocation::Interval(interval) => {
+                    let current = match constants {
+                        Some(current) if current.interval == interval => current,
+                        _ => self.interval_constants(interval),
+                    };
+                    constants = Some(current);
+                    self.interval_value(&current, query)?
+                }
+            });
+        }
+        Ok(Array1::from_vec(values))
+    }
+
+    /// Validate one query and find where it lies: on a support value, or inside an interval.
+    /// A one-point curve and an exact support location return their support value.
+    /// Queries outside the support use the outermost interval when extrapolation is enabled.
+    fn locate(&self, query: f64) -> Result<QueryLocation> {
         if !query.is_finite() {
             return Err(DesignOptError::InvalidInput(
                 "interpolation query must be finite".into(),
             ));
         }
         if self.locations.len() == 1 {
-            return Ok(self.values[0]);
+            return Ok(QueryLocation::Value(self.values[0]));
         }
         let last = self.locations.len() - 1;
         if !self.extrapolate && (query < self.locations[0] || query > self.locations[last]) {
@@ -162,37 +220,67 @@ impl InterpolationCurve {
             .position(|value| *value >= query)
             .unwrap_or(last);
         if self.locations[insertion] == query {
-            return Ok(self.values[insertion]);
+            return Ok(QueryLocation::Value(self.values[insertion]));
         }
-        let interval = insertion.saturating_sub(1).min(last - 1);
+        Ok(QueryLocation::Interval(
+            insertion.saturating_sub(1).min(last - 1),
+        ))
+    }
+
+    /// Compute the query-independent constants of one support interval.
+    /// The normalized values divide by the larger endpoint magnitude to avoid overflow.
+    /// The slope ratios relate each support derivative to the interval secant.
+    /// Unused constants of a flat interval can be nonfinite; `interval_value` never reads them.
+    fn interval_constants(&self, interval: usize) -> IntervalConstants {
         let width = self.locations[interval + 1] - self.locations[interval];
-        let fraction = (query - self.locations[interval]) / width;
         let first = self.values[interval];
         let second = self.values[interval + 1];
         let scale = first.abs().max(second.abs());
+        let difference = second - first;
+        let secant = if difference.is_finite() {
+            difference / width
+        } else {
+            second / width - first / width
+        };
+        IntervalConstants {
+            interval,
+            width,
+            first,
+            second,
+            scale,
+            normalized_first: first / scale,
+            normalized_second: second / scale,
+            normalized_difference: second / scale - first / scale,
+            first_slope_ratio: self.slopes[interval] / secant,
+            second_slope_ratio: self.slopes[interval + 1] / secant,
+        }
+    }
+
+    /// Evaluate the linear or cubic Hermite formula of one interval at a finite query.
+    /// The Hermite basis functions weigh the two endpoint values and the two endpoint slopes.
+    /// Queries inside the interval are clamped to the endpoint value range against rounding overshoot.
+    fn interval_value(&self, constants: &IntervalConstants, query: f64) -> Result<f64> {
+        let fraction = (query - self.locations[constants.interval]) / constants.width;
+        let (first, second) = (constants.first, constants.second);
         let value = if first == second {
             first
         } else if self.method == InterpolationMethod::Linear {
-            (first / scale * (1.0 - fraction) + second / scale * fraction) * scale
+            (constants.normalized_first * (1.0 - fraction) + constants.normalized_second * fraction)
+                * constants.scale
         } else {
-            let normalized_difference = second / scale - first / scale;
-            let difference = second - first;
-            let secant = if difference.is_finite() {
-                difference / width
-            } else {
-                second / width - first / width
-            };
             let square = fraction * fraction;
             let cube = square * fraction;
             let first_basis = 2.0 * cube - 3.0 * square + 1.0;
             let second_basis = -2.0 * cube + 3.0 * square;
             let first_slope_basis = cube - 2.0 * square + fraction;
             let second_slope_basis = cube - square;
-            let normalized = first_basis * (first / scale)
-                + second_basis * (second / scale)
-                + first_slope_basis * normalized_difference * (self.slopes[interval] / secant)
-                + second_slope_basis * normalized_difference * (self.slopes[interval + 1] / secant);
-            normalized * scale
+            let normalized = first_basis * constants.normalized_first
+                + second_basis * constants.normalized_second
+                + first_slope_basis * constants.normalized_difference * constants.first_slope_ratio
+                + second_slope_basis
+                    * constants.normalized_difference
+                    * constants.second_slope_ratio;
+            normalized * constants.scale
         };
         if !value.is_finite() {
             return Err(DesignOptError::Numerical(
@@ -205,15 +293,29 @@ impl InterpolationCurve {
             value
         })
     }
+}
 
-    /// Evaluate finite query locations and return one finite curve value per query.
-    pub fn evaluate(&self, queries: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
-        queries
-            .iter()
-            .map(|query| self.evaluate_at(*query))
-            .collect::<Result<Vec<_>>>()
-            .map(Array1::from_vec)
-    }
+/// Where a validated query lies on a curve.
+enum QueryLocation {
+    /// The query needs no interval formula: a one-point curve or an exact support location.
+    Value(f64),
+    /// Zero-based support interval whose formula evaluates the query.
+    Interval(usize),
+}
+
+/// Query-independent constants of one support interval, shared by all queries in that interval.
+#[derive(Clone, Copy)]
+struct IntervalConstants {
+    interval: usize,
+    width: f64,
+    first: f64,
+    second: f64,
+    scale: f64,
+    normalized_first: f64,
+    normalized_second: f64,
+    normalized_difference: f64,
+    first_slope_ratio: f64,
+    second_slope_ratio: f64,
 }
 
 /// A functional variable's independent node locations and prescribed fixed support values.
@@ -222,6 +324,15 @@ pub struct FunctionalVariable {
     free_locations: Array1<f64>,
     fixed_locations: Array1<f64>,
     fixed_values: Array1<f64>,
+    /// Merged free and fixed locations in increasing order. Derived at construction, not serialized.
+    #[serde(skip)]
+    support_locations: Array1<f64>,
+    /// Source of each merged node: an index into the free values, then into the fixed values.
+    #[serde(skip)]
+    support_sources: Vec<usize>,
+    /// Widths of the merged intervals, or None when a width is not positive and finite.
+    #[serde(skip)]
+    support_widths: Option<Vec<f64>>,
 }
 
 impl FunctionalVariable {
@@ -229,6 +340,7 @@ impl FunctionalVariable {
     /// Free locations must strictly increase. Fixed locations may be unordered and may repeat with identical values.
     /// Contradictory fixed values at the same location fail. At least one free or fixed support point is required.
     /// Each remaining free location consumes one scalar design coordinate.
+    /// The merged location order does not depend on the free values, so it is computed once here.
     pub fn new(
         free_locations: Array1<f64>,
         fixed_locations: Array1<f64>,
@@ -273,10 +385,28 @@ impl FunctionalVariable {
                 "functional variable requires at least one free or fixed support point".into(),
             ));
         }
+        // Free and fixed locations are distinct, so this order is strictly increasing.
+        let mut nodes: Vec<(f64, usize)> = free
+            .iter()
+            .copied()
+            .chain(unique.iter().map(|point| point.0))
+            .zip(0..)
+            .collect();
+        nodes.sort_by(|first, second| first.0.total_cmp(&second.0));
+        let support_locations = Array1::from_iter(nodes.iter().map(|node| node.0));
+        let widths: Vec<f64> = support_locations
+            .iter()
+            .zip(support_locations.iter().skip(1))
+            .map(|(first, second)| second - first)
+            .collect();
+        let widths_valid = widths.iter().all(|width| width.is_finite() && *width > 0.0);
         Ok(Self {
             free_locations: free,
             fixed_locations: Array1::from_iter(unique.iter().map(|point| point.0)),
             fixed_values: Array1::from_iter(unique.iter().map(|point| point.1)),
+            support_locations,
+            support_sources: nodes.iter().map(|node| node.1).collect(),
+            support_widths: widths_valid.then_some(widths),
         })
     }
 
@@ -298,6 +428,7 @@ impl FunctionalVariable {
     /// Merge one finite free-value vector with prescribed supports and return sorted locations and values.
     /// Free values must match the remaining free-node count. Fixed-node replacement already occurred during construction.
     /// Returned support vectors are finite, equally sized, nonempty, and strictly increasing in location.
+    /// The merge order was fixed at construction. Each call only places the values in that order.
     pub fn interpolation_support(
         &self,
         free_values: ArrayView1<'_, f64>,
@@ -310,23 +441,37 @@ impl FunctionalVariable {
                     .into(),
             ));
         }
-        let mut nodes: Vec<(f64, f64)> = self
-            .free_locations
-            .iter()
-            .copied()
-            .zip(free_values.iter().copied())
-            .collect();
-        nodes.extend(
-            self.fixed_locations
-                .iter()
-                .copied()
-                .zip(self.fixed_values.iter().copied()),
-        );
-        nodes.sort_by(|first, second| first.0.total_cmp(&second.0));
-        Ok((
-            Array1::from_iter(nodes.iter().map(|point| point.0)),
-            Array1::from_iter(nodes.iter().map(|point| point.1)),
-        ))
+        let free_count = self.free_locations.len();
+        let values = Array1::from_iter(self.support_sources.iter().map(|&source| {
+            if source < free_count {
+                free_values[source]
+            } else {
+                self.fixed_values[source - free_count]
+            }
+        }));
+        Ok((self.support_locations.clone(), values))
+    }
+
+    /// Construct this variable's interpolation curve for one finite free-value vector.
+    /// The result equals `InterpolationCurve::new` on `interpolation_support`, including its errors.
+    /// Valid precomputed interval widths skip the repeated location checks.
+    fn curve(
+        &self,
+        free_values: ArrayView1<'_, f64>,
+        method: InterpolationMethod,
+        extrapolate: bool,
+    ) -> Result<InterpolationCurve> {
+        let (locations, values) = self.interpolation_support(free_values)?;
+        match &self.support_widths {
+            Some(widths) => InterpolationCurve::from_support(
+                locations,
+                values,
+                method,
+                extrapolate,
+                Some(widths),
+            ),
+            None => InterpolationCurve::new(locations, values, method, extrapolate),
+        }
     }
 }
 
@@ -417,14 +562,8 @@ impl<M> ContinuousVariableMapping<M> {
                     ndarray::Axis(0),
                     ndarray::Slice::from(start..start + variable.free_locations.len()),
                 );
-                let (locations, values) = variable.interpolation_support(free_values)?;
                 start += variable.free_locations.len();
-                curves.push(InterpolationCurve::new(
-                    locations,
-                    values,
-                    self.method,
-                    self.extrapolate,
-                )?);
+                curves.push(variable.curve(free_values, self.method, self.extrapolate)?);
             }
             functions.push(curves);
         }

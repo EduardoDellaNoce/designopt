@@ -28,6 +28,9 @@ An absent optimization selects coordinate descent for maximin and correlation cr
 An explicit `LatinOptimization::None` disables that automatic choice.
 Coordinate descent swaps two entries in one column when centered discrepancy decreases.
 Those swaps preserve the coordinate strata.
+A swap changes only the terms that contain the two swapped rows.
+The search therefore tests each proposed swap by its exact discrepancy change, at cost `O(n d)` for `n` samples and `d` free coordinates.
+The full formula, at cost `O(n^2 d)`, gives the start value and the reported final value.
 
 ## Modified Lloyd behavior
 
@@ -101,6 +104,7 @@ These checks preserve the last complete sample instead of guessing a topology.
 Above two dimensions, exhaustive geometry grows with the number of `(d + 1)`-site combinations.
 It can be expensive even when few finite vertices exist.
 The planar route avoids enumerating every three-site combination.
+It locates each new site by walking across triangles from the last created triangle, not by scanning all triangles.
 Its all-site circumcenter verification still grows with the number of geometry sites and triangles.
 No new geometry dependency or external executable is required.
 The implementation uses the existing native linear-algebra dependency.

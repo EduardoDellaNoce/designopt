@@ -20,11 +20,11 @@
 //! and the original scalar norm. Public pairwise values do not change here.
 
 use super::{
-    DistanceMetric, DistanceWorkspace, PreparedDistanceMetric, pairwise_distances,
-    pairwise_distances_stable, whole_input_norm_domain,
+    DistanceMetric, DistanceWorkspace, PreparedDistanceMetric, domain_standardized_sum,
+    domain_unscaled_sum, pairwise_distances, pairwise_distances_stable, whole_input_norm_domain,
 };
 use crate::Result;
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, ArrayView2, Axis, Slice};
 
 /// Checked pair values and a conservative ordinary-norm comparison margin.
 /// Exact batches keep their original arithmetic. Guarded batches refine only competitive entries.
@@ -64,7 +64,6 @@ impl<'a> DecisionDistances<'a> {
                 metric,
             });
         }
-        let workspace = DistanceWorkspace::new(metric);
         let ordinary_norm = metric.dimension > 0
             && first.ncols() == metric.dimension
             && second.ncols() == metric.dimension
@@ -76,11 +75,11 @@ impl<'a> DecisionDistances<'a> {
                     | DistanceMetric::SquaredEuclidean
                     | DistanceMetric::StandardizedEuclidean { .. }
             )
-            && whole_input_norm_domain(first, second, &workspace);
+            && whole_input_norm_domain(first, second, metric);
         if ordinary_norm {
             Ok(Self {
                 values: if second.nrows() >= 4 {
-                    ordinary_norm_estimates(first, second, metric, &workspace)
+                    ordinary_norm_estimates(first, second, metric)
                 } else {
                     pairwise_distances(first, second, metric)?
                 },
@@ -184,6 +183,115 @@ impl<'a> DecisionDistances<'a> {
     }
 }
 
+/// Repeated one-column decisions from every row of a fixed point group to one of its own rows.
+///
+/// Greedy selection compares all rows with each newly chosen row. Construct this once for the group.
+/// Each `fill` then gives the same estimates, margin, and refinements as
+/// `DecisionDistances::new(points, chosen_row, metric)`, so selections and distances do not change.
+/// For ordinary norms, the whole-group range proof runs once, not once per chosen row.
+/// The proof for the group also covers each of its rows. The estimates are written into one reused buffer.
+/// Other metrics or inputs outside the proven range keep a new `DecisionDistances` for each chosen row.
+pub(crate) struct ColumnDecisions<'a> {
+    points: ArrayView2<'a, f64>,
+    metric: &'a PreparedDistanceMetric,
+    standard_deviations: Option<Vec<f64>>,
+    domain_norm: bool,
+    values: Vec<f64>,
+    chosen: usize,
+    general: Option<DecisionDistances<'a>>,
+}
+
+impl<'a> ColumnDecisions<'a> {
+    /// Prepare decisions for finite rows that match the prepared metric width.
+    /// The rows must already be validated as finite with this metric's dimension.
+    pub(crate) fn new(points: ArrayView2<'a, f64>, metric: &'a PreparedDistanceMetric) -> Self {
+        let domain_norm = metric.dimension > 0
+            && points.ncols() == metric.dimension
+            && points.is_standard_layout()
+            && matches!(
+                metric.metric,
+                DistanceMetric::Euclidean
+                    | DistanceMetric::SquaredEuclidean
+                    | DistanceMetric::StandardizedEuclidean { .. }
+            )
+            && whole_input_norm_domain(
+                points,
+                points.slice_axis(Axis(0), Slice::from(0..0)),
+                metric,
+            );
+        Self {
+            points,
+            metric,
+            standard_deviations: metric
+                .standard_deviations
+                .as_ref()
+                .map(|scales| scales.to_vec()),
+            domain_norm,
+            values: Vec::new(),
+            chosen: 0,
+            general: None,
+        }
+    }
+
+    /// Compute the decision estimates from every row to row `chosen`.
+    /// Return the numerical error of the general matrix path when it fails.
+    pub(crate) fn fill(&mut self, chosen: usize) -> Result<()> {
+        self.chosen = chosen;
+        if !self.domain_norm {
+            let selected = self
+                .points
+                .slice_axis_move(Axis(0), Slice::from(chosen..chosen + 1));
+            self.general = Some(DecisionDistances::new(self.points, selected, self.metric)?);
+            return Ok(());
+        }
+        let width = self.metric.dimension;
+        let values = self.points.to_slice().expect("proven standard layout");
+        let selected = &values[chosen * width..(chosen + 1) * width];
+        let squared = matches!(self.metric.metric, DistanceMetric::SquaredEuclidean);
+        self.values.clear();
+        // The same per-pair arithmetic as the whole-input kernel of `pairwise_distances`.
+        for point in values.chunks_exact(width) {
+            self.values.push(match &self.standard_deviations {
+                Some(scales) => domain_standardized_sum(point, selected, scales).sqrt(),
+                None => {
+                    let sum = domain_unscaled_sum(point, selected);
+                    if squared { sum } else { sum.sqrt() }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// Return an exact candidate distance from `row` to the chosen row when it can improve or tie `incumbent`.
+    /// This is `DecisionDistances::competitive` for the matrix of the last `fill`.
+    #[inline]
+    pub(crate) fn competitive(
+        &self,
+        row: usize,
+        incumbent: f64,
+        workspace: &mut DistanceWorkspace,
+    ) -> Result<Option<f64>> {
+        if let Some(general) = &self.general {
+            return general.competitive(row, 0, incumbent, workspace);
+        }
+        let estimate = self.values[row];
+        let relative_guard = (1024.0 * f64::EPSILON) * (self.metric.dimension as f64 + 1.0);
+        if estimate == 0.0 {
+            return Ok(Some(estimate));
+        }
+        if estimate > incumbent && estimate - incumbent > relative_guard * estimate.max(incumbent) {
+            return Ok(None);
+        }
+        self.metric
+            .distance_prevalidated(
+                self.points.row(row),
+                self.points.row(self.chosen),
+                workspace,
+            )
+            .map(Some)
+    }
+}
+
 /// Estimate normal-range norms for four independent pairs at a time.
 /// Inputs passed the whole-input range proof and contain equally wide contiguous rows.
 /// Return ordinary distance units in a standard-layout matrix. No scalar decision is made here.
@@ -196,14 +304,13 @@ fn ordinary_norm_estimates(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
-    workspace: &DistanceWorkspace,
 ) -> Array2<f64> {
     let width = metric.dimension;
     let mut output = Array2::zeros((first.nrows(), second.nrows()));
     if output.is_empty() {
         return output;
     }
-    let multipliers: Vec<f64> = if let Some(scales) = &workspace.standard_deviations {
+    let multipliers: Vec<f64> = if let Some(scales) = &metric.standard_deviations {
         scales.iter().map(|scale| 1.0 / scale).collect()
     } else {
         vec![1.0; width]

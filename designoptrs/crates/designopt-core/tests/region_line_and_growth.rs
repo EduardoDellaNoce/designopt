@@ -36,6 +36,7 @@ fn vectorized_ray_strategies_retain_endpoint_states_and_actual_callback_work() {
                 first_search,
                 tolerance: Some(1e-4),
                 retain_history: true,
+                batched_first_search: false,
             },
         )
         .unwrap();
@@ -67,6 +68,59 @@ fn vectorized_ray_strategies_retain_endpoint_states_and_actual_callback_work() {
                 .iter()
                 .all(|point| *point >= 0.0 && *point <= 1.0)
         );
+    }
+}
+
+/// The optional batched initial ladder keeps every bracket and stop reason while making fewer criterion calls.
+/// Protects the documented tradeoff: the same results for a row-independent criterion, fewer calls, more rows.
+#[test]
+fn batched_initial_ladder_keeps_brackets_with_fewer_criterion_calls() {
+    let bounds = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let initial = array![[0.1, 0.1], [0.9, 0.5], [0.5, 0.5], [0.2, 0.7]];
+    let directions = array![[1.0, 0.5], [-1.0, 0.0], [0.0, 0.0], [0.3, -1.0]];
+    for first_search in [
+        RaySearchStrategy::Bracketing,
+        RaySearchStrategy::Linear,
+        RaySearchStrategy::None,
+    ] {
+        let search = |batched_first_search: bool| {
+            let mut criterion = |points: ArrayView2<'_, f64>| {
+                Ok(Array1::from_iter(
+                    points.rows().into_iter().map(|row| row[0] + row[1] <= 0.9),
+                ))
+            };
+            region_limit_line_search(
+                Some(&mut criterion),
+                initial.view(),
+                directions.view(),
+                &bounds,
+                &RegionLineSearchOptions {
+                    max_iterations: 12,
+                    first_search,
+                    batched_first_search,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let sequential = search(false);
+        let batched = search(true);
+        assert_eq!(batched.inside_step, sequential.inside_step);
+        assert_eq!(
+            batched.outside_step.unwrap().mapv(f64::to_bits),
+            sequential.outside_step.unwrap().mapv(f64::to_bits)
+        );
+        assert_eq!(batched.termination, sequential.termination);
+        assert_eq!(batched.box_boundary_probed, sequential.box_boundary_probed);
+        assert_eq!(
+            batched.refinement_iterations,
+            sequential.refinement_iterations
+        );
+        assert!(batched.criterion_calls <= sequential.criterion_calls);
+        assert!(batched.criterion_rows >= sequential.criterion_rows);
+        if first_search == RaySearchStrategy::Bracketing {
+            assert!(batched.criterion_calls < sequential.criterion_calls);
+        }
     }
 }
 

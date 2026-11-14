@@ -186,8 +186,12 @@ pub(super) fn normalize_points(
 /// Validate both matrices' widths and finite coordinates once. References must contain a row.
 /// Callers prepare this same metric from their complete finite participating population.
 /// Return one nearest distance per query row. Checked numerical metric errors remain errors.
-/// Reuse local workspace. Products of at most one million pairs may store bounded estimates.
-/// Larger products stream the pairs. Increment work once for each completed logical pair.
+/// Reuse local workspace. Increment work once for each completed logical pair.
+///
+/// Query rows are processed in blocks of at most one million pairs. Each block stores bounded decision
+/// estimates and refines only pairs that can still be the minimum, so the result is the scalar minimum.
+/// Blocks follow the query row order, so the first failing pair in row-major order still gives the error.
+/// A reference set of more than one million rows cannot form such a block; it streams every scalar pair.
 pub(super) fn nearest_distances(
     query: ArrayView2<'_, f64>,
     reference: ArrayView2<'_, f64>,
@@ -212,24 +216,26 @@ pub(super) fn nearest_distances(
     }
     let mut workspace = DistanceWorkspace::new(metric);
     let mut nearest = Array1::from_elem(query.nrows(), f64::INFINITY);
-    // Keep extra storage bounded for a formerly streaming operation.
-    // Larger products retain the original row streaming and its error order.
-    if query
-        .nrows()
-        .checked_mul(reference.nrows())
-        .is_some_and(|pairs| pairs <= 1_000_000)
-    {
-        let distances = DecisionDistances::new(query, reference, metric)?;
-        for row in 0..query.nrows() {
-            for column in 0..reference.nrows() {
-                if let Some(value) =
-                    distances.competitive(row, column, nearest[row], &mut workspace)?
-                {
-                    nearest[row] = nearest[row].min(value);
+    // Keep the extra decision storage at one million pairs or fewer per block.
+    const BLOCK_PAIRS: usize = 1_000_000;
+    if reference.nrows() <= BLOCK_PAIRS {
+        let block_rows = (BLOCK_PAIRS / reference.nrows()).max(1);
+        for block_start in (0..query.nrows()).step_by(block_rows) {
+            let block_end = (block_start + block_rows).min(query.nrows());
+            let block = query.slice_axis(Axis(0), Slice::from(block_start..block_end));
+            let distances = DecisionDistances::new(block, reference, metric)?;
+            for row in 0..block.nrows() {
+                let incumbent = &mut nearest[block_start + row];
+                for column in 0..reference.nrows() {
+                    if let Some(value) =
+                        distances.competitive(row, column, *incumbent, &mut workspace)?
+                    {
+                        *incumbent = incumbent.min(value);
+                    }
+                    *work = work.checked_add(1).ok_or_else(|| {
+                        DesignOptError::Numerical("region distance-work counter overflowed".into())
+                    })?;
                 }
-                *work = work.checked_add(1).ok_or_else(|| {
-                    DesignOptError::Numerical("region distance-work counter overflowed".into())
-                })?;
             }
         }
         return Ok(nearest);

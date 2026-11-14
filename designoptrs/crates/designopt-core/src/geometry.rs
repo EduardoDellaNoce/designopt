@@ -36,20 +36,26 @@ impl DesignBox {
         }
         let mut points = unit_samples.to_owned();
         for ((_, column), value) in points.indexed_iter_mut() {
-            let lower = self.lower()[column];
-            let upper = self.upper()[column];
-            *value = if *value == 0.0 || lower == upper {
-                lower
-            } else if *value == 1.0 {
-                upper
-            } else if lower.is_sign_positive() == upper.is_sign_positive() {
-                lower + *value * (upper - lower)
-            } else {
-                (1.0 - *value) * lower + *value * upper
-            };
-            *value = value.clamp(lower, upper);
+            *value = self.interpolate_coordinate(column, *value);
         }
         Ok(points)
+    }
+
+    /// Map one unit coordinate in `[0, 1]` of a valid `column` to its finite physical value.
+    /// Callers validate the column and the unit value. This is the per-coordinate rule of `interpolate`.
+    pub(crate) fn interpolate_coordinate(&self, column: usize, unit: f64) -> f64 {
+        let lower = self.lower()[column];
+        let upper = self.upper()[column];
+        let value = if unit == 0.0 || lower == upper {
+            lower
+        } else if unit == 1.0 {
+            upper
+        } else if lower.is_sign_positive() == upper.is_sign_positive() {
+            lower + unit * (upper - lower)
+        } else {
+            (1.0 - unit) * lower + unit * upper
+        };
+        value.clamp(lower, upper)
     }
 
     /// Map finite physical rows to dimensionless box coordinates, including points outside the box.
@@ -339,6 +345,7 @@ fn binary_width(lower: f64, upper: f64) -> (f64, i32) {
 ///
 /// Face projection removes the current coordinate before testing the other coordinates.
 /// This prevents an excluded point far outside another face from prematurely limiting the current face.
+/// One pass counts each row's coordinates outside the strict box, so every face test costs constant time.
 /// Returned faces can contain excluded samples. The relaxed box is data-derived geometric evidence, not a feasibility certificate.
 pub fn bounding_boxes(
     samples: ArrayView2<'_, f64>,
@@ -373,14 +380,29 @@ pub fn bounding_boxes(
     }
     let mut relaxed_lower = data_lower;
     let mut relaxed_upper = data_upper;
+    // For each row, count the coordinates outside the strict box and keep one such coordinate.
+    // A row projects into the strict box along `coordinate` when every other coordinate is inside:
+    // no coordinate is outside, or the only outside coordinate is `coordinate` itself.
+    let outside: Vec<(usize, usize)> = samples
+        .rows()
+        .into_iter()
+        .map(|point| {
+            let mut count = 0;
+            let mut last = 0;
+            for (other, value) in point.iter().enumerate() {
+                if !(lower[other]..=upper[other]).contains(value) {
+                    count += 1;
+                    last = other;
+                }
+            }
+            (count, last)
+        })
+        .collect();
     for coordinate in 0..samples.ncols() {
         let mut below: Option<f64> = None;
         let mut above: Option<f64> = None;
-        for point in samples.rows() {
-            let in_projection = (0..samples.ncols()).all(|other| {
-                other == coordinate
-                    || (point[other] >= lower[other] && point[other] <= upper[other])
-            });
+        for (point, &(count, last)) in samples.rows().into_iter().zip(&outside) {
+            let in_projection = count == 0 || (count == 1 && last == coordinate);
             if !in_projection {
                 continue;
             }

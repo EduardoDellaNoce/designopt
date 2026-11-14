@@ -37,11 +37,21 @@ fn edge(a: usize, b: usize) -> Edge {
 }
 
 /// Store counterclockwise triangles and their one- or two-sided edge incidence.
+/// `last` is the most recently created triangle, the start of the next point-location walk.
 #[derive(Default)]
 struct Mesh {
     triangles: Vec<Option<[usize; 3]>>,
     free: Vec<usize>,
     edges: BTreeMap<Edge, Vec<usize>>,
+    last: Option<usize>,
+}
+
+/// Result of locating a new site in the current triangulation.
+enum Location {
+    /// A live triangle contains the site, with the one edge that passes through it, if any.
+    Inside(usize, Option<Edge>),
+    /// The site lies strictly outside a hull edge, so it is outside the convex triangulated region.
+    Outside,
 }
 
 impl Mesh {
@@ -80,6 +90,7 @@ impl Mesh {
             }
             adjacent.push(index);
         }
+        self.last = Some(index);
         Ok(index)
     }
 
@@ -197,6 +208,76 @@ impl Mesh {
         Ok(())
     }
 
+    /// Test whether a site lies inside or on one live triangle, charging one predicate per tested edge.
+    /// Return the first edge, in vertex order, with the site strictly on its outer side, or None when the
+    /// triangle contains the site. A contained site also reports the one edge through it, if any.
+    /// Two zero orientations mean the site coincides with a vertex, which distinct sites cannot do.
+    fn edge_test(
+        triangle: [usize; 3],
+        point: usize,
+        sites: ArrayView2<'_, f64>,
+        meter: &mut Meter,
+    ) -> GeometryResult<(Option<Edge>, Option<Edge>)> {
+        let mut zero = None;
+        for k in 0..3 {
+            let key = edge(triangle[k], triangle[(k + 1) % 3]);
+            let sign = orientation(sites, [triangle[k], triangle[(k + 1) % 3], point], meter)?;
+            if sign < 0 {
+                return Ok((Some(key), zero));
+            }
+            if sign == 0 {
+                if zero.is_some() {
+                    return Err(numerical(
+                        "A distinct site was indistinguishable from a mesh vertex",
+                    ));
+                }
+                zero = Some(key);
+            }
+        }
+        Ok((None, zero))
+    }
+
+    /// Locate a distinct site by walking from the last created triangle toward it.
+    ///
+    /// Each step tests the current triangle's edges and crosses the first edge that has the site on its
+    /// outer side. This visibility walk ends in a Delaunay triangulation, where it costs about the
+    /// square root of the triangle count for well-spread sites. A hull edge with the site outside proves
+    /// that the site is outside the convex triangulated region.
+    /// A walk longer than the triangle count falls back to scanning every triangle in storage order.
+    /// Both methods find a triangle that contains the site, and the split depends only on the site's
+    /// containing face or edge, so the resulting mesh is the same. Only the predicate count changes.
+    fn locate(
+        &self,
+        point: usize,
+        sites: ArrayView2<'_, f64>,
+        meter: &mut Meter,
+    ) -> GeometryResult<Location> {
+        if let Some(mut index) = self.last {
+            for _ in 0..=self.triangles.len() {
+                let Some(triangle) = self.triangles[index] else {
+                    break;
+                };
+                let (crossed, zero) = Self::edge_test(triangle, point, sites, meter)?;
+                let Some(key) = crossed else {
+                    return Ok(Location::Inside(index, zero));
+                };
+                match self.edges[&key].iter().find(|&&other| other != index) {
+                    Some(&next) => index = next,
+                    None => return Ok(Location::Outside),
+                }
+            }
+        }
+        for (index, triangle) in self.triangles.iter().enumerate() {
+            let Some(triangle) = triangle else {
+                continue;
+            };
+            if let (None, zero) = Self::edge_test(*triangle, point, sites, meter)? {
+                return Ok(Location::Inside(index, zero));
+            }
+        }
+        Ok(Location::Outside)
+    }
+
     /// Insert a distinct site by splitting its containing face/edge or extending the visible hull.
     fn insert(
         &mut self,
@@ -204,33 +285,10 @@ impl Mesh {
         sites: ArrayView2<'_, f64>,
         meter: &mut Meter,
     ) -> GeometryResult<()> {
-        let mut containing = None;
-        for (index, triangle) in self.triangles.iter().enumerate() {
-            let Some(triangle) = triangle else {
-                continue;
-            };
-            let mut zero = None;
-            let mut inside = true;
-            for k in 0..3 {
-                let sign = orientation(sites, [triangle[k], triangle[(k + 1) % 3], point], meter)?;
-                if sign < 0 {
-                    inside = false;
-                    break;
-                }
-                if sign == 0 {
-                    if zero.is_some() {
-                        return Err(numerical(
-                            "A distinct site was indistinguishable from a mesh vertex",
-                        ));
-                    }
-                    zero = Some(edge(triangle[k], triangle[(k + 1) % 3]));
-                }
-            }
-            if inside {
-                containing = Some((index, zero));
-                break;
-            }
-        }
+        let containing = match self.locate(point, sites, meter)? {
+            Location::Inside(index, zero) => Some((index, zero)),
+            Location::Outside => None,
+        };
         let mut new_triangles = Vec::new();
         if let Some((index, zero)) = containing {
             if let Some(key) = zero {

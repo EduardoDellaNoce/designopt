@@ -7,11 +7,12 @@
 
 use std::time::Instant;
 
-use ndarray::Array2;
+use ndarray::{Array2, Axis, Slice};
 use rand::{Rng, seq::SliceRandom};
 use serde::{Deserialize, Serialize};
 
-use crate::{DesignBox, DesignOptError, Result};
+use crate::distance::{DecisionDistances, DistanceWorkspace};
+use crate::{DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result};
 
 #[path = "latin_lloyd.rs"]
 mod lloyd;
@@ -155,7 +156,8 @@ pub struct LatinHypercubeResult {
 /// Independent candidates cost more generation work and can improve the requested quality, without guaranteeing an optimum.
 /// Coordinate descent lowers centered discrepancy by column swaps. It preserves Latin strata but can change strength-two pair balance.
 /// The automatic quality-based optimization uses at most 10,000 swaps and 100 consecutive rejected swaps.
-/// This educational implementation recomputes discrepancy explicitly, with quadratic sample-count cost per proposed swap.
+/// Each proposed swap is tested by its exact discrepancy change, with linear sample-count cost per proposed swap.
+/// The explicit quadratic formula gives the start and final discrepancy values.
 /// Explicit Lloyd relaxation uses finite unbounded Voronoi vertices. It can lose marginal strata and pair balance.
 /// Its default iteration/tolerance rules match SciPy; capped or unresolved geometry is reported without false convergence.
 pub fn sample_latin_hypercube_with_options(
@@ -362,20 +364,7 @@ fn candidate_quality(unit: &Array2<f64>, criterion: LatinHypercubeCriterion) -> 
     }
     match criterion {
         LatinHypercubeCriterion::None => 0.0,
-        LatinHypercubeCriterion::Maximin => {
-            let mut minimum = f64::INFINITY;
-            for first in 0..unit.nrows() {
-                for second in first + 1..unit.nrows() {
-                    let distance = unit
-                        .row(first)
-                        .iter()
-                        .zip(unit.row(second).iter())
-                        .fold(0.0_f64, |norm, (a, b)| norm.hypot(a - b));
-                    minimum = minimum.min(distance);
-                }
-            }
-            minimum
-        }
+        LatinHypercubeCriterion::Maximin => minimum_pair_distance(unit),
         LatinHypercubeCriterion::Correlation => {
             let mut largest: f64 = 0.0;
             for first in 0..unit.ncols() {
@@ -400,7 +389,54 @@ fn candidate_quality(unit: &Array2<f64>, criterion: LatinHypercubeCriterion) -> 
     }
 }
 
+/// Return the smallest Euclidean distance over all distinct row pairs of a unit design.
+///
+/// Input: at least two finite rows in `[0, 1]` with at least one column. Output: the finite minimum.
+/// Each pair distance is the stable scalar norm: a `hypot` fold over the coordinate differences.
+/// Cheap sum-of-squares estimates screen every pair first. Only a pair whose estimate can still
+/// reach the running minimum gets the exact fold, so the result equals folding every pair.
+/// `hypot` ignores the signs of its arguments, so the fold over absolute differences equals the
+/// fold over signed differences. Rows are taken in blocks of at most one million estimated pairs.
+fn minimum_pair_distance(unit: &Array2<f64>) -> f64 {
+    const BLOCK_PAIRS: usize = 1_000_000;
+    let metric = PreparedDistanceMetric::new(DistanceMetric::Euclidean, unit.ncols())
+        .expect("Euclidean distance has no parameters to reject");
+    let mut workspace = DistanceWorkspace::new(&metric);
+    let count = unit.nrows();
+    let block_rows = (BLOCK_PAIRS / count).max(1);
+    let mut minimum = f64::INFINITY;
+    for start in (0..count).step_by(block_rows) {
+        let end = (start + block_rows).min(count);
+        // Compare block rows with themselves and all later rows; only later partners are used.
+        let rows = unit.slice_axis(Axis(0), Slice::from(start..end));
+        let partners = unit.slice_axis(Axis(0), Slice::from(start..));
+        let distances = DecisionDistances::new(rows, partners, &metric)
+            .expect("finite unit coordinates have representable Euclidean distances");
+        for row in 0..end - start {
+            for partner in row + 1..count - start {
+                let candidate = distances
+                    .competitive(row, partner, minimum, &mut workspace)
+                    .expect("finite unit coordinates have representable Euclidean distances");
+                if let Some(distance) = candidate {
+                    minimum = minimum.min(distance);
+                }
+            }
+        }
+    }
+    minimum
+}
+
 /// Improve centered discrepancy through bounded random column swaps, preserving each marginal Latin stratum.
+///
+/// Input: finite unit coordinates in `[0, 1]`, one row per sample, and the optimization rule.
+/// Output: proposed swaps, accepted swaps, and the final squared centered discrepancy (None without descent).
+/// Each proposal draws one column and two distinct rows. A swap is kept only when it lowers the discrepancy.
+/// The search stops at the total swap cap or after the consecutive rejected-swap cap.
+///
+/// The acceptance test uses `swap_discrepancy_change`, the exact change of the formula for one swap.
+/// That change involves only the two swapped rows, so one proposal costs `O(n d)`, not `O(n^2 d)`.
+/// The full formula in `centered_discrepancy` gives the start value and the reported final value.
+/// The change is computed from the current design, so no rounding error accumulates over many swaps.
 fn optimize(
     unit: &mut Array2<f64>,
     optimization: LatinOptimization,
@@ -413,9 +449,9 @@ fn optimize(
     else {
         return Ok((0, 0, None));
     };
-    let mut best = centered_discrepancy(unit)?;
+    let start = centered_discrepancy(unit)?;
     if unit.nrows() < 2 || unit.ncols() == 0 {
-        return Ok((0, 0, Some(best)));
+        return Ok((0, 0, Some(start)));
     }
     let mut proposed = 0;
     let mut accepted = 0;
@@ -427,23 +463,104 @@ fn optimize(
         if second >= first {
             second += 1;
         }
-        unit.swap((first, column), (second, column));
-        let score = centered_discrepancy(unit)?;
+        let change = swap_discrepancy_change(unit, column, first, second)?;
         proposed += 1;
-        if score < best {
-            best = score;
+        if change < 0.0 {
+            unit.swap((first, column), (second, column));
             accepted += 1;
             stall = 0;
         } else {
-            unit.swap((first, column), (second, column));
             stall += 1;
         }
     }
+    let best = if accepted == 0 {
+        start
+    } else {
+        centered_discrepancy(unit)?
+    };
     Ok((proposed, accepted, Some(best)))
+}
+
+/// Return the change of squared centered discrepancy if rows `first` and `second` swap their `column` values.
+///
+/// Inputs: finite unit coordinates in `[0, 1]`, a valid column, and two distinct valid rows. The design is not changed.
+/// Output: the finite change `D^2(after) - D^2(before)`. A negative value means the swap lowers the discrepancy.
+/// A nonfinite change returns the same numerical error as `centered_discrepancy`.
+///
+/// Write `f(x) = 1 + |x-1/2|/2 - |x-1/2|^2/2` and `g(x, y) = 1 + |x-1/2|/2 + |y-1/2|/2 - |x-y|/2`.
+/// The formula is `(13/12)^d - (2/n) sum_i prod_k f(x_ik) + (1/n^2) sum_i sum_j prod_k g(x_ik, x_jk)`.
+/// Let `u` and `v` be the old values of the two rows in the swapped column `c`.
+/// Only terms that contain one of the two rows change, and only in their factor for column `c`.
+/// - One-point terms change by `(P_first - P_second) * (f(v) - f(u))`.
+/// - Each other row `i` adds `2 * (Q_first,i - Q_second,i) * (g(v, x_ic) - g(u, x_ic))`.
+///   The factor two counts the ordered pairs `(row, i)` and `(i, row)`, because `g` is symmetric.
+/// - The two diagonal terms change by `(R_first - R_second) * (g(v, v) - g(u, u))`.
+/// - The pair of the two swapped rows does not change, because `g(u, v) = g(v, u)`.
+///
+/// Here `P`, `Q`, and `R` are the products of `f` and `g` over all columns except `c`.
+/// This identity is exact; only the floating-point summation order differs from the full formula.
+fn swap_discrepancy_change(
+    unit: &Array2<f64>,
+    column: usize,
+    first: usize,
+    second: usize,
+) -> Result<f64> {
+    let one_point = |value: f64, _: f64| {
+        let distance = (value - 0.5).abs();
+        1.0 + 0.5 * distance - 0.5 * distance * distance
+    };
+    let pair =
+        |a: f64, b: f64| 1.0 + 0.5 * (a - 0.5).abs() + 0.5 * (b - 0.5).abs() - 0.5 * (a - b).abs();
+    let row = |index: usize| {
+        unit.row(index)
+            .to_slice()
+            .expect("Latin unit designs have standard layout")
+    };
+    let (first_row, second_row) = (row(first), row(second));
+    let u = first_row[column];
+    let v = second_row[column];
+    let one_point_change = (product_except(first_row, first_row, column, one_point)
+        - product_except(second_row, second_row, column, one_point))
+        * (one_point(v, v) - one_point(u, u));
+    let mut pair_change = (product_except(first_row, first_row, column, pair)
+        - product_except(second_row, second_row, column, pair))
+        * (pair(v, v) - pair(u, u));
+    for other in 0..unit.nrows() {
+        if other == first || other == second {
+            continue;
+        }
+        let other_row = row(other);
+        let value = other_row[column];
+        pair_change += 2.0
+            * (product_except(first_row, other_row, column, pair)
+                - product_except(second_row, other_row, column, pair))
+            * (pair(v, value) - pair(u, value));
+    }
+    let count = unit.nrows() as f64;
+    let change = -2.0 * one_point_change / count + pair_change / count / count;
+    if !change.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "Latin centered discrepancy is not finite".into(),
+        ));
+    }
+    Ok(change)
+}
+
+/// Multiply `factor(a[k], b[k])` over every coordinate `k` except `skip`.
+/// Inputs are equally long finite slices. An empty product is one.
+fn product_except(a: &[f64], b: &[f64], skip: usize, factor: impl Fn(f64, f64) -> f64) -> f64 {
+    let mut product = 1.0;
+    for (index, (x, y)) in a.iter().zip(b).enumerate() {
+        if index != skip {
+            product *= factor(*x, *y);
+        }
+    }
+    product
 }
 
 /// Calculate centered discrepancy from its explicit one-point and two-point product formula.
 /// Unit-coordinate matrices are finite. Reject unrepresentable dimension-dependent products.
+/// This is the reference definition. Coordinate descent evaluates its swaps with `swap_discrepancy_change`.
 fn centered_discrepancy(unit: &Array2<f64>) -> Result<f64> {
     if unit.nrows() == 0 {
         return Ok(0.0);

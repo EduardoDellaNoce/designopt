@@ -5,10 +5,11 @@
 
 use std::time::Instant;
 
-use ndarray::{Array1, Array2, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::region_distances::nearest_distances;
 use crate::{DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result};
 
 /// Initial strategy for detecting a sampled state change along a bounded ray.
@@ -80,6 +81,14 @@ pub struct HitAndRunOptions {
     pub line_search_first_search: RaySearchStrategy,
     /// Optional positive finite step-width tolerance in normalized box coordinates for binary refinement.
     pub line_search_tolerance: Option<f64>,
+    /// Evaluate the complete initial probe ladder of both rays in one predicate call. Defaults to false.
+    /// The ladder uses the same probe steps as the sequential initial search. For a deterministic predicate
+    /// that labels each row independently, the brackets and the returned samples do not change.
+    /// The option makes fewer predicate calls but evaluates more rows: the ladder rows after the first state
+    /// change are also evaluated, counted in `evaluations`, and kept in the optional history.
+    /// It helps when the fixed cost of one call dominates, for example a host-language callback.
+    /// A predicate with a high cost per row can become slower.
+    pub line_search_batched_first_search: bool,
     /// Normalize pooled physical reference and thinning points by their bounding box before distance selection.
     pub thinning_normalize_dimensions: bool,
     /// Fixed distance settings. Statistical metrics require explicit variance or inverse covariance.
@@ -112,6 +121,7 @@ impl Default for HitAndRunOptions {
             line_search_iterations: 20,
             line_search_first_search: RaySearchStrategy::Bracketing,
             line_search_tolerance: None,
+            line_search_batched_first_search: false,
             thinning_normalize_dimensions: true,
             thinning_distance_metric: DistanceMetric::Euclidean,
             retain_history: false,
@@ -206,6 +216,8 @@ pub struct HitAndRunResult {
 ///
 /// Free coordinates are mapped to `[0, 1]`. Normalized Gaussian vectors give rotation-invariant directions.
 /// A directional move probes both bounded rays, refines sampled state changes by bisection, then samples the resulting interval.
+/// The two rays advance together: each predicate call holds the next probe of each unfinished ray, one or two rows.
+/// Each ray keeps its own probing and bisection rule. `calls` counts these shared calls.
 /// The proposed point is checked again, so missed holes cannot enter the returned accepted chain.
 /// Ray probes can miss earlier transitions in nonconvex regions. They do not certify a nearest boundary.
 /// A shell move uses a fixed-radius sphere surface, not a uniformly drawn interior radius.
@@ -251,6 +263,7 @@ where
         calls: 0,
         points: options.retain_history.then(Vec::new),
         labels: Vec::new(),
+        physical: Vec::new(),
     };
     let initial = if count == 0 {
         InitialOutcome::Empty
@@ -262,6 +275,8 @@ where
         _ => HitAndRunTermination::SampleCountReached,
     };
     let mut returned = Vec::<Array1<f64>>::new();
+    // Physical copies of the returned rows, kept only for distance-based thinning.
+    let mut returned_physical = Vec::<Array1<f64>>::new();
     let mut current_point = None;
     let mut transitions = 0;
     let mut accepted_transitions = 0;
@@ -300,8 +315,12 @@ where
                         proposal
                     } else {
                         let negative = direction.mapv(|value| -value);
-                        let lower = ray_endpoint(&mut context, &current, &negative, options)?;
-                        let upper = ray_endpoint(&mut context, &current, &direction, options)?;
+                        let [lower, upper] = ray_endpoints(
+                            &mut context,
+                            &current,
+                            [&negative, &direction],
+                            options,
+                        )?;
                         let first = ray_point(&current, &negative, lower, &context.free);
                         let second = ray_point(&current, &direction, upper, &context.free);
                         let fraction = rng.random::<f64>();
@@ -361,7 +380,7 @@ where
                     {
                         select_thinning(
                             bounds,
-                            &returned,
+                            &returned_physical,
                             &thinning,
                             &metric,
                             options.thinning_normalize_dimensions,
@@ -369,6 +388,9 @@ where
                     } else {
                         current.clone()
                     };
+                    if options.thinning_criterion == HitAndRunThinning::MaxDistance {
+                        returned_physical.push(physical_point(bounds, &selected)?);
+                    }
                     returned.push(selected);
                 }
             }
@@ -470,6 +492,8 @@ struct CriterionContext<'a, F> {
     calls: usize,
     points: Option<Vec<f64>>,
     labels: Vec<bool>,
+    /// Reused physical rows for the one- and two-point calls of the chain.
+    physical: Vec<f64>,
 }
 
 impl<F> CriterionContext<'_, F>
@@ -519,9 +543,58 @@ where
         Ok(labels)
     }
 
-    /// Evaluate one unit-coordinate point.
+    /// Evaluate one unit-coordinate point and return its label. An out-of-box point is false without model work.
     fn evaluate_one(&mut self, point: &Array1<f64>) -> Result<bool> {
-        Ok(self.evaluate(point.view().insert_axis(Axis(0)))?[0])
+        let mut label = [false];
+        self.evaluate_points(&[point], &mut label)?;
+        Ok(label[0])
+    }
+
+    /// Evaluate a few unit-coordinate points in one predicate call and write one label per point.
+    ///
+    /// This is the small-batch form of `evaluate`, with the same labels, counts, and history.
+    /// In-box points are mapped into one reused physical buffer, so a probe allocates no matrices.
+    /// Out-of-box points get the label false. No call is made when every point is outside the box.
+    fn evaluate_points(&mut self, points: &[&Array1<f64>], labels: &mut [bool]) -> Result<()> {
+        let dimension = self.bounds.dimension();
+        self.physical.clear();
+        let mut inside = 0;
+        for (point, label) in points.iter().zip(labels.iter_mut()) {
+            *label = point.iter().enumerate().all(|(coordinate, value)| {
+                value.is_finite()
+                    && *value >= 0.0
+                    && *value <= if self.free[coordinate] { 1.0 } else { 0.0 }
+            });
+            if *label {
+                inside += 1;
+                for (coordinate, value) in point.iter().enumerate() {
+                    self.physical
+                        .push(self.bounds.interpolate_coordinate(coordinate, *value));
+                }
+            }
+        }
+        if inside == 0 {
+            return Ok(());
+        }
+        let physical = ArrayView2::from_shape((inside, dimension), &self.physical)
+            .map_err(|error| DesignOptError::Numerical(error.to_string()))?;
+        let evaluated = (self.criterion)(physical)?;
+        self.evaluations += inside;
+        self.calls += 1;
+        if evaluated.len() != inside {
+            return Err(DesignOptError::Evaluation(
+                "region predicate must return one Boolean per input row".into(),
+            ));
+        }
+        let mut results = evaluated.iter();
+        for label in labels.iter_mut().filter(|label| **label) {
+            *label = *results.next().expect("one result per in-box point");
+        }
+        if let Some(points) = &mut self.points {
+            points.extend(self.physical.iter().copied());
+            self.labels.extend(evaluated.iter().copied());
+        }
+        Ok(())
     }
 }
 
@@ -609,71 +682,236 @@ where
     Ok(InitialOutcome::NotFound)
 }
 
-/// Return a sampled accepted ray endpoint.
+/// Progress of one bounded ray search: initial probing, binary refinement, or a final accepted step.
+#[derive(Clone, Copy)]
+enum RayStage {
+    InitialSearch,
+    Refinement,
+    Done(f64),
+}
+
+/// Search state of one bounded ray `origin + step * direction` in unit coordinates.
+///
+/// `low` is the largest step observed with the label true. During initial probing, `high` is the next
+/// step to test. During refinement, `high` is the smallest step observed with the label false.
+#[derive(Clone, Copy)]
+struct RaySearch {
+    maximum: f64,
+    low: f64,
+    high: f64,
+    probe: usize,
+    refinements: usize,
+    stage: RayStage,
+}
+
+impl RaySearch {
+    /// Start a search at the first probe step of the selected strategy. A zero box step is done at once.
+    fn new(origin: &Array1<f64>, direction: &Array1<f64>, options: &HitAndRunOptions) -> Self {
+        let maximum = box_ray_limit(origin, direction);
+        let high = match options.line_search_first_search {
+            RaySearchStrategy::Bracketing => (maximum
+                * (-(options.line_search_iterations as f64)).exp2())
+            .max(f64::from_bits(1))
+            .min(maximum),
+            RaySearchStrategy::Linear => maximum / options.line_search_iterations as f64,
+            RaySearchStrategy::None => maximum,
+        };
+        Self {
+            maximum,
+            low: 0.0,
+            high,
+            probe: 0,
+            refinements: 0,
+            stage: if maximum == 0.0 {
+                RayStage::Done(0.0)
+            } else {
+                RayStage::InitialSearch
+            },
+        }
+    }
+
+    /// Return the initial probe step after probe number `probe`, which tested the step `high`.
+    /// Bracketing doubles toward the box step, linear probing adds equal steps, and None tests the box step.
+    fn next_initial_step(&self, probe: usize, high: f64, options: &HitAndRunOptions) -> f64 {
+        match options.line_search_first_search {
+            RaySearchStrategy::Bracketing => (2.0 * high).min(self.maximum),
+            RaySearchStrategy::Linear => {
+                self.maximum
+                    * ((probe as f64 + 2.0) / options.line_search_iterations as f64).min(1.0)
+            }
+            RaySearchStrategy::None => self.maximum,
+        }
+    }
+
+    /// Return the next step to test, or None when the search is done.
+    /// Refinement stops at its iteration cap, at the optional width tolerance, or when no
+    /// representable midpoint remains. The accepted step is then `low`.
+    fn next_step(&mut self, options: &HitAndRunOptions) -> Option<f64> {
+        match self.stage {
+            RayStage::InitialSearch => Some(self.high),
+            RayStage::Refinement => {
+                let middle = self.low + (self.high - self.low) * 0.5;
+                if self.refinements == options.line_search_iterations
+                    || options
+                        .line_search_tolerance
+                        .is_some_and(|tolerance| self.high - self.low <= tolerance)
+                    || middle == self.low
+                    || middle == self.high
+                {
+                    self.stage = RayStage::Done(self.low);
+                    return None;
+                }
+                Some(middle)
+            }
+            RayStage::Done(_) => None,
+        }
+    }
+
+    /// Record the label of the step that `next_step` returned.
+    /// During initial probing, false starts refinement. True at the box step, or true after the last of
+    /// the `line_search_iterations + 1` probes, accepts the box step. During refinement, the label moves
+    /// one end of the bracket to the tested step.
+    fn record(&mut self, step: f64, label: bool, options: &HitAndRunOptions) {
+        match self.stage {
+            RayStage::InitialSearch => {
+                if !label {
+                    self.stage = RayStage::Refinement;
+                } else if self.high >= self.maximum || self.probe == options.line_search_iterations
+                {
+                    self.stage = RayStage::Done(self.maximum);
+                } else {
+                    self.low = self.high;
+                    self.high = self.next_initial_step(self.probe, self.high, options);
+                    self.probe += 1;
+                }
+            }
+            RayStage::Refinement => {
+                if label {
+                    self.low = step;
+                } else {
+                    self.high = step;
+                }
+                self.refinements += 1;
+            }
+            RayStage::Done(_) => {}
+        }
+    }
+
+    /// Return every initial probe step that the sequential search can test, in order.
+    /// The ladder ends at the box step or after `line_search_iterations + 1` probes.
+    /// A finished search has an empty ladder.
+    fn initial_ladder(&self, options: &HitAndRunOptions) -> Vec<f64> {
+        let mut ladder = Vec::new();
+        if !matches!(self.stage, RayStage::InitialSearch) {
+            return ladder;
+        }
+        let mut high = self.high;
+        for probe in 0..=options.line_search_iterations {
+            ladder.push(high);
+            if high >= self.maximum {
+                break;
+            }
+            high = self.next_initial_step(probe, high, options);
+        }
+        ladder
+    }
+
+    /// Apply the labels of a complete initial ladder as if its probes had been tested one by one.
+    /// The first false label starts refinement between the previous step and that step.
+    /// Later labels are evidence only. Without a false label, the box step is accepted.
+    fn record_ladder(&mut self, ladder: &[f64], labels: &[bool]) {
+        match labels.iter().position(|label| !label) {
+            Some(index) => {
+                if index > 0 {
+                    self.low = ladder[index - 1];
+                }
+                self.high = ladder[index];
+                self.probe = index;
+                self.stage = RayStage::Refinement;
+            }
+            None => self.stage = RayStage::Done(self.maximum),
+        }
+    }
+
+    /// Return the accepted step of a finished search.
+    fn result(&self) -> f64 {
+        match self.stage {
+            RayStage::Done(step) => step,
+            _ => self.low,
+        }
+    }
+}
+
+/// Search the two opposite rays of a directional move and return their sampled accepted steps.
+///
+/// Each predicate call holds the next probe of every unfinished ray, so one call has one or two rows.
+/// Each ray follows the sequential rule: initial probes until a false label, then bisection.
+/// With `line_search_batched_first_search`, the first call holds the complete initial ladders of both rays.
 /// Probes can miss nonconvex crossings. Returned steps do not certify the nearest boundary.
-fn ray_endpoint<F>(
+fn ray_endpoints<F>(
     context: &mut CriterionContext<'_, F>,
     origin: &Array1<f64>,
-    direction: &Array1<f64>,
+    directions: [&Array1<f64>; 2],
     options: &HitAndRunOptions,
-) -> Result<f64>
+) -> Result<[f64; 2]>
 where
     F: for<'a> FnMut(ArrayView2<'a, f64>) -> Result<Array1<bool>>,
 {
-    let maximum = box_ray_limit(origin, direction);
-    if maximum == 0.0 {
-        return Ok(0.0);
-    }
-    let mut low = 0.0;
-    let mut high = match options.line_search_first_search {
-        RaySearchStrategy::Bracketing => (maximum
-            * (-(options.line_search_iterations as f64)).exp2())
-        .max(f64::from_bits(1))
-        .min(maximum),
-        RaySearchStrategy::Linear => maximum / options.line_search_iterations as f64,
-        RaySearchStrategy::None => maximum,
-    };
-    let mut found = false;
-    for probe in 0..=options.line_search_iterations {
-        let point = ray_point(origin, direction, high, &context.free);
-        if !context.evaluate_one(&point)? {
-            found = true;
-            break;
-        }
-        if high >= maximum {
-            return Ok(maximum);
-        }
-        low = high;
-        high = match options.line_search_first_search {
-            RaySearchStrategy::Bracketing => (2.0 * high).min(maximum),
-            RaySearchStrategy::Linear => {
-                maximum * ((probe as f64 + 2.0) / options.line_search_iterations as f64).min(1.0)
+    let mut rays = directions.map(|direction| RaySearch::new(origin, direction, options));
+    if options.line_search_batched_first_search {
+        let ladders = rays.map(|ray| ray.initial_ladder(options));
+        let mut points = Vec::new();
+        for (ladder, direction) in ladders.iter().zip(directions) {
+            for &step in ladder {
+                points.push(ray_point(origin, direction, step, &context.free));
             }
-            RaySearchStrategy::None => maximum,
-        };
-    }
-    if !found {
-        return Ok(maximum);
-    }
-    for _ in 0..options.line_search_iterations {
-        if options
-            .line_search_tolerance
-            .is_some_and(|tolerance| high - low <= tolerance)
+        }
+        let mut labels = vec![false; points.len()];
+        let references: Vec<&Array1<f64>> = points.iter().collect();
+        context.evaluate_points(&references, &mut labels)?;
+        let (first_labels, second_labels) = labels.split_at(ladders[0].len());
+        for (ray, (ladder, labels)) in rays
+            .iter_mut()
+            .zip(ladders.iter().zip([first_labels, second_labels]))
         {
-            break;
-        }
-        let middle = low + (high - low) * 0.5;
-        if middle == low || middle == high {
-            break;
-        }
-        let point = ray_point(origin, direction, middle, &context.free);
-        if context.evaluate_one(&point)? {
-            low = middle;
-        } else {
-            high = middle;
+            if !ladder.is_empty() {
+                ray.record_ladder(ladder, labels);
+            }
         }
     }
-    Ok(low)
+    let mut points = [Array1::zeros(origin.len()), Array1::zeros(origin.len())];
+    loop {
+        let steps = [rays[0].next_step(options), rays[1].next_step(options)];
+        let mut active = [0usize; 2];
+        let mut count = 0;
+        for (index, step) in steps.iter().enumerate() {
+            if let Some(step) = step {
+                ray_point_into(
+                    origin,
+                    directions[index],
+                    *step,
+                    &context.free,
+                    &mut points[index],
+                );
+                active[count] = index;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        let mut labels = [false; 2];
+        let references: Vec<&Array1<f64>> = active[..count]
+            .iter()
+            .map(|&index| &points[index])
+            .collect();
+        context.evaluate_points(&references, &mut labels[..count])?;
+        for (&index, &label) in active[..count].iter().zip(&labels[..count]) {
+            let step = steps[index].expect("active rays have a probe step");
+            rays[index].record(step, label, options);
+        }
+    }
+    Ok(rays.map(|ray| ray.result()))
 }
 
 /// Calculate the nonnegative box-boundary step along a finite unit-coordinate direction.
@@ -700,9 +938,27 @@ fn ray_point(
     step: f64,
     free: &[bool],
 ) -> Array1<f64> {
-    let mut point = origin + &(direction * step);
-    clip_unit(&mut point, free);
+    let mut point = Array1::zeros(origin.len());
+    ray_point_into(origin, direction, step, free, &mut point);
     point
+}
+
+/// Write the bounded ray point `origin + step * direction` into `point`, which has the origin's length.
+/// Free coordinates are clipped to `[0, 1]` and fixed coordinates are exact zero, as in `clip_unit`.
+fn ray_point_into(
+    origin: &Array1<f64>,
+    direction: &Array1<f64>,
+    step: f64,
+    free: &[bool],
+    point: &mut Array1<f64>,
+) {
+    for (coordinate, value) in point.iter_mut().enumerate() {
+        *value = if free[coordinate] {
+            (origin[coordinate] + direction[coordinate] * step).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
 }
 
 /// Clip a finite unit-coordinate proposal to free intervals while restoring exact fixed coordinates.
@@ -757,7 +1013,11 @@ fn physical_point(bounds: &DesignBox, unit: &Array1<f64>) -> Result<Array1<f64>>
 }
 
 /// Choose the thinning state with the largest nearest distance to previous returned physical points.
+///
+/// `references` holds the physical returned rows. `candidates` holds the unit-coordinate thinning states.
 /// Pooled normalization, when requested, is fixed for this entire candidate comparison. Ties keep the first candidate.
+/// The batched nearest-distance routine validates the pooled rows once and reuses one workspace.
+/// It returns the same scalar minimum per candidate as one `metric.distance` call per pair, in the same pair order.
 fn select_thinning(
     bounds: &DesignBox,
     references: &[Array1<f64>],
@@ -765,11 +1025,18 @@ fn select_thinning(
     metric: &PreparedDistanceMetric,
     normalize: bool,
 ) -> Result<Array1<f64>> {
-    let mut unit = Array2::zeros((references.len() + candidates.len(), bounds.dimension()));
-    for (row, point) in references.iter().chain(candidates.iter()).enumerate() {
+    let mut unit = Array2::zeros((candidates.len(), bounds.dimension()));
+    for (row, point) in candidates.iter().enumerate() {
         unit.row_mut(row).assign(point);
     }
-    let physical = bounds.interpolate(unit.view())?;
+    let candidate_physical = bounds.interpolate(unit.view())?;
+    let mut physical = Array2::zeros((references.len() + candidates.len(), bounds.dimension()));
+    for (row, point) in references.iter().enumerate() {
+        physical.row_mut(row).assign(point);
+    }
+    physical
+        .slice_axis_mut(Axis(0), Slice::from(references.len()..))
+        .assign(&candidate_physical);
     let points = if normalize {
         let lower = Array1::from_iter((0..bounds.dimension()).map(|column| {
             physical
@@ -789,18 +1056,18 @@ fn select_thinning(
     } else {
         physical
     };
+    let mut pairs = 0;
+    let nearest = nearest_distances(
+        points.slice_axis(Axis(0), Slice::from(references.len()..)),
+        points.slice_axis(Axis(0), Slice::from(..references.len())),
+        metric,
+        &mut pairs,
+    )?;
     let mut selected = 0;
     let mut best = f64::NEG_INFINITY;
-    for candidate in 0..candidates.len() {
-        let mut nearest = f64::INFINITY;
-        for reference in 0..references.len() {
-            nearest = nearest.min(metric.distance(
-                points.row(references.len() + candidate),
-                points.row(reference),
-            )?);
-        }
-        if nearest > best {
-            best = nearest;
+    for (candidate, &distance) in nearest.iter().enumerate() {
+        if distance > best {
+            best = distance;
             selected = candidate;
         }
     }

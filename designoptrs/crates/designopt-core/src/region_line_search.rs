@@ -20,6 +20,14 @@ pub struct RegionLineSearchOptions {
     pub tolerance: Option<f64>,
     /// Retain every evaluated point, state, step, originating ray index, and evaluation phase.
     pub retain_history: bool,
+    /// Evaluate the complete initial probe ladder of every ray in one criterion call. Defaults to false.
+    /// The ladder uses the same probe steps as the sequential initial search. For a deterministic criterion
+    /// that labels each row independently, the brackets, endpoints, and stop reasons do not change.
+    /// The option makes fewer criterion calls but evaluates more rows: the ladder rows after the first state
+    /// change are also evaluated, counted, and kept in the optional history, ordered by ray.
+    /// It helps when the fixed cost of one call dominates, for example a host-language callback.
+    /// A criterion with a high cost per row can become slower. A nonfinite ladder point keeps the sequential search.
+    pub batched_first_search: bool,
 }
 
 impl Default for RegionLineSearchOptions {
@@ -30,6 +38,7 @@ impl Default for RegionLineSearchOptions {
             first_search: RaySearchStrategy::Bracketing,
             tolerance: None,
             retain_history: false,
+            batched_first_search: false,
         }
     }
 }
@@ -115,6 +124,7 @@ pub struct RegionLineSearchResult {
 ///
 /// Bracketing starts at the box step divided by `2^min(max_iterations,52)` and doubles toward the box.
 /// Linear probing advances by box step divided by `max_iterations`. None probes the box boundary directly.
+/// The optional batched first search evaluates all those initial probes in one call; see `batched_first_search`.
 /// A detected change brackets two observed states; bisection narrows their step interval.
 /// Names describe agreement with the initial state, which can be true or false.
 /// Geometric bracket interpretation requires a deterministic predicate; the trace itself records only observed states.
@@ -200,51 +210,82 @@ pub fn region_limit_line_search(
         indices: Vec::new(),
         phases: Vec::new(),
     };
-    let initial_state = evaluator.evaluate(&all, &lower, RegionLineSearchPhase::Initial)?;
-    let first_state = evaluator.evaluate(&all, &upper, RegionLineSearchPhase::Probe)?;
-    let mut changed = Array1::from_iter(
-        first_state
+    let initial_state =
+        evaluator.evaluate(&all, &lower.to_vec(), RegionLineSearchPhase::Initial)?;
+    let next_probe = |row: usize, step: f64| match options.first_search {
+        RaySearchStrategy::Bracketing => {
+            if step >= maximum[row] * 0.5 {
+                maximum[row]
+            } else {
+                step * 2.0
+            }
+        }
+        RaySearchStrategy::Linear => {
+            if increments[row] >= maximum[row] - step {
+                maximum[row]
+            } else {
+                step + increments[row]
+            }
+        }
+        RaySearchStrategy::None => maximum[row],
+    };
+    let mut changed = Array1::from_elem(count, false);
+    let mut box_probed = Array1::from_elem(count, false);
+    let ladders = if options.batched_first_search {
+        initial_ladders(initial, directions, &upper, &maximum, options, next_probe)
+    } else {
+        None
+    };
+    if let Some(ladders) = ladders {
+        // One call evaluates every initial probe the sequential search can reach.
+        let rays: Vec<usize> = ladders
             .iter()
-            .zip(&initial_state)
-            .map(|(current, initial)| current != initial),
-    );
-    let mut box_probed = Array1::from_iter(
-        upper
-            .iter()
-            .zip(&maximum)
-            .map(|(step, limit)| step == limit),
-    );
-    for _ in 0..options.max_iterations {
-        let active: Vec<_> = (0..count)
-            .filter(|row| !changed[*row] && upper[*row] < maximum[*row])
+            .enumerate()
+            .flat_map(|(row, ladder)| std::iter::repeat_n(row, ladder.len()))
             .collect();
-        if active.is_empty() {
-            break;
+        let steps: Vec<f64> = ladders.iter().flatten().copied().collect();
+        let states = evaluator.evaluate(&rays, &steps, RegionLineSearchPhase::Probe)?;
+        let mut offset = 0;
+        for (row, ladder) in ladders.iter().enumerate() {
+            let ray_states =
+                &states.as_slice().expect("contiguous states")[offset..offset + ladder.len()];
+            offset += ladder.len();
+            // The first changed state ends the sequential search; later rows are evidence only.
+            let stop = ray_states
+                .iter()
+                .position(|state| *state != initial_state[row]);
+            let last = stop.unwrap_or(ladder.len() - 1);
+            if last > 0 {
+                lower[row] = ladder[last - 1];
+            }
+            upper[row] = ladder[last];
+            changed[row] = stop.is_some();
+            box_probed[row] = ladder[..=last].contains(&maximum[row]);
         }
-        for &row in &active {
-            lower[row] = upper[row];
-            upper[row] = match options.first_search {
-                RaySearchStrategy::Bracketing => {
-                    if upper[row] >= maximum[row] * 0.5 {
-                        maximum[row]
-                    } else {
-                        upper[row] * 2.0
-                    }
-                }
-                RaySearchStrategy::Linear => {
-                    if increments[row] >= maximum[row] - upper[row] {
-                        maximum[row]
-                    } else {
-                        upper[row] + increments[row]
-                    }
-                }
-                RaySearchStrategy::None => maximum[row],
-            };
+    } else {
+        let first_state =
+            evaluator.evaluate(&all, &upper.to_vec(), RegionLineSearchPhase::Probe)?;
+        for row in 0..count {
+            changed[row] = first_state[row] != initial_state[row];
+            box_probed[row] = upper[row] == maximum[row];
         }
-        let states = evaluator.evaluate(&active, &upper, RegionLineSearchPhase::Probe)?;
-        for (&row, state) in active.iter().zip(states) {
-            changed[row] = state != initial_state[row];
-            box_probed[row] |= upper[row] == maximum[row];
+        for _ in 0..options.max_iterations {
+            let active: Vec<_> = (0..count)
+                .filter(|row| !changed[*row] && upper[*row] < maximum[*row])
+                .collect();
+            if active.is_empty() {
+                break;
+            }
+            for &row in &active {
+                lower[row] = upper[row];
+                upper[row] = next_probe(row, upper[row]);
+            }
+            let steps: Vec<f64> = active.iter().map(|row| upper[*row]).collect();
+            let states = evaluator.evaluate(&active, &steps, RegionLineSearchPhase::Probe)?;
+            for (&row, state) in active.iter().zip(states) {
+                changed[row] = state != initial_state[row];
+                box_probed[row] |= upper[row] == maximum[row];
+            }
         }
     }
     let boundary: Vec<_> = (0..count).filter(|row| changed[*row]).collect();
@@ -268,7 +309,8 @@ pub fn region_limit_line_search(
         {
             break;
         }
-        let states = evaluator.evaluate(&boundary, &middle, RegionLineSearchPhase::Refinement)?;
+        let steps: Vec<f64> = boundary.iter().map(|row| middle[*row]).collect();
+        let states = evaluator.evaluate(&boundary, &steps, RegionLineSearchPhase::Refinement)?;
         for (&row, state) in boundary.iter().zip(states) {
             if state == initial_state[row] {
                 lower[row] = middle[row];
@@ -354,19 +396,19 @@ struct LineSearchEvaluator<'borrow, 'callback, 'data> {
 }
 
 impl LineSearchEvaluator<'_, '_, '_> {
-    /// Evaluate selected ray rows at their finite full-indexed steps and record completed Boolean observations.
+    /// Evaluate ray rows at finite steps and record completed Boolean observations.
+    /// `indices[k]` names the ray of row `k` and `steps[k]` its step. A ray can appear more than once.
     fn evaluate(
         &mut self,
         indices: &[usize],
-        steps: &Array1<f64>,
+        steps: &[f64],
         phase: RegionLineSearchPhase,
     ) -> Result<Array1<bool>> {
         checked_matrix_size(indices.len(), self.initial.ncols())?;
         let mut points = Array2::zeros((indices.len(), self.initial.ncols()));
-        for (local, &ray) in indices.iter().enumerate() {
+        for (local, (&ray, &step)) in indices.iter().zip(steps).enumerate() {
             for column in 0..self.initial.ncols() {
-                let value =
-                    self.initial[(ray, column)] + steps[ray] * self.directions[(ray, column)];
+                let value = self.initial[(ray, column)] + step * self.directions[(ray, column)];
                 if !value.is_finite() {
                     return Err(DesignOptError::Numerical(
                         "a ray point is not finite; rescale the coordinates".into(),
@@ -396,7 +438,7 @@ impl LineSearchEvaluator<'_, '_, '_> {
         if self.retain_history {
             checked_matrix_size(self.rows, self.initial.ncols())?;
             self.points.extend(points.iter().copied());
-            self.steps.extend(indices.iter().map(|index| steps[*index]));
+            self.steps.extend(steps.iter().copied());
             self.states.extend(states.iter().copied());
             self.indices.extend(indices);
             self.phases
@@ -404,6 +446,41 @@ impl LineSearchEvaluator<'_, '_, '_> {
         }
         Ok(states)
     }
+}
+
+/// Return, for each ray, every initial probe step that the sequential search can test, or None.
+///
+/// Each ladder starts at the ray's first probe step in `first`. It applies `next_probe` until it reaches the
+/// box step in `maximum` or adds `max_iterations` further probes, as the sequential loop does.
+/// None means that a ladder point is not finite. The caller then keeps the sequential search,
+/// which reports that point's numerical error only if the search reaches it.
+fn initial_ladders(
+    initial: ArrayView2<'_, f64>,
+    directions: ArrayView2<'_, f64>,
+    first: &Array1<f64>,
+    maximum: &Array1<f64>,
+    options: &RegionLineSearchOptions,
+    next_probe: impl Fn(usize, f64) -> f64,
+) -> Option<Vec<Vec<f64>>> {
+    let mut ladders = Vec::with_capacity(first.len());
+    for row in 0..first.len() {
+        let mut ladder = vec![first[row]];
+        let mut step = first[row];
+        while ladder.len() <= options.max_iterations && step < maximum[row] {
+            step = next_probe(row, step);
+            ladder.push(step);
+        }
+        let finite = ladder.iter().all(|&step| {
+            (0..initial.ncols()).all(|column| {
+                (initial[(row, column)] + step * directions[(row, column)]).is_finite()
+            })
+        });
+        if !finite {
+            return None;
+        }
+        ladders.push(ladder);
+    }
+    Some(ladders)
 }
 
 /// Calculate the finite nonnegative box-boundary step for an in-box finite ray, including zero and fixed directions.

@@ -538,12 +538,16 @@ fn voronoi_step(
             Some("Even one simplex test per basis exceeds the remaining geometry-work cap".into());
     } else {
         let mut indices: Vec<usize> = (0..d + 1).collect();
+        // Storage reused by every basis: the solve buffers, the center offset, and the incident sites.
+        let mut work = CircumcenterWork::new(d);
+        let mut relative = Array1::zeros(d);
+        let mut incident = Vec::new();
         'bases: loop {
             if !meter.charge(Operation::Simplex) {
                 stop = Some(LloydTermination::MaximumGeometryWork);
                 break;
             }
-            let center = match circumcenter(sites.view(), &indices, options) {
+            let center = match circumcenter_with(&mut work, sites.view(), &indices, options) {
                 Ok(Some(center)) => center,
                 Ok(None) => {
                     meter.work.singular_simplices += 1;
@@ -559,8 +563,9 @@ fn voronoi_step(
                     break;
                 }
             };
-            let relative = &center - &sites.row(indices[0]);
-            let mut incident = Vec::new();
+            relative.assign(&center);
+            relative -= &sites.row(indices[0]);
+            incident.clear();
             let mut empty = true;
             for i in 0..m {
                 if !meter.charge(Operation::Site) {
@@ -623,7 +628,7 @@ fn voronoi_step(
                         }
                     }
                     vertices.push(center);
-                    incidence.push(incident);
+                    incidence.push(incident.clone());
                     meter.work.vertices += 1;
                 }
             }
@@ -701,6 +706,29 @@ fn voronoi_step(
     })
 }
 
+/// Reusable matrices and vectors for repeated circumcenter solves in one dimension.
+/// Each solve overwrites every entry it reads, so no value carries over between bases.
+struct CircumcenterWork {
+    edges: DMatrix<f64>,
+    rhs: DVector<f64>,
+    relative: DVector<f64>,
+    inverse: DMatrix<f64>,
+    residual: DVector<f64>,
+}
+
+impl CircumcenterWork {
+    /// Allocate storage for `dimension`-coordinate sites.
+    fn new(dimension: usize) -> Self {
+        Self {
+            edges: DMatrix::zeros(dimension, dimension),
+            rhs: DVector::zeros(dimension),
+            relative: DVector::zeros(dimension),
+            inverse: DMatrix::zeros(dimension, dimension),
+            residual: DVector::zeros(dimension),
+        }
+    }
+}
+
 /// Solve one affine-independent circumsphere, returning None only for an exactly singular basis.
 /// Normalize small edges before linear algebra. Reject ill-conditioned or unrepresentable finite geometry.
 fn circumcenter(
@@ -708,9 +736,35 @@ fn circumcenter(
     indices: &[usize],
     options: &LloydOptions,
 ) -> std::result::Result<Option<Array1<f64>>, String> {
+    circumcenter_with(
+        &mut CircumcenterWork::new(sites.ncols()),
+        sites,
+        indices,
+        options,
+    )
+}
+
+/// Solve one circumsphere as `circumcenter` does, reusing the storage in `work`.
+///
+/// Inputs: finite sites, `dimension + 1` distinct site indices, and storage for the site dimension.
+/// Output: the finite center, None for an exactly singular basis, or a geometry error message.
+/// The edge rows from the first site form a linear system for the center offset.
+/// A full-pivoting LU solve gives the offset. The condition and residual checks reject unreliable bases.
+/// The arithmetic equals the allocating form: the solve and the inverse use the same factorization calls.
+fn circumcenter_with(
+    work: &mut CircumcenterWork,
+    sites: ArrayView2<'_, f64>,
+    indices: &[usize],
+    options: &LloydOptions,
+) -> std::result::Result<Option<Array1<f64>>, String> {
     let d = sites.ncols();
     let origin = sites.row(indices[0]);
-    let mut a = DMatrix::from_fn(d, d, |i, j| sites[(indices[i + 1], j)] - origin[j]);
+    let a = &mut work.edges;
+    for i in 0..d {
+        for j in 0..d {
+            a[(i, j)] = sites[(indices[i + 1], j)] - origin[j];
+        }
+    }
     if d == 2 {
         let one = a[(0, 0)] * a[(1, 1)];
         let two = a[(0, 1)] * a[(1, 0)];
@@ -728,35 +782,46 @@ fn circumcenter(
         return Ok(None);
     }
     let scale = if edge_scale < 1e-100 { edge_scale } else { 1.0 };
-    a /= scale;
-    let rhs = DVector::from_fn(d, |i, _| 0.5 * a.row(i).iter().map(|x| x * x).sum::<f64>());
+    *a /= scale;
+    for i in 0..d {
+        work.rhs[i] = 0.5 * a.row(i).iter().map(|x| x * x).sum::<f64>();
+    }
     let lu = a.clone().full_piv_lu();
-    let Some(relative) = lu.solve(&rhs) else {
+    work.relative.copy_from(&work.rhs);
+    if !lu.solve_mut(&mut work.relative) {
         return Ok(None);
-    };
+    }
+    let relative = &work.relative;
     if relative.iter().any(|x| !x.is_finite()) {
         return Err("A circumcenter solve produced nonfinite coordinates".into());
     }
-    let Some(inverse) = lu.try_inverse() else {
+    work.inverse.fill_with_identity();
+    if !lu.solve_mut(&mut work.inverse) {
         return Err(
             "A nonsingular circumcenter basis could not be inverted for its condition check".into(),
         );
-    };
+    }
     let norm = |matrix: &DMatrix<f64>| {
         (0..matrix.nrows())
             .map(|i| matrix.row(i).iter().map(|x| x.abs()).sum::<f64>())
             .fold(0.0, f64::max)
     };
-    let reciprocal = 1.0 / (norm(&a) * norm(&inverse));
+    let reciprocal = 1.0 / (norm(a) * norm(&work.inverse));
     if !reciprocal.is_finite() || reciprocal < options.minimum_reciprocal_condition {
         return Err(format!(
             "A circumcenter basis has reciprocal condition {reciprocal:e}, below the requested geometry threshold"
         ));
     }
-    let residual = &a * &relative - &rhs;
-    let error = residual.iter().copied().map(f64::abs).fold(0.0, f64::max);
-    let magnitude = norm(&a) * relative.iter().copied().map(f64::abs).fold(0.0, f64::max)
-        + rhs.iter().copied().map(f64::abs).fold(0.0, f64::max);
+    a.mul_to(relative, &mut work.residual);
+    work.residual -= &work.rhs;
+    let error = work
+        .residual
+        .iter()
+        .copied()
+        .map(f64::abs)
+        .fold(0.0, f64::max);
+    let magnitude = norm(a) * relative.iter().copied().map(f64::abs).fold(0.0, f64::max)
+        + work.rhs.iter().copied().map(f64::abs).fold(0.0, f64::max);
     if !error.is_finite() || error > 128.0 * f64::EPSILON * d as f64 * magnitude {
         return Err("A circumcenter solve failed its scaled backward-residual check".into());
     }

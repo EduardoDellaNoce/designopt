@@ -131,3 +131,45 @@ fn derivative_budgets_and_unrepresentable_nodes_do_not_claim_completion() {
         Err(DesignOptError::Numerical(_))
     ));
 }
+
+/// Consecutive sample stencils share model calls up to the batch size, without changing any derivative.
+/// Protects against a regression to one model call per base sample, which multiplies host-callback cost.
+#[test]
+fn consecutive_sample_stencils_share_model_calls_up_to_the_batch_size() {
+    let samples = array![[0.5, 1.0], [1.5, -2.0], [2.0, 0.25]];
+    let derivatives = |batch_size: usize| {
+        let mut call_rows = Vec::new();
+        let mut model = |rows: ArrayView2<'_, f64>| {
+            call_rows.push(rows.nrows());
+            Ok(Array2::from_shape_fn((rows.nrows(), 1), |(row, _)| {
+                rows[(row, 0)] * rows[(row, 0)] * rows[(row, 1)]
+            }))
+        };
+        let options = DifferentiationOptions {
+            evaluation_batch_size: batch_size,
+            retain_diagnostics: true,
+            ..Default::default()
+        };
+        let result = differentiate(
+            samples.view(),
+            &mut model,
+            DerivativeOrder::Jacobian,
+            &options,
+        )
+        .unwrap();
+        (result, call_rows)
+    };
+    // Each two-coordinate Jacobian stencil has five rows.
+    let (shared, shared_calls) = derivatives(1024);
+    assert_eq!(shared_calls, vec![15]);
+    let (paired, paired_calls) = derivatives(10);
+    assert_eq!(paired_calls, vec![10, 5]);
+    assert_eq!(paired.diagnostics.as_ref().unwrap().batches, 2);
+    let (split, split_calls) = derivatives(2);
+    assert_eq!(split_calls, vec![2, 2, 1, 2, 2, 1, 2, 2, 1]);
+    for other in [&paired, &split] {
+        assert_eq!(other.jacobian, shared.jacobian);
+        assert_eq!(other.values, shared.values);
+        assert_eq!(other.evaluations, 15);
+    }
+}

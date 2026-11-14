@@ -3,8 +3,8 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::distance::pairwise_distances_stable;
-use crate::distance::{DecisionDistances, DistanceWorkspace};
+use crate::distance::self_distances_stable;
+use crate::distance::{ColumnDecisions, DistanceWorkspace};
 use crate::region_distances::{
     checked_matrix_size, nearest_distances, normalize_points, pooled_points, validate_points,
 };
@@ -80,6 +80,8 @@ pub fn select_max_distance(
     };
     // Population preparation validated every query with this same fixed metric.
     let mut workspace = DistanceWorkspace::new(&metric);
+    // Check the query set once; each step then refreshes one column of decision estimates.
+    let mut column = ColumnDecisions::new(queries, &metric);
     let mut available = vec![true; query.nrows()];
     let mut indices = Vec::with_capacity(count);
     let mut distances = Vec::with_capacity(count);
@@ -112,10 +114,9 @@ pub fn select_max_distance(
             }
             continue;
         }
-        let selected_query = queries.slice_axis(Axis(0), Slice::from(chosen..chosen + 1));
-        let distances = DecisionDistances::new(queries, selected_query, &metric)?;
+        column.fill(chosen)?;
         for index in 0..queries.nrows() {
-            if let Some(value) = distances.competitive(index, 0, nearest[index], &mut workspace)? {
+            if let Some(value) = column.competitive(index, nearest[index], &mut workspace)? {
                 nearest[index] = nearest[index].min(value);
             }
             work = work.checked_add(1).ok_or_else(|| {
@@ -162,6 +163,8 @@ pub struct DistancePathResult {
 /// Coordinate normalization and pooled statistics are fixed before constructing the full quadratic-memory pairwise matrix.
 /// Fewer starts reduce work and may worsen path quality. This heuristic does not solve a globally optimal path problem.
 /// Stable pairwise arithmetic preserves original edge comparisons and rounding-sensitive ties.
+/// Every start is tested, but a start stops early once one of its segments reaches the best longest segment,
+/// because that path can no longer be strictly better. Each step scans only the unvisited rows.
 pub fn sort_min_distance(
     query: ArrayView2<'_, f64>,
     initial_starts: Option<usize>,
@@ -185,31 +188,42 @@ pub fn sort_min_distance(
     let work = checked_matrix_size(count, count)?;
     let (points, normalization) = normalize_points(query, options.normalize_dimensions)?;
     let metric = prepare_distance_metric(points.view(), &options.distance)?;
-    let distances: Array2<f64> = pairwise_distances_stable(points.view(), points.view(), &metric)?;
+    let distances: Array2<f64> = self_distances_stable(points.view(), &metric)?;
     let mut best_maximum = f64::INFINITY;
     let mut best_order = Vec::new();
     let mut best_path = Vec::new();
-    for start in 0..starts {
-        let mut available = vec![true; count];
-        available[start] = false;
+    let mut unvisited = Vec::with_capacity(count);
+    'starts: for start in 0..starts {
+        // Keep the unvisited rows in a compact list, in increasing row order.
+        unvisited.clear();
+        unvisited.extend((0..count).filter(|&row| row != start));
         let mut order = vec![start];
         let mut path = vec![0.0];
         let mut current = start;
-        for _ in 1..count {
-            let mut next: Option<usize> = None;
-            for candidate in 0..count {
-                if available[candidate]
-                    && next.is_none_or(|earlier| {
-                        distances[(current, candidate)] < distances[(current, earlier)]
-                    })
-                {
-                    next = Some(candidate);
+        while !unvisited.is_empty() {
+            let row = distances.row(current);
+            let row = row
+                .as_slice()
+                .expect("the pairwise matrix has standard layout");
+            // Choose the nearest unvisited row. The list stays in increasing row order,
+            // so the strict comparison keeps the lower row index for equal distances.
+            let mut chosen = 0;
+            let mut segment = row[unvisited[0]];
+            for (position, &candidate) in unvisited.iter().enumerate().skip(1) {
+                let value = row[candidate];
+                if value < segment {
+                    chosen = position;
+                    segment = value;
                 }
             }
-            let next = next.expect("unvisited rows remain before path completion");
-            path.push(distances[(current, next)]);
+            let next = unvisited.remove(chosen);
+            // A path is kept only if its longest segment is strictly shorter than the best one.
+            // A segment that already reaches the best longest segment means this start cannot win.
+            if segment >= best_maximum {
+                continue 'starts;
+            }
+            path.push(segment);
             order.push(next);
-            available[next] = false;
             current = next;
         }
         let maximum = path.iter().copied().fold(0.0, f64::max);
