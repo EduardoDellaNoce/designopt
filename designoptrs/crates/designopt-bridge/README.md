@@ -68,7 +68,10 @@ Point callbacks use `point.objective` and `point.constraints` for counted native
 A constraints callback returns a `ConstraintResiduals` object, a list `[inequality, equality]`,
 or a record with the keys `inequality` and `equality`.
 The plain forms pass the same constructor checks. They avoid one nested constructor call per evaluation.
-Point operations with an objective accept `vectorized=False` by default.
+The point operations `optimize_population`, `covariance_matrix_adaptation`, `sampling`, `pareto_search`,
+`optimize_population_domain`, `pareto_search_domain`, `optimize_gradient`, `limited_memory_bfgs`,
+`pattern_search`, `pattern_search_with_constraints`, and `optimize_constrained` accept `vectorized=False` by default.
+Other point operations do not accept the keyword.
 With `vectorized=True`, the objective receives one real matrix with one design per row and returns one value per row.
 A Pareto objective returns one objective row per design. A constraints callback returns a list with one residual reply per row.
 The native solvers then send each complete independent batch in one call: a population generation, a derivative stencil, or a complete poll.

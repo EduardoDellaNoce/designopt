@@ -95,6 +95,30 @@ class SurrogateWorkOptions(unittest.TestCase):
             self.assertEqual(evidence["outputs"][0]["reused_selection"], reused)
             self.assertEqual(evidence["outputs"][0]["validation_fits"], 0 if reused else 9)
 
+    def test_append_update_workflow_keeps_the_factory_search_interval(self) -> None:
+        """An append-update learning workflow reaches the factory's own update and its search interval.
+
+        Regression: the Python model adapters used the protocol's append-and-fit update, so every
+        workflow update searched again although search_interval=2 asks to reuse the selection.
+        """
+        from designoptrs import train_learning_workflow
+
+        model = Surrogate("regression-factory", options={"trials": 3, "folds": 3, "search_interval": 2})
+
+        def evaluate(designs: FloatArray) -> FloatArray:
+            """Return one smooth response column per design row."""
+            return np.sin(3.0 * designs)
+
+        result = train_learning_workflow(model, evaluate, DesignBox([0.0], [1.0]), initialization="designs",
+                                         initial_designs=np.linspace(0.0, 1.0, 12)[:, None], strategy="distance",
+                                         options={"run": {"iterations": 1}, "fit_policy": "append-update"},
+                                         strategy_options={"candidate_count": 6}, seed=3)
+        final = result["model"]
+        assert final is not None
+        evidence = final.diagnostics
+        assert evidence is not None and evidence["kind"] == "regression-factory"
+        self.assertTrue(evidence["outputs"][0]["reused_selection"])
+
     def test_acquisition_search_refines_only_the_best_starts(self) -> None:
         """refined_starts=1 searches the best start and reports the other start as not refined."""
         bounds = DesignBox([0.0], [1.0])

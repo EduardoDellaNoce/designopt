@@ -261,7 +261,13 @@ impl AcquisitionOptimizerOptions {
         };
         let mut order: Vec<usize> = (0..scores.len()).collect();
         // A stable sort by decreasing score keeps the first index of equal scores in front.
-        order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+        // Numeric comparison makes -0.0 and +0.0 equal, so a signed zero cannot break the tie rule.
+        // The scores are finite, so `partial_cmp` always gives an order.
+        order.sort_by(|&a, &b| {
+            scores[b]
+                .partial_cmp(&scores[a])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let mut refined = vec![false; scores.len()];
         for &start in order.iter().take(count) {
             refined[start] = true;

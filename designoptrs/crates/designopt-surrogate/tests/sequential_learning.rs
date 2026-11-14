@@ -158,6 +158,22 @@ fn acquisition_search_refines_only_the_best_scored_starts_when_requested() {
     .unwrap();
     assert_eq!(tie.terminations[0], AcquisitionTermination::StepTolerance);
     assert_eq!(tie.terminations[1], AcquisitionTermination::NotRefined);
+    // -0.0 and +0.0 are equal scores, so the signed zero must not break the first-start tie rule.
+    let signed_zero = |x: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
+        Ok(x.column(0).mapv(|v| if v < 0.5 { -0.0 } else { 0.0 }))
+    };
+    let zero_tie = optimize_acquisition(
+        signed_zero,
+        &bounds,
+        array![[0.25], [0.75]].view(),
+        &AcquisitionOptimizerOptions {
+            refined_starts: Some(1),
+            ..AcquisitionOptimizerOptions::default()
+        },
+    )
+    .unwrap();
+    assert_ne!(zero_tie.terminations[0], AcquisitionTermination::NotRefined);
+    assert_eq!(zero_tie.terminations[1], AcquisitionTermination::NotRefined);
     let mut gain = objective;
     let batch = native_bayesian_batch_optimizer(
         &mut BayesianOptimizationProblem {

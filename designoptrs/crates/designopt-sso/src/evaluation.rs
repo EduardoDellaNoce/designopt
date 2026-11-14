@@ -2106,10 +2106,11 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                 let mut row_evaluations = 0usize;
                 let mut shortcut = false;
                 let row_result: Result<()> = (|| {
+                    let mut initial = Vec::new();
                     // Option: every start is evaluated, so a row-independent base can answer them in one call.
-                    let batched_starts = if self.options.batch_start_evaluation
-                        && !self.options.do_not_optimize_if_initial_is_valid
-                    {
+                    let batched_starts = self.options.batch_start_evaluation
+                        && !self.options.do_not_optimize_if_initial_is_valid;
+                    if batched_starts {
                         let mut full = Array2::zeros((
                             starts.len(),
                             self.space.a_indices.len() + self.space.b_indices.len(),
@@ -2134,7 +2135,9 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                             ));
                         }
                         self.observed_widths = Some(widths);
-                        let mut candidates = Vec::with_capacity(starts.len());
+                        // Score the starts in start order. Each scored start counts and competes at once,
+                        // so a later scorer failure keeps the evidence of the earlier starts, as one-row calls do.
+                        // The shortcut is disabled here, so every start competes.
                         for (row, start) in starts.iter().enumerate() {
                             let rows = Slice::from(row..row + 1);
                             let single = DesignEvaluation::new(
@@ -2156,12 +2159,11 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                                 evaluation_cache
                                     .insert(exact_value_key(start.view()), candidate.clone());
                             }
-                            candidates.push(candidate);
+                            attempted_starts += 1;
+                            keep_better_candidate(&mut best, &candidate, selection_policy);
+                            initial.push(candidate);
                         }
-                        Some(candidates)
-                    } else {
-                        None
-                    };
+                    }
                     let objective_callback =
                         |b: ArrayView1<'_, f64>| -> Result<CompensationCandidate> {
                             validate_b(b, &self.space.b_bounds)?;
@@ -2201,15 +2203,7 @@ impl<E: DesignEvaluator, O: CompensationOptimizer> CompensationEvaluator<E, O> {
                         noisy: self.options.noisy_repeats,
                         physical_weights: self.options.scoring.physical_weights.clone(),
                     };
-                    let mut initial = Vec::new();
-                    if let Some(candidates) = batched_starts {
-                        // The shortcut is disabled here, so every start competes, in start order.
-                        for candidate in candidates {
-                            attempted_starts += 1;
-                            keep_better_candidate(&mut best, &candidate, selection_policy);
-                            initial.push(candidate);
-                        }
-                    } else {
+                    if !batched_starts {
                         for start in starts {
                             let candidate = objective.evaluate(start.view())?;
                             attempted_starts += 1;

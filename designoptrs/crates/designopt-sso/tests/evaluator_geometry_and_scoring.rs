@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{
-    DesignEvaluation, DesignEvaluator, DistanceMetric, Result, StatisticalDistance,
+    DesignEvaluation, DesignEvaluator, DesignOptError, DistanceMetric, Result, StatisticalDistance,
 };
 use designopt_sso::{LabelScorers, evaluation::*};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
@@ -426,4 +426,65 @@ fn batched_start_evaluation_keeps_results_with_one_model_call_per_row() {
         batched_calls.iter().sum::<usize>(),
         single_calls.iter().sum::<usize>()
     );
+}
+
+#[test]
+/// A scorer failure after one scored start keeps that start's evidence with one-call start evaluation.
+/// Regression: the batched path counted and ranked the starts only after all of them were scored,
+/// so a failure at the second start reported no attempted start and no retained witness.
+fn batched_start_evaluation_keeps_scored_starts_when_a_scorer_fails() {
+    let space = CompensationSpace::new(vec![true, false], array![-1.0], array![1.0]).unwrap();
+    let run = |batch: bool| {
+        // Every design violates the requirement, so each start goes through the bad-performance scorer.
+        let model = |samples: ArrayView2<'_, f64>| {
+            DesignEvaluation::new(
+                Array2::from_elem((samples.nrows(), 1), 1.0),
+                Array2::zeros((samples.nrows(), 0)),
+            )
+        };
+        let options = CompensationOptions {
+            additional_starts: vec![array![-0.5], array![0.25]],
+            do_not_optimize_if_initial_is_valid: false,
+            maximum_optimizations: Some(0),
+            batch_start_evaluation: batch,
+            retention: CompensationRetention {
+                designs: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut evaluator = CompensationEvaluator::new(model, space.clone(), options).unwrap();
+        let mut scored = 0;
+        let mut score = |deficits: ArrayView2<'_, f64>, _weights: ArrayView1<'_, f64>| {
+            scored += 1;
+            if scored == 2 {
+                return Err(DesignOptError::Evaluation("second score fails".into()));
+            }
+            Ok(Array1::from_elem(deficits.nrows(), 1.0))
+        };
+        let mut callbacks = CompensationCallbacks {
+            scorers: LabelScorers {
+                performance_bad: Some(&mut score),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(
+            evaluator
+                .evaluate_with_callbacks(array![[0.5]].view(), &mut callbacks)
+                .is_err()
+        );
+        evaluator.diagnostics().unwrap().samples[0].clone()
+    };
+    let single = run(false);
+    let batched = run(true);
+    assert_eq!(single.attempted_starts, 1);
+    assert_eq!(batched.attempted_starts, single.attempted_starts);
+    assert_eq!(batched.skipped_starts, single.skipped_starts);
+    // The one call evaluates every start before the first score, so it charges more rows than the
+    // one-row path, which stops at the failing start.
+    assert!(batched.number_of_evaluations >= single.number_of_evaluations);
+    assert_eq!(batched.status, single.status);
+    assert!(single.b_space_selected.is_some());
+    assert_eq!(batched.b_space_selected, single.b_space_selected);
 }

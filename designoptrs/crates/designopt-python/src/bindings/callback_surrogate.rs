@@ -518,6 +518,21 @@ impl SurrogateModel for BindingModel {
     fn training_data(&self) -> Option<&TrainingData> {
         self.model().training_data()
     }
+    /// Forward an append update to the selected model, so a native family keeps its own update behavior.
+    /// A Python callback model keeps the protocol default, which appends the rows and fits again.
+    fn update(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
+        self.model_mut().update(samples, measures)
+    }
+    /// Forward a weighted append update to the selected model, as `update` does.
+    fn update_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        combined_weights: ArrayView1<'_, f64>,
+    ) -> Result<()> {
+        self.model_mut()
+            .update_weighted(samples, measures, combined_weights)
+    }
     /// Carry a native family's refit schedule into a fresh template copy. Python callback models carry nothing.
     fn carry_selection_from(&mut self, previous: &Self) {
         if let (Self::Native(model), Self::Native(previous)) = (self, previous) {

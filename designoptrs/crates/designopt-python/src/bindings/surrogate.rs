@@ -1326,6 +1326,29 @@ impl SurrogateModel for NativeSurrogate {
         self.model().training_data()
     }
 
+    /// Forward an append update to the selected family, so it keeps its own update behavior.
+    /// The Gaussian-process refit policy, the neural-network warm start, and the regression-factory
+    /// search interval act only in the family's `update`. A family without its own update uses the
+    /// protocol default, which appends the rows and fits again.
+    fn update(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+    ) -> designopt_core::Result<()> {
+        self.model_mut().update(samples, measures)
+    }
+
+    /// Forward a weighted append update to the selected family, as `update` does.
+    fn update_weighted(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        combined_weights: ArrayView1<'_, f64>,
+    ) -> designopt_core::Result<()> {
+        self.model_mut()
+            .update_weighted(samples, measures, combined_weights)
+    }
+
     /// Carry the refit schedule of `previous` into the next fit when both hold the same family.
     /// Each family applies `SurrogateModel::carry_selection_from`; different families carry nothing.
     /// Boxed families call the method on the concrete model, because a box keeps the no-op default.

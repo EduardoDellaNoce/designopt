@@ -111,7 +111,8 @@ Coincident coordinates alone do not prove shared observation identity.
 
 ## Vectorized objectives and constraints
 
-The keyword `vectorized=False` is the default of every point method below.
+The functions in the table below accept the keyword `vectorized`, with default `False`.
+Other point methods, such as `trust_region` and `nelder_mead`, do not accept it.
 Each objective call then receives one 1-D design, and each call is one counted objective batch.
 With `vectorized=True`, each call receives one 2-D float64 array with one design per row.
 The objective returns a 1-D array with one value per row.
