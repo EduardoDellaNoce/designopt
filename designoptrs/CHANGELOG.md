@@ -1,5 +1,82 @@
 # Changelog
 
+## Performance audit, wave 1
+
+- 244 changes from the performance audit: `designopt-point` 52, `designopt-sso` 38, `designopt-surrogate` 37, `designopt-regions` 27, `designopt-core` 19, `designopt-truss` 4, `designopt-plotting` 3, `designopt-applications` 1, `designopt-io` 4, `designopt-xray` 16, `designopt-examples` 7, `designopt-bridge` 14, `designopt-capi` 4, workspace and wrappers 6, Python package 2, `designopt-python` 10. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
+- 142 changes keep every output bit-identical. 36 add an option whose default keeps the present behavior. 66 change a result signal by default:
+  - `designopt-point`: CMA-ES carries the floored eigensystem of each covariance update to the next generation and applies the inverse square root by two matrix-vector products.
+  - `designopt-point`: Result signal: the MMA subproblem Newton step eliminates the smaller diagonal block (Schur complement) and solves a `min(n, m)`-square system with LU instead of the dense `(n+m)`-square system.
+  - `designopt-point`: Result signal: `solve_linear_program` removes the equations and weights of rows with a basic slack before the dual SVD; the weight of such a row is exactly zero.
+  - `designopt-point`: Result signal: the active-set QP takes the reduced Newton step from a Cholesky factorization when a shifted Cholesky factorization certifies clearly positive reduced curvature; otherwise it keeps the eigenvector path with its per-direction checks.
+  - `designopt-point`: Result signal: SLP solves the violation-only elastic LP only in a trial whose weighted step leaves linearized violation above the tolerance.
+  - `designopt-point`: Result signal: SQP takes the endpoint of an accepted native merit search from its last sample instead of evaluating it again.
+  - `designopt-point`: Result signal: the barrier step adaptation estimates only the inequality Jacobian.
+  - `designopt-point`: Result signal: the MMA interior-point loop computes pole distances, weighted coefficients, and approximated rows once per state, keeps only the equality rows as affine rows, and uses a scaled sum of squares for the backtracking residual norm (with the infinity and NaN results of `hypot`).
+  - `designopt-point`: Result signal: without multipliers, a start gradient, and an evaluation budget (exterior penalty), the final feasible-direction check runs its LP first and estimates the start gradient only when the measure exceeds the unscaled threshold.
+  - `designopt-point`: Levenberg-Marquardt computes the Jacobian rank from singular values only and reuses it for rejected trials.
+  - `designopt-point`: Result signal: with equal gradient and Hessian steps and no derivative callbacks, `trust_region` reads the gradient from the axial Hessian samples, so each new design saves 2n objective rows.
+  - `designopt-point`: Result signal: a golden-section search whose final interpolated step equals an already sampled step reuses that sample instead of calling the objective again.
+  - `designopt-point`: Result signal: native line searches inside the gradient methods, projected L-BFGS and Gauss-Newton snap trial points to reached faces exactly as the solver endpoint, so an accepted trial needs no second evaluation.
+  - `designopt-point`: Result signal: `finite_difference_gradient` and `finite_difference_jacobian` without a known center no longer evaluate the center for central stencils, whose center weight is zero.
+  - `designopt-point`: Result signal: the quasi-Newton active-set direction applies the Schur complement of the inverse matrix to the free gradient with vectors instead of forming the reduced matrix.
+  - `designopt-sso`: Result signal: with `ComponentCutRanking::ViableThenMeasure`, no custom rankers and no dynamic regions, the proposals of one target step share the pass geometry and the peer-component measures.
+  - `designopt-sso`: Result signal: component leanness skips a box or hull proposal whose removal mask repeats an earlier mask of the same target and component.
+  - `designopt-sso`: Result signal: single-pass component trimming stores no exact-mask proposal lists, also with several orders.
+  - `designopt-sso`: Result signal: an accepted hull cut whose membership came from its trial region keeps that region as its final update, because a hull update ignores the trial flag.
+  - `designopt-sso`: Grouping, commonality validation, and family optimization store the empty core of a linear-program certificate: when the rows that carry the certificate come from fewer regions, that smaller subset is tested with its own common bounds and, when certified, stored as certified infeasible, so its supersets are pruned without a search.
+  - `designopt-sso`: The Chebyshev program of `polyhedral_intersection` is solved by constraint generation above `max(2 f, 8)` rows: it starts from the box-face rows and adds the most violated rows until the point meets every row or a certificate of the solved rows passes.
+  - `designopt-sso`: The Chebyshev program uses `t = -s` and minimizes `-t`, so the simplex starts at a feasible point and skips its feasibility phase.
+  - `designopt-sso`: `random_compatible_groups` calls the physical filter by member-count level, from the highest down, and stops at the first level with a passing row.
+  - `designopt-sso`: Family assignment solves reuse the coverage score, membership, and physical residuals of each group block when the solver asks again for the same block values; `FamilyOptimizationOptions::reuse_group_evaluations` (default true) turns this off for a physical callback whose repeated calls differ.
+  - `designopt-sso`: The common-design search tests the physical constraint on pooled witnesses in ascending rank order and stops at the first passing row; the selected witness is unchanged for a deterministic callback.
+  - `designopt-sso`: The common-design search classifies each solver point once and reuses the classification and the signed score for the objective, residual, and membership requests at the same point (the latest `2 d + 2` points).
+  - `designopt-sso`: Grouping and family calls keep the classification of each block of retained rows and known designs in each native region, and every subset search reuses it; searches with a dynamic region classify again.
+  - `designopt-sso`: The native sequential quadratic programming path of family subproblems reuses its width-probe residuals for the solver's first residual request at the start; the request is still counted.
+  - `designopt-sso`: A repeated search of a subset that ended as a search miss reuses its stored linear-program evidence inside one grouping or family call; the new `FamilyDiagnostics::linear_program_reuses` counts it.
+  - `designopt-sso`: The Chebyshev program has variables only for free coordinates.
+  - `designopt-surrogate`: Add `PredictionModel::predict_mean_selected` and `predict_latent_mean_selected`.
+  - `designopt-surrogate`: Add `PredictionModel::predict_latent_selected`.
+  - `designopt-surrogate`: Skip pattern-search poll rows that the box clamp puts back onto the incumbent, in `optimize_acquisition` and the native sampling optimizer.
+  - `designopt-surrogate`: Compute built-in Gaussian-process training distances as a direct sum of squared scaled differences when every square is a normal float.
+  - `designopt-surrogate`: Reuse the training-pair distances of the covariance build in the Gaussian-process likelihood gradient, and visit each symmetric pair once.
+  - `designopt-surrogate`: Form the Gaussian-process likelihood gradient only when the optimizer requests it.
+  - `designopt-surrogate`: Reuse the acquisition prediction of a batch for the predicted-region constraint of the same batch in constrained exploration sampling.
+  - `designopt-surrogate`: Stop the nearest-training scan of a maximin candidate once it cannot exceed the best distance.
+  - `designopt-surrogate`: Reuse the cached profiled fit when a native BFGS start returns its last evaluated point, instead of factoring it again.
+  - `designopt-surrogate`: Form the inverse covariance of the likelihood gradient from the Cholesky factor with triangular structure: forward substitution from each diagonal row and a lower-triangle product.
+  - `designopt-surrogate`: Skip the unused pool prediction of distance exploration without a predicted region.
+  - `designopt-surrogate`: Keep the Jacobian and the gradient of the current point after a rejected Levenberg-Marquardt step in `NonlinearSurrogate`.
+  - `designopt-surrogate`: Compute radial-basis distances as a direct sum of squared differences when every difference is zero or in `[2^-500, 2^500]`, and keep the scaled `hypot` norm otherwise.
+  - `designopt-surrogate`: Form the generalized-least-squares weight root by scaling eigenvector rows instead of multiplying by a dense diagonal matrix.
+  - `designopt-surrogate`: Stop the SVM hyperparameter search when the best pooled score equals the largest possible score.
+  - `designopt-surrogate`: Fit the default quadratic `NonlinearSurrogate` response with its exact constant Jacobian instead of central differences.
+  - `designopt-regions`: Planar `sampling_box()` solves each bound program by constraint generation: it starts with the box rows and adds the cut rows that its minimizer violates.
+  - `designopt-regions`: Planar growth moves each stored redundancy witness with its plane instead of discarding it.
+  - `designopt-regions`: Convex comparisons skip the distance program for a source vertex that is also an exact target vertex, because its distance is exactly zero.
+  - `designopt-regions`: Hull facets in two and three coordinates use closed-form normals (the edge perpendicular, or the cross product of the unit edges) instead of a singular-value decomposition.
+  - `designopt-regions`: The first program of a planar redundancy proof or bound, which has only the unit box, uses its closed-form minimum instead of the simplex method.
+  - `designopt-regions`: The preliminary hull fit of a mixed-label update classifies only the earlier rows that are still labeled inside.
+  - `designopt-core`: Test each coordinate-descent swap of a Latin design by its exact change in centered discrepancy.
+  - `designopt-core`: Let `differentiate` send the complete stencils of consecutive samples in one model call, up to `evaluation_batch_size` rows.
+  - `designopt-core`: Probe the two rays of a hit-and-run directional move in shared predicate calls of one or two rows.
+  - `designopt-core`: Locate each new planar Lloyd site by walking across triangles from the last created triangle instead of scanning all triangles.
+  - `designopt-plotting`: Merge consecutive fully accepted cells of one grid row into one rectangle of two triangles in 2D candidate slices.
+  - `designopt-io`: Write run-archive arrays in chunks of 8,192 values instead of one 8-byte write per value, and reserve the known entry size when decoding.
+  - `designopt-xray`: The window builds and moves the marker mesh only for projections that the scrolled view shows.
+  - `designopt-xray`: The edited-field marks, the class-table note, the Values from Plot hint, the optimization state in Post-processing, and the enablement of Save figures and data use the last throttled input comparison of the window, not a new comparison in each frame.
+  - `designopt-xray`: `compute_stored_trim` takes the `JobControl` of its job.
+  - `designopt-examples`: Beam point recipe: with `reuse_last_design`, a request whose height equals a response retained by `minimize_beam_mass` now reuses it after the last-design check (result signal: `BeamPointWork::physical_rows` falls and `cache_hits` rises, 70/46 to 54/62 in `application_beam_point`; solver results are unchanged).
+  - `designopt-examples`: UAV seed repair: new option `SeedRepairOptions::reuse_repeated_designs` (default false; enable it only for a deterministic evaluator).
+  - `designopt-examples`: `AssignmentCostSearch` reuses the observation of any of the last `2n+2` distinct designs, not only the last one (result signal: family objective and constraint evaluations, classification cells and continuous-search histories fall, by 17 to 43 percent of the objective evaluations in a box-family measurement; without an allowance, designs and costs are unchanged; with a finite allowance, as in `fast_first_run`, the search continues further and can return cheaper designs, for example the fast-first-run component costs of the motor and the frame).
+  - workspace and wrappers: C++ interface: `Callback::scalar` passes a `RealView` on the borrowed native argument storage instead of a copied vector.
+  - `designopt-python`: python/CHANGELOG.md: - Consecutive `cost` and `family_constraint` calls with the same assignment receive the same immutable `AssignmentScheme` object.
+- C++ interface: `Callback::scalar` passes a `RealView` on the borrowed native argument storage instead of a copied vector. The view lasts for that invocation only, as before. Result signal: the `live_values` diagnostic read inside a scalar callback is one lower.
+- Julia wrapper: Dense `Array{Float64}` inputs pass without a Julia-side copy, and native arrays decode with one copy through a type-stable function barrier.
+- Julia wrapper: Object property access uses a class member index built once at initialization.
+- Julia wrapper: The callback trampoline reads concretely typed callback state.
+- Workspace CHANGELOG.md: - The dev and test profiles compile all dependencies (ndarray, nalgebra, faer, rand, and others) at opt-level 3. Workspace crates stay at opt-level 0 with debug assertions and overflow checks, so a debugger still shows every algorithm step. Results do not change. Tests, plain `cargo run`, and the qualification behavior group run faster. The first dev build takes longer.
+- Workspace CHANGELOG.md: same entry as EXA-01.
+
 ## dev-del alignment
 
 - Align statistical distance preparation with strict positive-definite and conditioning checks.

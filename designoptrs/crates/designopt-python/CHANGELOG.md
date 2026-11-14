@@ -6,6 +6,21 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- crates/designopt-python/CHANGELOG.md: - `sample_box`, `score_deficits`, `measure_to_deficit`, `relax_lloyd_unit`, `trim_box`, and `evaluate_movable_node_truss` release the GIL while they compute, so other Python threads can run at the same time. Results do not change.
+- crates/designopt-python/CHANGELOG.md: - The generic result serializer builds float64 and Boolean NumPy arrays from a typed buffer instead of one Python float per element. Values, dtypes, and shapes do not change.
+- python/CHANGELOG.md: - `dynamic_region`, `analytical_region`, and `RegionRegistry.register` accept `immutable` (default False). True declares that the provider or score, and every provider it returns, never changes its own state. Native queries then share the Python object without a `clone_region_snapshot` or `snapshot` call. A provider that declares itself immutable but changes its state can change frozen geometry. `immutable=True` with a `snapshot` callback raises `ValueError`.
+- crates/designopt-python/CHANGELOG.md: - Component SSO results, iteration records, and evaluator diagnostics serialize each field once. Keys, key order, and values do not change.
+- crates/designopt-python/CHANGELOG.md: - Exact float64 and Boolean NumPy arrays of the requested dimension are copied without the generic conversion checks, and `DesignEvaluation(...)` keeps the extracted arrays without a second copy. Accepted inputs and errors do not change.
+- crates/designopt-python/CHANGELOG.md: - Index lists from one-dimensional NumPy int64 or uint64 arrays, such as `numpy.argsort` output, are read in one typed pass. Accepted values and errors do not change.
+- python/CHANGELOG.md: - Consecutive `cost` and `family_constraint` calls with the same assignment receive the same immutable `AssignmentScheme` object. A different assignment receives a new object. Result signal: object identity across callback calls. Values do not change. Membership-guidance calls still receive a new list.
+- crates/designopt-python/CHANGELOG.md: - `DesignEvaluation(...)` keeps the extracted deficit arrays without a second copy. Values do not change.
+- crates/designopt-python/CHANGELOG.md: - Callback surrogate prediction returns the owned prediction without a copy when no outputs are selected. Results do not change.
+- crates/designopt-python/CHANGELOG.md: - `optimize_box` moves retained iteration arrays into Python instead of copying them at the end of a run. Records do not change.
+
 - Follow the native audit remediation. Report native hyphenated names, remove the ledger, removed options, and removed entry points, and add `optimize_components_from_box`. See the workspace changelog.
 - Use native scoring/SSO policy names, constrained callback applicability, and named evaluation counters.
   Preserve Python array coercion, metadata identity, generator probes, callback exceptions, and result fields.

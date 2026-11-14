@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Add `MaterialFeasibilityEstimator::estimate_batch`, which receives all design rows as sample-by-element modulus and density matrices. Tube evaluators make one batch call per nonempty batch. The default calls `estimate` once per row in row order, so existing estimators see the same calls and errors. A batch result with the wrong shape or a nonfinite deficit returns an input error.
+- Cache the free stiffness pattern and its symbolic Cholesky analysis in `TrussGeometry` for its support mask. Analyses with the same mask repeat only the numerical assembly and factorization. Build the diagonally scaled matrix on the stiffness pattern instead of sorting its entries again. Results are bit-identical.
+- Share one support and load record across the design rows of tube and movable-node batches, and solve rows from borrowed area and modulus rows. Rows no longer copy and revalidate a full `TrussModel`. Results are bit-identical.
+- Movable-node rows share the support and load record and no longer copy a full `TrussModel` per row. Results are bit-identical.
+
 - Compute exact one-norm stiffness conditions before and after diagonal scaling at every free-system dimension.
   Reuse sparse Cholesky factors in blocks of at most 64 inverse columns.
   Reject scaled conditions above `1/f64::EPSILON`, even when zero loads give zero equilibrium residual.

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- designopt-capi: Value handles share their tree through a reference count. `dopt_value_clone` and the input copies of `dopt_call`, `dopt_new`, `dopt_call_method`, and `dopt_scope_request` cost O(1); a list or record mutation copies a shared tree first (copy-on-write), so value semantics stay the same.
+- designopt-capi: Repeated `dopt_value_list_get`, `dopt_value_record_entry`, and `dopt_value_record_get` calls reuse the cached borrowed token without copying the entry again.
+- designopt-capi: Handle checks for the current thread's handles no longer take the global metadata lock, which removes lock contention between host threads. Statuses and their order are unchanged.
+- designopt-capi: Array inputs with row-major contiguous strides are copied with one slice copy; other strides use an incremental offset instead of per-element divisions.
+
 - Reject every nonzero callback `flags` value. Remove `DOPT_CALLBACK_THREAD_SAFE`, which had no effect, and the hand-kept symbol count.
 - Add C ABI v1.0 with typed values, checked strided arrays, objects, callbacks, scopes, and diagnostics.
 - Expose numerical workflows through the safe operation bridge without requiring Python.

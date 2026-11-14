@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Bayesian point search: new option `BayesianPointOptions::warm_start_hyperparameters` (default false). Each refit then starts each output's hyperparameter search at that output's previous fitted values, and the outputs are fitted one at a time. Tradeoff: fewer likelihood evaluations (6315 to 4892 on the example problem), but the search can stay near the previous optimum, so models, selected designs and work counts can change.
+- Beam point recipe: with `reuse_last_design`, a request whose height equals a response retained by `minimize_beam_mass` now reuses it after the last-design check (result signal: `BeamPointWork::physical_rows` falls and `cache_hits` rises, 70/46 to 54/62 in `application_beam_point`; solver results are unchanged). Standalone `BeamPointModel` calls still reuse only the last design.
+- UAV seed repair: new option `SeedRepairOptions::reuse_repeated_designs` (default false; enable it only for a deterministic evaluator). It reuses the deficits of every bit-equal repeated design of one repair. `UavStudyOptions::default()` and `application_uav_seed_search` enable it (result signal: `SeedRepair::model_evaluations` falls from about 60 to about 35 rows per SQP iteration, 6397 to 3488 rows on the five stored starts; repaired designs are bit-identical).
+- The UAV variant evaluator and the beam point model prepare their deficit conversions once, at construction (`PreparedDeficitConversion`). Results are bit-identical. A policy error now surfaces when the evaluator or model is built.
+- `two_bar_continuous_area_stiffness` builds the support and quadrature grids once per bar for all rows and computes each node's `1/(E*A)` once. Results are bit-identical.
+- `AssignmentCostSearch` reuses the observation of any of the last `2n+2` distinct designs, not only the last one (result signal: family objective and constraint evaluations, classification cells and continuous-search histories fall, by 17 to 43 percent of the objective evaluations in a box-family measurement; without an allowance, designs and costs are unchanged; with a finite allowance, as in `fast_first_run`, the search continues further and can return cheaper designs, for example the fast-first-run component costs of the motor and the frame).
+- `bayesian_point_optimization` accepts `--acquisition-starts N` (default 100, the module default) and states in its header the predicted-row cost of the start count (about 37 rows per start and round, at least 19) and the tradeoff of fewer starts.
+
 ### UAV product family: compensation step, faster component searches (result signal, breaking)
 
 - Step 4 is available as an option (`UavStudyOptions::use_compensation`, default false; `--compensation`), with

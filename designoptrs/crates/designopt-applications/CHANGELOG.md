@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Format the component cost error label only when a cost is not positive and finite. Results are unchanged.
+
 ### Catalogue rounding allowance grows with the coordinate count
 
 - `CatalogueTolerance::LocalRoundoff` subtracts `max(10, d + 2)` floating-point spacings at the local projection scale, for `d`

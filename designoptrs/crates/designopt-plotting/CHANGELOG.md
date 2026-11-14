@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Merge consecutive fully accepted cells of one grid row into one rectangle of two triangles in 2D candidate slices. The filled area does not change. Result signal: `CandidateSliceData::filled_triangles` and the SVG plotted count change. The default disc slice falls from about 1.0 million to about 8,000 triangles, and its SVG from about 97 MB to 0.8 MB.
+- Skip voxels whose corners all lie on one side of a level in `isosurfaces_3d`, and remove the per-tetrahedron heap allocations. Output is bit-identical.
+- Format each contour level label once per segment in `contour_svg`. Output is unchanged.
+
 - Document that staged SVG files retain owner-only permissions (0600) on Unix.
   Replacement does not preserve the previous destination's permissions.
 

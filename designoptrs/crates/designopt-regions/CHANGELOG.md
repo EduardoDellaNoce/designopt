@@ -2,6 +2,39 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Add `RegionSamplingOptions::adaptive_batch_size`, default false. With it, each rejection batch after the first holds `ceil(1.25 * missing * proposals / accepted)` rows, at least the missing count and at most the default batch size. The returned samples and padding rows are those of the default, because both rules keep the first accepted rows of one proposal stream. Result signal (option only): `attempted_count`, `batches`, the history, and the generator state after the call differ, so a seeded caller that keeps drawing from the same generator changes. Measured at acceptance 0.9 and 1000 rows: 1161 proposals instead of 2000.
+- Correction: by default every rejection batch holds `min(count, batch_size, remaining proposals)` rows. An earlier entry said the batches are bounded by the remaining requested rows. That is only the case with `adaptive_batch_size`.
+- Planar `sampling_box()` solves each bound program by constraint generation: it starts with the box rows and adds the cut rows that its minimizer violates. Under the witness rule with zero tolerance, the stored coordinate optima are now cleared only when the witness pass removed a cut. A positive tolerance still clears them after any removal. Result signal: proposal bounds can differ at rounding level, so the proposal stream and seeded runs can change. A program with several minimizers can store another optimum point, which changes later reuse decisions. Measured: 60 cuts in 3 coordinates, 8.3 ms to 1.5 ms per box.
+- Planar growth moves each stored redundancy witness with its plane instead of discarding it. The next detailed redundancy pass checks every stored witness before it trusts it. Result signal: fewer redundancy programs run after growth. A cut within rounding of redundancy can stay where a program would remove it, so cut counts and later growth and trimming can differ. Measured: growth plus one detailed pass with 40 cuts, 5.4 ms to 2.9 ms.
+- Planar trimming proposals compute the eligibility allowance only for rows whose projection lies between zero and a per-row bound, and no longer allocate two row vectors per normal. No result signal changes: proposals, masks and errors are bit-identical. Measured: 4000 rows and 2000 keep rows in 3 coordinates, 0.50 s to 0.39 s per target (with the hashed normal deduplication).
+- A full box update merges new rows into evidence that an earlier full update left sorted, instead of sorting all rows again. No result signal changes. Measured: 101,000 evidence rows and 1000 new rows, 32 ms to 25 ms per update.
+- Convex comparisons skip the distance program for a source vertex that is also an exact target vertex, because its distance is exactly zero. `planned_linear_programs` is unchanged, and `linear_programs` counts the programs that ran. Result signal: `linear_programs` and `linear_program_iterations` become smaller, `change` can differ at solver-noise level, and a comparison whose skipped program would have failed its certificate or pivot cap can now complete (for example, a 3D hull compared with itself reported ArithmeticUnavailable before and now reports containment).
+- Hull classification without variant scoring folds labels and the largest facet deficit per row and allocates no rows-by-facets matrix. The allowance factor and the facet spans are formed once per query. No result signal changes. No speed change was measured; memory per classification drops by rows x facets x 8 bytes.
+- A planar region keeps the exact boundary vertices of its last geometry comparison, keyed by its domain, envelope and cuts. A clone with the same key reuses them, runs the work-limit checks again, and adds the stored cell count to `geometry_cells`. No result signal changes. Measured: 24 cuts in 3 coordinates, 6.0 s to 3.1 s per comparison when the prior region was compared before.
+- The exact reconstruction of a convex distance uses only the vertices with a positive weight. No result signal changes.
+- The single-fit hull shortcut finds the earlier inside rows among the trial rows by a sorted search instead of a pairwise scan. No result signal changes.
+- Hull facets in two and three coordinates use closed-form normals (the edge perpendicular, or the cross product of the unit edges) instead of a singular-value decomposition. The rank test uses the edge angle and leaves estimates within 64 eps of the tolerance to the decomposition, so `Degenerate` decisions are those of the decomposition. Volume cones of up to three coordinates use closed-form determinants with the same bits. Result signal: facet normals change by rounding, so labels of points on a facet plane and seeded runs can change. Measured: about 35 percent less time per 2D and 3D hull fit.
+- Region updates no longer copy the evidence record or allocate one vector per evidence row. No result signal changes.
+- Planar vertex enumeration skips plane sets with duplicate or opposite normals before the matrix build and the SVD. No result signal changes.
+- The first program of a planar redundancy proof or bound, which has only the unit box, uses its closed-form minimum instead of the simplex method. Result signal: its vertex and value can differ from the simplex at rounding level, and it cannot fail. A cut that stayed after a failed first program can now be removed.
+- The opt-in witness rule reuses one projection buffer and no longer copies the evidence table. No result signal changes.
+- Hit-and-run membership checks use the label-only query. No result signal changes.
+- The detailed corner redundancy proof counts removals over per-cut index boxes of the partition grid instead of testing every representative point. No result signal changes.
+- The exact corner measure marks removed cells by index ranges per cut and sums the cells in the same order. No result signal changes.
+- Shape marking of cut anchors uses one hash lookup per evidence row. No result signal changes.
+- A corner update without cuts keeps the sampling box of its source when the source's face search stopped at no cap. No result signal changes.
+- The preliminary hull fit of a mixed-label update classifies only the earlier rows that are still labeled inside. Result signal: an arithmetic failure that only a skipped outside row would raise no longer occurs, so such a trial can become available.
+- Planar equal-normal pruning groups normals with a hash map and runs once per update. No result signal changes.
+- Planar trimming deduplicates its normals with a hash set. No result signal changes.
+- Corner proposals form row differences once per target and label masks with comparisons. Corner classification skips repeated row validation and, without variant scoring, builds no rows-by-cuts matrix. No result signal changes.
+- Planar classification without variant scoring builds no rows-by-cuts matrix. No result signal changes.
+- `PlanarCut` keeps its validated scaled direction, so queries no longer allocate and divide it again. No result signal changes.
+- The Wilson interval stops its quantile bisection once the interval has no float between its ends. No result signal changes.
+
 ### Planar redundancy proofs by constraint generation (performance)
 
 - The exact planar redundancy rule (`prune_planar_cuts` with proofs, and the detailed pass of planar updates) solves each

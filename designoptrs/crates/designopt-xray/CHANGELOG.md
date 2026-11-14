@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- The native window checks a projection result in the worker thread. The worker runs the record checks of `XRaySession::commit_projections` on its own result. The window then only checks that the result still matches the inputs. A failed check arrives as a job error with the same text. With 50,000 stored rows and 28 pairs, the window thread now spends about 1 ms instead of about 600 ms on a commit.
+- A clone of an `XRayDomain`, such as the snapshot of a job, shares the serialized configuration texts. The window does not serialize again what the job serialized.
+- `commit_projections` selects the stored rows of every pair once and compares each panel with its source rows without copies. It scans the stored values once. A commit with 50,000 stored rows takes about half the time.
+- `ConfigurationStamp::configuration` and `ConfigurationStamp::numerical_configuration` are shared texts (`Arc<str>`). A stamp shares them with its domain and copies no text. The JSON form of a stamp is unchanged. Before, each stamp copied both texts, and with stored rows each text holds every observation.
+- The window builds and moves the marker mesh only for projections that the scrolled view shows. A projection that scrolls into view moves its kept mesh once. Result signal: the `shapes` count of `HeadlessRenderSummary` excludes the meshes of projections outside the view; the `primitives` count is unchanged.
+- Each marker of a projection is tessellated directly into the panel mesh, without a list of shapes with one entry per marker. The triangles are unchanged.
+- `XRayDomain::replace_config` no longer scans every stored value when the edit keeps the shared stored observations. It compares only their names and widths. A bound edit with 200,000 stored rows takes about 0.06 ms instead of 4 ms.
+- The edited-field marks, the class-table note, the Values from Plot hint, the optimization state in Post-processing, and the enablement of Save figures and data use the last throttled input comparison of the window, not a new comparison in each frame. Result signal: with a live collaborator input, these flags can follow a change of that input up to 0.5 s later. Window edits take effect at the next frame, as before. Selection, Save, and commits compare again themselves.
+- An idle window repaints every 0.5 s only while a live evaluator or sampler input observer exists, or while the History list is open. Before, every idle window drew the whole window and every sample twice per second.
+- Stored projections select the eligible rows of all pairs in one pass over the rows. With 50,000 rows and 28 pairs, planning takes 13 ms instead of 61 ms.
+- Add `workbook::read_xray_workbook_with_data`. It reads an X-Ray workbook from values that `read_xlsx` already read and reads only the cell fills from the file. The window and the command line use it, so opening a workbook reads and parses its values once. With 50,000 stored rows the open takes about 1.0 s instead of 1.7 s.
+- Job and commit staleness checks use `XRayDomain::stamp_matches` and build no new stamp.
+- `compute_stored_trim` takes the `JobControl` of its job. It checks cancellation and the deadline between the stages of the stored trim and after the trimmer. Result signal: a stored trim that ends after the deadline returns `XRayError::DeadlineExceeded` and installs no box; before, it committed its box. A cancelled stored trim stops at its next stage. An uninterrupted trim is unchanged.
+- Projection labels are computed with one copy of each deficit matrix instead of two. Stored projections and the stored trim label the stored deficits without a copy when every quantity is active.
+- Violation markers are selected without a list per bad sample. Markers and the random stream are unchanged.
+- A stored projection or trim job scans the stored values once and copies no raw measure matrix that its result does not keep. `XRayWorker::start` no longer plans a stored projection job on the calling thread; the job plans it and reports the same errors.
+- `XRaySession::results_csv` writes each field directly into the output bytes and makes each name spreadsheet-safe once. The text is unchanged. An export of 366,000 projection rows takes 1.5 s instead of 4.1 s.
+- Matrix and vector numbers of sessions and configurations are read directly into floating-point values and written without a temporary string per infinity. The JSON text, the accepted values, and the error messages are unchanged. Reading a 274 MB session takes 1.4 s instead of 1.8 s.
+
 ### Box lines and slider handles follow the pointer at once
 
 - A press on a box line or a slider handle grabs it, so it follows the first move. Before, egui started the drag only

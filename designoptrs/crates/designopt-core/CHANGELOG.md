@@ -15,6 +15,30 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Test each coordinate-descent swap of a Latin design by its exact change in centered discrepancy. The change involves only the two swapped rows, so one proposal costs O(n d) instead of O(n^2 d). The full formula still gives the start and reported final values. Result signal: accepted and proposed swap counts and seeded designs can change when a near tie flips an acceptance decision.
+- Let `differentiate` send the complete stencils of consecutive samples in one model call, up to `evaluation_batch_size` rows. Row order, values, derivatives, and budgets do not change. Result signal: `DerivativeDiagnostics::batches` and the model call sequence change (for example, 10,000 Jacobian samples of 5 coordinates make 108 calls instead of 10,000). The precedence of errors changes inside one joined batch: all model rows of the batch are checked before any derivative of the batch is assembled, so a nonfinite model row of a later sample is now reported before a derivative overflow of an earlier sample of the same batch.
+- Solve the finite-difference weights of `finite_differences_derivative` once per stencil position instead of once per signal value. Results are bit-identical.
+- Add `HitAndRunOptions::line_search_batched_first_search` and `RegionLineSearchOptions::batched_first_search`, default false. They evaluate the complete initial probe ladder in one predicate call. For a deterministic predicate that labels rows independently, brackets and samples do not change. The options make fewer calls but evaluate more rows, which helps host-language callbacks and can slow a predicate with a high cost per row.
+- Probe the two rays of a hit-and-run directional move in shared predicate calls of one or two rows. Each ray keeps its probing and bisection rules. Evaluated rows and returned samples do not change for a deterministic row-independent predicate. Result signal: `calls` is about halved, and the optional evaluation history interleaves the two rays.
+- Keep the fast nearest-distance estimates above one million query-reference pairs by processing the query rows in blocks of at most one million pairs. Only a reference set of more than one million rows still streams every scalar pair. Values and work counts do not change.
+- Scan only the unvisited rows in `sort_min_distance` and stop a start once one segment reaches the best longest segment, which can no longer win. Paths, distances, and counts are bit-identical.
+- Check the query set of farthest-first selection once for ordinary norms and refresh one reused column of estimates per selected point. Selections, distances, and counts are bit-identical.
+- Cache standardized-distance square roots in `PreparedDistanceMetric`; the field is not serialized. Reduce scalar Euclidean, squared, standardized, Manhattan, and Chebyshev distances while iterating, so `distance` makes no allocation for them. Results and errors are bit-identical.
+- Build the stable self-distance matrix of `sort_min_distance` from one triangle and mirror it, except for cosine and correlation. Values and errors are bit-identical.
+- Compute the merged support order and interval widths of a `FunctionalVariable` once at construction. Per design row, place the values in that order and skip the repeated location checks. Curves and errors are bit-identical.
+- Locate each new planar Lloyd site by walking across triangles from the last created triangle instead of scanning all triangles. The tessellation and relaxed samples do not change. Result signal: `LloydWork::triangulation_tests` and `total` fall (for 400 sites, 581,105 to 105,611 orientation tests), so a run can reach or avoid `maximum-geometry-work` at a different point.
+- Reuse the matrices and vectors of the higher-dimension Lloyd circumcenter test across simplex bases. Arithmetic, vertices, and work counters are unchanged.
+- Rank Maximin Latin candidates with bounded sum-of-squares estimates and exact refinement of competitive pairs. Quality values are bit-identical.
+- Evaluate hit-and-run probe points through one reused physical row buffer instead of allocating index, label, and matrix arrays per probe. Results are bit-identical.
+- Reuse the stencil weight-cache key buffer and write simple-path stencil rows directly into the plan matrix. Results are bit-identical.
+- Compute the query-independent constants of an interpolation interval once per interval in `InterpolationCurve::evaluate` and reserve its output. Values and errors are bit-identical.
+- Count each row's coordinates outside the strict box once in `bounding_boxes`, so every relaxed-face test costs constant time. Boxes are bit-identical.
+- Select distance-thinned hit-and-run states with the batched nearest-distance routine and kept physical references. Selected rows are bit-identical.
+
 - Rename the derivative startup setting to `startup_polynomial_degree`.
   Keep its default, interpolation, and continuation behavior unchanged.
 - Rename callable and surrogate auxiliary records and fields as metadata.

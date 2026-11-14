@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- Add `ArchiveCompression` and `encode_archive_with_compression` and `write_archive_with_compression`, so a run archive can store entries without compression. Deflate stays the default for `encode_archive` and `write_archive`. A stored archive is faster to write and larger: on a 48 MB sampled run it took 0.09 s instead of 2.1 s and was 20 percent larger. The compressed-size limit applies to the stored size, so the encoder can reject a stored archive whose deflated form fits.
+- Write run-archive arrays in chunks of 8,192 values instead of one 8-byte write per value, and reserve the known entry size when decoding. Result signal: decoded arrays are bit-identical, but the deflated archive bytes differ and were slightly smaller in every case tested (0.1 to 13 percent). Near `max_file_bytes`, accept or reject can change. Encoding a 48 MB run fell from 7.6 s to 2.1 s.
+- `write_xlsx` no longer inflates and scans its own output. It checks the ZIP limits from the ZIP directory, and counts one cell for each sheet without written cells, as the reader does. Accept and reject decisions and error texts are unchanged. Writing a one-million-cell sheet saves up to 0.8 s of 2.8 s.
+- Read numerical CSV fields directly from a reused record, and format written numbers into one reused buffer, without a String per cell. Results, written bytes and error priority are unchanged. A 100,000 x 10 table reads 2.7 times and writes 2.1 times faster.
+
 - The invalid-input error for an unknown workbook cell marker names DesignOptRs instead of DesignOpt:
   `unknown DesignOptRs workbook cell marker`. Only the message text changes.
 - Add `workbook::read_cell_fills`: the resolved fill color of each cell of one worksheet, from `rgb`, `indexed`, and tinted `theme` colors.

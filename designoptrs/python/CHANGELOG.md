@@ -11,6 +11,13 @@
 
 ## Unreleased
 
+### Performance work from the audit of 2026-11-11
+
+These changes implement findings of the read-only performance audit of DesignOptRs. Entries marked "result signal" change a counter, a record, a status, or a seeded result; all other entries keep every output bit-identical.
+
+- python/CHANGELOG.md: - `pyproject.toml` sets `profile = "release"`, so `maturin develop` and `maturin build` build the optimized extension by default. Pass `--profile dev` for a faster, unoptimized build while you change the bindings.
+- python/CHANGELOG.md: - The build guide documents an optional local build with `RUSTFLAGS="-C target-cpu=native"`. That wheel runs only on the building processor, and its rounding can differ from the portable build.
+
 - Common-design options accept `check_with_linear_program` (default true) and `physical_linear_rows`
   (`{"matrix": ..., "rhs": ...}`). Results report `linear_program`, and family diagnostics report `linear_program_tests`.
   Result signal: a common-design search miss over planar and box regions can now be feasible or certified infeasible.
