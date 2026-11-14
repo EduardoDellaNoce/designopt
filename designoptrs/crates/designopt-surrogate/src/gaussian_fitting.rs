@@ -46,6 +46,8 @@ struct Profile {
     alpha: DMatrix<f64>,
     rank: usize,
     value: f64,
+    /// Scaled training-pair distances of a built-in covariance, for the analytic gradient. `None` for a callback.
+    distances: Option<DMatrix<f64>>,
 }
 
 /// Factor finite covariance and profile the trend by whitened minimum-norm least squares.
@@ -62,10 +64,12 @@ fn profile(
     let mut configured = options.clone();
     configured.rational_quadratic_alpha = settings.shape.unwrap_or(1.0);
     configured.signal_standard_deviation = settings.signal;
-    let mut covariance = if callbacks.covariance.is_none() {
-        gaussian_training::builtin_covariance(x.view(), settings.lengths.view(), &configured)
+    let (mut covariance, distances) = if callbacks.covariance.is_none() {
+        let (covariance, distances) =
+            gaussian_training::builtin_covariance(x.view(), settings.lengths.view(), &configured);
+        (covariance, Some(distances))
     } else {
-        dense(
+        let covariance = dense(
             checked_covariance(
                 x.view(),
                 x.view(),
@@ -75,7 +79,8 @@ fn profile(
                 true,
             )?
             .view(),
-        )
+        );
+        (covariance, None)
     };
     for row in 0..covariance.nrows() {
         covariance[(row, row)] += settings.noise * settings.noise;
@@ -120,6 +125,7 @@ fn profile(
         alpha,
         rank,
         value,
+        distances,
     })
 }
 
@@ -166,9 +172,17 @@ fn validate_parameters(parameters: ArrayView1<'_, f64>, count: usize) -> Result<
     Ok(())
 }
 
-/// Contract analytic covariance derivatives against `C^-1 - alpha alpha^T` in coordinate order.
-/// Linear solves supply the trace weights. They do not replace the whitened trend fit with normal equations.
-/// Return None for nonfinite derivatives, so the optimizer can reject that numerical trial.
+/// Contract analytic covariance derivatives against `W = C^-1 - alpha alpha^T` in coordinate order.
+/// Each coordinate derivative is `0.5 * sum_ij W_ij dC_ij`, where `dC` is the covariance derivative.
+/// The structured inverse supplies the trace weights. They do not replace the whitened trend fit with normal equations.
+/// The pair distances come from the covariance build of `profile`, so no distance is computed twice.
+/// Return the derivative vector as computed; its entries can be nonfinite, and the caller rejects such a trial.
+/// Return None when the fit has no built-in signal or pair distances, which is the case for a custom covariance.
+///
+/// `W` is exactly symmetric: the inverse mirrors its lower triangle, and `alpha_i alpha_j = alpha_j alpha_i`.
+/// Every derivative term is symmetric in the pair too, so the loop visits each unordered pair once.
+/// An off-diagonal pair adds `W_ij dC_ij` for both orders; a diagonal entry adds `0.5 W_ii dC_ii`.
+/// This halves the kernel and derivative work. It changes only the summation order of the result.
 fn gradient(
     x: &Array2<f64>,
     options: &GaussianProcessOptions,
@@ -177,9 +191,10 @@ fn gradient(
     coordinates: &[GaussianLogParameter],
 ) -> Option<Array1<f64>> {
     let n = x.nrows();
-    let mut weights = fit.factor.solve(&DMatrix::identity(n, n));
-    weights -= &fit.alpha * fit.alpha.transpose();
     let signal = settings.signal?;
+    let distances = fit.distances.as_ref()?;
+    let mut weights = inverse_from_cholesky(fit.factor.l_dirty());
+    weights -= &fit.alpha * fit.alpha.transpose();
     let variance = signal * signal;
     let shape = settings.shape.unwrap_or(1.0);
     let mut result = Array1::<f64>::zeros(coordinates.len());
@@ -189,10 +204,14 @@ fn gradient(
             .iter()
             .any(|coordinate| matches!(coordinate, GaussianLogParameter::RationalQuadraticShape));
     for i in 0..n {
-        for j in 0..n {
-            let distance = (0..x.ncols()).fold(0.0_f64, |norm, k| {
-                norm.hypot(scaled_difference(x[[i, k]], x[[j, k]], settings.lengths[k]))
-            });
+        for j in 0..=i {
+            // Both matrices are symmetric. Rows `0..=i` of column `i` are contiguous in column-major storage.
+            let distance = distances[(j, i)];
+            let pair_weight = if i == j {
+                0.5 * weights[(i, i)]
+            } else {
+                weights[(j, i)]
+            };
             let correlation = kernel_from_distance(
                 options.kernel,
                 x.row(i),
@@ -270,11 +289,81 @@ fn gradient(
                         }
                     }
                 };
-                result[index] += 0.5 * weights[(i, j)] * derivative;
+                result[index] += pair_weight * derivative;
             }
         }
     }
-    result.iter().all(|v| v.is_finite()).then_some(result)
+    Some(result)
+}
+
+/// Return the symmetric inverse `C^-1 = L^-T L^-1` of a covariance `C = L L^T` from its lower Cholesky factor `L`.
+/// Input is a square lower factor with a positive diagonal in column-major storage. Its upper triangle is not read.
+/// The trace term of the gradient needs every entry of the inverse, so the inverse itself is formed.
+///
+/// `Z = L^-1` is lower triangular, so column `j` of `Z` is zero above row `j`. Its column-oriented forward
+/// substitution therefore starts at the diagonal row. Entry `(i, j)` of `Z^T Z` with `i >= j` sums
+/// `Z[k, i] * Z[k, j]` only over `k >= i`, where both factors can be nonzero. Each lower entry is mirrored,
+/// so the result is exactly symmetric. The work is about `n^3 / 3` multiply-adds. Two dense triangular solves
+/// of the identity, which do not skip the known zeros, cost about `n^3`.
+fn inverse_from_cholesky(lower: &DMatrix<f64>) -> DMatrix<f64> {
+    let n = lower.nrows();
+    let factor = lower.as_slice();
+    let mut inverse_factor = DMatrix::<f64>::zeros(n, n);
+    for (j, column) in inverse_factor
+        .as_mut_slice()
+        .chunks_exact_mut(n)
+        .enumerate()
+    {
+        // Solve L z = e_j. Pivot `p` finishes entry `p`, then removes its multiple of factor column `p`.
+        column[j] = 1.0;
+        for pivot in j..n {
+            let factor_column = &factor[pivot * n..(pivot + 1) * n];
+            let solved = column[pivot] / factor_column[pivot];
+            column[pivot] = solved;
+            for (value, &entry) in column[pivot + 1..]
+                .iter_mut()
+                .zip(&factor_column[pivot + 1..])
+            {
+                *value -= entry * solved;
+            }
+        }
+    }
+    let z = inverse_factor.as_slice();
+    let mut inverse = DMatrix::zeros(n, n);
+    for j in 0..n {
+        for i in j..n {
+            let value: f64 = z[i * n + i..(i + 1) * n]
+                .iter()
+                .zip(&z[j * n + i..(j + 1) * n])
+                .map(|(&left, &right)| left * right)
+                .sum();
+            inverse[(i, j)] = value;
+            inverse[(j, i)] = value;
+        }
+    }
+    inverse
+}
+
+/// Return true when the built-in analytic gradient of a profiled fit exists and is finite in every coordinate.
+fn finite_gradient(
+    x: &Array2<f64>,
+    options: &GaussianProcessOptions,
+    settings: &Settings,
+    fit: &Profile,
+    coordinates: &[GaussianLogParameter],
+) -> bool {
+    gradient(x, options, settings, fit, coordinates)
+        .is_some_and(|values| values.iter().all(|v| v.is_finite()))
+}
+
+/// The last evaluated likelihood point of one optimizer start.
+struct Evaluation {
+    parameters: Array1<f64>,
+    value: f64,
+    /// Decoded settings and profiled fit of an accepted numerical evaluation. `None` after a numerical rejection.
+    fit: Option<(Settings, Profile)>,
+    /// `None` until the first gradient request. Then the analytic gradient, or `None` for a custom covariance.
+    gradient: Option<Option<Array1<f64>>>,
 }
 
 struct Objective<'a> {
@@ -286,7 +375,7 @@ struct Objective<'a> {
     initial: &'a Settings,
     coordinates: &'a [GaussianLogParameter],
     work: &'a mut FitWork,
-    cache: Option<(Array1<f64>, f64, Option<Array1<f64>>)>,
+    cache: Option<Evaluation>,
     start: Array1<f64>,
     start_value: Option<f64>,
     calls: usize,
@@ -294,13 +383,16 @@ struct Objective<'a> {
 }
 
 impl Objective<'_> {
-    /// Evaluate and cache one checked likelihood and analytic gradient. Numerical rejection returns infinity.
-    fn cached(&mut self, parameters: ArrayView1<'_, f64>) -> Result<(f64, Option<Array1<f64>>)> {
+    /// Evaluate and cache one checked profiled likelihood. Numerical rejection returns positive infinity.
+    /// Input is a finite logarithmic vector with one entry per enabled coordinate. A repeated point uses the cache.
+    /// The analytic gradient is not formed here. It costs an explicit inverse, about three Cholesky factorizations,
+    /// so only a gradient request forms it. Line-search trials that need only the value skip that work.
+    fn cached_value(&mut self, parameters: ArrayView1<'_, f64>) -> Result<f64> {
         validate_parameters(parameters, self.coordinates.len())?;
-        if let Some((previous, value, gradient)) = &self.cache
-            && previous.view() == parameters
+        if let Some(cached) = &self.cache
+            && cached.parameters.view() == parameters
         {
-            return Ok((*value, gradient.clone()));
+            return Ok(cached.value);
         }
         self.work.evaluations += 1;
         let evaluated = decode(parameters, self.coordinates, self.initial).map(|settings| {
@@ -312,28 +404,11 @@ impl Objective<'_> {
                 self.callbacks,
                 &settings,
             )
-            .map(|fit| {
-                let derivative = if self.callbacks.covariance.is_none() {
-                    gradient(self.x, self.options, &settings, &fit, self.coordinates)
-                } else {
-                    None
-                };
-                if self.callbacks.covariance.is_none() && derivative.is_none() {
-                    (f64::INFINITY, Some(Array1::zeros(parameters.len())))
-                } else {
-                    (fit.value, derivative)
-                }
-            })
+            .map(|fit| (settings, fit))
         });
-        let (value, derivative) = match evaluated {
-            Some(Ok(result)) => result,
-            None | Some(Err(DesignOptError::Numerical(_))) => (
-                f64::INFINITY,
-                self.callbacks
-                    .covariance
-                    .is_none()
-                    .then(|| Array1::zeros(parameters.len())),
-            ),
+        let (value, fit) = match evaluated {
+            Some(Ok((settings, fit))) => (fit.value, Some((settings, fit))),
+            None | Some(Err(DesignOptError::Numerical(_))) => (f64::INFINITY, None),
             Some(Err(error)) => return Err(error),
         };
         if value.is_finite()
@@ -341,11 +416,67 @@ impl Objective<'_> {
         {
             history.push(value);
         }
-        self.cache = Some((parameters.to_owned(), value, derivative.clone()));
+        self.cache = Some(Evaluation {
+            parameters: parameters.to_owned(),
+            value,
+            fit,
+            gradient: None,
+        });
         if parameters == self.start.view() {
             self.start_value = Some(value);
         }
-        Ok((value, derivative))
+        Ok(value)
+    }
+
+    /// Return the analytic gradient of one point for a built-in covariance, or None for a custom covariance.
+    /// Evaluate the point first when the cache holds another point. Form the gradient at its first request only.
+    /// A numerically rejected built-in point has a zero gradient, as before. A gradient with nonfinite entries
+    /// is returned as computed; the native solver rejects that trial.
+    fn cached_gradient(&mut self, parameters: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
+        self.cached_value(parameters)?;
+        let cached = self.cache.as_mut().ok_or_else(|| {
+            DesignOptError::Numerical("the likelihood cache lost its evaluated point".into())
+        })?;
+        if cached.gradient.is_none() {
+            cached.gradient = Some(if self.callbacks.covariance.is_some() {
+                None
+            } else if let Some((settings, fit)) = &cached.fit {
+                gradient(self.x, self.options, settings, fit, self.coordinates)
+            } else {
+                Some(Array1::zeros(parameters.len()))
+            });
+        }
+        Ok(cached.gradient.clone().flatten())
+    }
+
+    /// Return the cached settings and profiled fit of `parameters` for the driver validation of a native start.
+    /// The native solver returns its last evaluated point, so the driver need not factor that point again.
+    /// Apply the driver check of a built-in gradient: a nonfinite gradient is a numerical error.
+    /// Return `None` when the cache holds another point or a numerical rejection; the driver then recomputes.
+    fn take_validated_fit(
+        &mut self,
+        parameters: ArrayView1<'_, f64>,
+    ) -> Option<Result<(Settings, Profile)>> {
+        let reusable = self
+            .cache
+            .as_ref()
+            .is_some_and(|cached| cached.parameters.view() == parameters && cached.fit.is_some());
+        if !reusable {
+            return None;
+        }
+        let gradient = match self.cached_gradient(parameters) {
+            Ok(gradient) => gradient,
+            Err(error) => return Some(Err(error)),
+        };
+        let (settings, fit) = self.cache.take()?.fit?;
+        if self.callbacks.covariance.is_none()
+            && !gradient.is_some_and(|values| values.iter().all(|v| v.is_finite()))
+        {
+            return Some(Err(DesignOptError::Numerical(
+                "profiled likelihood gradient is not finite".into(),
+            )));
+        }
+        Some(Ok((settings, fit)))
     }
 }
 
@@ -353,12 +484,13 @@ impl GaussianLogLikelihood for Objective<'_> {
     /// Evaluate one finite log vector. Count actual scalar requests independently of cached factorizations.
     fn evaluate(&mut self, parameters: ArrayView1<'_, f64>) -> Result<f64> {
         self.calls += 1;
-        self.cached(parameters).map(|result| result.0)
+        self.cached_value(parameters)
     }
     /// Return a copied analytic gradient for built-ins, or None for a custom covariance.
+    /// Entries can be nonfinite at a point whose likelihood is finite. A solver must not accept such a point.
     fn gradient(&mut self, parameters: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
         self.gradient_calls += 1;
-        self.cached(parameters).map(|result| result.1)
+        self.cached_gradient(parameters)
     }
 }
 
@@ -627,10 +759,18 @@ fn optimize(
                 "covariance optimizer returned settings outside the positive finite range".into())
                     })
                     .and_then(|settings| {
+                        // The native solver returns a point that it has just evaluated. Its cached fit is the
+                        // same deterministic computation, so the driver reuses it. A custom optimizer's claim
+                        // is always recomputed, so its check stays independent of the provider's calls.
+                        if callbacks.optimizer.is_none()
+                            && let Some(reused) = objective.take_validated_fit(parameters.view())
+                        {
+                            return reused;
+                        }
                         objective.work.evaluations += 1;
                         profile(x, h, y, options, callbacks, &settings).and_then(|fit| {
                             if callbacks.covariance.is_none()
-                                && gradient(x, options, &settings, &fit, coordinates).is_none()
+                                && !finite_gradient(x, options, &settings, &fit, coordinates)
                             {
                                 Err(DesignOptError::Numerical(
                                     "profiled likelihood gradient is not finite".into(),
@@ -651,9 +791,9 @@ fn optimize(
                         } else {
                             // A provider need not query its start. Count this driver comparison without adding a trajectory entry.
                             let history = objective.work.history.take();
-                            let evaluated = objective.cached(point.view());
+                            let evaluated = objective.cached_value(point.view());
                             objective.work.history = history;
-                            evaluated?.0
+                            evaluated?
                         };
                         accepted &= fit.value < start_value;
                     }
@@ -736,6 +876,8 @@ fn derivative(
 
 /// Minimize one unconstrained profiled likelihood with Broyden-Fletcher-Goldfarb-Shanno (BFGS) updates.
 /// Armijo backtracking requires sufficient decrease. A failed search counts only after strict start improvement.
+/// The derivative is requested only for a trial that passes the Armijo test. With an analytic gradient, a
+/// nonfinite derivative rejects that trial and the backtracking continues, as for a numerical failure.
 /// This native solver is not SciPy L-BFGS-B; its truthful status and the target acceptance rule are retained.
 fn native_bfgs(
     problem: &mut GaussianCovarianceProblem<'_>,
@@ -775,13 +917,21 @@ fn native_bfgs(
             if candidate.iter().all(|v| v.is_finite()) && candidate != point {
                 let trial = problem.objective.evaluate(candidate.view())?;
                 if trial.is_finite() && trial < value && trial <= value + 1e-4 * step * slope {
-                    next = Some((candidate, trial));
-                    break;
+                    // Only a trial that passes the Armijo test needs its derivative, so a rejected trial costs
+                    // one likelihood value. A nonfinite analytic derivative rejects the trial, as a numerical
+                    // likelihood failure does, and the backtracking continues.
+                    let trial_gradient = derivative(problem, &candidate)?;
+                    let rejected =
+                        problem.analytic_gradient && !trial_gradient.iter().all(|v| v.is_finite());
+                    if !rejected {
+                        next = Some((candidate, trial, trial_gradient));
+                        break;
+                    }
                 }
             }
             step *= 0.5;
         }
-        let Some((candidate, trial)) = next else {
+        let Some((candidate, trial, next_gradient)) = next else {
             let mut result = crate::GaussianCovarianceSolution::converged(point);
             result.status = GaussianOptimizerStatus::LineSearchStopped;
             result.reported_objective = Some(value);
@@ -789,7 +939,7 @@ fn native_bfgs(
             result.message = Some("line search found no sufficient decrease".into());
             return Ok(result);
         };
-        let next_gradient = derivative(problem, &candidate)?;
+        // Finite-difference derivatives of a custom covariance can still be nonfinite here.
         if !next_gradient.iter().all(|v| v.is_finite()) {
             return Ok(crate::GaussianCovarianceSolution::nonconverged(
                 "nonfinite likelihood derivative",

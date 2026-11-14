@@ -1,7 +1,7 @@
 //! Multistart limit-acquisition and constrained regional-uncertainty sampling.
 
 use crate::regional_pool::{validate_regional_request, validate_sampled_pool};
-use crate::sampling::{empty_selection, region_margin};
+use crate::sampling::{empty_selection, predicted_means, region_margin};
 use crate::{
     AcquisitionOptimizerOptions, BoxSamplingFunction, CandidateRequest, CandidateSelection,
     CandidateStrategy, Prediction, RegionalSamplingMode, ResponseLimits,
@@ -12,7 +12,7 @@ use crate::{
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::RngCore;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::Instant;
 
 /// Policy for an optimizer that explicitly reports nonconvergence. Unknown convergence remains unknown and is accepted.
@@ -86,8 +86,11 @@ pub struct OptimalSamplingDiagnostics {
     pub target: SamplingTarget,
     pub mode: RegionalSamplingMode,
     pub effective_options: OptimalSamplingOptions,
+    /// Model prediction calls and rows. A constraint request on the batch that the acquisition has just
+    /// predicted reuses that prediction and adds no model call.
     pub predictor_calls: usize,
     pub predictor_rows: usize,
+    /// Acquisition and constraint requests, whether or not a request needed a new model prediction.
     pub acquisition_calls: usize,
     pub constraint_calls: usize,
     pub optimizer_calls: usize,
@@ -189,6 +192,9 @@ pub fn sample_limit_optimal_acquisition(
 /// Optimize pure latent uncertainty with a closed constraint, then apply the requested region membership rule.
 /// Intervals include boundaries. One-sided exteriors exclude their boundary. Missing regions fail before work.
 /// If no eligible result belongs, keep the largest gain and explicitly report regional fallback.
+/// The constraint reads the predicted target mean. For the batch that the acquisition has just scored, it
+/// reuses the mean of that latent prediction instead of a second model call. This assumes that `predict`
+/// and `predict_latent` give the same means, as every built-in model does: observation noise has zero mean.
 pub fn sample_exploration_optimal_acquisition(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -294,12 +300,22 @@ fn sample_optimal(
     } else {
         options.exploration_factor.unwrap_or(0.5)
     };
+    // The last acquisition batch and its predicted target means. A constraint request on the same batch
+    // reuses these means instead of predicting the batch again.
+    let last_acquisition: RefCell<Option<(Array2<f64>, Array1<f64>)>> = RefCell::new(None);
     let mut acquisition = |designs: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
         acquisition_calls.set(acquisition_calls.get() + 1);
         predictor_calls.set(predictor_calls.get() + 1);
         predictor_rows.set(predictor_rows.get() + designs.nrows());
-        let prediction = request.model.predict_latent(designs)?;
-        let prediction = checked_selected_prediction(prediction, designs.nrows(), target.output)?;
+        // Only the target output is scored, so only that output is predicted.
+        let prediction = request
+            .model
+            .predict_latent_selected(designs, &[target.output])?;
+        let prediction = checked_selected_prediction(prediction, designs.nrows())?;
+        if exploration {
+            *last_acquisition.borrow_mut() =
+                Some((designs.to_owned(), prediction.mean.column(0).to_owned()));
+        }
         let scores = match &mut callbacks.acquisition {
             Some(acquisition) => acquisition.score(&prediction, &limits, factor)?,
             None => gaussian_straddle_acquisition(&prediction, &limits, factor)?,
@@ -313,17 +329,27 @@ fn sample_optimal(
     };
     let mut constraint = |designs: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
         constraint_calls.set(constraint_calls.get() + 1);
-        predictor_calls.set(predictor_calls.get() + 1);
-        predictor_rows.set(predictor_rows.get() + designs.nrows());
-        let prediction = checked_selected_prediction(
-            request.model.predict(designs)?,
-            designs.nrows(),
-            target.output,
-        )?;
+        // The native optimizer asks for the constraint on the batch it has just scored. Reuse those means.
+        // Bitwise equality makes the reuse exact, including the sign of zero coordinates.
+        let reused = last_acquisition
+            .borrow()
+            .as_ref()
+            .filter(|(batch, _)| same_bits(batch.view(), designs))
+            .map(|(_, means)| means.clone());
+        let means = if let Some(means) = reused {
+            means
+        } else {
+            predictor_calls.set(predictor_calls.get() + 1);
+            predictor_rows.set(predictor_rows.get() + designs.nrows());
+            predicted_means(
+                request.model,
+                designs,
+                target.output,
+                SELECTED_SHAPE_MESSAGE,
+            )?
+        };
         let residual = Array1::from_vec(
-            prediction
-                .mean
-                .column(0)
+            means
                 .iter()
                 .map(|&value| {
                     if target.lower.is_none() && target.upper.is_none() {
@@ -453,17 +479,14 @@ fn sample_optimal(
         let membership = if exploration {
             predictor_calls.set(predictor_calls.get() + 1);
             predictor_rows.set(predictor_rows.get() + candidates.nrows());
-            let prediction = checked_selected_prediction(
-                request.model.predict(candidates.view())?,
-                candidates.nrows(),
+            // Membership reads only the target mean, so no deviation is predicted.
+            let means = predicted_means(
+                request.model,
+                candidates.view(),
                 target.output,
+                SELECTED_SHAPE_MESSAGE,
             )?;
-            Some(
-                prediction
-                    .mean
-                    .column(0)
-                    .mapv(|value| crate::sampling::membership(value, target, true)),
-            )
+            Some(means.mapv(|value| crate::sampling::membership(value, target, true)))
         } else {
             None
         };
@@ -513,21 +536,31 @@ fn sample_optimal(
     })
 }
 
-/// Validate predictor arrays and selected width before giving one response column to acquisition or constraint collaborators.
-fn checked_selected_prediction(
-    prediction: Prediction,
-    rows: usize,
-    output: usize,
-) -> Result<Prediction> {
+/// Error text for a selected-output prediction with the wrong shape.
+const SELECTED_SHAPE_MESSAGE: &str =
+    "optimized prediction rows or selected output width are invalid";
+
+/// Validate a one-output selected prediction before giving it to acquisition collaborators.
+/// Input is the result of a one-index selected request for `rows` query rows. Return it after the check,
+/// or a numerical error when its shape is not `rows x 1` or its arrays are not a valid prediction.
+fn checked_selected_prediction(prediction: Prediction, rows: usize) -> Result<Prediction> {
     let prediction = Prediction::new(
         prediction.mean,
         prediction.standard_deviation,
         prediction.uncertainty_kind,
     )?;
-    if prediction.mean.nrows() != rows || output >= prediction.mean.ncols() {
-        return Err(DesignOptError::Numerical(
-            "optimized prediction rows or selected output width are invalid".into(),
-        ));
+    if prediction.mean.dim() != (rows, 1) {
+        return Err(DesignOptError::Numerical(SELECTED_SHAPE_MESSAGE.into()));
     }
-    prediction.select(&[output])
+    Ok(prediction)
+}
+
+/// Return true when two arrays have the same shape and the same bits in every entry.
+/// Bitwise equality separates positive and negative zero, so a reused prediction is that of the same query.
+fn same_bits(left: ArrayView2<'_, f64>, right: ArrayView2<'_, f64>) -> bool {
+    left.dim() == right.dim()
+        && left
+            .iter()
+            .zip(right.iter())
+            .all(|(a, b)| a.to_bits() == b.to_bits())
 }

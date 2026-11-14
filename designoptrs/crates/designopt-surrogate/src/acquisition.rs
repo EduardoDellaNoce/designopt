@@ -2,7 +2,7 @@
 
 use crate::Prediction;
 use designopt_core::{DesignBox, DesignOptError, Result};
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 
 /// Inclusive response limits. NaN and infinite bounds disable their respective finite boundary.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -249,6 +249,12 @@ pub struct AcquisitionOptimizationResult {
 /// Maximize a finite batch acquisition by bounded coordinate pattern search from each supplied start.
 /// `acquisition` returns one finite score per query row. Starts must be nonempty, finite, and inside the box.
 /// A step tolerance establishes local search completion, not global optimality. Iteration limits retain usable candidates.
+///
+/// Each iteration polls two rows per free coordinate, one step down and one step up, clamped to the box.
+/// A row that the clamp puts back onto the incumbent is not sent to `acquisition`: its score would equal the
+/// incumbent score, so it could never pass the strict improvement test. `predictor_rows` counts only sent rows.
+/// This rule needs an acquisition whose row score is deterministic and independent of the other rows, of the
+/// batch size, and of the call order. Such an acquisition gives the same designs and scores as a full poll.
 pub fn optimize_acquisition<F>(
     mut acquisition: F,
     bounds: &DesignBox,
@@ -322,15 +328,25 @@ where
                         };
                     }
                 }
-                let proposed = checked_acquisition(&mut acquisition, candidates.view())?;
-                predictor_rows += candidates.nrows();
-                let best = (0..proposed.len())
-                    .max_by(|&a, &b| proposed[a].total_cmp(&proposed[b]))
-                    .unwrap_or(0);
-                if proposed[best] > scores[i] {
-                    designs.row_mut(i).assign(&candidates.row(best));
-                    scores[i] = proposed[best];
+                // A poll row clamped back onto the incumbent repeats the incumbent score, so it cannot
+                // pass the strict improvement test. Skip it. A poll without other rows halves the step.
+                let candidates = without_incumbent(candidates, designs.row(i));
+                let improved = if candidates.nrows() == 0 {
+                    false
                 } else {
+                    let proposed = checked_acquisition(&mut acquisition, candidates.view())?;
+                    predictor_rows += candidates.nrows();
+                    let best = (0..proposed.len())
+                        .max_by(|&a, &b| proposed[a].total_cmp(&proposed[b]))
+                        .unwrap_or(0);
+                    let improved = proposed[best] > scores[i];
+                    if improved {
+                        designs.row_mut(i).assign(&candidates.row(best));
+                        scores[i] = proposed[best];
+                    }
+                    improved
+                };
+                if !improved {
                     step *= 0.5;
                 }
                 local_history.push(scores[i]);
@@ -367,6 +383,29 @@ pub struct CandidateSelection {
     pub candidate_acquisition: Option<Array1<f64>>,
     pub optimizer_result: Option<AcquisitionOptimizationResult>,
     pub used_region_fallback: Option<bool>,
+}
+
+/// Remove the poll rows that have the same bits as the incumbent row and keep the order of the other rows.
+/// Input is a poll matrix and the incumbent row of the same width. Return the poll itself when no row matches.
+/// Bitwise equality keeps a row that differs only in the sign of a zero, so no distinct query is dropped.
+pub(crate) fn without_incumbent(
+    candidates: Array2<f64>,
+    incumbent: ArrayView1<'_, f64>,
+) -> Array2<f64> {
+    let kept: Vec<usize> = (0..candidates.nrows())
+        .filter(|&row| {
+            candidates
+                .row(row)
+                .iter()
+                .zip(incumbent.iter())
+                .any(|(a, b)| a.to_bits() != b.to_bits())
+        })
+        .collect();
+    if kept.len() == candidates.nrows() {
+        candidates
+    } else {
+        candidates.select(Axis(0), &kept)
+    }
 }
 
 /// Validate public prediction fields and require available uncertainty for acquisition arithmetic.

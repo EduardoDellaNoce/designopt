@@ -151,7 +151,7 @@ where
             request.evaluation_ledger,
             request.allow_repeated_evaluations,
         )?;
-        let candidates = pool.select(Axis(0), &novel);
+        let candidates = retain_novel(pool, &novel);
         if candidates.nrows() == 0 {
             return Ok(empty_selection(request.bounds.dimension()));
         }
@@ -240,6 +240,7 @@ impl Default for ExplorationCandidateStrategy {
 impl CandidateStrategy for ExplorationCandidateStrategy {
     /// Rank novel candidates by largest latent deviation or nearest-observation distance.
     /// Apply the region before truncating the ranked pool.
+    /// Distance mode without a region reads no prediction, so it does not predict the pool.
     fn select(
         &mut self,
         request: &CandidateRequest<'_>,
@@ -256,19 +257,28 @@ impl CandidateStrategy for ExplorationCandidateStrategy {
             request.evaluation_ledger,
             request.allow_repeated_evaluations,
         )?;
-        let mut candidates = pool.select(Axis(0), &novel);
+        let mut candidates = retain_novel(pool, &novel);
         if candidates.nrows() == 0 {
             return Ok(empty_selection(request.bounds.dimension()));
         }
-        let prediction = request.model.predict_latent(candidates.view())?;
-        if prediction.mean.nrows() != candidates.nrows() {
-            return Err(DesignOptError::Numerical(
-                "exploration prediction row count does not match candidates".into(),
-            ));
-        }
-        let mut scores = match self.mode {
-            ExplorationMode::Uncertainty => maximum_uncertainty(&prediction)?,
-            ExplorationMode::Distance => {
+        // Uncertainty scores and the region filter read the latent prediction. Distance scores do not.
+        let prediction = if self.mode == ExplorationMode::Uncertainty || self.region.is_some() {
+            let prediction = request.model.predict_latent(candidates.view())?;
+            if prediction.mean.nrows() != candidates.nrows() {
+                return Err(DesignOptError::Numerical(
+                    "exploration prediction row count does not match candidates".into(),
+                ));
+            }
+            Some(prediction)
+        } else {
+            None
+        };
+        let mut scores = match (self.mode, &prediction) {
+            (ExplorationMode::Uncertainty, Some(prediction)) => maximum_uncertainty(prediction)?,
+            (ExplorationMode::Uncertainty, None) => {
+                unreachable!("uncertainty exploration always predicts the pool")
+            }
+            (ExplorationMode::Distance, _) => {
                 let known = request
                     .model
                     .training_data()
@@ -295,7 +305,7 @@ impl CandidateStrategy for ExplorationCandidateStrategy {
             }
         };
         let mut fallback = false;
-        if let Some(region) = &self.region {
+        if let (Some(region), Some(prediction)) = (&self.region, &prediction) {
             if region.output >= prediction.mean.ncols()
                 || region.lower.is_nan()
                 || region.upper.is_nan()
@@ -458,14 +468,15 @@ impl CandidateStrategy for BayesianUncertaintyStrategy {
             let starts = sample_box(request.bounds, self.starts_per_output, &mut rng)?;
             let search = optimize_acquisition(
                 |x| {
-                    let p = request.model.predict_latent(x)?;
-                    validate_prediction_width(&p, x.nrows(), outputs)?;
+                    // Only this output's latent deviation is read, so only this output is predicted.
+                    let p = request.model.predict_latent_selected(x, &[output])?;
+                    validate_prediction_width(&p, x.nrows(), 1)?;
                     let deviations = p.standard_deviation.ok_or_else(|| {
                         DesignOptError::InvalidInput(
                             "Bayesian uncertainty requires predictive deviations".into(),
                         )
                     })?;
-                    Ok(deviations.column(output).to_owned())
+                    Ok(deviations.column(0).to_owned())
                 },
                 request.bounds,
                 starts.view(),
@@ -912,18 +923,36 @@ pub fn novel_rows(
     }
     // A hash set of coordinate bit patterns makes each row check constant time in the row count.
     // Adding 0.0 maps -0.0 to +0.0, so both zeros give the same key as exact equality requires.
-    let key = |row: ndarray::ArrayView1<'_, f64>| -> Vec<u64> {
-        row.iter().map(|&v| (v + 0.0).to_bits()).collect()
-    };
-    let mut seen: std::collections::HashSet<Vec<u64>> =
-        ledger.rows().into_iter().map(key).collect();
+    // One flat buffer holds the keys of all rows in row order. The set stores slices of it, so no row allocates.
+    let width = samples.ncols();
+    let keys: Vec<u64> = ledger
+        .iter()
+        .chain(samples.iter())
+        .map(|&v| (v + 0.0).to_bits())
+        .collect();
+    let (ledger_keys, sample_keys) = keys.split_at(ledger.nrows() * width);
+    let mut seen: std::collections::HashSet<&[u64]> =
+        std::collections::HashSet::with_capacity(ledger.nrows() + samples.nrows());
+    seen.extend(ledger_keys.chunks_exact(width));
     let mut selected = Vec::new();
-    for i in 0..samples.nrows() {
-        if seen.insert(key(samples.row(i))) {
+    for (i, key) in sample_keys.chunks_exact(width).enumerate() {
+        if seen.insert(key) {
             selected.push(i);
         }
     }
     Ok(selected)
+}
+
+/// Keep the rows of `pool` that `novel_rows` selected, in their order.
+/// Input `novel` holds the increasing distinct row indices that `novel_rows` returns for this pool.
+/// When every row is novel, the indices are the identity, so the pool is returned without a copy.
+/// A pool in a nonstandard memory layout is copied, so later predictions see the same layout as a selection.
+pub(crate) fn retain_novel(pool: Array2<f64>, novel: &[usize]) -> Array2<f64> {
+    if novel.len() == pool.nrows() && pool.is_standard_layout() {
+        pool
+    } else {
+        pool.select(Axis(0), novel)
+    }
 }
 
 /// Validate the batch size before any physical evaluation or fitting.

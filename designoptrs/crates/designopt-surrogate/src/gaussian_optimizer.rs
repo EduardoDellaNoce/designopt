@@ -32,6 +32,8 @@ pub trait GaussianLogLikelihood {
 
     /// Return the analytic derivative in coordinate order, or `None` for custom covariance.
     /// Inputs have the same finite unconstrained domain as `evaluate`.
+    /// The fitting driver forms its derivative only on request. The entries can be nonfinite at a point whose
+    /// objective is finite; a provider must not accept such a point. A numerically rejected point has a zero derivative.
     fn gradient(&mut self, _log_parameters: ArrayView1<'_, f64>) -> Result<Option<Array1<f64>>> {
         Ok(None)
     }

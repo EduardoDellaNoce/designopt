@@ -94,9 +94,16 @@ fn native_constrained_sampling_finds_a_closed_regional_maximum_and_counts_all_pr
     assert_eq!(result.diagnostics.predictor_rows, model.rows.get());
     assert_eq!(result.diagnostics.optimizer_calls, 2);
     assert_eq!(result.diagnostics.combined_converged, Some(true));
+    // The native optimizer reports acquisition and constraint rows. Each constraint request reuses the
+    // prediction of the batch that the acquisition has just scored, so only half of them are model rows.
+    assert_eq!(
+        result.diagnostics.constraint_calls,
+        result.diagnostics.acquisition_calls
+    );
     assert_eq!(
         result.diagnostics.predictor_rows,
-        result.diagnostics.reported_optimizer_rows.unwrap() + result.diagnostics.novel_candidates
+        result.diagnostics.reported_optimizer_rows.unwrap() / 2
+            + result.diagnostics.novel_candidates
     );
 }
 

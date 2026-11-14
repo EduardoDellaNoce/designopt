@@ -934,19 +934,55 @@ struct LearningAcquisitionView<'a, M> {
     work: &'a Cell<LearningPredictionWork>,
 }
 
+impl<M> LearningAcquisitionView<'_, M> {
+    /// Count one prediction request of `rows` query rows. Selected-output requests count as one call.
+    fn count(&self, rows: usize) -> Result<()> {
+        let mut work = self.work.get();
+        add_prediction_work(&mut work, LearningPredictionWork { calls: 1, rows })?;
+        self.work.set(work);
+        Ok(())
+    }
+}
+
+/// Every method uses the latent convention of the underlying model, so all view requests agree with `predict`.
+/// The selected-output and mean-only methods forward to the model, so its specialized work saving applies.
 impl<M: SurrogateModel> PredictionModel for LearningAcquisitionView<'_, M> {
     /// Count the actual batch and return the underlying model's latent prediction convention.
     fn predict(&self, x: ArrayView2<'_, f64>) -> Result<Prediction> {
-        let mut work = self.work.get();
-        add_prediction_work(
-            &mut work,
-            LearningPredictionWork {
-                calls: 1,
-                rows: x.nrows(),
-            },
-        )?;
-        self.work.set(work);
+        self.count(x.nrows())?;
         self.model.predict_latent(x)
+    }
+    /// Count the actual batch and return the selected outputs of the latent prediction.
+    fn predict_selected(&self, x: ArrayView2<'_, f64>, indices: &[usize]) -> Result<Prediction> {
+        self.count(x.nrows())?;
+        self.model.predict_latent_selected(x, indices)
+    }
+    /// Count the actual batch and return the selected outputs of the latent prediction.
+    fn predict_latent_selected(
+        &self,
+        x: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        self.count(x.nrows())?;
+        self.model.predict_latent_selected(x, indices)
+    }
+    /// Count the actual batch and return only the latent means of the selected outputs.
+    fn predict_mean_selected(
+        &self,
+        x: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        self.count(x.nrows())?;
+        self.model.predict_latent_mean_selected(x, indices)
+    }
+    /// Count the actual batch and return only the latent means of the selected outputs.
+    fn predict_latent_mean_selected(
+        &self,
+        x: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        self.count(x.nrows())?;
+        self.model.predict_latent_mean_selected(x, indices)
     }
 }
 

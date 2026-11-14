@@ -3,6 +3,7 @@
 //! Start from retained observations, search both bounded directions, then rank novel candidates.
 //! Membership can change more than once along a ray. Sampled probes can miss narrow or earlier crossings.
 
+use crate::learning::retain_novel;
 use crate::{CandidateRequest, CandidateSelection, CandidateStrategy, Prediction, novel_rows};
 use designopt_core::{
     DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, RaySearchStrategy, Result,
@@ -13,6 +14,13 @@ use std::time::Instant;
 
 /// Return the target default random-pool or ray count for a positive design width.
 /// The count is `min(1_000_000, floor(53_687_091 / (3*d+8)))`. Explicit counts can exceed it.
+///
+/// Prediction cost: a random pool predicts each candidate once. A two-ray sampler that uses this count as
+/// its ray count predicts up to `2 * (2 * maximum_line_search_iterations + 2)` rows per ray for both
+/// directions, plus the final candidate rows: up to two per ray in boundary mode and one per ray in
+/// exploration mode. With the default 20 iterations this is up to 86 predicted rows per ray, so a default
+/// two-ray call can predict up to 86 times as many rows as a default pool. An explicit smaller ray count
+/// gives a cheaper search with fewer boundary or chord points for the maximin choice.
 pub fn default_candidate_count(dimension: usize) -> Result<usize> {
     let denominator = dimension
         .checked_mul(3)
@@ -52,6 +60,8 @@ pub struct SamplingTarget {
 pub struct LineSearchSamplingOptions {
     pub vector_norm: f64,
     /// Each direction permits this many initial probing iterations and this many binary refinements.
+    /// One ray therefore predicts up to `2 * maximum_line_search_iterations + 2` rows per direction:
+    /// the start, the first probe, the probe iterations, and the refinements.
     pub maximum_line_search_iterations: usize,
     pub first_search: RaySearchStrategy,
     /// Optional positive absolute step-width tolerance. `None` keeps the full refinement allowance.
@@ -315,6 +325,8 @@ impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
 /// Apply an expanding dimensionless cutoff, then maximize distance to the nearest retained training design.
 /// If no endpoint meets the maximum cutoff, return the closest finite endpoint and report that fallback separately.
 /// No uncertainty is required. Predictor counts include every queried row, including duplicate ray starts.
+/// Each ray predicts up to `2 * (2 * maximum_line_search_iterations + 2) + 2` rows, 86 with the default options.
+/// An omitted ray count uses `default_candidate_count`; pass a smaller count for a cheaper search.
 pub fn sample_limit_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -336,6 +348,8 @@ pub fn sample_limit_line_search(
 /// If no novel point belongs to the region, choose its largest signed regional margin and label the fallback.
 /// Two limits include their boundaries. Only an upper limit selects values above it; only a lower limit selects values below it.
 /// Selected membership describes the prediction, not the unevaluated physical truth.
+/// Each ray predicts up to `2 * (2 * maximum_line_search_iterations + 2) + 1` rows, 85 with the default options.
+/// An omitted ray count uses `default_candidate_count`; pass a smaller count for a cheaper search.
 pub fn sample_exploration_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -457,15 +471,18 @@ fn sample_rays(
         options,
         exploration,
     )?;
+    let every_ray: Vec<usize> = (0..ray_count).collect();
     let first = ray_points(
         &starts,
         &directions,
+        &every_ray,
         &positive.same_state_steps,
         request.bounds,
     )?;
     let second = ray_points(
         &starts,
         &negative_directions,
+        &every_ray,
         &negative.same_state_steps,
         request.bounds,
     )?;
@@ -497,7 +514,7 @@ fn sample_rays(
         request.evaluation_ledger,
         request.allow_repeated_evaluations,
     )?;
-    let candidates = proposals.select(Axis(0), &novel);
+    let candidates = retain_novel(proposals, &novel);
     diagnostics.novel_candidates = candidates.nrows();
     let mut selection = empty_selection(request.bounds.dimension(), exploration);
     let mut selected_membership = None;
@@ -597,24 +614,35 @@ struct SamplingPredictor<'a, 'b> {
 
 impl SamplingPredictor<'_, '_> {
     /// Return finite selected means for exactly the query rows. Callback and numerical errors propagate.
+    /// Only the target output mean is requested, so a model can skip the other outputs and every deviation.
     fn predict(&mut self, designs: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
         self.calls += 1;
         self.rows += designs.nrows();
-        let prediction = self.request.model.predict(designs)?;
-        let prediction = Prediction::new(
-            prediction.mean,
-            prediction.standard_deviation,
-            prediction.uncertainty_kind,
-        )?;
-        if prediction.mean.nrows() != designs.nrows()
-            || self.target.output >= prediction.mean.ncols()
-        {
-            return Err(DesignOptError::Numerical(
-                "ray prediction rows or selected response width are invalid".into(),
-            ));
-        }
-        Ok(prediction.mean.column(self.target.output).to_owned())
+        predicted_means(
+            self.request.model,
+            designs,
+            self.target.output,
+            "ray prediction rows or selected response width are invalid",
+        )
     }
+}
+
+/// Predict only the mean of one output for finite query rows, through `predict_mean_selected`.
+/// Return one finite mean per query row, or a numerical error with `shape_message` for a malformed result.
+/// Samplers that rank boundary or regional margins read no uncertainty, so no deviation is computed.
+/// Model input, callback, and numerical errors propagate unchanged.
+pub(crate) fn predicted_means(
+    model: &dyn crate::SurrogateModel,
+    designs: ArrayView2<'_, f64>,
+    output: usize,
+    shape_message: &str,
+) -> Result<Array1<f64>> {
+    // A custom model can return any array, so check finiteness as `Prediction` does for every result.
+    let mean = Prediction::new(model.predict_mean_selected(designs, &[output])?, None, None)?.mean;
+    if mean.dim() != (designs.nrows(), 1) {
+        return Err(DesignOptError::Numerical(shape_message.into()));
+    }
+    Ok(mean.column(0).to_owned())
 }
 
 /// Search a batch of bounded rays by initial bracketing and binary refinement, retaining the initial-state endpoint.
@@ -631,9 +659,7 @@ fn search_rays(
     let maximum = box_ray_steps(starts, directions, bounds)?;
     let mut history = options.retain_history.then(Vec::new);
     let mut query = |rows: &[usize], steps: &Array1<f64>, phase| -> Result<Array1<bool>> {
-        let origins = starts.select(Axis(0), rows);
-        let vectors = directions.select(Axis(0), rows);
-        let designs = ray_points(&origins, &vectors, steps, bounds)?;
+        let designs = ray_points(starts, directions, rows, steps, bounds)?;
         let states = predictor
             .predict(designs.view())?
             .mapv(|value| membership(value, predictor.target, exploration));
@@ -882,24 +908,30 @@ fn box_ray_steps(
     Ok(steps)
 }
 
-/// Form bounded points with fused multiply-add, then clip final roundoff to finite inclusive box bounds.
+/// Form the bounded point `start + step * direction` of each listed ray in one pass over the coordinates.
+/// Row `k` of the result belongs to ray `rays[k]` and uses `steps[k]`. Each coordinate is one fused multiply-add.
+/// Clip the final roundoff to the finite inclusive box bounds.
+/// Return a numerical error when any coordinate is not finite. The check precedes the clip, so a clip cannot hide it.
 fn ray_points(
     starts: &Array2<f64>,
     directions: &Array2<f64>,
+    rays: &[usize],
     steps: &Array1<f64>,
     bounds: &DesignBox,
 ) -> Result<Array2<f64>> {
-    let points = Array2::from_shape_fn(starts.dim(), |(i, j)| {
-        directions[[i, j]].mul_add(steps[i], starts[[i, j]])
-    });
-    if !points.iter().all(|v| v.is_finite()) {
-        return Err(DesignOptError::Numerical(
-            "ray coordinates are not finite".into(),
-        ));
+    let mut points = Array2::zeros((rays.len(), starts.ncols()));
+    for (k, &ray) in rays.iter().enumerate() {
+        for j in 0..starts.ncols() {
+            let value = directions[[ray, j]].mul_add(steps[k], starts[[ray, j]]);
+            if !value.is_finite() {
+                return Err(DesignOptError::Numerical(
+                    "ray coordinates are not finite".into(),
+                ));
+            }
+            points[[k, j]] = value.clamp(bounds.lower()[j], bounds.upper()[j]);
+        }
     }
-    Ok(Array2::from_shape_fn(points.dim(), |(i, j)| {
-        points[[i, j]].clamp(bounds.lower()[j], bounds.upper()[j])
-    }))
+    Ok(points)
 }
 
 /// Apply the source's interval or strict one-sided regional membership rule to one finite response.
@@ -1030,17 +1062,27 @@ pub(crate) fn largest_margin(margins: &Array1<f64>) -> Result<usize> {
 }
 
 /// Maximize exact nearest-observation distance under the prepared core metric, with bounded temporary memory.
+/// Inputs are finite training rows, finite candidate rows of the same width, and nonempty eligible candidate indices.
+/// Return the first eligible index with the strictly largest nearest-training distance.
+///
+/// The scan of one candidate stops when its running nearest distance falls to the best nearest distance so far.
+/// The running distance only decreases, and selection needs a strictly larger value, so that candidate cannot win.
+/// This early exit is a branch-and-bound step: the selected index is the same as with complete scans.
+/// A distance error on a training row that the shortened scan does not visit is not raised.
 pub(crate) fn maximin_index(
     training: ArrayView2<'_, f64>,
     candidates: ArrayView2<'_, f64>,
     eligible: &[usize],
     metric: &PreparedDistanceMetric,
 ) -> Result<usize> {
-    let mut selected = None;
+    let mut selected: Option<(usize, f64)> = None;
     for &i in eligible {
         let mut nearest = f64::INFINITY;
         for observation in training.rows() {
             nearest = nearest.min(metric.distance(candidates.row(i), observation)?);
+            if selected.is_some_and(|(_, best)| nearest <= best) {
+                break;
+            }
         }
         if selected.is_none_or(|(_, distance)| nearest > distance) {
             selected = Some((i, nearest));

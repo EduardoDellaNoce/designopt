@@ -89,6 +89,42 @@ pub trait PredictionModel {
     ) -> Result<Prediction> {
         self.predict(samples)?.select(indices)
     }
+
+    /// Predict selected zero-based outputs in the convention of `predict_latent`.
+    /// Inputs are finite query rows and output indices below the prediction width, repeats allowed.
+    /// The output has one column per index. An empty index slice returns zero output columns.
+    /// The default predicts every output and keeps the selected columns.
+    /// A model with independent outputs can override it and compute only the selected outputs.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        self.predict_latent(samples)?.select(indices)
+    }
+
+    /// Return only the finite means of `predict_selected`, one column per index, for callers that read no uncertainty.
+    /// Inputs are finite query rows and output indices below the prediction width, repeats allowed.
+    /// The default calls `predict_selected` and drops the deviations.
+    /// A model can override it and skip the deviation work. The returned means must keep the same values.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        Ok(self.predict_selected(samples, indices)?.mean)
+    }
+
+    /// Return only the finite means of `predict_latent_selected`, one column per index.
+    /// Inputs and the override rule are those of `predict_mean_selected`.
+    /// The default calls `predict_latent_selected` and drops the deviations.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        Ok(self.predict_latent_selected(samples, indices)?.mean)
+    }
 }
 
 /// A prediction model that can replace its fit using paired observations.
@@ -199,6 +235,30 @@ impl<T: PredictionModel + ?Sized> PredictionModel for Box<T> {
         indices: &[usize],
     ) -> Result<Prediction> {
         (**self).predict_selected(samples, indices)
+    }
+    /// Forward selected latent prediction to preserve specialized implementations.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Prediction> {
+        (**self).predict_latent_selected(samples, indices)
+    }
+    /// Forward selected mean prediction to preserve specialized implementations.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        (**self).predict_mean_selected(samples, indices)
+    }
+    /// Forward selected latent mean prediction to preserve specialized implementations.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        indices: &[usize],
+    ) -> Result<Array2<f64>> {
+        (**self).predict_latent_mean_selected(samples, indices)
     }
 }
 

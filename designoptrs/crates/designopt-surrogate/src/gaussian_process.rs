@@ -4,7 +4,7 @@
 //! Signal and noise deviations use original response units. Only design columns are standardized.
 
 use crate::linalg::{array, dense, least_squares};
-use crate::protocol::{unfitted, validate_query};
+use crate::protocol::{appended_training, unfitted, validate_query};
 use crate::regression::linear_features;
 use crate::{
     GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics,
@@ -259,6 +259,37 @@ impl Default for GaussianFallbackOptions {
     }
 }
 
+/// How an append update (`SurrogateModel::update`) reuses the previous fit. The default repeats the complete fit.
+///
+/// The default refits every update as a new fit: each output searches its kernel and trend family again,
+/// and each hyperparameter search starts from data-based values. The two fields make an update cheaper.
+/// Tradeoff: both reduce search thoroughness. A reused family can become stale as the data grow, and a
+/// warm start can stay in the local optimum of the previous data. Fit counts and scores change in such updates.
+/// The trend coefficients and the covariance factor are always computed again, because the standardization
+/// of the design columns uses all rows and changes every covariance entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GaussianRefitPolicy {
+    /// Positive update interval of the complete family search. Default: 1, a search in every update.
+    /// With `k > 1`, only every `k`-th append update after a fit searches again. The other updates keep each
+    /// output's previously selected kernel and trend and fit it once, instead of `kernels * bases * folds + 1` times.
+    pub family_search_interval: usize,
+    /// Start the hyperparameter search of an output at its previous fitted values. Default: `false`.
+    /// It applies when the output keeps the family of its previous fit and that fit used no fallback.
+    /// Only enabled, optimized settings that the options leave unset start at their previous values.
+    /// The previous length scales are in the previous standardized coordinates, so they are a start value only.
+    pub warm_start: bool,
+}
+
+impl Default for GaussianRefitPolicy {
+    /// Search the family again and start from data-based values in every append update.
+    fn default() -> Self {
+        Self {
+            family_search_interval: 1,
+            warm_start: false,
+        }
+    }
+}
+
 /// Independent-output Gaussian-process settings. Deviations use original response units.
 /// Empty lengths and unset deviations resolve from the fitted data.
 /// Default family selection intentionally performs more work than a fixed-family fit.
@@ -300,6 +331,8 @@ pub struct GaussianProcessOptions {
     pub model_selection_weights: Option<Array1<f64>>,
     pub maximum_model_selection_fits: usize,
     pub retain_history: bool,
+    /// Reuse of the previous fit by append updates. The default repeats the complete fit.
+    pub refit_policy: GaussianRefitPolicy,
 }
 
 impl Default for GaussianProcessOptions {
@@ -344,6 +377,7 @@ impl Default for GaussianProcessOptions {
             model_selection_weights: None,
             maximum_model_selection_fits: 256,
             retain_history: false,
+            refit_policy: GaussianRefitPolicy::default(),
         }
     }
 }
@@ -366,6 +400,11 @@ pub struct GaussianOutputFitDiagnostics {
     pub fitted_provenance: GaussianProcessProvenance,
     pub model_selection_scores: Vec<GaussianFamilyScore>,
     pub model_selection_fit_count: usize,
+    /// True when an append update kept the previous kernel and trend without a family search.
+    /// Such an output has no selection scores and a zero selection fit count.
+    pub reused_family: bool,
+    /// True when the hyperparameter search started at the previous fitted values (`GaussianRefitPolicy::warm_start`).
+    pub warm_started: bool,
     pub used_fallback: bool,
     pub primary_failure: Option<String>,
     pub primary_failure_kind: Option<GaussianFitFailureKind>,
@@ -424,6 +463,33 @@ pub struct GaussianProcessSurrogate {
     data: Option<TrainingData>,
     fitted: Option<Vec<GaussianFit>>,
     pub diagnostics: Option<GaussianProcessFitDiagnostics>,
+    /// Selected family of each output of the last successful fit, for the refit policy of append updates.
+    families: Option<Vec<SelectedFamily>>,
+    /// Append updates since the last complete family search, for `GaussianRefitPolicy::family_search_interval`.
+    updates_since_search: usize,
+}
+
+/// The kernel and trend that the family search selected for one output, and whether its fit used the fallback.
+#[derive(Debug, Clone, Copy)]
+struct SelectedFamily {
+    kernel: GaussianKernel,
+    basis: GaussianBasis,
+    used_fallback: bool,
+}
+
+/// What an append update reuses from the previous fit of one output.
+struct PreviousOutputFit {
+    family: SelectedFamily,
+    length_scales: Array1<f64>,
+    signal_standard_deviation: Option<f64>,
+    noise_standard_deviation: f64,
+    rational_quadratic_alpha: Option<f64>,
+}
+
+/// The reuse plan of one append update: the previous outputs and whether their families are kept.
+struct RefitPlan {
+    reuse_family: bool,
+    outputs: Vec<PreviousOutputFit>,
 }
 impl GaussianProcessSurrogate {
     /// Select a named mutable native covariance optimizer for the next fit. Native unconstrained BFGS remains the default.
@@ -584,7 +650,7 @@ impl GaussianProcessSurrogate {
         let mut means = Array2::zeros((samples.nrows(), fits.len()));
         let mut deviations = Array2::zeros(means.dim());
         for (output, fit) in fits.iter().enumerate() {
-            let prediction = predict_output(fit, samples, kind)?;
+            let prediction = predict_output(fit, samples, Some(kind))?;
             means.column_mut(output).assign(&prediction.mean.column(0));
             deviations
                 .column_mut(output)
@@ -592,21 +658,68 @@ impl GaussianProcessSurrogate {
         }
         Prediction::new(means, Some(deviations), Some(kind))
     }
+
+    /// Predict the requested output columns, preserving repetitions. Each requested output is conditioned once.
+    /// Inputs are finite query rows of the fitted width and output indices below the output count.
+    /// `kind` selects the deviation convention. `None` returns only the means and skips every variance solve.
+    /// Each output uses the same operations as `predict_with_uncertainty`, so the selected values keep their bits.
+    /// An empty query batch validates the input and invokes no callback.
+    fn predict_columns(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        columns: &[usize],
+        kind: Option<UncertaintyKind>,
+    ) -> Result<Prediction> {
+        let fits = self.fitted.as_ref().ok_or_else(unfitted)?;
+        validate_query(samples, fits[0].scaled_samples.ncols())?;
+        if columns.iter().any(|&column| column >= fits.len()) {
+            return Err(DesignOptError::InvalidInput(
+                "prediction output index is out of range".into(),
+            ));
+        }
+        let mut mean = Array2::zeros((samples.nrows(), columns.len()));
+        let mut deviation = kind.map(|_| Array2::zeros(mean.dim()));
+        if samples.nrows() != 0 {
+            // Evaluate each requested output once. Repeated selections copy the same result bits.
+            let mut cache: Vec<Option<Prediction>> = vec![None; fits.len()];
+            for (target, &source) in columns.iter().enumerate() {
+                if cache[source].is_none() {
+                    cache[source] = Some(predict_output(&fits[source], samples, kind)?);
+                }
+                let prediction = cache[source].as_ref().ok_or_else(|| {
+                    DesignOptError::Numerical(
+                        "Gaussian process output prediction is missing".into(),
+                    )
+                })?;
+                mean.column_mut(target).assign(&prediction.mean.column(0));
+                if let Some(deviation) = &mut deviation {
+                    deviation
+                        .column_mut(target)
+                        .assign(&deviation_column(prediction)?);
+                }
+            }
+        }
+        Prediction::new(mean, deviation, kind)
+    }
 }
 
-/// Condition one output at finite query rows. Return original-unit means and deviations of the requested kind.
+/// Condition one output at finite query rows. Return original-unit means and, for `Some(kind)`, deviations of that kind.
+/// `None` returns only the means. It skips the prior self covariance, the forward substitution, and the variance check.
 ///
 /// Behavior: each query row is conditioned alone, in row order, with one reused covariance buffer.
 /// For row `q`, the cross covariance `k` holds one value per training row. The mean is the trend plus
 /// `k'alpha`, with `alpha = K^-1 (y - trend)` from the fit. The latent variance is `prior - ||L^-1 k||^2`,
 /// where `L L'` is the fitted covariance `K`. Response variance adds the observation noise variance.
 /// Custom covariance callbacks receive one query row per call, in row order, as before.
+/// A mean-only request calls them only for the cross covariance of each row.
 ///
 /// Theory: `k' K^-1 k = k' L^-T L^-1 k = ||L^-1 k||^2`, so one forward substitution replaces the solve
 /// with `K`. Every row uses the same operations whatever the other rows are. A query therefore gets the
-/// same bits alone or in a batch, and identical queries tie exactly. A small negative variance is
-/// subtraction roundoff. The check allows `256*EPSILON*max(|prior|, |projection|)` and raises an error
-/// beyond it. The check does not certify an ill-conditioned covariance factor.
+/// same bits alone or in a batch, and identical queries tie exactly. The mean sum `k'alpha` is formed
+/// before the substitution changes the buffer, so a mean-only request returns the same mean bits.
+/// A small negative variance is subtraction roundoff. The check allows
+/// `256*EPSILON*max(|prior|, |projection|)` and raises an error beyond it.
+/// The check does not certify an ill-conditioned covariance factor.
 ///
 /// Accuracy: no admission bound guards this path. The removed blocked predictor bounded only the roundoff
 /// of its reordered sums against `k'alpha` with the stored `alpha`, and it fell back to this scalar formula.
@@ -615,7 +728,7 @@ impl GaussianProcessSurrogate {
 fn predict_output(
     fit: &GaussianFit,
     samples: ArrayView2<'_, f64>,
-    kind: UncertaintyKind,
+    kind: Option<UncertaintyKind>,
 ) -> Result<Prediction> {
     let queries = transform(samples, &fit.x_mean, &fit.x_scale)?;
     let h = checked_basis(queries.view(), &fit.options, &fit.callbacks)?;
@@ -625,7 +738,7 @@ fn predict_output(
         ));
     }
     let mut means = array(&(dense(h.view()) * &fit.beta));
-    let mut deviations = Array2::zeros((samples.nrows(), 1));
+    let mut deviations = kind.map(|_| Array2::zeros((samples.nrows(), 1)));
     let (Some(training), Some(query_values), Some(scales)) = (
         fit.scaled_samples.as_slice(),
         queries.as_slice(),
@@ -641,7 +754,8 @@ fn predict_output(
     let mut covariance = vec![0.0; fit.scaled_samples.nrows()];
     for row in 0..samples.nrows() {
         let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
-        let prior = if fit.callbacks.covariance.is_some() {
+        // Cross covariance between this query row and every training row.
+        if fit.callbacks.covariance.is_some() {
             let cross = checked_covariance(
                 fit.scaled_samples.view(),
                 query,
@@ -654,14 +768,6 @@ fn predict_output(
                 .iter_mut()
                 .zip(cross.iter())
                 .for_each(|(target, &value)| *target = value);
-            checked_covariance(
-                query,
-                query,
-                fit.length_scales.view(),
-                &fit.options,
-                &fit.callbacks,
-                true,
-            )?[[0, 0]]
         } else {
             let amplitude = fit.options.signal_standard_deviation.unwrap_or(1.0).powi(2);
             let query_row = &query_values[row * dimensions..(row + 1) * dimensions];
@@ -676,6 +782,26 @@ fn predict_output(
                     scales,
                 ) * amplitude;
             }
+        }
+        let correction: f64 = covariance
+            .iter()
+            .zip(alpha)
+            .map(|(&value, &weight)| value * weight)
+            .sum();
+        let (Some(kind), Some(deviations)) = (kind, deviations.as_mut()) else {
+            means[[row, 0]] += correction;
+            continue;
+        };
+        let prior = if fit.callbacks.covariance.is_some() {
+            checked_covariance(
+                query,
+                query,
+                fit.length_scales.view(),
+                &fit.options,
+                &fit.callbacks,
+                true,
+            )?[[0, 0]]
+        } else {
             fit.signal_standard_deviation
                 .ok_or_else(|| {
                     DesignOptError::Numerical(
@@ -684,11 +810,6 @@ fn predict_output(
                 })?
                 .powi(2)
         };
-        let correction: f64 = covariance
-            .iter()
-            .zip(alpha)
-            .map(|(&value, &weight)| value * weight)
-            .sum();
         let projection = forward_substitution_norm(lower, &mut covariance);
         let variance = prior - projection;
         // Both covariance terms use squared response units. A unit floor would change errors when response units change.
@@ -708,7 +829,7 @@ fn predict_output(
         means[[row, 0]] += correction;
         deviations[[row, 0]] = variance.sqrt();
     }
-    Prediction::new(means, Some(deviations), Some(kind))
+    Prediction::new(means, deviations, kind)
 }
 
 /// Evaluate the built-in covariance between a training row and a query row in fitted coordinates, at unit signal.
@@ -808,40 +929,45 @@ fn predict_output_mean(fit: &GaussianFit, samples: ArrayView2<'_, f64>) -> Resul
 
 impl PredictionModel for GaussianProcessSurrogate {
     /// Select output columns, preserving repetitions. Empty requests validate input without invoking callbacks.
+    /// Only the requested outputs are conditioned, in the uncertainty convention of the last successful fit.
     fn predict_selected(
         &self,
         samples: ArrayView2<'_, f64>,
         columns: &[usize],
     ) -> Result<Prediction> {
-        let fits = self.fitted.as_ref().ok_or_else(unfitted)?;
-        validate_query(samples, fits[0].scaled_samples.ncols())?;
-        if columns.iter().any(|&column| column >= fits.len()) {
-            return Err(DesignOptError::InvalidInput(
-                "prediction output index is out of range".into(),
-            ));
-        }
-        let kind = fits[0].options.uncertainty_kind;
-        let mut mean = Array2::zeros((samples.nrows(), columns.len()));
-        let mut deviation = Array2::zeros(mean.dim());
-        if samples.nrows() != 0 {
-            // Evaluate each requested output once. Repeated selections copy the same result bits.
-            let mut cache: Vec<Option<Prediction>> = vec![None; fits.len()];
-            for (target, &source) in columns.iter().enumerate() {
-                if cache[source].is_none() {
-                    cache[source] = Some(predict_output(&fits[source], samples, kind)?);
-                }
-                let prediction = cache[source].as_ref().ok_or_else(|| {
-                    DesignOptError::Numerical(
-                        "Gaussian process output prediction is missing".into(),
-                    )
-                })?;
-                mean.column_mut(target).assign(&prediction.mean.column(0));
-                deviation
-                    .column_mut(target)
-                    .assign(&deviation_column(prediction)?);
-            }
-        }
-        Prediction::new(mean, Some(deviation), Some(kind))
+        let kind = self.fitted.as_ref().ok_or_else(unfitted)?[0]
+            .options
+            .uncertainty_kind;
+        self.predict_columns(samples, columns, Some(kind))
+    }
+
+    /// Select output columns with latent deviations. Only the requested outputs are conditioned.
+    fn predict_latent_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        columns: &[usize],
+    ) -> Result<Prediction> {
+        self.predict_columns(samples, columns, Some(UncertaintyKind::Latent))
+    }
+
+    /// Return the means of the requested outputs. No posterior variance is solved.
+    /// The means keep the bits of `predict_selected`, because the mean does not use the variance terms.
+    fn predict_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        columns: &[usize],
+    ) -> Result<Array2<f64>> {
+        Ok(self.predict_columns(samples, columns, None)?.mean)
+    }
+
+    /// Return the latent means of the requested outputs. A Gaussian-process mean is the same in both conventions,
+    /// because observation noise changes only the variance, so this equals `predict_mean_selected`.
+    fn predict_latent_mean_selected(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        columns: &[usize],
+    ) -> Result<Array2<f64>> {
+        self.predict_mean_selected(samples, columns)
     }
 
     /// Predict in the uncertainty convention retained by the last successful fit.
@@ -861,7 +987,49 @@ impl PredictionModel for GaussianProcessSurrogate {
 impl TrainableModel for GaussianProcessSurrogate {
     /// Filter finite paired rows, select each output family, and fit independent profiled covariances.
     /// Numerical recovery retries only the failed output. Every output must succeed before any fitted state changes.
+    /// A direct fit always searches the families and starts from data-based values, whatever the refit policy.
     fn fit(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
+        self.fit_with_plan(samples, measures, None)?;
+        self.updates_since_search = 0;
+        Ok(())
+    }
+}
+
+impl GaussianProcessSurrogate {
+    /// Return the reuse plan of the next append update, or `None` for a complete fit.
+    /// The default refit policy returns `None`, so an update is exactly a complete fit of the combined rows.
+    fn refit_plan(&self) -> Option<RefitPlan> {
+        let policy = self.options.refit_policy;
+        if policy.family_search_interval <= 1 && !policy.warm_start {
+            return None;
+        }
+        let fits = self.fitted.as_ref()?;
+        let families = self.families.as_ref()?;
+        Some(RefitPlan {
+            reuse_family: self.updates_since_search + 1 < policy.family_search_interval,
+            outputs: fits
+                .iter()
+                .zip(families)
+                .map(|(fit, &family)| PreviousOutputFit {
+                    family,
+                    length_scales: fit.length_scales.clone(),
+                    signal_standard_deviation: fit.signal_standard_deviation,
+                    noise_standard_deviation: fit.noise_standard_deviation,
+                    rational_quadratic_alpha: fit.rational_quadratic_alpha,
+                })
+                .collect(),
+        })
+    }
+
+    /// Fit as `TrainableModel::fit` describes. A refit plan changes only two steps of each output:
+    /// a reused family replaces the family search, and a warm start replaces the data-based search start.
+    /// Inputs are paired sample-major arrays; rows with nonfinite values are discarded. State changes only on success.
+    fn fit_with_plan(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        plan: Option<&RefitPlan>,
+    ) -> Result<()> {
         let start = Instant::now();
         validate_options(&self.options, samples.ncols())?;
         let data = TrainingData::from_arrays(samples, measures, None)?;
@@ -871,6 +1039,7 @@ impl TrainableModel for GaussianProcessSurrogate {
         let x = Rc::new(transform(data.samples.view(), &x_mean, &x_scale)?);
         let mut fits = Vec::with_capacity(data.measures.ncols());
         let mut diagnostics = Vec::with_capacity(data.measures.ncols());
+        let mut families = Vec::with_capacity(data.measures.ncols());
         for output in 0..data.measures.ncols() {
             let output_start = Instant::now();
             let response = data
@@ -878,13 +1047,34 @@ impl TrainableModel for GaussianProcessSurrogate {
                 .column(output)
                 .to_owned()
                 .insert_axis(ndarray::Axis(1));
-            let (options, scores, fit_count) = gaussian_fitting::select_output_family(
-                &self.options,
-                &self.callbacks,
-                &data.samples,
-                &response,
-                scoring_weights.as_ref(),
-            )?;
+            let previous = plan.and_then(|plan| plan.outputs.get(output));
+            let reused_family = plan.is_some_and(|plan| plan.reuse_family) && previous.is_some();
+            let (options, scores, fit_count) = match previous {
+                Some(previous) if reused_family => (
+                    reused_family_options(&self.options, previous.family),
+                    Vec::new(),
+                    0,
+                ),
+                _ => gaussian_fitting::select_output_family(
+                    &self.options,
+                    &self.callbacks,
+                    &data.samples,
+                    &response,
+                    scoring_weights.as_ref(),
+                )?,
+            };
+            let warm_started = self.options.refit_policy.warm_start
+                && previous.is_some_and(|previous| {
+                    !previous.family.used_fallback
+                        && previous.family.kernel == options.kernel
+                        && previous.family.basis == options.basis
+                });
+            let options = match previous {
+                Some(previous) if warm_started => {
+                    warm_started_options(options, previous, data.samples.nrows())
+                }
+                _ => options,
+            };
             let selected = self.callbacks.provenance(&options);
             let mut work = gaussian_fitting::FitWork::new(options.retain_history);
             let primary = gaussian_fitting::fit_output(
@@ -954,6 +1144,8 @@ impl TrainableModel for GaussianProcessSurrogate {
                 fitted_provenance: fit.provenance.clone(),
                 model_selection_scores: scores,
                 model_selection_fit_count: fit_count,
+                reused_family,
+                warm_started,
                 used_fallback: failure.is_some(),
                 primary_failure: failure,
                 primary_failure_kind: failure_kind,
@@ -975,6 +1167,11 @@ impl TrainableModel for GaussianProcessSurrogate {
                 response_sample_standard_deviation: spread,
                 elapsed_seconds: output_start.elapsed().as_secs_f64(),
             });
+            families.push(SelectedFamily {
+                kernel: options.kernel,
+                basis: options.basis,
+                used_fallback: failure_kind.is_some(),
+            });
             fits.push(fit);
         }
         self.diagnostics = Some(GaussianProcessFitDiagnostics {
@@ -985,14 +1182,80 @@ impl TrainableModel for GaussianProcessSurrogate {
         });
         self.fitted = Some(fits);
         self.data = Some(data);
+        self.families = Some(families);
         Ok(())
     }
+}
+
+/// Keep the previously selected kernel and trend of one output and disable the family search.
+fn reused_family_options(
+    options: &GaussianProcessOptions,
+    family: SelectedFamily,
+) -> GaussianProcessOptions {
+    let mut reused = options.clone();
+    reused.kernel = family.kernel;
+    reused.basis = family.basis;
+    reused.kernel_candidates = None;
+    reused.basis_candidates = None;
+    reused
+}
+
+/// Start the hyperparameter search of one output at its previous fitted values.
+/// Only settings that are optimized and that the options leave unset change, so fixed settings keep their meaning.
+/// Inputs are the selected options, the previous fit of the output, and the accepted training-row count.
+/// A single row optimizes nothing, so the options stay unchanged.
+fn warm_started_options(
+    mut options: GaussianProcessOptions,
+    previous: &PreviousOutputFit,
+    rows: usize,
+) -> GaussianProcessOptions {
+    if !options.optimize_hyperparameters || rows < 2 {
+        return options;
+    }
+    if options.optimize_length_scales && options.length_scales.is_empty() {
+        options.length_scales = previous.length_scales.to_vec();
+    }
+    if options.optimize_signal && options.signal_standard_deviation.is_none() {
+        options.signal_standard_deviation = previous.signal_standard_deviation;
+    }
+    if options.optimize_noise && options.noise_standard_deviation.is_none() {
+        options.noise_standard_deviation = Some(previous.noise_standard_deviation);
+    }
+    if options.optimize_shape
+        && let Some(shape) = previous.rational_quadratic_alpha
+    {
+        options.rational_quadratic_alpha = shape;
+    }
+    options
 }
 
 impl SurrogateModel for GaussianProcessSurrogate {
     /// Borrow the accepted original-unit paired rows from the last successful fit.
     fn training_data(&self) -> Option<&TrainingData> {
         self.data.as_ref()
+    }
+
+    /// Append compatible finite observations and refit the combined rows, as the default update does.
+    /// The refit policy of the options decides whether each output keeps its previous family or starts its search
+    /// at its previous values. The default policy repeats the complete fit. State changes only on success.
+    fn update(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+    ) -> Result<()> {
+        let combined = appended_training(self.training_data(), samples, measures)?;
+        let plan = self.refit_plan();
+        self.fit_with_plan(
+            combined.samples.view(),
+            combined.measures.view(),
+            plan.as_ref(),
+        )?;
+        self.updates_since_search = if plan.is_some_and(|plan| plan.reuse_family) {
+            self.updates_since_search + 1
+        } else {
+            0
+        };
+        Ok(())
     }
 }
 
@@ -1034,6 +1297,11 @@ fn validate_options(options: &GaussianProcessOptions, dimensions: usize) -> Resu
         return Err(DesignOptError::InvalidInput(
             "Gaussian-process family choices must be nonempty; folds >= 2 and fit budget >= 1"
                 .into(),
+        ));
+    }
+    if options.refit_policy.family_search_interval == 0 {
+        return Err(DesignOptError::InvalidInput(
+            "Gaussian-process family search interval must be positive".into(),
         ));
     }
     Ok(())
@@ -1292,14 +1560,24 @@ fn kernel_value(
     scales: ArrayView1<'_, f64>,
     alpha: f64,
 ) -> f64 {
-    let distance = a
-        .iter()
+    let distance = stable_scaled_distance(a, b, scales);
+    kernel_from_distance(kernel, a, b, scales, alpha, distance)
+}
+
+/// Return the scaled Euclidean distance of two finite aligned rows with positive scales, by a `hypot` fold.
+/// Each `hypot` step avoids overflow and underflow, so subnormal and huge differences stay accurate.
+/// The fold keeps coordinate order. The result can be infinite when the distance exceeds the `f64` range.
+fn stable_scaled_distance(
+    a: ArrayView1<'_, f64>,
+    b: ArrayView1<'_, f64>,
+    scales: ArrayView1<'_, f64>,
+) -> f64 {
+    a.iter()
         .zip(b.iter())
         .zip(scales.iter())
         .fold(0.0_f64, |norm, ((&x, &y), &s)| {
             norm.hypot(scaled_difference(x, y, s))
-        });
-    kernel_from_distance(kernel, a, b, scales, alpha, distance)
+        })
 }
 
 /// Evaluate the selected stationary kernel from its stable nonnegative scaled distance.

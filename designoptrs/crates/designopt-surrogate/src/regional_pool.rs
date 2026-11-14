@@ -1,12 +1,11 @@
 //! Regional random-pool sampling with source-compatible response cutoffs and maximin selection.
 
+use crate::learning::retain_novel;
 use crate::sampling::{
     boundary_cutoff, boundary_margins, empty_selection, largest_margin, maximin_index, membership,
-    region_margin,
+    predicted_means, region_margin,
 };
-use crate::{
-    CandidateRequest, CandidateSelection, CandidateStrategy, Prediction, SamplingTarget, novel_rows,
-};
+use crate::{CandidateRequest, CandidateSelection, CandidateStrategy, SamplingTarget, novel_rows};
 use designopt_core::{
     DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, Result, sample_box,
 };
@@ -302,29 +301,26 @@ fn sample_regional_pool(
             request.evaluation_ledger,
             request.allow_repeated_evaluations,
         )?;
-        let candidates = proposals.select(Axis(0), &novel);
-        diagnostics.novel_candidates = candidates.nrows();
-        if options.retain_candidates {
+        // Retained diagnostics keep both arrays. Otherwise an all-novel pool becomes the candidates without a copy.
+        let candidates = if options.retain_candidates {
+            let candidates = proposals.select(Axis(0), &novel);
             diagnostics.proposals = Some(proposals);
             diagnostics.candidates = Some(candidates.clone());
-        }
+            candidates
+        } else {
+            retain_novel(proposals, &novel)
+        };
+        diagnostics.novel_candidates = candidates.nrows();
         if candidates.nrows() != 0 {
             diagnostics.predictor_calls += 1;
             diagnostics.predictor_rows += candidates.nrows();
-            let prediction = request.model.predict(candidates.view())?;
-            let prediction = Prediction::new(
-                prediction.mean,
-                prediction.standard_deviation,
-                prediction.uncertainty_kind,
+            // Margins and maximin read only the target mean, so no other output or deviation is predicted.
+            let measures = predicted_means(
+                request.model,
+                candidates.view(),
+                target.output,
+                "regional pool prediction rows or output width are invalid",
             )?;
-            if prediction.mean.nrows() != candidates.nrows()
-                || target.output >= prediction.mean.ncols()
-            {
-                return Err(DesignOptError::Numerical(
-                    "regional pool prediction rows or output width are invalid".into(),
-                ));
-            }
-            let measures = prediction.mean.column(target.output).to_owned();
             let margins = if exploration {
                 Array1::from_vec(
                     measures

@@ -101,6 +101,9 @@ where
 /// Maximize acquisition by bounded coordinate pattern search. Honor an optional closed scalar constraint.
 /// Infeasible states prefer smaller positive residual, then larger gain. Feasible states accept only feasible gain improvements.
 /// Halve the relative step when no candidate improves. Retain bounded iteration-limited candidates with explicit nonconvergence.
+/// A poll row that the box clamp puts back onto the incumbent is not evaluated, because it cannot improve.
+/// `reported_query_rows` counts only evaluated rows. This rule needs deterministic gain and constraint callbacks
+/// whose row values do not depend on the other rows, the batch size, or the call order.
 /// The default uses the existing native search controls. It does not reproduce SciPy SLSQP or its trajectories.
 pub fn native_internal_acquisition_optimizer(
     problem: &mut SamplingAcquisitionProblem<'_>,
@@ -153,22 +156,27 @@ pub fn native_internal_acquisition_optimizer(
                     };
                 }
             }
-            let (proposed_gain, proposed_residual) =
-                evaluate_problem(problem, candidates.view(), &mut work_rows)?;
+            // A poll row clamped back onto the incumbent repeats the incumbent gain and residual, so it
+            // cannot improve. Skip it. A poll without other rows halves the step.
+            let candidates = crate::acquisition::without_incumbent(candidates, point.view());
             let mut best = None;
             let mut best_gain = gain;
             let mut best_residual = residual;
-            for i in 0..candidates.nrows() {
-                let candidate_residual = proposed_residual.as_ref().map(|values| values[i]);
-                if improves(
-                    proposed_gain[i],
-                    candidate_residual,
-                    best_gain,
-                    best_residual,
-                ) {
-                    best = Some(i);
-                    best_gain = proposed_gain[i];
-                    best_residual = candidate_residual;
+            if candidates.nrows() != 0 {
+                let (proposed_gain, proposed_residual) =
+                    evaluate_problem(problem, candidates.view(), &mut work_rows)?;
+                for i in 0..candidates.nrows() {
+                    let candidate_residual = proposed_residual.as_ref().map(|values| values[i]);
+                    if improves(
+                        proposed_gain[i],
+                        candidate_residual,
+                        best_gain,
+                        best_residual,
+                    ) {
+                        best = Some(i);
+                        best_gain = proposed_gain[i];
+                        best_residual = candidate_residual;
+                    }
                 }
             }
             if let Some(best) = best {

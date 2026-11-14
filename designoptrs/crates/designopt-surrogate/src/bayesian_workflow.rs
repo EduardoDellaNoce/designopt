@@ -273,11 +273,12 @@ impl LearningWorkflowStrategy for BayesianWorkflowStrategy<'_> {
             )?;
             let mut acquisition = |queries: ArrayView2<'_, f64>| -> Result<Array1<f64>> {
                 validate_designs(queries, request.bounds)?;
-                let prediction = request.model.predict_latent(queries)?;
-                validate_prediction_width(&prediction, queries.nrows(), outputs)?;
+                // Only this output's latent deviation is read, so only this output is predicted.
+                let prediction = request.model.predict_latent_selected(queries, &[output])?;
+                validate_prediction_width(&prediction, queries.nrows(), 1)?;
                 prediction
                     .standard_deviation
-                    .map(|sigma| sigma.column(output).to_owned())
+                    .map(|sigma| sigma.column(0).to_owned())
                     .ok_or_else(|| {
                         DesignOptError::InvalidInput(
                             "Bayesian uncertainty requires model deviations".into(),
