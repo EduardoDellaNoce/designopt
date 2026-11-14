@@ -786,7 +786,13 @@ fn class_table(
                 };
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 let mut shapes = Vec::new();
-                push_marker(&mut shapes, rect.center(), entry.marker, entry.color, 1.3);
+                push_marker(
+                    &mut |shape| shapes.push(shape),
+                    rect.center(),
+                    entry.marker,
+                    entry.color,
+                    1.3,
+                );
                 ui.painter().extend(shapes);
                 let mut job = LayoutJob::default();
                 if !entry.name.is_empty() {
@@ -895,9 +901,35 @@ enum FreshnessState {
 struct Freshness {
     revision: u64,
     evidence: Option<EvidenceKey>,
+    /// Identity and revision of the accepted optimization configuration, if an optimization result exists.
+    optimization_evidence: Option<(u64, u64)>,
     time: f64,
     text: String,
+    /// The state of the shown samples.
     state: FreshnessState,
+    /// The state of the optimization evidence: `NoSamples` without an optimization result.
+    optimization_state: FreshnessState,
+}
+
+impl Freshness {
+    /// Return the inputs that this comparison saw, in the form of `XRayApp::freshness_key`.
+    fn key(&self) -> (u64, Option<EvidenceKey>, Option<(u64, u64)>) {
+        (self.revision, self.evidence, self.optimization_evidence)
+    }
+}
+
+/// Return the freshness state of one configuration comparison, as the notice about input changes
+/// names it: an error is `Unknown`, no producing inputs is `NoSamples`, changed inputs are `Changed`,
+/// and equal inputs are `Unchanged`, verifiable when the provenance is verifiable.
+fn freshness_state_of(status: &Result<crate::ConfigurationStatus>) -> FreshnessState {
+    match status {
+        Err(_) => FreshnessState::Unknown,
+        Ok(status) if !status.producing_inputs_available => FreshnessState::NoSamples,
+        Ok(status) if status.inputs_changed => FreshnessState::Changed,
+        Ok(status) => FreshnessState::Unchanged {
+            verifiable: status.provenance_verifiable,
+        },
+    }
 }
 
 /// The kind and planned size of the running job. Progress compares completed work with these totals.
@@ -1452,7 +1484,7 @@ impl XRayApp {
     /// Poll once without waiting and commit only complete results with matching producing configuration.
     /// Recoverable failures retain earlier evidence and become available through `last_error`.
     pub fn poll_jobs(&mut self) {
-        let Some(answer) = self.worker.poll() else {
+        let Some((answer, checked_records)) = self.worker.poll_with_checked_records() else {
             return;
         };
         self.running = None;
@@ -1474,7 +1506,13 @@ impl XRayApp {
                         duration_text(result.elapsed_seconds)
                     )
                 };
-                self.session.commit_projections(*result)?;
+                // The worker of this window checks each projection record in its own thread,
+                // so this thread only checks that the result still matches the inputs.
+                if checked_records {
+                    self.session.commit_checked_projections(*result)?;
+                } else {
+                    self.session.commit_projections(*result)?;
+                }
                 let outcome = self
                     .pending_outcome
                     .take()
@@ -2190,17 +2228,20 @@ impl XRayApp {
     /// Compare current inputs with the inputs of the shown samples and update the notice.
     /// The comparison serializes the configuration, so it runs at most ten times per second while inputs change.
     /// A periodic comparison also observes declared collaborator inputs, which change without a domain revision.
+    /// Only a live input observer can change without a window event. Without one, an idle window
+    /// requests no periodic repaint, because each frame draws the whole window and every sample.
     fn update_freshness(&mut self, ctx: &egui::Context) {
         // A declared collaborator input changes without an event, so an idle window also compares.
-        ctx.request_repaint_after(Duration::from_secs_f64(FRESHNESS_IDLE_INTERVAL));
+        let domain = &self.session.domain;
+        if domain.evaluator_input_observer_live() || domain.sampler_input_observer_live() {
+            ctx.request_repaint_after(Duration::from_secs_f64(FRESHNESS_IDLE_INTERVAL));
+        }
         let now = ctx.input(|i| i.time);
-        let revision = self.session.domain.revision();
-        let evidence = self
-            .session
-            .projection_result()
-            .map(|result| evidence_identity(&self.session, result));
+        let (revision, evidence, optimization) = self.freshness_key();
         if let Some(shown) = &self.freshness {
-            let same = shown.revision == revision && shown.evidence == evidence;
+            let same = shown.revision == revision
+                && shown.evidence == evidence
+                && shown.optimization_evidence == optimization;
             let age = now - shown.time;
             if (same && age < FRESHNESS_IDLE_INTERVAL) || (!same && age < FRESHNESS_INTERVAL) {
                 if !same {
@@ -2210,44 +2251,85 @@ impl XRayApp {
             }
         }
         let status = self.session.projections_configuration_status();
-        let (text, state) = match status {
-            Err(error) => (
-                format!("Inputs cannot be compared: {error}"),
-                FreshnessState::Unknown,
-            ),
-            Ok(status) if !status.producing_inputs_available => {
-                ("No samples are shown.".to_owned(), FreshnessState::NoSamples)
-            }
+        let state = freshness_state_of(&status);
+        let text = match &status {
+            Err(error) => format!("Inputs cannot be compared: {error}"),
+            Ok(status) if !status.producing_inputs_available => "No samples are shown.".to_owned(),
             Ok(status) if status.inputs_changed => {
                 let action = if self.is_stored() {
                     "select and label the stored rows"
                 } else {
                     "evaluate them"
                 };
-                (
-                    format!(
-                        "Inputs changed since the last plot update. Press Update Plot to {action}."
-                    ),
-                    FreshnessState::Changed,
-                )
+                format!("Inputs changed since the last plot update. Press Update Plot to {action}.")
             }
-            Ok(status) if status.provenance_verifiable => (
-                "Inputs unchanged since the last plot update.".to_owned(),
-                FreshnessState::Unchanged { verifiable: true },
-            ),
-            Ok(_) => (
+            Ok(status) if status.provenance_verifiable => {
+                "Inputs unchanged since the last plot update.".to_owned()
+            }
+            Ok(_) => {
                 "Inputs unchanged since the last plot update. Changes inside the model cannot be checked."
-                    .to_owned(),
-                FreshnessState::Unchanged { verifiable: false },
-            ),
+                    .to_owned()
+            }
+        };
+        let optimization_state = if self.session.optimization_result().is_some() {
+            freshness_state_of(&self.session.optimization_configuration_status())
+        } else {
+            FreshnessState::NoSamples
         };
         self.freshness = Some(Freshness {
             revision,
             evidence,
+            optimization_evidence: optimization,
             time: now,
             text,
             state,
+            optimization_state,
         });
+    }
+    /// Return the inputs that decide a freshness comparison without a collaborator input: the
+    /// domain revision, the identity of the shown samples, and the identity of the accepted
+    /// optimization configuration.
+    fn freshness_key(&self) -> (u64, Option<EvidenceKey>, Option<(u64, u64)>) {
+        let session = &self.session;
+        (
+            session.domain.revision(),
+            session
+                .projection_result()
+                .map(|result| evidence_identity(session, result)),
+            session
+                .optimization_configuration
+                .as_ref()
+                .filter(|_| session.optimization_result().is_some())
+                .map(|stamp| (stamp.domain_identity, stamp.domain_revision)),
+        )
+    }
+    /// Return whether the shown samples describe the current inputs, for display only.
+    ///
+    /// Behavior: the answer of the last comparison of `update_freshness` when that comparison saw the
+    /// current revision and samples, otherwise a new comparison with `projections_current`.
+    /// Actions such as selection and export compare again themselves.
+    ///
+    /// Theory: without a collaborator input, the answer depends only on the revision and on the
+    /// samples, so the kept answer is exact. A declared collaborator input can change without an
+    /// event; the kept answer then follows it at the next comparison, at most 0.5 s later. A frame
+    /// therefore needs no capture of collaborator inputs and no comparison of configuration texts.
+    fn projections_fresh(&self) -> bool {
+        match &self.freshness {
+            Some(shown) if self.freshness_key() == shown.key() => {
+                matches!(shown.state, FreshnessState::Unchanged { .. })
+            }
+            _ => self.session.projections_current(),
+        }
+    }
+    /// Return whether the optimization evidence describes the current inputs, for display only.
+    /// It keeps the answer as `projections_fresh` does, and otherwise asks `optimization_current`.
+    fn optimization_fresh(&self) -> bool {
+        match &self.freshness {
+            Some(shown) if self.freshness_key() == shown.key() => {
+                matches!(shown.optimization_state, FreshnessState::Unchanged { .. })
+            }
+            _ => self.session.optimization_current(),
+        }
     }
     /// Return the freshness state of the last comparison, or `NoSamples` before the first frame.
     fn freshness_state(&self) -> FreshnessState {
@@ -2542,6 +2624,9 @@ impl XRayApp {
             .menu_button(
                 RichText::new(format!("History ({earlier})")).size(12.5),
                 |ui| {
+                    // The open list shows message ages in seconds, so it repaints while idle.
+                    ui.ctx()
+                        .request_repaint_after(Duration::from_secs_f64(FRESHNESS_IDLE_INTERVAL));
                     ui.set_min_width(560.0);
                     if earlier == 0 {
                         ui.label(RichText::new("No earlier messages.").color(WEAK_TEXT_COLOR));
@@ -3111,7 +3196,7 @@ impl XRayApp {
         let shown_bounds = self
             .session
             .projection_result()
-            .filter(|_| !self.session.projections_current())
+            .filter(|_| !self.projections_fresh())
             .map(|result| bounds_of(&result.configuration))
             .filter(|bounds| bounds.len() == variables.len());
         for (i, v) in variables.iter().enumerate() {
@@ -3474,7 +3559,7 @@ impl XRayApp {
                                 if !physical {
                                     let mut shapes = Vec::new();
                                     push_marker(
-                                        &mut shapes,
+                                        &mut |shape| shapes.push(shape),
                                         response.rect.center(),
                                         violation_marker(i),
                                         Color32::WHITE,
@@ -3566,7 +3651,7 @@ impl XRayApp {
                 ui,
                 "Click a sample in any projection to inspect it. On the other tabs, Ctrl+click a sample. The nearest sample in that projection is selected, and its full design and its responses appear here.",
             );
-            if !self.session.projections_current() {
+            if !self.projections_fresh() {
                 ui.label(
                     RichText::new("Selection needs samples that describe the current inputs. Press Update Plot first.")
                         .color(WARNING_COLOR),
@@ -3880,7 +3965,7 @@ impl XRayApp {
                 );
                 return;
             };
-            let current = self.session.optimization_current();
+            let current = self.optimization_fresh();
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     RichText::new(format!(
@@ -4083,6 +4168,7 @@ impl XRayApp {
                     .clicked()
                 {
                     self.session.discard_optimization();
+                    self.freshness = None;
                     self.set_status(
                         "Optimization result discarded: current box and projections preserved",
                         Severity::Normal,
@@ -4151,7 +4237,7 @@ impl XRayApp {
             copied_feedback(ui, &response, response.clicked());
             if ui
                 .add_enabled(
-                    self.session.projections_current(),
+                    self.projections_fresh(),
                     egui::Button::new(
                         RichText::new("Save figures and data").strong().color(Color32::WHITE),
                     )
@@ -5066,8 +5152,12 @@ impl XRayApp {
                 }),
             _ => 0,
         };
-        self.worker
-            .start(kind, &self.session.domain, &self.registry, child_seed)?;
+        self.worker.start_with_checked_records(
+            kind,
+            &self.session.domain,
+            &self.registry,
+            child_seed,
+        )?;
         self.running = Some(RunningJob {
             kind,
             pairs,
@@ -5172,14 +5262,16 @@ impl XRayApp {
         {
             XRaySession::read_session(&path, &config.limits, &Default::default())?
         } else {
+            // The values are read once: they choose the evaluator and then give the configuration.
             let data = designopt_io::workbook::read_xlsx(&path, &Default::default())?;
             let evaluator_id = if crate::workbook::has_stored_samples(&data) {
                 ""
             } else {
                 config.evaluator_id.as_str()
             };
-            let loaded = crate::workbook::read_xray_workbook(
+            let loaded = crate::workbook::read_xray_workbook_with_data(
                 &path,
+                &data,
                 evaluator_id,
                 &config.evaluator_version,
                 &config.limits,
@@ -6330,13 +6422,22 @@ impl XRayApp {
                         halo: true,
                         ..style
                     };
-                    let samples_painter =
-                        painter.with_clip_rect(plot.expand(2.0).intersect(painter.clip_rect()));
-                    let mesh = cached_mesh(&mut self.panel_caches[i], key, plot, || {
-                        panel_mesh(p, &display, plot, pixels_per_point, &hidden, style)
-                    });
-                    samples_painter.add(Shape::Mesh(mesh));
-                    if let (Some(key), Some(others)) = (emphasis_key, &emphasis_hidden) {
+                    let samples_clip = plot.expand(2.0).intersect(painter.clip_rect());
+                    let samples_painter = painter.with_clip_rect(samples_clip);
+                    // The samples of a tile outside the scrolled view have an empty clip
+                    // rectangle, so egui would drop each of their shapes. Such a tile builds and
+                    // moves no mesh: the cache keeps its last position, and the mesh moves once
+                    // when the tile scrolls into view. Axes, counts, and controls stay drawn.
+                    let samples_visible = samples_clip.is_positive();
+                    if samples_visible {
+                        let mesh = cached_mesh(&mut self.panel_caches[i], key, plot, || {
+                            panel_mesh(p, &display, plot, pixels_per_point, &hidden, style)
+                        });
+                        samples_painter.add(Shape::Mesh(mesh));
+                    }
+                    if samples_visible
+                        && let (Some(key), Some(others)) = (emphasis_key, &emphasis_hidden)
+                    {
                         // A white veil fades every sample; then the emphasized class is drawn
                         // again above it. All samples stay drawn and counted.
                         samples_painter.rect_filled(
@@ -6736,6 +6837,7 @@ impl XRayApp {
         {
             let total = result.projections[index].samples.nrows();
             let (x, y, _) = &list_rows[index];
+            let fresh = self.projections_fresh();
             let mut close = false;
             let mut pointed = None;
             let mut kept = None;
@@ -6781,7 +6883,7 @@ impl XRayApp {
                             .wrap(),
                         );
                         // Counts of historical samples describe earlier inputs.
-                        if !self.session.projections_current() {
+                        if !fresh {
                             ui.label(
                                 RichText::new(
                                     "The shown samples come from earlier inputs. Press Update Plot for current counts.",
@@ -8181,6 +8283,8 @@ fn cached_mesh(
 /// the user moves a blue line, so a difference between them shows that the samples no longer describe
 /// the current box. Samples of a class in `hidden` are not drawn. `style` sets the display size and
 /// opacity of the markers; it changes no sample and no count.
+/// Each shape goes to the tessellator as soon as it is made, in drawing order, so no list of
+/// shapes with one entry per marker is kept. The triangles equal those of the whole list.
 fn panel_mesh(
     p: &Projection,
     config: &XRayConfig,
@@ -8191,7 +8295,14 @@ fn panel_mesh(
 ) -> Mesh {
     let [a, b] = p.pair;
     let (x_variable, y_variable) = (&config.variables[a], &config.variables[b]);
-    let mut shapes = Vec::with_capacity(p.samples.nrows() * 2 + 32);
+    let options = TessellationOptions {
+        prerasterized_discs: false,
+        ..Default::default()
+    };
+    let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+    tessellator.set_clip_rect(Rect::EVERYTHING);
+    let mut mesh = Mesh::default();
+    let mut add = |shape: Shape| tessellator.tessellate_shape(shape, &mut mesh);
     for layer in SampleLayer::DRAWING_ORDER {
         let class = match layer {
             SampleLayer::Infeasible => Some(SampleClass::Infeasible),
@@ -8225,21 +8336,21 @@ fn panel_mesh(
                 let color =
                     Color32::from_rgb(color[0], color[1], color[2]).gamma_multiply(style.opacity);
                 if style.halo {
-                    shapes.push(Shape::circle_filled(
+                    add(Shape::circle_filled(
                         center,
                         5.0 * style.scale,
                         Color32::WHITE,
                     ));
                 }
                 if style.outline && marker == Marker::Dot {
-                    shapes.push(Shape::Circle(egui::epaint::CircleShape {
+                    add(Shape::Circle(egui::epaint::CircleShape {
                         center,
                         radius: 2.8 * style.scale,
                         fill: color,
                         stroke: Stroke::new(0.7_f32, Color32::WHITE),
                     }));
                 } else {
-                    push_marker(&mut shapes, center, marker, color, style.scale);
+                    push_marker(&mut add, center, marker, color, style.scale);
                 }
             }
         }
@@ -8254,7 +8365,7 @@ fn panel_mesh(
     ];
     let dashed = Stroke::new(1.0_f32, Color32::BLACK);
     for value in x {
-        shapes.extend(Shape::dashed_line(
+        Shape::dashed_line(
             &[
                 Pos2::new(value, plot.top()),
                 Pos2::new(value, plot.bottom()),
@@ -8262,10 +8373,12 @@ fn panel_mesh(
             dashed,
             3.0,
             4.0,
-        ));
+        )
+        .into_iter()
+        .for_each(&mut add);
     }
     for value in y {
-        shapes.extend(Shape::dashed_line(
+        Shape::dashed_line(
             &[
                 Pos2::new(plot.left(), value),
                 Pos2::new(plot.right(), value),
@@ -8273,44 +8386,44 @@ fn panel_mesh(
             dashed,
             3.0,
             4.0,
-        ));
+        )
+        .into_iter()
+        .for_each(&mut add);
     }
-    shapes.push(Shape::rect_stroke(
+    add(Shape::rect_stroke(
         Rect::from_two_pos(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1])),
         0.0,
         Stroke::new(4.0_f32, Color32::BLACK),
         egui::StrokeKind::Middle,
     ));
-    let options = TessellationOptions {
-        prerasterized_discs: false,
-        ..Default::default()
-    };
-    let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
-    tessellator.set_clip_rect(Rect::EVERYTHING);
-    let mut mesh = Mesh::default();
-    tessellator.tessellate_shape(Shape::Vec(shapes), &mut mesh);
     mesh
 }
 
-/// Add the shapes of one sample marker at the display `scale`.
+/// Add the shapes of one sample marker at the display `scale`, in drawing order, through `add`.
 /// Good or valid dots are slightly larger than the other markers, so the region that meets every
 /// requirement stands out. Violation shapes are open outlines, so a dot under one stays visible.
-fn push_marker(shapes: &mut Vec<Shape>, center: Pos2, marker: Marker, color: Color32, scale: f32) {
+fn push_marker(
+    add: &mut impl FnMut(Shape),
+    center: Pos2,
+    marker: Marker,
+    color: Color32,
+    scale: f32,
+) {
     let stroke = Stroke::new(1.1_f32 * scale.sqrt(), color);
     let size = 2.6 * scale;
     match marker {
-        Marker::Dot => shapes.push(Shape::circle_filled(center, 2.8 * scale, color)),
-        Marker::Ring => shapes.push(Shape::circle_stroke(
+        Marker::Dot => add(Shape::circle_filled(center, 2.8 * scale, color)),
+        Marker::Ring => add(Shape::circle_stroke(
             center,
             3.0 * scale,
             Stroke::new(1.0_f32 * scale.sqrt(), color),
         )),
         Marker::Cross => {
-            shapes.push(Shape::line_segment(
+            add(Shape::line_segment(
                 [center - Vec2::splat(size), center + Vec2::splat(size)],
                 stroke,
             ));
-            shapes.push(Shape::line_segment(
+            add(Shape::line_segment(
                 [
                     center + Vec2::new(-size, size),
                     center + Vec2::new(size, -size),
@@ -8320,11 +8433,11 @@ fn push_marker(shapes: &mut Vec<Shape>, center: Pos2, marker: Marker, color: Col
         }
         Marker::Plus => {
             let arm = size * 1.25;
-            shapes.push(Shape::line_segment(
+            add(Shape::line_segment(
                 [center - Vec2::new(arm, 0.0), center + Vec2::new(arm, 0.0)],
                 stroke,
             ));
-            shapes.push(Shape::line_segment(
+            add(Shape::line_segment(
                 [center - Vec2::new(0.0, arm), center + Vec2::new(0.0, arm)],
                 stroke,
             ));
@@ -8332,7 +8445,7 @@ fn push_marker(shapes: &mut Vec<Shape>, center: Pos2, marker: Marker, color: Col
         Marker::Triangle => {
             // An open triangle has a long outline, so a thinner stroke keeps its ink equal to a cross.
             let r = size * 1.1;
-            shapes.push(Shape::closed_line(
+            add(Shape::closed_line(
                 vec![
                     center + Vec2::new(0.0, -r),
                     center + Vec2::new(0.87 * r, 0.5 * r),
@@ -8341,7 +8454,7 @@ fn push_marker(shapes: &mut Vec<Shape>, center: Pos2, marker: Marker, color: Col
                 stroke,
             ));
         }
-        Marker::Square => shapes.push(Shape::rect_stroke(
+        Marker::Square => add(Shape::rect_stroke(
             Rect::from_center_size(center, Vec2::splat(2.0 * size)),
             0.0,
             stroke,
@@ -8349,7 +8462,7 @@ fn push_marker(shapes: &mut Vec<Shape>, center: Pos2, marker: Marker, color: Col
         )),
         Marker::Diamond => {
             let r = size * 1.3;
-            shapes.push(Shape::closed_line(
+            add(Shape::closed_line(
                 vec![
                     center + Vec2::new(0.0, -r),
                     center + Vec2::new(r, 0.0),
@@ -9108,7 +9221,7 @@ fn draw_legend(
             entry.color
         };
         push_marker(
-            &mut shapes,
+            &mut |shape| shapes.push(shape),
             Pos2::new(symbol(28.0), middle),
             entry.marker,
             marker_color,

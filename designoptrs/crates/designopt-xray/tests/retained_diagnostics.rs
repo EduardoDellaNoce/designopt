@@ -74,7 +74,7 @@ fn retained_archive_preserves_exact_arrays_missing_fields_and_producing_inputs()
         .unwrap()
         .producing_configuration
         .configuration
-        .clone();
+        .to_string();
     let mut edited = session.domain.config().clone();
     edited.parameters[0].value = 2.0;
     session.domain.replace_config(edited).unwrap();

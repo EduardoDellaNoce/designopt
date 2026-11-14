@@ -12,7 +12,7 @@ use designopt_core::{
 };
 use ndarray::{Array1, Array2, ArrayView2};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
 
 /// Exact row layout of one retained numeric channel.
 /// Dtype identifies the element representation, including byte order. Samples and labels are not numeric evaluator channels.
@@ -478,7 +478,23 @@ pub(crate) fn masked_evaluation(
     evaluation: &DesignEvaluation,
     config: &XRayConfig,
 ) -> Result<DesignEvaluation> {
-    let mut performance = evaluation.performance_deficit().clone();
+    masked_deficits(
+        evaluation.performance_deficit(),
+        evaluation.physical_feasibility_deficit(),
+        config,
+    )
+}
+
+/// Build the effective evaluation of two raw deficit matrices with one copy of each matrix.
+/// Input: aligned performance and physical deficits without NaN. Output: the performance deficits
+/// with each inactive finite deficit set to negative infinity, and the physical deficits unchanged.
+/// Positive infinity keeps the model rejection of a row, whether its quantity is active or not.
+pub(crate) fn masked_deficits(
+    performance: &Array2<f64>,
+    physical: &Array2<f64>,
+    config: &XRayConfig,
+) -> Result<DesignEvaluation> {
+    let mut performance = performance.clone();
     for (i, quantity) in config.quantities.iter().enumerate() {
         if !quantity.active {
             for value in performance.column_mut(i) {
@@ -489,8 +505,20 @@ pub(crate) fn masked_evaluation(
         }
     }
     // Physical feasibility is mandatory. Activation never removes a physical requirement.
-    Ok(DesignEvaluation::new(
-        performance,
-        evaluation.physical_feasibility_deficit().clone(),
-    )?)
+    Ok(DesignEvaluation::new(performance, physical.clone())?)
+}
+
+/// Return the evaluation that the labels use: `evaluation` itself when every performance quantity
+/// is active, otherwise its masked copy from `masked_evaluation`.
+/// With every quantity active, the mask changes no value, so both forms give the same labels.
+/// The borrowed form copies no deficit matrix.
+pub(crate) fn effective_evaluation<'a>(
+    evaluation: &'a DesignEvaluation,
+    config: &XRayConfig,
+) -> Result<Cow<'a, DesignEvaluation>> {
+    if config.quantities.iter().all(|quantity| quantity.active) {
+        Ok(Cow::Borrowed(evaluation))
+    } else {
+        masked_evaluation(evaluation, config).map(Cow::Owned)
+    }
 }

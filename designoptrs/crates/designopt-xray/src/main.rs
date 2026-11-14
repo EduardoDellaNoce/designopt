@@ -62,8 +62,10 @@ fn run() -> Result<()> {
             } else {
                 "demo.sphere"
             };
-            designopt_xray::workbook::read_xray_workbook(
+            // The values are read once: they choose the default model and then give the configuration.
+            designopt_xray::workbook::read_xray_workbook_with_data(
                 path,
+                &data,
                 args.evaluator.as_deref().unwrap_or(default_model),
                 "1",
                 &Default::default(),

@@ -146,12 +146,14 @@ fn native_gui_renders_all_visible_cached_samples_without_a_window() {
 
 /// The shipped crash workbook maps its Other Options names without executing a model or importing Python.
 /// The regression is an option name that the reader no longer maps: the defaults would then replace 2, 4, and 1000.
+/// A reader that receives the already read values gives the same configuration, cell fills included.
+/// This protects the single-read workbook open of the window and the command line.
 #[test]
 fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
     let path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/XRayInputCarCrash.xlsx");
     let config = designopt_xray::workbook::read_xray_workbook(
-        path,
+        &path,
         "examples.constant_force_crash",
         "1",
         &Default::default(),
@@ -172,6 +174,20 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
         .map(|q| q.violation_color)
         .collect();
     assert_eq!(colors, [[237, 125, 49], [208, 0, 178], [0, 176, 240]]);
+    let data = designopt_io::workbook::read_xlsx(&path, &Default::default()).unwrap();
+    let from_data = designopt_xray::workbook::read_xray_workbook_with_data(
+        &path,
+        &data,
+        "examples.constant_force_crash",
+        "1",
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        serde_json::to_string(&from_data).unwrap(),
+        serde_json::to_string(&config).unwrap()
+    );
 }
 
 /// Monitor planning and responsive grid planning are deterministic without accessing an actual display.

@@ -3,9 +3,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::evaluator::{convert, masked_evaluation};
+use crate::evaluator::{convert, effective_evaluation};
+use crate::projection::marked_requirement;
 use crate::{
-    ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, MarkerCriterion, Projection,
+    ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, Projection,
     ProjectionResult, QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig, XRayDomain,
     XRayError, XRayEvaluation,
 };
@@ -15,10 +16,14 @@ use designopt_sso::{
     trimming_order,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
-use rand::{Rng, SeedableRng};
+use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Instant,
+};
 
 /// The source of an X-Ray projection. Stored observations require no sampler or model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,9 +224,16 @@ impl XRaySampleData {
         })
     }
 
-    /// Require names and widths to match the installed configuration, including physical channels.
+    /// Check every stored value with `validate`, then require names and widths to match the
+    /// installed configuration, including physical channels.
     pub(crate) fn validate_for_config(&self, config: &XRayConfig) -> Result<()> {
         self.validate()?;
+        self.validate_columns_for_config(config)
+    }
+
+    /// Require names and widths to match the configuration, including physical channels, without a
+    /// scan of the stored values. Use it only for observations that passed `validate` before.
+    pub(crate) fn validate_columns_for_config(&self, config: &XRayConfig) -> Result<()> {
         let variables: Vec<String> = config
             .variables
             .iter()
@@ -408,11 +420,74 @@ pub fn projection_row_indices(config: &XRayConfig, pair: [usize; 2]) -> Result<V
 /// The stored arrays are validated once, not once per pair, because the pairs share one data set.
 pub(crate) fn pair_row_indices(config: &XRayConfig) -> Result<Vec<Vec<usize>>> {
     let data = validated_stored_data(config)?;
-    config
-        .projection_pairs()
-        .into_iter()
-        .map(|pair| eligible_rows(data, config, pair))
-        .collect()
+    rows_of_pairs(data, config)
+}
+
+/// Return the eligible rows of every configured pair, in pair order, with one pass over the rows.
+/// Input: observations that passed `XRaySampleData::validate_for_config` for `config`.
+/// Output: one ascending row-index list per pair of `config.projection_pairs()`.
+///
+/// Behavior: the lists equal those of `eligible_rows` for each pair, but each row is tested once,
+/// not once per pair. The cost is O(rows x variables + output) instead of O(pairs x rows x variables).
+///
+/// Theory: a row is eligible for a pair when every coordinate lies in the design space and each
+/// coordinate outside the pair lies in the solution box. So the coordinates outside the box must
+/// all belong to the pair. A pair holds two distinct variables. A row with no coordinate outside
+/// the box is eligible for every pair. A row with one, `k`, is eligible for each pair that shows
+/// `k`. A row with two is eligible for the pairs of exactly these two variables, in either axis
+/// order. A row with three or more is eligible for no pair. Rows are visited in ascending order,
+/// so each list stays ascending.
+pub(crate) fn rows_of_pairs(data: &XRaySampleData, config: &XRayConfig) -> Result<Vec<Vec<usize>>> {
+    let pairs = config.projection_pairs();
+    let variables = config.variables.len();
+    if pairs
+        .iter()
+        .any(|pair| pair[0] == pair[1] || pair.iter().any(|index| *index >= variables))
+    {
+        return Err(invalid(
+            "projection pair requires two distinct valid variable indices",
+        ));
+    }
+    // The pairs that show each variable, and the pairs of each unordered variable couple.
+    let mut showing: Vec<Vec<usize>> = vec![Vec::new(); variables];
+    let mut couples: BTreeMap<[usize; 2], Vec<usize>> = BTreeMap::new();
+    for (index, &[a, b]) in pairs.iter().enumerate() {
+        showing[a].push(index);
+        showing[b].push(index);
+        couples.entry([a.min(b), a.max(b)]).or_default().push(index);
+    }
+    let mut rows: Vec<Vec<usize>> = vec![Vec::new(); pairs.len()];
+    let mut outside = Vec::with_capacity(3);
+    'rows: for row in 0..data.number_rows() {
+        outside.clear();
+        for (column, variable) in config.variables.iter().enumerate() {
+            let value = data.columns.design_samples[(row, column)];
+            if !(value >= variable.lower && value <= variable.upper) {
+                continue 'rows;
+            }
+            if !(value >= variable.box_lower && value <= variable.box_upper) {
+                if outside.len() == 2 {
+                    continue 'rows;
+                }
+                outside.push(column);
+            }
+        }
+        let eligible: &[usize] = match outside.as_slice() {
+            [] => {
+                for list in &mut rows {
+                    list.push(row);
+                }
+                continue;
+            }
+            [k] => &showing[*k],
+            [k, m] => couples.get(&[*k, *m]).map_or(&[], Vec::as_slice),
+            _ => unreachable!("a row with three coordinates outside the box is skipped"),
+        };
+        for &pair in eligible {
+            rows[pair].push(row);
+        }
+    }
+    Ok(rows)
 }
 
 /// Return the stored observations of a configuration after the checks of `XRaySampleData::validate_for_config`.
@@ -467,24 +542,14 @@ fn select_rows(matrix: ArrayView2<'_, f64>, rows: &[usize]) -> Array2<f64> {
 /// Convert direct stored measures using the current declared inclusive limits and unit conversion weights.
 /// Return aligned deficits and raw measures. Positive infinity retains explicit response rejection. No model runs.
 pub fn stored_evaluation(domain: &XRayDomain) -> Result<XRayEvaluation> {
-    stored_evaluation_for_config(domain.config())
-}
-
-/// Convert an installed source while checking imported projections, without creating a new domain identity.
-pub(crate) fn stored_evaluation_for_config(config: &XRayConfig) -> Result<XRayEvaluation> {
+    let config = domain.config();
     let data = config
         .sample_data
         .as_ref()
         .ok_or_else(|| invalid("stored evaluation requires sample_data"))?;
     data.validate_for_config(config)?;
     Ok(XRayEvaluation {
-        evaluation: DesignEvaluation::new(
-            convert(data.columns.performance_measures.view(), &config.quantities)?,
-            convert(
-                data.columns.physical_measures.view(),
-                &config.physical_quantities,
-            )?,
-        )?,
+        evaluation: stored_deficits(data, config)?,
         performance_measure: Some(data.columns.performance_measures.clone()),
         physical_measure: Some(data.columns.physical_measures.clone()),
         numeric_channels: Default::default(),
@@ -492,10 +557,29 @@ pub(crate) fn stored_evaluation_for_config(config: &XRayConfig) -> Result<XRayEv
     })
 }
 
+/// Convert the stored measures of `data` to deficits with the limits and weights of `config`.
+/// Input: observations that passed `XRaySampleData::validate_for_config` for `config`.
+/// Output: one deficit row per stored row. The raw measures are borrowed, not copied.
+/// Positive infinity keeps an explicit response rejection.
+pub(crate) fn stored_deficits(
+    data: &XRaySampleData,
+    config: &XRayConfig,
+) -> Result<DesignEvaluation> {
+    Ok(DesignEvaluation::new(
+        convert(data.columns.performance_measures.view(), &config.quantities)?,
+        convert(
+            data.columns.physical_measures.view(),
+            &config.physical_quantities,
+        )?,
+    )?)
+}
+
 /// Classify stored observations once, then retain each panel's eligible rows and original source indices.
 /// Return zero evaluator and sampler work. Empty panels are valid. Cancellation returns no partial result.
 /// The seed controls only random violation markers; it never generates a design or a response.
 /// The row lists of the work plan are the panel rows, so each pair selects its rows once per request.
+/// The stored values are scanned once by `XRayConfig::validate`. The later steps read the
+/// validated observations directly and copy no raw measure that the result does not keep.
 pub fn compute_stored_projections(
     domain: &XRayDomain,
     seed: u64,
@@ -503,32 +587,24 @@ pub fn compute_stored_projections(
 ) -> Result<ProjectionResult> {
     let config = domain.config();
     config.validate()?;
-    if config.source_mode() != XRaySourceMode::Stored {
+    let Some(data) = config.sample_data.as_ref() else {
         return Err(invalid("stored projections require sample_data"));
-    }
-    let (mut plan, pair_rows) = config.plan_stored_workload()?;
+    };
+    let (mut plan, pair_rows) = config.stored_work_plan(rows_of_pairs(data, config)?)?;
     control.check()?;
     let start = Instant::now();
     let producing_configuration = domain.stamp_checked(control)?;
-    let output = stored_evaluation(domain)?;
-    let effective = masked_evaluation(&output.evaluation, config)?;
+    let deficits = stored_deficits(data, config)?;
+    let effective = effective_evaluation(&deficits, config)?;
     let labels = label_evaluation(&effective, config.requirement_space)?;
-    let data = config.sample_data.as_ref().expect("stored source checked");
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let rejected: Vec<bool> = (0..data.number_rows())
         .map(|row| {
-            output
-                .evaluation
+            deficits
                 .performance_deficit()
                 .row(row)
                 .iter()
-                .chain(
-                    output
-                        .evaluation
-                        .physical_feasibility_deficit()
-                        .row(row)
-                        .iter(),
-                )
+                .chain(deficits.physical_feasibility_deficit().row(row).iter())
                 .any(|value| *value == f64::INFINITY)
         })
         .collect();
@@ -537,26 +613,11 @@ pub fn compute_stored_projections(
             if rejected[row] || labels.is_good_performance[row] {
                 return None;
             }
-            let candidates: Vec<usize> = effective
-                .performance_deficit()
-                .row(row)
-                .iter()
-                .enumerate()
-                .filter_map(|(index, value)| (*value > 0.0).then_some(index))
-                .collect();
-            match config.marker_criterion {
-                MarkerCriterion::Worst => candidates.into_iter().reduce(|a, b| {
-                    if effective.performance_deficit()[(row, b)]
-                        > effective.performance_deficit()[(row, a)]
-                    {
-                        b
-                    } else {
-                        a
-                    }
-                }),
-                MarkerCriterion::Random => (!candidates.is_empty())
-                    .then(|| candidates[rng.random_range(0..candidates.len())]),
-            }
+            marked_requirement(
+                effective.performance_deficit().row(row),
+                config.marker_criterion,
+                &mut rng,
+            )
         })
         .collect();
     let pairs = config.projection_pairs();
@@ -567,11 +628,8 @@ pub fn compute_stored_projections(
         projections.push(Projection {
             pair,
             samples: select_rows(data.columns.design_samples.view(), &rows),
-            performance_deficit: select_rows(output.evaluation.performance_deficit().view(), &rows),
-            physical_deficit: select_rows(
-                output.evaluation.physical_feasibility_deficit().view(),
-                &rows,
-            ),
+            performance_deficit: select_rows(deficits.performance_deficit().view(), &rows),
+            physical_deficit: select_rows(deficits.physical_feasibility_deficit().view(), &rows),
             performance_active: config
                 .quantities
                 .iter()
@@ -620,7 +678,7 @@ pub fn compute_stored_projections(
     plan.retained_numeric_bytes =
         crate::projection::retained_numeric_bytes(&plan.numeric_channel_layout, plan.sample_count)?;
     control.check()?;
-    if producing_configuration != domain.stamp_checked(control)? {
+    if !domain.stamp_matches_checked(&producing_configuration, control)? {
         return Err(XRayError::StaleResult);
     }
     Ok(ProjectionResult {
@@ -661,9 +719,20 @@ pub struct StoredTrimResult {
 
 /// Run `trim_stored_box` with the options of the configuration, and keep its producing configuration.
 /// `XRaySession::commit_stored_trim` installs the box only when this configuration still matches.
-pub fn compute_stored_trim(domain: &XRayDomain, seed: u64) -> Result<StoredTrimResult> {
-    let producing_configuration = domain.stamp()?;
-    let result = trim_stored_box(domain, None, seed)?;
+///
+/// `control` is the job clock. It is checked before the trim, between its stages (labels, the
+/// initial box, the row order, the trimmer), and after it. A cancelled or expired job therefore
+/// stops at the next stage and returns `XRayError::Cancelled` or `XRayError::DeadlineExceeded`.
+/// A trim that ends after the deadline returns `DeadlineExceeded`, not a box. One trimmer stage
+/// cannot be interrupted: the native trimmer of `designopt-sso` has no stop check inside its passes.
+pub fn compute_stored_trim(
+    domain: &XRayDomain,
+    seed: u64,
+    control: &JobControl,
+) -> Result<StoredTrimResult> {
+    let producing_configuration = domain.stamp_checked(control)?;
+    let result = trim_stored_box_with_checks(domain, None, seed, &|| control.check())?;
+    control.check()?;
     Ok(StoredTrimResult {
         producing_configuration,
         result,
@@ -682,6 +751,17 @@ pub fn trim_stored_box(
     options: Option<&BoxSsoOptions>,
     seed: u64,
 ) -> Result<XRayStoredBoxResult> {
+    trim_stored_box_with_checks(domain, options, seed, &|| Ok(()))
+}
+
+/// Run `trim_stored_box` and call `check` between its stages. An error of `check` stops the trim
+/// and is returned unchanged. Without an error, the result equals that of `trim_stored_box`.
+fn trim_stored_box_with_checks(
+    domain: &XRayDomain,
+    options: Option<&BoxSsoOptions>,
+    seed: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<XRayStoredBoxResult> {
     let config = domain.config();
     config.validate()?;
     let options = options
@@ -692,8 +772,10 @@ pub fn trim_stored_box(
         .sample_data
         .as_ref()
         .ok_or_else(|| invalid("stored trimming requires sample_data"))?;
-    let output = stored_evaluation(domain)?;
-    let effective = masked_evaluation(&output.evaluation, config)?;
+    check()?;
+    // `validate` scanned the stored values, so the deficits are built without a second scan.
+    let deficits = stored_deficits(data, config)?;
+    let effective = effective_evaluation(&deficits, config)?;
     let labels = label_evaluation_with_policy(
         &effective,
         options.requirement_space,
@@ -708,6 +790,7 @@ pub fn trim_stored_box(
             .as_ref()
             .map(|weights| weights.view()),
     )?;
+    check()?;
     let inside_domain = config
         .design_space()?
         .contains(data.columns.design_samples.view())?;
@@ -742,6 +825,7 @@ pub fn trim_stored_box(
     let samples = data.columns.design_samples.select(Axis(0), &rows);
     let viable = valid.select(Axis(0), &rows);
     let scores = labels.score.select(Axis(0), &rows);
+    check()?;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     // A row order has no entries without a rejected row. The trimmer then keeps the box and reports zero passes.
     let orders = trimming_order(
@@ -750,6 +834,7 @@ pub fn trim_stored_box(
         options.trimming_order,
         &mut rng,
     )?;
+    check()?;
     let result = trim_box(
         samples.view(),
         viable.view(),

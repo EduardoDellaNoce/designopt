@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -385,7 +385,17 @@ impl XRayConfig {
     }
 
     /// Validate records, unique names and pairs, evaluator identity, options, and positive scalar work settings.
+    /// Stored observations are checked value by value: finite designs and measures without NaN.
     pub fn validate(&self) -> Result<()> {
+        self.validate_with(ObservationCheck::Values)
+    }
+
+    /// Validate as `validate` does. `observations` selects whether the stored values are scanned again.
+    ///
+    /// `ObservationCheck::Shape` is only for observations that a validated configuration already
+    /// holds. Their values cannot change after construction, so a second value scan gives the same
+    /// answer. The names and widths are always compared with the records of this configuration.
+    pub(crate) fn validate_with(&self, observations: ObservationCheck) -> Result<()> {
         self.limits.validate()?;
         if let Some(data) = &self.sample_data {
             if !self.evaluator_id.is_empty() {
@@ -393,7 +403,10 @@ impl XRayConfig {
                     "choose stored observations or a model evaluator, never both".into(),
                 ));
             }
-            data.validate_for_config(self)?;
+            match observations {
+                ObservationCheck::Values => data.validate_for_config(self)?,
+                ObservationCheck::Shape => data.validate_columns_for_config(self)?,
+            }
         } else {
             valid_name(&self.evaluator_id)?;
             valid_name(&self.evaluator_version)?;
@@ -572,7 +585,16 @@ impl XRayConfig {
     /// The stored arrays are validated once for all pairs. `compute_stored_projections` keeps the row lists,
     /// so one request selects the rows of each pair only once.
     pub(crate) fn plan_stored_workload(&self) -> Result<(XRayWorkPlan, Vec<Vec<usize>>)> {
-        let pair_rows = crate::stored::pair_row_indices(self)?;
+        self.stored_work_plan(crate::stored::pair_row_indices(self)?)
+    }
+
+    /// Build the stored-data plan from the eligible source rows of each pair, and return it with the rows.
+    /// Input: one row-index list per pair of `projection_pairs`, in pair order, as `pair_row_indices` returns them.
+    /// A caller that has validated this configuration selects the rows without a second value scan.
+    pub(crate) fn stored_work_plan(
+        &self,
+        pair_rows: Vec<Vec<usize>>,
+    ) -> Result<(XRayWorkPlan, Vec<Vec<usize>>)> {
         let per_pair_counts: Vec<usize> = pair_rows.iter().map(Vec::len).collect();
         let sample_count = per_pair_counts.iter().try_fold(0usize, |total, count| {
             total.checked_add(*count).ok_or_else(overflow)
@@ -734,6 +756,16 @@ impl XRayConfig {
     }
 }
 
+/// How `XRayConfig::validate_with` checks the stored observations of a configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ObservationCheck {
+    /// Scan every stored value and compare the column names and widths with the records.
+    Values,
+    /// Compare only the column names and widths. Use it only for observations that passed the
+    /// value scan before, because the stored values never change after construction.
+    Shape,
+}
+
 /// Exact admitted row/panel counts and retained numeric channel bytes. No memory or export heuristic appears here.
 /// In-process evaluation cannot enforce a hard deadline during an evaluator call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -755,9 +787,11 @@ pub struct XRayWorkPlan {
 #[derive(Debug, Clone)]
 pub struct XRayDomain {
     config: XRayConfig,
-    /// The serialized texts of `config` that each configuration stamp copies. The first stamp of
-    /// an installed configuration builds them, and `replace_config` discards them.
-    serialized: OnceLock<SerializedConfiguration>,
+    /// The serialized texts of `config` that each configuration stamp shares. The first stamp of
+    /// an installed configuration builds them, and `replace_config` installs an empty record.
+    /// A clone shares this record, because it holds the same configuration. So the texts that a
+    /// job snapshot builds also serve the domain of the window, and no thread serializes twice.
+    serialized: Arc<OnceLock<SerializedConfiguration>>,
     identity: u64,
     revision: u64,
     evaluator_inputs: InputSource,
@@ -771,7 +805,7 @@ impl XRayDomain {
         config.validate()?;
         Ok(Self {
             config,
-            serialized: OnceLock::new(),
+            serialized: Arc::default(),
             identity: NEXT_DOMAIN.fetch_add(1, Ordering::Relaxed),
             revision: 0,
             evaluator_inputs: InputSource::Undeclared,
@@ -799,6 +833,11 @@ impl XRayDomain {
         self.revision
     }
     /// Validate and atomically install a complete replacement. Failure leaves the domain unchanged.
+    ///
+    /// When the replacement holds a clone of the installed stored observations, the validation
+    /// compares only their names and widths with the new records. The installed configuration
+    /// passed the value scan, and the shared values cannot change, so a second scan cannot fail.
+    /// A drag of a bound therefore costs no pass over the stored rows.
     pub fn replace_config(&mut self, mut config: XRayConfig) -> Result<()> {
         if config.source_mode() != self.config.source_mode() {
             return Err(XRayError::InvalidInput(
@@ -823,13 +862,21 @@ impl XRayDomain {
             config.desired_pairs = pairs_following_names(&self.config, &config);
         }
         config.align_stored_columns()?;
-        config.validate()?;
+        let shared_observations = matches!(
+            (&self.config.sample_data, &config.sample_data),
+            (Some(old), Some(new)) if old.shares_observations_with(new)
+        );
+        config.validate_with(if shared_observations {
+            ObservationCheck::Shape
+        } else {
+            ObservationCheck::Values
+        })?;
         let revision = if same_numerical_text(&self.config, &config)? {
             self.revision
         } else {
             self.revision.checked_add(1).ok_or_else(overflow)?
         };
-        self.serialized = OnceLock::new();
+        self.serialized = Arc::default();
         self.config = config;
         self.revision = revision;
         Ok(())
@@ -985,9 +1032,9 @@ impl XRayDomain {
     }
     /// Capture full producing metadata separately from numerical inputs used for freshness.
     /// Only declared collaborator values can be compared. Captures do not include runtime counters or caches unless misdeclared.
-    /// The configuration texts are copies of the serialization that the first stamp of the installed
-    /// configuration made. They equal a new serialization, because the configuration changes only
-    /// through `new` and `replace_config`.
+    /// The configuration texts are shared with the serialization that the first stamp of the installed
+    /// configuration made, so a stamp copies no text. They equal a new serialization, because the
+    /// configuration changes only through `new` and `replace_config`.
     pub fn stamp(&self) -> Result<ConfigurationStamp> {
         let evaluator_inputs = self.evaluator_input_snapshot()?;
         let sampler_inputs = self.sampler_input_snapshot()?;
@@ -995,8 +1042,8 @@ impl XRayDomain {
         Ok(ConfigurationStamp {
             domain_identity: self.identity,
             domain_revision: self.revision,
-            configuration: texts.full.clone(),
-            numerical_configuration: texts.numerical.clone(),
+            configuration: Arc::clone(&texts.full),
+            numerical_configuration: Arc::clone(&texts.numerical),
             evaluator_inputs,
             sampler_inputs,
         })
@@ -1052,21 +1099,37 @@ impl XRayDomain {
         control.check()?;
         Ok(stamp)
     }
+
+    /// Return whether `stamp` still describes this domain, with the job clock checked before and after.
+    /// The answer and the errors are those of `stamp_checked(control)? == *stamp`, but no stamp is built.
+    /// A job uses it before each evaluator batch and before it returns, so a slow observer cannot
+    /// permit an over-deadline model call.
+    pub(crate) fn stamp_matches_checked(
+        &self,
+        stamp: &ConfigurationStamp,
+        control: &crate::JobControl,
+    ) -> Result<bool> {
+        control.check()?;
+        let matches = self.stamp_matches(stamp)?;
+        control.check()?;
+        Ok(matches)
+    }
 }
 /// The serialized texts of one installed configuration, kept with the domain.
 ///
 /// A stored-data configuration holds every observation. Its serialization costs time in proportion to the data,
-/// and each projection request takes two stamps. The domain therefore serializes an installed configuration at most
-/// once: its first stamp builds this record, and later stamps copy the texts. A bound edit installs a configuration
+/// and each projection request takes stamps. The domain therefore serializes an installed configuration at most
+/// once: its first stamp builds this record, and later stamps share the texts. A bound edit installs a configuration
 /// without this record, so a drag of a bound serializes no stored observation. The configuration field of `XRayDomain` is private and
-/// changes only through `new` and `replace_config`, which both discard this record. So the texts always equal a new
+/// changes only through `new` and `replace_config`, which both install an empty record. So the texts always equal a new
 /// serialization. The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
+/// The stamps share these texts and do not copy them.
 #[derive(Debug, Clone)]
 struct SerializedConfiguration {
     /// The complete configuration, as `serde_json::to_string`.
-    full: String,
+    full: Arc<str>,
     /// The result-affecting configuration, as `XRayConfig::numerical_configuration`.
-    numerical: String,
+    numerical: Arc<str>,
 }
 
 impl SerializedConfiguration {
@@ -1074,8 +1137,8 @@ impl SerializedConfiguration {
     /// Input: the installed configuration. Output: both texts.
     fn new(config: &XRayConfig) -> Result<Self> {
         Ok(Self {
-            full: serialized_text(config)?,
-            numerical: config.numerical_configuration()?,
+            full: serialized_text(config)?.into(),
+            numerical: config.numerical_configuration()?.into(),
         })
     }
 }
@@ -1112,12 +1175,20 @@ fn same_numerical_text(old: &XRayConfig, new: &XRayConfig) -> Result<bool> {
 }
 
 /// Declared producing inputs for freshness checks. Model-internal hidden state is outside this contract.
+///
+/// The two configuration texts are shared, read-only strings. A stamp of a domain shares them with
+/// the domain, so a clone of a stamp copies no text. A stored-data configuration holds every
+/// observation, so these texts can be many megabytes long. The serialized form is plain JSON text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigurationStamp {
     pub domain_identity: u64,
     pub domain_revision: u64,
-    pub configuration: String,
-    pub numerical_configuration: String,
+    /// The complete producing configuration, as `serde_json::to_string`.
+    #[serde(with = "crate::wire::shared_text")]
+    pub configuration: Arc<str>,
+    /// The result-affecting producing configuration, as `XRayConfig::numerical_configuration`.
+    #[serde(with = "crate::wire::shared_text")]
+    pub numerical_configuration: Arc<str>,
     pub evaluator_inputs: Option<InputSnapshot>,
     pub sampler_inputs: Option<InputSnapshot>,
 }
@@ -1135,7 +1206,7 @@ impl ConfigurationStamp {
     ) -> bool {
         self.domain_identity == domain_identity
             && self.domain_revision == domain_revision
-            && self.numerical_configuration == numerical_configuration
+            && *self.numerical_configuration == *numerical_configuration
             && self.evaluator_inputs == *evaluator_inputs
             && self.sampler_inputs == *sampler_inputs
     }

@@ -3,16 +3,16 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::evaluator::{masked_evaluation, validate_batch};
+use crate::evaluator::{masked_deficits, validate_batch};
 use crate::sampling::validate_projection_samples;
 use crate::{
     BuiltinProjectionSampler, ConfigurationStamp, EvaluatorMetadata, JobControl, MarkerCriterion,
     NumericChannel, NumericChannelLayout, ProjectionSampler, Result, SamplingDiagnostics,
     XRayConfig, XRayDomain, XRayError, XRayEvaluator, XRayWorkPlan,
 };
-use designopt_core::{DesignBox, DesignEvaluation};
+use designopt_core::DesignBox;
 use designopt_sso::label_evaluation;
-use ndarray::{Array2, Axis, Slice};
+use ndarray::{Array2, ArrayView1, Axis, Slice};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
@@ -151,7 +151,7 @@ pub fn compute_projections_with_sampler<
         control.record_sampling(&outcome)?;
         control.check()?;
         validate_projection_samples(&outcome.samples, &bounds, config.samples_per_pair)?;
-        if producing_configuration != domain.stamp_checked(control)? {
+        if !domain.stamp_matches_checked(&producing_configuration, control)? {
             return Err(XRayError::StaleResult);
         }
         let samples = outcome.samples;
@@ -167,7 +167,7 @@ pub fn compute_projections_with_sampler<
         let mut batch_metadata = Vec::new();
         for offset in (0..n).step_by(config.batch_size) {
             control.check()?;
-            if producing_configuration != domain.stamp_checked(control)? {
+            if !domain.stamp_matches_checked(&producing_configuration, control)? {
                 return Err(XRayError::StaleResult);
             }
             let end = (offset + config.batch_size.min(n - offset)).min(n);
@@ -252,8 +252,10 @@ pub fn compute_projections_with_sampler<
             }
             batches += 1;
         }
-        let raw = DesignEvaluation::new(raw_p.clone(), raw_f.clone())?;
-        let effective = masked_evaluation(&raw, config)?;
+        // The labels need an owned evaluation, and the projection keeps the raw deficits, so this
+        // makes one copy of each deficit matrix. The raw deficits come from evaluations, which
+        // reject NaN, so a separate NaN check of the raw matrices could never fail.
+        let effective = masked_deficits(&raw_p, &raw_f, config)?;
         let labels = label_evaluation(&effective, config.requirement_space)?;
         let rejected: Vec<bool> = (0..n)
             .map(|r| {
@@ -269,31 +271,11 @@ pub fn compute_projections_with_sampler<
                 if rejected[r] || labels.is_good_performance[r] {
                     return None;
                 }
-                let candidates: Vec<usize> = effective
-                    .performance_deficit()
-                    .row(r)
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, &x)| (x > 0.0).then_some(i))
-                    .collect();
-                match config.marker_criterion {
-                    MarkerCriterion::Worst => candidates.into_iter().reduce(|a, b| {
-                        if effective.performance_deficit()[(r, b)]
-                            > effective.performance_deficit()[(r, a)]
-                        {
-                            b
-                        } else {
-                            a
-                        }
-                    }),
-                    MarkerCriterion::Random => {
-                        if candidates.is_empty() {
-                            None
-                        } else {
-                            Some(candidates[rng.random_range(0..candidates.len())])
-                        }
-                    }
-                }
+                marked_requirement(
+                    effective.performance_deficit().row(r),
+                    config.marker_criterion,
+                    &mut rng,
+                )
             })
             .collect();
         projections.push(Projection {
@@ -323,7 +305,7 @@ pub fn compute_projections_with_sampler<
         control.advance(0, 1, 0)?;
     }
     control.check()?;
-    if producing_configuration != domain.stamp_checked(control)? {
+    if !domain.stamp_matches_checked(&producing_configuration, control)? {
         return Err(XRayError::StaleResult);
     }
     Ok(ProjectionResult {
@@ -337,6 +319,46 @@ pub fn compute_projections_with_sampler<
         sampling,
         elapsed_seconds: start.elapsed().as_secs_f64(),
     })
+}
+
+/// Return the performance requirement that marks one bad sample, or `None` when no deficit is positive.
+///
+/// Input: the effective performance deficits of one row that is not rejected, without NaN.
+/// Inactive quantities hold negative infinity there, so they are never marked.
+/// `Worst` returns the first column with the largest positive deficit: a later column replaces the
+/// kept one only when its deficit is strictly larger. `Random` draws one positive column uniformly
+/// with one call `rng.random_range(0..count)`, where `count` is the number of positive columns.
+/// So both criteria need no list of the violated columns, and the random stream is one draw per
+/// row with a violation, in row order.
+pub(crate) fn marked_requirement(
+    deficits: ArrayView1<'_, f64>,
+    criterion: MarkerCriterion,
+    rng: &mut impl Rng,
+) -> Option<usize> {
+    match criterion {
+        MarkerCriterion::Worst => {
+            let mut worst: Option<(usize, f64)> = None;
+            for (column, &deficit) in deficits.iter().enumerate() {
+                if deficit > 0.0 && worst.is_none_or(|(_, largest)| deficit > largest) {
+                    worst = Some((column, deficit));
+                }
+            }
+            worst.map(|(column, _)| column)
+        }
+        MarkerCriterion::Random => {
+            let count = deficits.iter().filter(|&&deficit| deficit > 0.0).count();
+            if count == 0 {
+                return None;
+            }
+            let ordinal = rng.random_range(0..count);
+            deficits
+                .iter()
+                .enumerate()
+                .filter(|&(_, &deficit)| deficit > 0.0)
+                .nth(ordinal)
+                .map(|(column, _)| column)
+        }
+    }
 }
 
 /// Describe retained evaluator arrays without counting samples, labels, or arbitrary metadata.

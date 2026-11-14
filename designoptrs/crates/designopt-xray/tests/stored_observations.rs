@@ -8,8 +8,8 @@ use designopt_sso::TrimmingPasses;
 use designopt_xray::{
     DesignVariable, EvaluatorRegistry, JobControl, JobKind, JobResult, QuantityOfInterest,
     XRayConfig, XRayDomain, XRayError, XRayResourceLimits, XRaySampleData, XRaySession,
-    XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections, stored_evaluation,
-    trim_stored_box,
+    XRaySourceMode, XRayWorker, compute_projections, compute_stored_projections,
+    compute_stored_trim, stored_evaluation, trim_stored_box,
 };
 use ndarray::{Array2, ArrayView2, array};
 
@@ -142,11 +142,11 @@ fn stored_edits_keep_freshness_and_stamp_texts_exact() {
     assert!(!session.projections_current());
     let stamp = session.domain.stamp().unwrap();
     assert_eq!(
-        stamp.configuration,
+        *stamp.configuration,
         serde_json::to_string(session.domain.config()).unwrap()
     );
     assert_eq!(
-        stamp.numerical_configuration,
+        *stamp.numerical_configuration,
         session.domain.config().numerical_configuration().unwrap()
     );
 }
@@ -481,6 +481,29 @@ fn optimization_job_trims_stored_rows_and_partial_options_keep_the_stored_defaul
             "{rejected}: {error}"
         );
     }
+}
+
+/// A stored trim checks its job clock: a cancelled clock stops it with `Cancelled`, and a running
+/// clock gives the box of `trim_stored_box`. This protects against a trim job that ignores Cancel
+/// and the deadline, and so commits a box after the deadline.
+#[test]
+fn stored_trim_job_follows_its_job_clock() {
+    let points = array![[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [1.0, 1.0, 1.0]];
+    let performance = array![[0.0], [2.0], [0.0]];
+    let physical = array![[-1.0], [-1.0], [-1.0]];
+    let domain = stored_domain(&points, &performance, &physical);
+    let running = JobControl::new(30.0).unwrap();
+    let trim = compute_stored_trim(&domain, 0, &running).unwrap();
+    assert_eq!(
+        trim.result.candidate_box,
+        trim_stored_box(&domain, None, 0).unwrap().candidate_box
+    );
+    let cancelled = JobControl::new(30.0).unwrap();
+    cancelled.cancel();
+    assert!(matches!(
+        compute_stored_trim(&domain, 0, &cancelled),
+        Err(XRayError::Cancelled)
+    ));
 }
 
 /// Protects the shared literal forms of `physical_feasibility_columns` in the reader and the writer.

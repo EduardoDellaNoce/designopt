@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::evaluator::{masked_evaluation, validate_batch};
+use crate::evaluator::{masked_deficits, masked_evaluation, validate_batch};
 use crate::{
     ConfigurationStamp, ConfigurationStatus, JobControl, ProjectionResult, Result, XRayConfig,
     XRayDomain, XRayError, XRayEvaluator,
@@ -339,18 +339,27 @@ impl XRaySession {
                 .is_some_and(|x| self.domain.stamp_matches(x).unwrap_or(false))
     }
     /// Commit complete current projection evidence atomically. A rejected result leaves all retained evidence unchanged.
+    /// The result must match the live domain, and `check_projection_record` must accept it.
     pub fn commit_projections(&mut self, result: ProjectionResult) -> Result<()> {
-        if result.producing_configuration != self.domain.stamp()? {
+        if !self.domain.stamp_matches(&result.producing_configuration)? {
             return Err(XRayError::StaleResult);
         }
-        validate_projections(&result)?;
-        if serde_json::to_string(&result.configuration)
-            .map_err(|e| XRayError::InvalidInput(e.to_string()))?
-            != result.producing_configuration.configuration
-        {
-            return Err(XRayError::InvalidInput(
-                "projection configuration differs from its producing declaration".into(),
-            ));
+        check_projection_record(&result)?;
+        self.projection_result = Some(result);
+        self.selected = None;
+        Ok(())
+    }
+    /// Commit a projection result that a worker started with `XRayWorker::start_with_checked_records`
+    /// produced. That worker ran `check_projection_record` on the result in its own thread, so this
+    /// commit only checks that the result still matches the live domain.
+    ///
+    /// The checks of the record depend only on the record, so running them in the worker gives the
+    /// same answer as running them here. A record that fails them arrives as a job error with the
+    /// same text. The window thread then does no pass over the samples or stored rows.
+    #[cfg(feature = "gui")]
+    pub(crate) fn commit_checked_projections(&mut self, result: ProjectionResult) -> Result<()> {
+        if !self.domain.stamp_matches(&result.producing_configuration)? {
+            return Err(XRayError::StaleResult);
         }
         self.projection_result = Some(result);
         self.selected = None;
@@ -358,14 +367,14 @@ impl XRaySession {
     }
     /// Install a complete current optimization candidate and its evidence. Earlier projection evidence becomes historical.
     pub fn commit_optimization(&mut self, result: OptimizationResult) -> Result<()> {
-        if result.producing_configuration != self.domain.stamp()? {
+        if !self.domain.stamp_matches(&result.producing_configuration)? {
             return Err(XRayError::StaleResult);
         }
-        if result.configuration.numerical_configuration()?
-            != result.producing_configuration.numerical_configuration
-            || serde_json::to_string(&result.configuration)
+        if *result.configuration.numerical_configuration()?
+            != *result.producing_configuration.numerical_configuration
+            || *serde_json::to_string(&result.configuration)
                 .map_err(|error| XRayError::InvalidInput(error.to_string()))?
-                != result.producing_configuration.configuration
+                != *result.producing_configuration.configuration
         {
             return Err(XRayError::InvalidInput(
                 "optimization inputs differ from their producing declaration".into(),
@@ -384,7 +393,7 @@ impl XRaySession {
     /// Install the box of a stored trim whose producing configuration still matches.
     /// A stored trim has no iteration evidence. Earlier projection evidence becomes historical.
     pub fn commit_stored_trim(&mut self, trim: crate::StoredTrimResult) -> Result<()> {
-        if trim.producing_configuration != self.domain.stamp()? {
+        if !self.domain.stamp_matches(&trim.producing_configuration)? {
             return Err(XRayError::StaleResult);
         }
         self.domain.set_solution_box(&trim.result.candidate_box)?;
@@ -463,11 +472,44 @@ impl XRaySession {
     }
 }
 
+/// Check a projection record before a commit: `validate_projections`, and then that its configuration
+/// serializes to the configuration text of its producing stamp.
+/// The checks read only the record, so any thread can run them. Errors name the first failed check.
+pub(crate) fn check_projection_record(result: &ProjectionResult) -> Result<()> {
+    validate_projections(result)?;
+    if *serde_json::to_string(&result.configuration)
+        .map_err(|e| XRayError::InvalidInput(e.to_string()))?
+        != *result.producing_configuration.configuration
+    {
+        return Err(XRayError::InvalidInput(
+            "projection configuration differs from its producing declaration".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Return whether `matrix` equals the listed rows of `source`, in list order.
+/// The answer equals `*matrix == source.select(Axis(0), rows)`, without the copy of the selected rows.
+/// Input: row indices below `source.nrows()`.
+fn rows_match(matrix: &Array2<f64>, source: ArrayView2<'_, f64>, rows: &[usize]) -> bool {
+    matrix.dim() == (rows.len(), source.ncols())
+        && rows
+            .iter()
+            .enumerate()
+            .all(|(row, &index)| matrix.row(row) == source.row(index))
+}
+
 /// Validate imported or externally supplied projection structure, dimensions, declared work, and finite samples.
+/// For stored observations, the eligible rows of every pair are selected once and each panel is
+/// compared with its source rows in place. The stored values are scanned once, by `XRayConfig::validate`.
 pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     result.configuration.validate()?;
     let config = &result.configuration;
-    let mut expected_plan = config.plan_workload()?;
+    let stored_data = config.sample_data.as_ref();
+    let (mut expected_plan, pair_rows) = match stored_data {
+        Some(data) => config.stored_work_plan(crate::stored::rows_of_pairs(data, config)?)?,
+        None => (config.plan_workload()?, Vec::new()),
+    };
     if let Some(projection) = result.projections.first() {
         expected_plan.numeric_channel_layout = crate::projection::numeric_layout(
             config.quantities.len(),
@@ -497,12 +539,10 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
     } else {
         drawn * config.samples_per_pair.div_ceil(config.batch_size)
     };
-    let source_evaluation = if stored {
-        Some(crate::stored::stored_evaluation_for_config(config)?)
-    } else {
-        None
-    };
-    if config.numerical_configuration()? != result.producing_configuration.numerical_configuration
+    let source_deficits = stored_data
+        .map(|data| crate::stored::stored_deficits(data, config))
+        .transpose()?;
+    if *config.numerical_configuration()? != *result.producing_configuration.numerical_configuration
         || result.sampling.calls != expected_sampling_calls
         || result.sampling.returned_rows != expected_sampling_rows
         || (stored && result.sampling.prediction_work.is_some())
@@ -601,26 +641,29 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
         {
             return Err(XRayError::InvalidInput("projection activation, batches, or numeric layout disagrees with its producing inputs".into()));
         }
-        if let (Some(data), Some(output)) = (&config.sample_data, &source_evaluation) {
-            let rows = crate::projection_row_indices(config, pair)?;
-            if p.source_indices.as_ref() != Some(&rows)
-                || p.samples != data.design_samples().select(ndarray::Axis(0), &rows)
-                || p.performance_deficit
-                    != output
-                        .evaluation
-                        .performance_deficit()
-                        .select(ndarray::Axis(0), &rows)
-                || p.physical_deficit
-                    != output
-                        .evaluation
-                        .physical_feasibility_deficit()
-                        .select(ndarray::Axis(0), &rows)
+        if let (Some(data), Some(deficits)) = (stored_data, &source_deficits) {
+            let rows = &pair_rows[panel];
+            let measure_matches = |measure: &Option<Array2<f64>>, source: ArrayView2<'_, f64>| {
+                measure
+                    .as_ref()
+                    .is_some_and(|measure| rows_match(measure, source, rows))
+            };
+            if p.source_indices.as_ref() != Some(rows)
+                || !rows_match(&p.samples, data.design_samples(), rows)
+                || !rows_match(
+                    &p.performance_deficit,
+                    deficits.performance_deficit().view(),
+                    rows,
+                )
+                || !rows_match(
+                    &p.physical_deficit,
+                    deficits.physical_feasibility_deficit().view(),
+                    rows,
+                )
                 || !p.numeric_channels.is_empty()
                 || (config.retain_raw_measures
-                    && (p.performance_measure.as_ref()
-                        != Some(&data.performance_measures().select(ndarray::Axis(0), &rows))
-                        || p.physical_measure.as_ref()
-                            != Some(&data.physical_measures().select(ndarray::Axis(0), &rows))))
+                    && (!measure_matches(&p.performance_measure, data.performance_measures())
+                        || !measure_matches(&p.physical_measure, data.physical_measures())))
                 || (!config.retain_raw_measures
                     && (p.performance_measure.is_some() || p.physical_measure.is_some()))
             {
@@ -642,8 +685,8 @@ pub(crate) fn validate_projections(result: &ProjectionResult) -> Result<()> {
                 ));
             }
         }
-        let raw = DesignEvaluation::new(p.performance_deficit.clone(), p.physical_deficit.clone())?;
-        let effective = masked_evaluation(&raw, config)?;
+        // The shape and NaN checks above passed, so one copy of each deficit matrix suffices.
+        let effective = masked_deficits(&p.performance_deficit, &p.physical_deficit, config)?;
         let labels = label_evaluation(&effective, config.requirement_space)?;
         if p.score != labels.score.to_vec()
             || p.is_good_performance != labels.is_good_performance.to_vec()

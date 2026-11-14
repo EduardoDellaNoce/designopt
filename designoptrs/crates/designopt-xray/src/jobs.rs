@@ -144,6 +144,10 @@ struct ActiveJob {
     handle: JoinHandle<Result<JobProgress>>,
     control: JobControl,
     kind: JobKind,
+    /// The worker ran `check_projection_record` on a projection result before it returned it.
+    /// Only the native window reads it, so a build without the `gui` feature does not.
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    checked_records: bool,
 }
 
 /// Own at most one worker. No result can change the live session without an explicit commit.
@@ -176,6 +180,9 @@ impl XRayWorker {
     }
     /// Start one job against a copied domain using a fresh registered Rust model instance.
     /// Reject concurrent starts. Factory construction runs in the worker and its panic becomes a typed failure.
+    /// A model projection job is admitted here with `XRayConfig::plan_workload`. A stored projection
+    /// job is planned by the worker: after `validate`, its plan has no other error, and the worker
+    /// reports any error with the same text. So the window thread does no pass over the stored rows.
     pub fn start(
         &mut self,
         kind: JobKind,
@@ -183,13 +190,40 @@ impl XRayWorker {
         registry: &EvaluatorRegistry,
         seed: u64,
     ) -> Result<()> {
+        self.start_job(kind, domain, registry, seed, false)
+    }
+
+    /// Start a job as `start` does. A projection job also runs `check_projection_record` on its
+    /// result in the worker thread, and returns a failed check as its error. Commit such a result
+    /// with `XRaySession::commit_checked_projections`, which then only checks staleness.
+    /// The window uses this form, so its thread does not validate the samples of a result.
+    #[cfg(feature = "gui")]
+    pub(crate) fn start_with_checked_records(
+        &mut self,
+        kind: JobKind,
+        domain: &XRayDomain,
+        registry: &EvaluatorRegistry,
+        seed: u64,
+    ) -> Result<()> {
+        self.start_job(kind, domain, registry, seed, true)
+    }
+
+    /// Start a job; `checked_records` selects the record check of a projection result in the worker.
+    fn start_job(
+        &mut self,
+        kind: JobKind,
+        domain: &XRayDomain,
+        registry: &EvaluatorRegistry,
+        seed: u64,
+        checked_records: bool,
+    ) -> Result<()> {
         if self.is_busy() {
             return Err(XRayError::Worker(
                 "a previous calculation still owns the worker".into(),
             ));
         }
         domain.config().validate()?;
-        if kind == JobKind::Projections {
+        if kind == JobKind::Projections && domain.config().sample_data.is_none() {
             domain.config().plan_workload()?;
         }
         let control = JobControl::new(domain.config().limits.maximum_wall_time_seconds)?;
@@ -201,29 +235,39 @@ impl XRayWorker {
         let handle = std::thread::Builder::new()
             .name("designopt-xray".into())
             .spawn(move || {
+                // A checked projection result passes `check_projection_record` before it is returned.
+                let projections = |result: Result<ProjectionResult>| {
+                    let result = result?;
+                    if checked_records {
+                        crate::session::check_projection_record(&result)?;
+                    }
+                    Ok(JobResult::Projections(Box::new(result)))
+                };
                 let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     if domain.config().sample_data.is_some() {
                         return match kind {
-                            JobKind::Projections => {
-                                crate::compute_stored_projections(&domain, seed, &worker_control)
-                                    .map(|result| JobResult::Projections(Box::new(result)))
+                            JobKind::Projections => projections(crate::compute_stored_projections(
+                                &domain,
+                                seed,
+                                &worker_control,
+                            )),
+                            JobKind::Optimization => {
+                                crate::compute_stored_trim(&domain, seed, &worker_control)
+                                    .map(|result| JobResult::StoredTrim(Box::new(result)))
                             }
-                            JobKind::Optimization => crate::compute_stored_trim(&domain, seed)
-                                .map(|result| JobResult::StoredTrim(Box::new(result))),
                         };
                     }
                     let mut evaluator = registry.create_for_domain(&domain)?;
                     match kind {
                         JobKind::Projections => {
                             let mut sampler = registry.samplers.create_for_domain(&domain)?;
-                            compute_projections_with_sampler(
+                            projections(compute_projections_with_sampler(
                                 &domain,
                                 evaluator.as_mut(),
                                 sampler.as_mut(),
                                 seed,
                                 &worker_control,
-                            )
-                            .map(|result| JobResult::Projections(Box::new(result)))
+                            ))
                         }
                         JobKind::Optimization => {
                             compute_optimization(&domain, evaluator.as_mut(), seed, &worker_control)
@@ -247,8 +291,16 @@ impl XRayWorker {
             handle,
             control,
             kind,
+            checked_records,
         });
         Ok(())
+    }
+    /// Read a completed result as `poll` does, with whether the worker checked a projection record.
+    /// `true` means that the job was started with `start_with_checked_records`.
+    #[cfg(feature = "gui")]
+    pub(crate) fn poll_with_checked_records(&mut self) -> Option<(Result<JobResult>, bool)> {
+        let checked_records = self.active.as_ref()?.checked_records;
+        self.poll().map(|result| (result, checked_records))
     }
     /// Read a completed result without waiting. Explicit cancellation discards queued results too.
     /// Completion-time checks enforce deadlines independently of when the caller reads the message.

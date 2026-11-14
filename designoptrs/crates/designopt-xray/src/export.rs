@@ -137,7 +137,7 @@ impl XRaySession {
         }];
         let options = PlotOptions {
             title: format!(
-                "{} × {} — {} evidence",
+                "{} Ã— {} â€” {} evidence",
                 va.label(),
                 vb.label(),
                 if config.sample_data.is_some() {
@@ -230,40 +230,49 @@ impl XRaySession {
         }
         let mut bytes = Vec::new();
         append_csv_row(&mut bytes, &header);
+        // A name is the same on every row, so each name is made spreadsheet-safe once.
+        let quantity_names: Vec<String> = config
+            .quantities
+            .iter()
+            .map(|quantity| spreadsheet_safe(&quantity.name))
+            .collect();
         for (i, p) in result.projections.iter().enumerate() {
+            let x_name = spreadsheet_safe(&config.variables[p.pair[0]].name);
+            let y_name = spreadsheet_safe(&config.variables[p.pair[1]].name);
             for r in 0..p.samples.nrows() {
-                let mut row = vec![
-                    i.to_string(),
-                    r.to_string(),
-                    spreadsheet_safe(&config.variables[p.pair[0]].name),
-                    spreadsheet_safe(&config.variables[p.pair[1]].name),
-                ];
-                row.extend(p.samples.row(r).iter().map(f64::to_string));
-                row.extend(
-                    [
-                        p.is_good_performance[r],
-                        p.is_physically_feasible[r],
-                        p.is_acceptable[r],
-                        p.is_useful[r],
-                        p.model_rejected[r],
-                    ]
-                    .iter()
-                    .map(bool::to_string),
-                );
-                row.push(p.violated_requirement[r].map_or_else(String::new, |q| {
-                    spreadsheet_safe(&config.quantities[q].name)
-                }));
-                row.push(p.score[r].to_string());
+                let mut row = CsvRow::new(&mut bytes);
+                row.value(i);
+                row.value(r);
+                row.text(&x_name);
+                row.text(&y_name);
+                for value in p.samples.row(r) {
+                    row.value(value);
+                }
+                for flag in [
+                    p.is_good_performance[r],
+                    p.is_physically_feasible[r],
+                    p.is_acceptable[r],
+                    p.is_useful[r],
+                    p.model_rejected[r],
+                ] {
+                    row.value(flag);
+                }
+                row.text(p.violated_requirement[r].map_or("", |q| quantity_names[q].as_str()));
+                row.value(p.score[r]);
                 for channel in [&p.performance_deficit, &p.physical_deficit] {
-                    row.extend(channel.row(r).iter().map(f64::to_string));
+                    for value in channel.row(r) {
+                        row.value(value);
+                    }
                 }
-                if let Some(channel) = &p.performance_measure {
-                    row.extend(channel.row(r).iter().map(f64::to_string));
+                for channel in [&p.performance_measure, &p.physical_measure]
+                    .into_iter()
+                    .flatten()
+                {
+                    for value in channel.row(r) {
+                        row.value(value);
+                    }
                 }
-                if let Some(channel) = &p.physical_measure {
-                    row.extend(channel.row(r).iter().map(f64::to_string));
-                }
-                append_csv_row(&mut bytes, &row);
+                row.end();
             }
         }
         Ok(bytes)
@@ -317,7 +326,7 @@ impl XRaySession {
                 .optimization_configuration
                 .as_ref()
                 .is_none_or(|stamp| {
-                    stamp.numerical_configuration != archived_numerical_configuration
+                    *stamp.numerical_configuration != *archived_numerical_configuration
                 })
         {
             return Err(XRayError::StaleResult);
@@ -340,13 +349,13 @@ impl XRaySession {
         let identity = session.domain.identity();
         if let Some(mut p) = archive.projections {
             crate::session::validate_projections(&p)?;
-            if serde_json::to_string(&p.configuration)
+            if *serde_json::to_string(&p.configuration)
                 .map_err(|e| XRayError::InvalidInput(e.to_string()))?
-                != p.producing_configuration.configuration
-                || p.configuration.numerical_configuration()?
-                    != p.producing_configuration.numerical_configuration
-                || p.producing_configuration.numerical_configuration
-                    != archived_numerical_configuration
+                != *p.producing_configuration.configuration
+                || *p.configuration.numerical_configuration()?
+                    != *p.producing_configuration.numerical_configuration
+                || *p.producing_configuration.numerical_configuration
+                    != *archived_numerical_configuration
             {
                 return Err(XRayError::StaleResult);
             }
@@ -523,27 +532,70 @@ fn spreadsheet_safe(name: &str) -> String {
 }
 
 /// Append one complete CSV row without a resource cap or an output-sized table of formatted strings.
-/// Quote commas, quotes, and line breaks. A double quote inside a quoted field is escaped by doubling it.
+/// Each field is quoted as `append_csv_text` quotes it.
 fn append_csv_row(output: &mut Vec<u8>, fields: &[String]) {
-    for (index, field) in fields.iter().enumerate() {
-        if index > 0 {
-            output.push(b',');
-        }
-        let quote = field
-            .bytes()
-            .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
-        if quote {
-            output.push(b'"');
-        }
-        for &byte in field.as_bytes() {
-            output.push(byte);
-            if quote && byte == b'"' {
-                output.push(b'"');
-            }
-        }
-        if quote {
+    let mut row = CsvRow::new(output);
+    for field in fields {
+        row.text(field);
+    }
+    row.end();
+}
+
+/// Append one text field. Quote a field that holds a comma, a quote, or a line break.
+/// A double quote inside a quoted field is escaped by doubling it.
+fn append_csv_text(output: &mut Vec<u8>, field: &str) {
+    let quote = field
+        .bytes()
+        .any(|byte| matches!(byte, b',' | b'"' | b'\r' | b'\n'));
+    if quote {
+        output.push(b'"');
+    }
+    for &byte in field.as_bytes() {
+        output.push(byte);
+        if quote && byte == b'"' {
             output.push(b'"');
         }
     }
-    output.push(b'\n');
+    if quote {
+        output.push(b'"');
+    }
+}
+
+/// One CSV row that is written directly into the output bytes, field by field.
+/// A comma separates the fields. `end` closes the row with a line break.
+struct CsvRow<'a> {
+    output: &'a mut Vec<u8>,
+    empty: bool,
+}
+
+impl<'a> CsvRow<'a> {
+    /// Start a row at the end of `output`.
+    fn new(output: &'a mut Vec<u8>) -> Self {
+        Self {
+            output,
+            empty: true,
+        }
+    }
+    /// Write the comma before every field except the first.
+    fn separator(&mut self) {
+        if !self.empty {
+            self.output.push(b',');
+        }
+        self.empty = false;
+    }
+    /// Append an index, a Boolean value, or a float with its `Display` text, as `to_string` writes it.
+    /// That text holds only digits, signs, a point, `inf`, `NaN`, `true`, or `false`, so it needs no quotes.
+    fn value(&mut self, value: impl std::fmt::Display) {
+        self.separator();
+        write!(self.output, "{value}").expect("writing to a byte vector cannot fail");
+    }
+    /// Append a text field with the quoting of `append_csv_text`.
+    fn text(&mut self, field: &str) {
+        self.separator();
+        append_csv_text(self.output, field);
+    }
+    /// Close the row with a line break.
+    fn end(self) {
+        self.output.push(b'\n');
+    }
 }

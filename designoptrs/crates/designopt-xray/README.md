@@ -62,6 +62,8 @@ The optional native GUI also opens stored sources. It shows a read-only `Stored 
 It names the response `Stored response` and the rejected category `Rejected row`.
 Update Plot selects and labels the stored rows. The GUI Optimize command runs `trim_stored_box` with the stored defaults, without a model, and installs its box.
 A native worker `JobKind::Optimization` job returns `JobResult::StoredTrim`. `XRaySession::commit_stored_trim` installs the box.
+`compute_stored_trim` checks the job clock between the trimming stages, so Cancel and the deadline stop a stored trim at its next stage.
+A trim that ends after the deadline returns `DeadlineExceeded` and installs no box. One trimmer stage cannot be interrupted.
 
 The workbook reader accepts an optional `Stored Samples` sheet when the evaluator ID is blank.
 Its design and performance headers match record names exactly, including case and punctuation.
@@ -74,6 +76,8 @@ A large or malformed stored sheet cannot block the replacement, and its physical
 The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
 `configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
 `has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
+`read_xray_workbook_with_data` takes the values that `read_xlsx` already read from the file and reads only the cell fills again.
+The command line and the window use it, so a workbook open reads and parses the values once.
 
 The Rust Python binding exposes `XRaySampleData` and
 `XRayDomain.from_samples(sample_data, configuration_json)`.
@@ -271,13 +275,16 @@ Configuration stamps describe declared inputs. They cannot verify hidden model s
 Use an explicit evaluator version and declare all numerical inputs in the configuration.
 `ConfigurationStamp::configuration` retains full producing metadata.
 `numerical_configuration` and the optional collaborator declarations control numerical stamp comparisons.
-A domain serializes both configuration texts at most once per installed configuration, at its first stamp, and later stamps copy them.
+Both texts are shared, read-only strings (`Arc<str>`). Their serialized form is plain JSON text.
+A domain serializes both configuration texts at most once per installed configuration, at its first stamp, and later stamps share them.
+A clone of a domain, such as the snapshot of a background job, shares these texts too, so the window does not serialize again what the job serialized.
 A stored configuration holds every observation, so this keeps a stamp cheap. The domain keeps both texts in memory.
-`XRayDomain::stamp_matches` gives the result of `stamp()? == *stamp` without a copy of the texts.
-A stamp of another revision cannot match, so the check then needs no texts. The freshness checks of `XRaySession` use it.
+`XRayDomain::stamp_matches` gives the result of `stamp()? == *stamp` without building a stamp.
+A stamp of another revision cannot match, so the check then needs no texts. The freshness checks and the commits of `XRaySession`, and the stale checks of the jobs, use it.
 Clones of `XRaySampleData` share their observations. A configuration edit therefore copies no stored row, and the
 revision check serializes the other numerical fields only. A bound edit with stored observations therefore copies and
-serializes no stored row. It still validates every row. With 50,000 stored rows, a bound edit takes less than a hundredth of the time of a version that serialized every row.
+serializes no stored row. When the edit keeps the shared observations, its validation compares only their names and widths:
+the installed configuration passed the value scan, and the values cannot change. With 50,000 stored rows, a bound edit takes less than a hundredth of the time of a version that serialized every row.
 Do not compare full display JSON to decide numerical freshness.
 Native ChaCha8 seeds replay native draws for fixed versions and inputs.
 They do not reproduce NumPy random draws.
@@ -341,6 +348,7 @@ Cancellation and time limits are cooperative.
 Projection checks occur between batches and pairs, including after each model call.
 Sampler and declared-input observer returns also pass elapsed-time checks before any subsequent model call.
 SSO checks occur through its evaluator adapter and iteration callback.
+Stored trim checks occur between its stages and after the trimmer. No check occurs inside a trimming pass.
 No check can interrupt model code already running.
 A model call that never returns can keep a worker active indefinitely.
 Closing the application requests cancellation and detaches the worker without waiting.
@@ -391,6 +399,11 @@ The lower row holds these controls:
   **History** lists the earlier status messages with their age, and its label counts them.
 - A short notice states whether the shown samples match the current inputs. Stored data says `Rows match the current inputs`.
   Its hover text holds the complete notice. A click on the notice or on **Details**, or Enter while it has the focus, keeps that explanation open until **Close**.
+  The window compares the inputs at most ten times per second while they change. The edited-field marks, the class-table note,
+  the Values from Plot hint, the optimization state in Post-processing, and the enablement of **Save figures and data** use the
+  last comparison. Selection, Save, and commits compare again themselves. A window edit takes effect at the next frame.
+  A declared collaborator input can change without an event. With such a live input observer, the idle window compares every
+  0.5 s, so these marks follow such a change at most 0.5 s later. Without one, the idle window draws no periodic frame.
 - **Samples per projection** sets the samples of each projection. While a job runs, its label says that it holds the requested count. A stored source shows `Stored rows: N` instead.
 
 Above the projections, a header names the source of the shown samples. It holds the display controls.

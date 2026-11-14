@@ -96,8 +96,32 @@ pub fn read_xray_workbook(
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
     let data = read_xlsx(&path, workbook_limits)?;
+    read_xray_workbook_with_data(
+        path,
+        &data,
+        evaluator_id,
+        evaluator_version,
+        limits,
+        workbook_limits,
+    )
+}
+
+/// Read a workbook as `read_xray_workbook` does, with its values already read by `read_xlsx` from `path`.
+///
+/// Input: `data`, the value tree of the file at `path`. This reader reads only the cell fills of the
+/// quantity sheet from `path`, so a caller that has the values, for example to test
+/// `has_stored_samples` before it chooses the evaluator, does not read and parse the file again.
+/// Output: the same validated configuration as `read_xray_workbook` for the same file and arguments.
+pub fn read_xray_workbook_with_data(
+    path: impl AsRef<Path>,
+    data: &WorkbookData,
+    evaluator_id: &str,
+    evaluator_version: &str,
+    limits: &XRayResourceLimits,
+    workbook_limits: &WorkbookLimits,
+) -> Result<XRayConfig> {
     let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
-    configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
+    configuration_with_fills(data, evaluator_id, evaluator_version, limits, None, &fills)
 }
 
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
