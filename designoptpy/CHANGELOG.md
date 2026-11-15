@@ -187,3 +187,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   evaluated the base design again in every iteration. The repaired designs, margins, and solver statuses do not change.
   Result-signal change: the repair makes about one model evaluation fewer per iteration; on the five stored starts,
   755 to 1017 instead of 799 to 1078 model evaluations.
+- Add `UavFamilyOptions.search_history_limit` (default `None`) and the keyword `history_limit` of `hybrid_family_optimizer`.
+  Before, every pattern search of the study (cost searches, recoveries, and independent-design searches) kept one record per iteration
+  with its poll matrix in the result. A positive limit keeps only the latest records (`PatternSearchOptions.history_limit`).
+  Designs, costs, and evaluation counts do not change; only the stored diagnostics are shorter. The default keeps every record.
+  In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records.

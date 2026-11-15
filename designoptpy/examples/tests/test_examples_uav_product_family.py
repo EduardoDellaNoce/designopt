@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -33,6 +34,7 @@ from examples.application_examples.uav_product_family import (
     FAST_FIRST_RUN,
     METAHEURISTIC_STREAM,
     SOLUTION_SPACE_STREAM,
+    HybridSearchOutput,
     UavFamilyOptions,
     UavFamilyResult,
     _cost_function,
@@ -250,6 +252,56 @@ def test_hybrid_search_returns_a_boundary_optimum_inside_the_constraint() -> Non
     assert result.cost <= -1.0 + 3e-4
     output = result.output
     assert getattr(output, "returned_phase", None) in ("search", "refinement")
+
+
+def test_search_history_limit_keeps_the_search_and_shortens_its_record() -> None:
+    """A history limit keeps the design, cost, and iterations, and stores the latest records.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The pattern search reads no stored record, so the limit changes only what the result
+    keeps. Minimizing the squared distance from ``(0.3, 0.7)`` in the unit square takes many
+    iterations, so a limit of two drops records.
+
+    Regression: a history limit that changes a search decision or keeps every record.
+    """
+
+    def objective(design: np.ndarray) -> float:
+        """Return the squared distance of one design from (0.3, 0.7).
+
+        Parameters
+        ----------
+        design : np.ndarray
+            Design of shape (2,) inside the unit square.
+
+        Returns
+        -------
+        float
+            Squared Euclidean distance from (0.3, 0.7).
+        """
+        return float(np.sum((design - np.array([0.3, 0.7])) ** 2))
+
+    results = [
+        hybrid_family_optimizer(
+            objective, np.array([0.9, 0.1]), np.zeros(2), np.ones(2), None, history_limit=limit
+        )
+        for limit in (None, 2)
+    ]
+    outputs = [result.output for result in results]
+    assert all(isinstance(output, HybridSearchOutput) for output in outputs)
+    full, short = (cast(HybridSearchOutput, output).search for output in outputs)
+    assert full.n_iterations == short.n_iterations > 2
+    assert len(full.history) > 2 and len(short.history) == 2
+    assert results[1].cost == results[0].cost
+    np.testing.assert_array_equal(results[1].design, results[0].design)
+    np.testing.assert_array_equal(short.history[-1].point, full.history[-1].point)
 
 
 def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(

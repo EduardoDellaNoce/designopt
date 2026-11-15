@@ -282,6 +282,9 @@ Cost searches:
   The genetic runs of step 6 keep the joint search, because the library optimizer does not receive the assignment.
   On regions of 10 iterations with 100 samples (11 component assignments), the component cost searches of step 3 took about 22 s instead of 47 s, with equal or lower costs.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
+- `search_history_limit=None` (default) keeps every iteration record of each pattern search in the result: the poll designs, objectives, and violations.
+  A positive value keeps only the latest records. Designs, costs, and evaluation counts do not change, and no step reads the history.
+  In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records (3,327 of 252,890 floats).
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 
 Defaults and run time:

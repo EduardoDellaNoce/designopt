@@ -319,6 +319,13 @@ class UavFamilyOptions:
         tolerances; a nonconvex group problem can end in another local minimum. The candidate
         records hold the check of the assembled design, not a joint search output. The
         genetic runs of step 6 keep the joint search.
+    search_history_limit : int or None, default=None
+        Most iteration records that each pattern search of the study keeps in its result: the
+        cost searches of steps 3, 4, and 6, the recoveries of step 4, and the
+        independent-design searches of step 7. ``None`` keeps every record, each with the
+        poll designs, objectives, and violations of one iteration. A small value lowers the
+        memory of the result. The search decisions, designs, costs, and evaluation counts do
+        not change, and no step reads this history; only the stored diagnostics are shorter.
     workers : int, default=1
         Worker processes of step 2. ``1`` grows the solution spaces of the products one after
         another in this process. A larger value grows them in a process pool, at most one
@@ -368,6 +375,7 @@ class UavFamilyOptions:
     metaheuristic_generations: int = 20
     share_metaheuristic_answers: bool = False
     separable_group_searches: bool = False
+    search_history_limit: int | None = None
     workers: int = 1
 
     def __post_init__(self) -> None:
@@ -401,7 +409,11 @@ class UavFamilyOptions:
         for name in positive:
             if not _is_integer(getattr(self, name), 1):
                 raise ValueError(f"{name} must be a positive integer")
-        for name in ("compensation_seed_attempts", "family_max_evaluations"):
+        for name in (
+            "compensation_seed_attempts",
+            "family_max_evaluations",
+            "search_history_limit",
+        ):
             value = getattr(self, name)
             if value is not None and not _is_integer(value, 1):
                 raise ValueError(f"{name} must be a positive integer or None")
@@ -785,6 +797,7 @@ def hybrid_family_optimizer(
     refine: bool = True,
     constraint_backoff: float = 0.0,
     refinement_iterations: int = 100,
+    history_limit: int | None = None,
 ) -> SubproblemResult:
     """Minimize a cost by pattern search, refine it with SLSQP, and return the better design.
 
@@ -828,6 +841,10 @@ def hybrid_family_optimizer(
         inward by at most half their width (step 2).
     refinement_iterations : int, default=100
         SLSQP iteration limit.
+    history_limit : int or None, default=None
+        Most iteration records that the pattern-search result keeps (the latest ones).
+        ``None`` keeps every record. The search decisions, the design, and the evaluation
+        counts do not depend on it.
 
     Returns
     -------
@@ -923,6 +940,7 @@ def hybrid_family_optimizer(
         options=PatternSearchOptions(
             max_iterations=100 * dimension,
             max_evaluations=_UNLIMITED_EVALUATIONS if max_evaluations is None else max_evaluations,
+            history_limit=history_limit,
         ),
     )
     search_design = np.asarray(search.point, dtype=np.float64).reshape(-1)
@@ -1551,6 +1569,7 @@ def box_family_search(
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": 0.0,
             "refinement_iterations": settings.refinement_iterations,
+            "history_limit": settings.search_history_limit,
         }
         hull = hull_constraint(name, data_folder=settings.feasibility_data_folder)
         if settings.separable_group_searches:
@@ -1750,6 +1769,7 @@ def component_family_search(
             "constraint_tolerance": settings.constraint_tolerance,
             "constraint_backoff": settings.constraint_backoff,
             "refinement_iterations": settings.refinement_iterations,
+            "history_limit": settings.search_history_limit,
         }
         hull = hull_constraint(name, data_folder=settings.feasibility_data_folder)
         optimizer: Callable[..., SubproblemResult] = hybrid_family_optimizer
@@ -2448,6 +2468,7 @@ def _propose_recovery(
         max_evaluations=settings.recovery_max_evaluations,
         constraint_tolerance=settings.constraint_tolerance,
         refinement_iterations=settings.refinement_iterations,
+        history_limit=settings.search_history_limit,
     )
     candidate = start if search.design is None else np.asarray(search.design)
     valid, _ = qualify_design(evaluator, candidate, lower, upper)
@@ -2908,6 +2929,7 @@ def metaheuristic_study(
                 "constraint_tolerance": settings.constraint_tolerance,
                 "constraint_backoff": settings.constraint_backoff,
                 "refinement_iterations": settings.refinement_iterations,
+                "history_limit": settings.search_history_limit,
             },
             constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
             common_design=common_design,
@@ -3398,6 +3420,7 @@ def _search_from_start(
             max_evaluations=_UNLIMITED_EVALUATIONS
             if settings.individual_max_evaluations is None
             else settings.individual_max_evaluations,
+            history_limit=settings.search_history_limit,
         ),
     )
     candidate = np.asarray(search.point, dtype=np.float64).reshape(-1)
