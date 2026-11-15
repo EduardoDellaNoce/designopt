@@ -78,8 +78,13 @@ With `StepwiseScreening::Projection`, a step does not fit every trial model.
 It factors the current weighted design `X = QR` once and keeps the residual `e` of the current fit.
 An addition of column `c` scores the reduction `(q'e)^2`, where `q` is the normalized part of `c` orthogonal to `Q`.
 A removal of column `j` scores the increase `beta_j^2 / [(X'X)^-1]_jj`.
-For a full-rank design, these are the exact squared-error changes, so only rounding separates them from refits.
+For a full-rank design, these are the exact squared-error changes, and the screening assumes a rank change of one.
 The best scored candidate is then fit by SVD, and that fit's p-value decides the move and enters the history.
+The SVD rank counts only singular values above `EPSILON * max(rows, columns)` times the largest one.
+A much larger new column raises that cutoff and can discard a small direction of the current design.
+The rank then does not grow, and the refit is untestable, as the same trial is with `StepwiseScreening::Refit`.
+An untestable refit passes the decision to the next ranked candidate, which is fit by SVD in turn.
+Apart from such a rank change, only rounding separates the screened p-values from the refit ones.
 A candidate whose orthogonal part is at most `sqrt(EPSILON)` times its column norm is fit by SVD instead.
 
 `selected_terms(output)` lists zero-based coordinate indices per selected term.

@@ -178,7 +178,9 @@ Optional history records accepted changes and their p-values.
 `StepwiseScreening::Refit` (default) fits every trial model by singular value decomposition (SVD).
 `StepwiseScreening::Projection` scores the candidates of a step from a thin QR basis of the current design:
 additions by the squared projection of the residual on the new orthogonal direction, removals by the downdate
-`beta_j^2 / [(X'X)^-1]_jj`. It refits only the best candidate by SVD, and that refit decides the move.
+`beta_j^2 / [(X'X)^-1]_jj`. It refits the best candidate by SVD, and that refit decides the move.
+An untestable refit passes the decision to the next ranked candidate. This happens when a much larger new column
+raises the SVD rank cutoff `EPSILON * max(rows, columns) * largest singular value`, so the rank does not grow.
 Nearly dependent candidates, with an orthogonal part at most `sqrt(EPSILON)` times their norm, are fit by SVD.
 `least_squares_fits` counts SVD fits, and `screening_projections` counts the scored candidates.
 Tradeoff: screened p-values differ by rounding, so a near tie at a threshold can select other terms.

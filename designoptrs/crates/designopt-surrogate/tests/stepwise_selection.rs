@@ -257,3 +257,58 @@ fn projection_screening_fits_a_nearly_dependent_candidate_by_svd() {
         (4, 3)
     );
 }
+
+/// Return 32 rows where a huge first column hides the intercept from the SVD rank of every model that holds it.
+///
+/// The sign vectors `a`, `b`, `c` and the intercept are orthogonal. The first column `1e20 a` is independent of the
+/// intercept, but its singular value `1e20 sqrt(32)` sets the SVD rank cutoff `EPSILON * 32 * 1e20 sqrt(32)`,
+/// about 4e6. That cutoff discards the directions of the intercept and of `b` (singular values `sqrt(32)`), so each
+/// model with the first column has rank one, no more than the model without it, and its partial F-test is
+/// untestable. The second column `b`
+/// reduces the squared error from 160.32 to 128.32, a partial F statistic of about 7.48 on 1 and 30 degrees of
+/// freedom (p about 0.01). A projection score ranks the first column first, with an F statistic of about 118.8.
+fn huge_column_fixture() -> (Array2<f64>, Array2<f64>) {
+    let sign = |negative: bool| if negative { -1.0 } else { 1.0 };
+    let a = |i: usize| sign(i % 8 < 4);
+    let b = |i: usize| sign(i % 4 < 2);
+    let c = |i: usize| sign(i.is_multiple_of(2));
+    let x = Array2::from_shape_fn((32, 2), |(i, j)| if j == 0 { 1e20 * a(i) } else { b(i) });
+    let y = Array2::from_shape_fn((32, 1), |(i, _)| 2.0 * a(i) + b(i) + 0.1 * c(i));
+    (x, y)
+}
+
+/// Projection screening refits the next ranked candidate when the refit of the best one is untestable.
+/// Protects against a projection step that stops at the intercept because the screening assumed a rank increase
+/// that the SVD fit of a huge column does not have, while Refit mode accepts the next significant addition.
+#[test]
+fn projection_screening_refits_the_next_candidate_when_the_best_refit_is_untestable() {
+    let (x, y) = huge_column_fixture();
+    let fit = |screening| {
+        let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+            upper: StepwiseUpper::Linear,
+            retain_history: true,
+            screening,
+            ..Default::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        model
+    };
+    let refit = fit(StepwiseScreening::Refit);
+    let projection = fit(StepwiseScreening::Projection);
+    assert_eq!(refit.selected_terms(0).unwrap(), [vec![1]].as_slice());
+    assert_eq!(projection.selected_terms(0), refit.selected_terms(0));
+    assert_eq!(projection.coefficients(0), refit.coefficients(0));
+    let refit = &refit.diagnostics.as_ref().unwrap().outputs[0];
+    let output = &projection.diagnostics.as_ref().unwrap().outputs[0];
+    assert_eq!(
+        format!("{:?}", output.history),
+        format!("{:?}", refit.history)
+    );
+    // SVD fits: the intercept model, the untestable refit of the huge column and the accepted refit of the second
+    // column in step one, then the untestable refit of the huge column and the refit of the best removal in step
+    // two. Projections: the two first additions, the huge column again, and the one removal.
+    assert_eq!(
+        (output.least_squares_fits, output.screening_projections),
+        (5, 4)
+    );
+}

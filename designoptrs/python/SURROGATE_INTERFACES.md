@@ -1053,6 +1053,8 @@ projection of the current residual on the normalized part of the candidate colum
 It scores a removal of column `j` by the downdate `beta_j^2 / [(X'X)^-1]_jj`.
 Each score costs about `n * t` operations instead of the `n * t^2` of an SVD fit, for `n` rows and `t` terms.
 The best scored candidate is then refit by SVD, and the refit p-value decides the move.
+An untestable refit passes the decision to the next ranked candidate. This happens when a much larger new column
+raises the SVD rank cutoff `EPSILON * max(rows, columns) * largest singular value`, so the rank does not grow.
 A candidate whose orthogonal part is at most `sqrt(EPSILON)` times its column norm is nearly dependent and is fit by SVD.
 `least_squares_fits` counts the SVD fits. `screening_projections` counts the candidates scored from the basis;
 it is 0 with `"refit"`.

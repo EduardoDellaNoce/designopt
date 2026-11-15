@@ -33,7 +33,7 @@ They retain missing values, actual row/batch counts, and method-specific termina
 Point results separate solver stopping from final qualification; unavailable feasibility remains `None`.
 Stencil plans expose per-sample fitted layouts. Removed scalar layout and distance-policy interfaces have no aliases.
 GP options use original-unit standard deviations and unconstrained log-coordinate optimization.
-X-Ray schema 4 preserves typed numeric channels and portable metadata availability.
+X-Ray session schema 5 preserves typed numeric channels and portable metadata availability. Other session schemas are rejected.
 Shared Python schemas and exports remain root-owned integration work; source descriptions do not establish qualification.
 Live Python region and model providers remain on their creating thread.
 A native region with a Python provider can cross threads, but a query outside the creating thread fails without a Python call.
@@ -51,5 +51,6 @@ Component trimming defaults to `"reduced"` passes, as in DesignOptPy. Budgets of
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.
-Source-aware work plans, source row indices, and session schema 4 keep that evidence separate from model predictions.
+Source-aware work plans, source row indices, and session schema 5 keep that evidence separate from model predictions.
+Schema 5 writes the stored observations, and the deficits and labels of every stored row, once per session.
 The [Python X-Ray guide](../../python/XRAY_INTERFACES.md) describes the complete public boundary.

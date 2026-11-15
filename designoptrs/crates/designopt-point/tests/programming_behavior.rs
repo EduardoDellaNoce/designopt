@@ -469,6 +469,14 @@ fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
 /// guarded tableau stops at `[0, 1]`. That point violates the first row by `2^-38`, which is inside the width-scaled
 /// allowance `1e-10 * (2 * 1 + 2^-38 * 2)`, but the guarded result must meet the row's own scale `1e-10 * 2^-38`.
 /// The plain fallback tableau must then certify `Infeasible`.
+///
+/// The extreme-range variant protects against an own-scale check that a coordinate width erases by underflow.
+/// Input is the same program with `x <= 2^1022` and the first row `x + 2^-100 y <= 0`, which is also infeasible.
+/// The guarded tableau again stops at `[0, 1]`, which violates the row by its whole own scale `2^-100`.
+/// A check that divides this row by the width `2^1022` rounds both the violation and the own scale to zero.
+/// The guarded run must reject the point. The plain tableau then runs. Its row scaling also rounds the coefficient
+/// `2^-100 * 1 / 2^1022` to zero, and the width-scaled allowance of a plain result accepts `[0, 1]`.
+/// So an `Optimal` result is allowed here only from the plain tableau, after the guarded own-scale rejection.
 #[test]
 fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
     let bounds = ProgramBounds::new(Array1::zeros(2), Array1::from_elem(2, f64::INFINITY)).unwrap();
@@ -490,6 +498,25 @@ fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
             .contains("The plain tableau gave this result"),
         "{}",
         result.message
+    );
+
+    program.bounds =
+        ProgramBounds::new(Array1::zeros(2), array![2.0_f64.powi(1022), f64::INFINITY]).unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1.0, 2.0_f64.powi(-100)]],
+        array![0.0],
+        array![[0.0, 5.0]],
+        array![5.0],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert!(
+        result.status != OptimizationStatus::Optimal
+            || (result
+                .message
+                .contains("The plain tableau gave this result")
+                && result.message.contains("the row's own scale")),
+        "{result:?}"
     );
 }
 

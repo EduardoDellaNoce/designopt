@@ -39,18 +39,31 @@ Optimization does not apply the projection limit.
 
 ## Projection fields and activation
 
-`Projection::performance_deficit` and `physical_deficit` contain raw normalized deficits.
-They preserve the finite margin of an inactive performance requirement.
+A `Projection` holds `pair`, `performance_active`, and `rows`.
+`rows` is `PanelRows::Sampled(PanelArrays)` for a model panel, or `PanelRows::Stored(StoredRows)` for a stored panel.
+The raw normalized deficits of a model panel are `PanelArrays::performance_deficit` and `physical_deficit`.
+The raw deficits of a stored panel are the rows of the shared `StoredEvaluation` that its source indices select.
+`Projection::performance_deficit_row` and `physical_deficit_row` read one row of either kind.
+`Projection::arrays` gives the arrays of either kind as `PanelArrays`; for a stored panel they are a copy.
+The raw deficits preserve the finite margin of an inactive performance requirement.
 `performance_active` declares the performance columns used for labels, scores, and markers.
 Every physical deficit always determines physical feasibility.
 The `active` field of a physical quantity does not disable its requirement.
 The graphical editor exposes activation only for performance quantities.
 
-Classification uses a temporary performance copy.
-An inactive finite deficit becomes negative infinity in that copy.
+Classification uses effective performance deficits.
+An inactive finite deficit becomes negative infinity in them.
 Positive infinity stays a model-rejection signal, including in an inactive column.
-Physical deficits are copied without masking.
+Physical deficits are never masked.
 This keeps numerical margins separate from classification decisions.
+With every performance quantity active, the effective deficits are the raw deficits.
+The steps copy the deficit matrices as follows:
+- A model run moves both raw matrices into its labeling step and back into the panel.
+  It copies no matrix when every performance quantity is active.
+  With an inactive quantity, it copies only the performance matrix, to mask it.
+- The evaluation of the stored rows, and its check in `validate_projections`, copy no matrix when every
+  performance quantity is active. With an inactive quantity, they copy both matrices once.
+- A relabel, and the check of a model panel in `validate_projections`, copy both matrices once.
 
 The optimizer receives the same performance mask inside its evaluator adapter.
 It does not need a second model evaluation.

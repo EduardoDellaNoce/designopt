@@ -5,8 +5,8 @@
 //!
 //! Each step scores every eligible candidate term by a partial F-test and then decides one move.
 //! The default screening fits every trial model by singular value decomposition (SVD).
-//! Projection screening scores the candidates from a QR basis of the current design and refits only the
-//! best candidate by SVD; see [`StepwiseScreening`].
+//! Projection screening scores the candidates from a QR basis of the current design and refits the best
+//! candidate by SVD, or the next ranked ones while a refit is untestable; see [`StepwiseScreening`].
 
 use crate::linalg::least_squares;
 use crate::protocol::{unfitted, validate_query};
@@ -16,6 +16,7 @@ use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
@@ -40,8 +41,9 @@ pub enum StepwiseUpper {
 ///   `(q'e)^2`, where `q` is the normalized part of `c` that is orthogonal to `Q`. It scores the removal of
 ///   column `j` by the squared-error increase `beta_j^2 / [(X'X)^-1]_jj`, the downdate formula. One score costs
 ///   about `n * t` operations. The best scored candidate is then refit by SVD, and the refit p-value decides
-///   the move, on either side of `p_enter` or `p_remove`. `screening_projections` counts the scored candidates,
-///   and `least_squares_fits` counts the SVD fits.
+///   the move, on either side of `p_enter` or `p_remove`. When that refit is untestable, the next ranked
+///   candidate is refit, until one refit is testable. `screening_projections` counts the scored candidates,
+///   and `least_squares_fits` counts the SVD fits, including the untestable refits.
 ///
 /// A candidate column is nearly dependent when its part orthogonal to the other columns of its model is at most
 /// `sqrt(f64::EPSILON)` times its column norm. For a removal, that part has the squared norm
@@ -51,8 +53,13 @@ pub enum StepwiseUpper {
 ///
 /// Theory: for a design of full column rank, the squared error of the model with one more or one less column
 /// differs from the current squared error by exactly these two terms, so screened and refit p-values are equal
-/// in exact arithmetic. The rank of a screened model is the current rank plus or minus one. In floating point,
-/// the screened p-values differ from the refit ones by rounding.
+/// in exact arithmetic. The screening assumes that the rank of the new model is the current rank plus or minus
+/// one. The SVD rank counts only the singular values above `EPSILON * max(rows, columns)` times the largest one.
+/// An added column that is much larger than the current columns raises that cutoff and can discard a small
+/// direction of the current design. The SVD rank then does not grow, and the refit is untestable, as the same
+/// trial is in `Refit`. The step therefore refits the next ranked candidate, so a rank change cannot stop
+/// the additions where `Refit` accepts another significant one. Apart from such a rank change, the screened
+/// p-values differ from the refit ones by rounding.
 ///
 /// Tradeoff: the screening needs much less work, but its selection is not guaranteed to be the `Refit` selection.
 /// When two candidates have nearly equal p-values, the screening can rank the other one first. When that
@@ -65,7 +72,8 @@ pub enum StepwiseScreening {
     /// Fit every trial model by SVD least squares.
     #[default]
     Refit,
-    /// Score candidates from a QR basis of the current design, and refit only the best candidate by SVD.
+    /// Score candidates from a QR basis of the current design, and refit the best candidate by SVD, or the next
+    /// ranked ones while a refit is untestable.
     Projection,
 }
 
@@ -86,8 +94,9 @@ pub struct StepwiseLinearOptions {
     pub workers: WorkerCount,
     /// How each step scores its candidates. Default: [`StepwiseScreening::Refit`], one SVD fit per candidate.
     ///
-    /// [`StepwiseScreening::Projection`] scores the candidates from a QR basis and refits only the best one.
-    /// Its selection can differ from the default at a near tie at a threshold; see [`StepwiseScreening`].
+    /// [`StepwiseScreening::Projection`] scores the candidates from a QR basis and refits the best one, or the
+    /// next ranked ones while a refit is untestable. Its selection can differ from the default at a near tie at
+    /// a threshold; see [`StepwiseScreening`].
     pub screening: StepwiseScreening,
 }
 
@@ -127,7 +136,7 @@ pub struct StepwiseOutputDiagnostics {
     pub selected_terms: Vec<Vec<usize>>,
     pub accepted_moves: usize,
     /// SVD least-squares fits: the intercept fit, every trial that was fit by SVD, and with
-    /// [`StepwiseScreening::Projection`] each refit of a best scored candidate.
+    /// [`StepwiseScreening::Projection`] each refit of a ranked scored candidate, testable or not.
     pub least_squares_fits: usize,
     /// Candidates scored from the QR basis of [`StepwiseScreening::Projection`]: additions by projection and
     /// removals by the downdate formula. A candidate that falls back to an SVD fit counts only as a fit.
@@ -262,8 +271,8 @@ impl TrainableModel for StepwiseLinearSurrogate {
     /// Zero-weight rows do not supply residual degrees of freedom. Errors preserve the last complete fitted state.
     /// Each step scores every eligible trial model first, on `options.workers` threads, and then compares the
     /// probabilities in candidate order. Ties keep the first candidate, and the first error in candidate order returns.
-    /// With `options.screening` set to Projection, the best scored candidate is refit by SVD, and its refit
-    /// p-value decides the move.
+    /// With `options.screening` set to Projection, the scored candidates are refit by SVD in ranked order until
+    /// one refit is testable, and that refit p-value decides the move.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -346,47 +355,45 @@ impl TrainableModel for StepwiseLinearSurrogate {
                     )
                 })?;
                 count_trials(&trials, &mut fits, &mut projections);
-                let mut best_add: Option<(&Vec<usize>, Trial)> = None;
-                for (term, trial) in additions.into_iter().zip(trials) {
-                    if trial.probability.is_finite()
-                        && best_add
-                            .as_ref()
-                            .is_none_or(|(_, best)| trial.probability < best.probability)
-                    {
-                        best_add = Some((term, trial));
-                    }
-                }
-                if let Some((term, trial)) = best_add {
-                    let mut expanded = terms.clone();
-                    expanded.push(term.clone());
-                    // A best candidate that projection screening scored is refit by SVD; the refit decides.
-                    let (probability, fit) = match trial.fit {
-                        Some(fit) => (trial.probability, fit),
-                        None => {
-                            fits += 1;
-                            let fit = fit_terms(&columns, &target, &expanded)?;
-                            let probability = partial_f_probability(
-                                current.evidence(),
-                                fit.evidence(),
-                                observations,
-                            )?;
-                            (probability, fit)
-                        }
-                    };
-                    if probability < self.options.p_enter {
-                        terms = expanded;
-                        current = fit;
-                        accepted_moves += 1;
-                        record_step(
-                            &terms,
-                            &mut visited,
-                            &mut history,
-                            StepwiseAction::Add,
-                            term.clone(),
-                            probability,
-                        )?;
-                        continue;
-                    }
+                // Rank the testable additions by increasing probability. Every ranked probability is finite, and
+                // the stable sort keeps the candidate order of equal probabilities, so a tie keeps the first one.
+                let mut ranked: Vec<(&Vec<usize>, Trial)> = additions
+                    .into_iter()
+                    .zip(trials)
+                    .filter(|(_, trial)| trial.probability.is_finite())
+                    .collect();
+                ranked.sort_by(|(_, a), (_, b)| {
+                    a.probability
+                        .partial_cmp(&b.probability)
+                        .unwrap_or(Ordering::Equal)
+                });
+                // The first ranked candidate with a testable SVD fit decides; a screened candidate is refit first.
+                let best_add = first_testable(ranked, &mut fits, |term| {
+                    score_addition(
+                        &columns,
+                        &target,
+                        &terms,
+                        &current,
+                        None,
+                        term,
+                        observations,
+                    )
+                })?;
+                if let Some((term, probability, fit)) = best_add
+                    && probability < self.options.p_enter
+                {
+                    terms.push(term.clone());
+                    current = fit;
+                    accepted_moves += 1;
+                    record_step(
+                        &terms,
+                        &mut visited,
+                        &mut history,
+                        StepwiseAction::Add,
+                        term.clone(),
+                        probability,
+                    )?;
+                    continue;
                 }
                 // Only after additions stop, remove the first largest insignificant eligible term.
                 // A linear term stays while an interaction contains it. Each removal is a position in `terms`.
@@ -412,47 +419,44 @@ impl TrainableModel for StepwiseLinearSurrogate {
                     )
                 })?;
                 count_trials(&trials, &mut fits, &mut projections);
-                let mut best_remove: Option<(usize, Trial)> = None;
-                for (index, trial) in removals.into_iter().zip(trials) {
-                    if trial.probability.is_finite()
-                        && best_remove
-                            .as_ref()
-                            .is_none_or(|(_, best)| trial.probability > best.probability)
-                    {
-                        best_remove = Some((index, trial));
-                    }
-                }
-                if let Some((index, trial)) = best_remove {
-                    let reduced = without_term(&terms, index);
-                    // A best candidate that projection screening scored is refit by SVD; the refit decides.
-                    let (probability, fit) = match trial.fit {
-                        Some(fit) => (trial.probability, fit),
-                        None => {
-                            fits += 1;
-                            let fit = fit_terms(&columns, &target, &reduced)?;
-                            let probability = partial_f_probability(
-                                fit.evidence(),
-                                current.evidence(),
-                                observations,
-                            )?;
-                            (probability, fit)
-                        }
-                    };
-                    if probability > self.options.p_remove {
-                        let term = terms[index].clone();
-                        terms = reduced;
-                        current = fit;
-                        accepted_moves += 1;
-                        record_step(
-                            &terms,
-                            &mut visited,
-                            &mut history,
-                            StepwiseAction::Remove,
-                            term,
-                            probability,
-                        )?;
-                        continue;
-                    }
+                // Rank the testable removals by decreasing probability; a tie keeps the first candidate.
+                let mut ranked: Vec<(usize, Trial)> = removals
+                    .into_iter()
+                    .zip(trials)
+                    .filter(|(_, trial)| trial.probability.is_finite())
+                    .collect();
+                ranked.sort_by(|(_, a), (_, b)| {
+                    b.probability
+                        .partial_cmp(&a.probability)
+                        .unwrap_or(Ordering::Equal)
+                });
+                // The first ranked candidate with a testable SVD fit decides; a screened candidate is refit first.
+                let best_remove = first_testable(ranked, &mut fits, |index| {
+                    score_removal(
+                        &columns,
+                        &target,
+                        &terms,
+                        &current,
+                        None,
+                        index,
+                        observations,
+                    )
+                })?;
+                if let Some((index, probability, fit)) = best_remove
+                    && probability > self.options.p_remove
+                {
+                    let term = terms.remove(index);
+                    current = fit;
+                    accepted_moves += 1;
+                    record_step(
+                        &terms,
+                        &mut visited,
+                        &mut history,
+                        StepwiseAction::Remove,
+                        term,
+                        probability,
+                    )?;
+                    continue;
                 }
                 break;
             }
@@ -730,7 +734,8 @@ impl ProjectionBasis {
 /// Inputs: the weighted columns and target, the current terms and their SVD fit, the projection basis of
 /// [`StepwiseScreening::Projection`] or None, the candidate term, and the positive-weight observation count.
 /// Output: the screened probability without a fit, or the probability of an SVD fit with that fit. A missing
-/// basis, a nearly dependent column, or a nonfinite projection gives the SVD fit.
+/// basis, a nearly dependent column, or a nonfinite projection gives the SVD fit. Without a basis, this is the
+/// trial of [`StepwiseScreening::Refit`] and the refit of a ranked candidate.
 fn score_addition(
     columns: &WeightedColumns<'_>,
     target: &DMatrix<f64>,
@@ -743,7 +748,8 @@ fn score_addition(
     if let Some(basis) = basis
         && let Some(reduction) = basis.addition_reduction(&columns.checked_column(term)?)
     {
-        // The screened model has one more independent column, so its rank is one higher.
+        // The screening assumes one more independent column, so a rank one higher. The SVD refit of a ranked
+        // candidate checks that rank; see `first_testable`.
         let larger = ModelEvidence {
             squared_error: (current.squared_error - reduction).max(0.0),
             rank: current.rank + 1,
@@ -768,7 +774,8 @@ fn score_addition(
 ///
 /// Inputs: as for [`score_addition`], with the position of the removed term instead of a candidate term.
 /// Output: the screened probability without a fit, or the probability of an SVD fit with that fit. A missing
-/// basis, a nearly dependent column, or a nonfinite downdate gives the SVD fit.
+/// basis, a nearly dependent column, or a nonfinite downdate gives the SVD fit. Without a basis, this is the
+/// trial of [`StepwiseScreening::Refit`] and the refit of a ranked candidate.
 fn score_removal(
     columns: &WeightedColumns<'_>,
     target: &DMatrix<f64>,
@@ -782,7 +789,8 @@ fn score_removal(
     if let Some(increase) =
         basis.and_then(|basis| basis.removal_increase(index + 1, &current.coefficients))
     {
-        // The screened model has one independent column less, so its rank is one lower.
+        // The screening assumes one independent column less, so a rank one lower. The SVD refit of a ranked
+        // candidate checks that rank; see `first_testable`.
         let smaller = ModelEvidence {
             squared_error: current.squared_error + increase,
             rank: current.rank - 1,
@@ -813,6 +821,48 @@ fn count_trials(trials: &[Trial], fits: &mut usize, projections: &mut usize) {
     let refits = trials.iter().filter(|trial| trial.fit.is_some()).count();
     *fits += refits;
     *projections += trials.len() - refits;
+}
+
+/// Return the first ranked candidate of one step whose SVD trial is testable, with its probability and SVD fit.
+///
+/// Inputs: the candidates (terms or term positions) with their trials, ranked best first and with finite
+/// probabilities; the SVD fit counter `fits`; and `refit`, which fits the model of one candidate by SVD, as
+/// [`StepwiseScreening::Refit`] does. A trial without a fit was scored by projection screening. It is refit, and
+/// `fits` counts the refit. Output: the first candidate whose SVD probability is finite, its probability and its
+/// fit, or None when no ranked candidate has a testable SVD fit. The caller compares that probability with
+/// `p_enter` or `p_remove`, so the refit decides the move on either side of the threshold.
+///
+/// Behavior: with `Refit`, every ranked trial already holds its SVD fit and a finite probability, so the first
+/// candidate returns. With `Projection`, a ranked trial that fell back to an SVD fit returns at once, and a
+/// screened trial is refit first. The search goes on to the next ranked candidate only while the refits are
+/// untestable. A refit that is testable but misses the threshold ends the search. This is the near-tie tradeoff
+/// of [`StepwiseScreening`].
+///
+/// Theory: a projection score assumes that the new model has the current rank plus or minus one. The SVD fit
+/// keeps only the singular values above `EPSILON * max(rows, columns)` times the largest one, the numerical rank
+/// cutoff. A new column that is much larger than the current columns raises that cutoff and can discard a small
+/// direction of the current design. Then the SVD rank of the expanded model does not grow, and its partial F-test
+/// has no added degrees of freedom: the trial is untestable. Refit mode skips the same untestable trial. The
+/// search skips it too, so Projection does not stop where Refit accepts another significant addition. A removal
+/// cannot raise the cutoff, because the singular values of a design without one column interlace with those of
+/// the full design. Its refit rank is one lower, except where a singular value lies at the rounding of the cutoff.
+fn first_testable<C: Copy>(
+    ranked: Vec<(C, Trial)>,
+    fits: &mut usize,
+    mut refit: impl FnMut(C) -> Result<Trial>,
+) -> Result<Option<(C, f64, LeastSquaresFit)>> {
+    for (candidate, mut trial) in ranked {
+        if trial.fit.is_none() {
+            *fits += 1;
+            trial = refit(candidate)?;
+        }
+        if let Some(fit) = trial.fit
+            && trial.probability.is_finite()
+        {
+            return Ok(Some((candidate, trial.probability, fit)));
+        }
+    }
+    Ok(None)
 }
 
 /// Compute the upper-tail probability of an estimable partial F-test. Untestable comparisons return NaN.

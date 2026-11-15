@@ -636,5 +636,6 @@ Component trimming defaults to `"reduced"` passes, as DesignOptPy does. Budgets 
 
 `XRaySampleData` supplies immutable stored observations to `XRayDomain.from_samples`.
 Stored projection and box trimming use those rows without evaluator calls.
-Source-aware work plans, source row indices, and session schema 4 keep that evidence separate from model predictions.
+Source-aware work plans, source row indices, and session schema 5 keep that evidence separate from model predictions.
+Schema 5 writes the stored observations, and the deficits and labels of every stored row, once per session.
 The [Python X-Ray guide](XRAY_INTERFACES.md) describes the complete public boundary.

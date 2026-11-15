@@ -544,7 +544,7 @@ struct Tableau {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TableauRules {
     /// The pivot tolerance, the reset of a negative leaving right-hand side, and no row for an implied upper bound.
-    /// Its `Optimal` decision also needs each caller row within the row's own scale ([`RowAllowance::OwnScale`]).
+    /// Its `Optimal` decision also needs each caller row within the row's own scale ([`simplex_own_scale_violation`]).
     Guarded,
     /// Every positive entry can block or become a pivot, no right-hand side is reset, and every finite upper bound has a row.
     Plain,
@@ -561,20 +561,6 @@ impl TableauRules {
             Self::Plain => 0.0,
         }
     }
-}
-
-/// Select the allowance of a caller row in the simplex feasibility qualification.
-///
-/// Both allowances multiply the feasibility tolerance `t`. `s` is the coordinate scale: the bound width, or one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowAllowance {
-    /// `t * (abs(b) + abs(A) * (abs(x) + s))`. The width term covers the rounding of a tableau that works in `x / s` units.
-    /// `feasible`, `evidence.primal_residual`, the plain `Optimal` decision, and the linear callback check use it.
-    WidthScaled,
-    /// `t * (abs(b) + abs(A) * abs(x))`: the row's own scale at the point, without the width term.
-    /// It caps the width-scaled allowance, so a violation above a rounding-level share of the row's own terms fails.
-    /// Only the `Optimal` decision of the guarded tableau uses it.
-    OwnScale,
 }
 
 /// Share the inputs, the tableau rules, the pivot count, and the retained history across all phases of one solve.
@@ -661,10 +647,13 @@ enum PhaseEnd {
 /// Wide bounds loosen qualification; narrow bounds tighten it.
 /// A guarded `Optimal` also needs each caller row within the row's own scale `t * (abs(b) + abs(A) * abs(x))`,
 /// which caps the width-scaled allowance. A hidden true entry can leave the guarded run at a wrong basis, and a wide
-/// `s` can hide the row violation of its point. A guarded result that fails this check returns `NumericalError`, so the
+/// `s` can hide the row violation of its point. This check divides each row by its largest own term, `abs(b)` or
+/// `abs(A[j] * x[j])`, so no coordinate width enters its arithmetic. A row whose own terms overflow or underflow the
+/// floating-point range, or whose positive residual rounds to zero after this division, counts as violated.
+/// A guarded result that fails this check returns `NumericalError`, so the
 /// plain fallback runs. The plain result keeps the width-scaled allowance. `feasible` and `evidence.primal_residual`
 /// use the width-scaled allowance in both runs. Tradeoff: a correct guarded optimum whose row rounding exceeds the
-/// own-scale allowance costs one plain run.
+/// own-scale allowance, or whose row terms leave the floating-point range, costs one plain run.
 /// `Unbounded` requires an origin that is feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
 /// A failed check gives `NumericalError`.
 /// Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can give `NumericalError`.
@@ -837,12 +826,8 @@ fn simplex_run(
                     // The width term of a wide coordinate can then hide the row violation of that point.
                     // A guarded optimum therefore also needs every caller row within the row's own scale.
                     if rules == TableauRules::Plain
-                        || simplex_primal_residual(
-                            &result.point,
-                            &program.constraints,
-                            &program.bounds,
-                            RowAllowance::OwnScale,
-                        ) <= options.feasibility_tolerance
+                        || simplex_own_scale_violation(&result.point, &program.constraints)
+                            <= options.feasibility_tolerance
                     {
                         result.status = OptimizationStatus::Optimal;
                         result.message = "Original-model feasibility, multiplier signs, stationarity, complementarity, and the dual lower bound passed.".into();
@@ -2874,13 +2859,9 @@ fn simplex_coordinate_scales(bounds: &ProgramBounds) -> Array1<f64> {
     }))
 }
 
-/// Normalize a finite affine row's allowance before multiplying and summing its terms.
-/// Supply matching finite coefficients, a finite right-hand side and point, positive finite coordinate scales,
-/// and the allowance rule.
+/// Normalize a finite affine row's coordinate-scale allowance before multiplying and summing its terms.
+/// Supply matching finite coefficients, a finite right-hand side and point, and positive finite coordinate scales.
 /// Return the coefficient divisor, coordinate divisor, and the allowance divided by both divisors.
-/// [`RowAllowance::WidthScaled`] gives `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
-/// [`RowAllowance::OwnScale`] gives `abs(rhs) + abs(A) * abs(x)`, with the same divisors.
-/// The divisors only normalize: a residual divided by the same divisors keeps its ratio to the allowance.
 /// Each normalized term stays bounded even when the unnormalized allowance exceeds the floating-point range.
 /// Only nonzero row columns set the coordinate divisor, so unrelated coordinate scales cannot erase a residual.
 /// Native simplex and its linear callback check use these same terms.
@@ -2889,7 +2870,6 @@ fn simplex_row_allowance(
     rhs: f64,
     point: &Array1<f64>,
     coordinate_scale: &Array1<f64>,
-    rule: RowAllowance,
 ) -> (f64, f64, f64) {
     let row_scale = row
         .iter()
@@ -2904,11 +2884,8 @@ fn simplex_row_allowance(
         + (0..point.len())
             .filter(|&j| row[j] != 0.0)
             .map(|j| {
-                let width = match rule {
-                    RowAllowance::WidthScaled => coordinate_scale[j] / point_scale,
-                    RowAllowance::OwnScale => 0.0,
-                };
-                (row[j].abs() / row_scale) * (point[j].abs() / point_scale + width)
+                (row[j].abs() / row_scale)
+                    * (point[j].abs() / point_scale + coordinate_scale[j] / point_scale)
             })
             .sum::<f64>();
     (row_scale, point_scale, allowance)
@@ -2916,21 +2893,20 @@ fn simplex_row_allowance(
 
 /// Qualify a finite simplex candidate against affine rows and bounds in caller coordinates.
 ///
-/// Inputs are matching finite affine coefficients, ordered bounds, including outward infinities, and the row allowance rule.
+/// Inputs are matching finite affine coefficients and ordered bounds, including outward infinities.
 /// Return the largest violation divided by its arithmetic and coordinate scale.
 /// Nonfinite candidates return infinity. An exact zero row contributes zero.
 /// Coordinate scales use positive finite bound widths, maximum endpoint magnitudes after width overflow, or one otherwise.
-/// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)` with [`RowAllowance::WidthScaled`],
-/// and `abs(rhs) + abs(A) * abs(x)` with [`RowAllowance::OwnScale`].
-/// Bound scales are `coordinate_scale + abs(bound) + abs(x)` with both rules.
+/// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
+/// Bound scales are `coordinate_scale + abs(bound) + abs(x)`.
 /// Normalize row allowances before sums, an overflowing row value before its comparison, and bound operands before subtraction.
 /// These steps preserve finite extreme-scale checks.
 /// This simplex-only rule keeps quadratic qualification and exact recession checks independent.
+/// The guarded tableau caps the row scales for its `Optimal` decision with [`simplex_own_scale_violation`].
 fn simplex_primal_residual(
     x: &Array1<f64>,
     constraints: &LinearConstraints,
     bounds: &ProgramBounds,
-    rule: RowAllowance,
 ) -> f64 {
     if x.iter().any(|v| !v.is_finite()) {
         return f64::INFINITY;
@@ -2951,7 +2927,7 @@ fn simplex_primal_residual(
     ] {
         for i in 0..rhs.len() {
             let (row_scale, point_scale, allowance) =
-                simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale, rule);
+                simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale);
             let value: f64 = (0..x.len()).map(|j| matrix[(i, j)] * x[j]).sum();
             let difference = value - rhs[i];
             let difference = if difference.is_finite() {
@@ -2993,6 +2969,87 @@ fn simplex_primal_residual(
             };
             let allowance = coordinate_scale[j] / scale + endpoint.abs() + value.abs();
             maximum = maximum.max(residual / allowance);
+        }
+    }
+    maximum
+}
+
+/// Return the largest caller-row violation of a simplex point, divided by the row's own scale.
+///
+/// Inputs are a point and matching finite affine rows. Output is a nonnegative ratio, or infinity.
+/// The guarded tableau compares this ratio with `feasibility_tolerance` before it reports `Optimal`.
+///
+/// The own scale of a row is `abs(b) + sum(abs(A[j]) * abs(x[j]))`, the sum of the magnitudes of the row's own
+/// terms `b` and `A[j] * x[j]` at the point. No coordinate width enters it, so it caps the width-scaled row allowance
+/// of [`simplex_primal_residual`]. The check divides the residual and the own scale by the largest own term `m`.
+/// The largest term then becomes one, and the normalized own scale lies in `[1, n + 1]` for `n` coordinates.
+/// A violation thus keeps its ratio to the own scale, even when a coordinate width is far larger than the row's
+/// terms. A product that rounds below the normal floating-point range loses at most `2^-1075`, which is a
+/// rounding-level share of a normal `m`. Bounds are not checked here, because `feasible` already checks them.
+///
+/// Two conservative rules cover the range limits of binary64 (64-bit floating point). Each one returns infinity:
+/// - The row cannot be measured when a product overflows, or when `m` is below the normal range and a product of
+///   two nonzero factors exists. Such a product can have lost its whole value to underflow.
+/// - A positive residual whose division by `m` rounds to zero counts as a violation.
+///
+/// These rules can reject a true optimum, which then costs one plain run. They never accept a violation that the
+/// arithmetic cannot represent. A nonfinite point also returns infinity.
+fn simplex_own_scale_violation(x: &Array1<f64>, constraints: &LinearConstraints) -> f64 {
+    if x.iter().any(|v| !v.is_finite()) {
+        return f64::INFINITY;
+    }
+    let mut maximum = 0.0_f64;
+    for (matrix, rhs, equality) in [
+        (
+            &constraints.inequality_matrix,
+            &constraints.inequality_rhs,
+            false,
+        ),
+        (
+            &constraints.equality_matrix,
+            &constraints.equality_rhs,
+            true,
+        ),
+    ] {
+        for i in 0..rhs.len() {
+            let term = |j: usize| matrix[(i, j)] * x[j];
+            let largest = (0..x.len())
+                .map(|j| term(j).abs())
+                .fold(rhs[i].abs(), f64::max);
+            // Below the normal range, only exact zero products keep their whole value.
+            let measurable = largest.is_finite()
+                && (largest >= f64::MIN_POSITIVE
+                    || (0..x.len()).all(|j| matrix[(i, j)] == 0.0 || x[j] == 0.0));
+            if !measurable {
+                return f64::INFINITY;
+            }
+            if largest == 0.0 {
+                // Every term and the right-hand side are exact zeros, so the row holds exactly.
+                continue;
+            }
+            let difference = (0..x.len()).map(term).sum::<f64>() - rhs[i];
+            let normalized = if difference.is_finite() {
+                difference / largest
+            } else {
+                // Each normalized term has a magnitude of at most one, so this sum cannot overflow.
+                (0..x.len()).map(|j| term(j) / largest).sum::<f64>() - rhs[i] / largest
+            };
+            let residual = if equality {
+                normalized.abs()
+            } else {
+                normalized.max(0.0)
+            };
+            let positive = if equality {
+                difference != 0.0
+            } else {
+                difference > 0.0
+            };
+            if difference.is_finite() && positive && residual == 0.0 {
+                return f64::INFINITY;
+            }
+            let own_scale =
+                (0..x.len()).map(|j| term(j).abs() / largest).sum::<f64>() + rhs[i].abs() / largest;
+            maximum = maximum.max(residual / own_scale);
         }
     }
     maximum
@@ -3209,7 +3266,7 @@ fn kkt_evidence(
         primal_residual: if q.is_some() {
             primal_residual(x, constraints, bounds)
         } else {
-            simplex_primal_residual(x, constraints, bounds, RowAllowance::WidthScaled)
+            simplex_primal_residual(x, constraints, bounds)
         },
         stationarity_residual: finite.then_some(stationarity),
         dual_residual: finite.then_some(dual),
@@ -4272,13 +4329,8 @@ fn qualify_callback_candidate(
                 continue;
             }
             if let Some(coordinate_scale) = &coordinate_scale {
-                let (row_scale, point_scale, allowance) = simplex_row_allowance(
-                    matrix.row(i),
-                    rhs[i],
-                    &result.point,
-                    coordinate_scale,
-                    RowAllowance::WidthScaled,
-                );
+                let (row_scale, point_scale, allowance) =
+                    simplex_row_allowance(matrix.row(i), rhs[i], &result.point, coordinate_scale);
                 let relative_residual = ((residual / row_scale) / point_scale) / allowance;
                 feasible &= relative_residual.is_finite() && relative_residual <= tolerance;
                 continue;

@@ -306,9 +306,17 @@ For example, in `min y` with `x, y >= 0`, `2 x + 2^-38 y <= 0`, and `5 y = 5`, n
 After row scaling, the column of `y` is `[2^-39, 1]`, so the floor `1e-11` hides the first row, and the guarded tableau stops at `[0, 1]`.
 That point violates the first row by `2^-38`. This is inside the width-scaled allowance `t * (2 * 1 + 2^-38 * 2)`, about `2e-10`.
 It is far above the own-scale allowance `t * 2^-38`, so the guarded run returns `NumericalError`, and the plain fallback certifies `Infeasible`.
+The own-scale check divides each row by its largest own term, `abs(rhs)` or `abs(A[j] * x[j])`, before it compares the residual with the own scale.
+No coordinate width enters this division, so a wide coordinate cannot round a violation to zero.
+For example, with `x <= 2^1022` and the row `x + 2^-100 y <= 0`, the point `[0, 1]` has the own terms `0`, `2^-100`, and `0`.
+A division by the width `2^1022` rounds both the violation `2^-100` and the own scale to zero. A division by the largest term `2^-100` keeps their ratio one.
+Some rows cannot be measured in binary64 (64-bit floating point): a product `A[j] * x[j]` overflows, or every own term is below the normal range while a product of two nonzero factors exists.
+Such a row counts as violated. A positive residual that rounds to zero after the division also counts as violated.
+These rules are conservative. They can reject a true optimum, but they never accept a violation that the arithmetic cannot represent.
 The plain result keeps the width-scaled allowance, because the plain tableau hides no entry.
+In the example with `x <= 2^1022`, the plain tableau still returns `Optimal` at `[0, 1]`: its row scaling rounds the scaled coefficient `2^-100 / 2^1022` to zero, and the width-scaled allowance accepts the point.
 `feasible` and `evidence.primal_residual` keep the width-scaled allowance in both runs, and each finite bound keeps its allowance.
-Tradeoff: a correct guarded optimum whose row rounding exceeds the own-scale allowance costs one plain run.
+Tradeoff: a correct guarded optimum whose row rounding exceeds the own-scale allowance, or whose row terms leave the floating-point range, costs one plain run.
 The native linear solver and its linear callback check share the same allowance calculation.
 They normalize row coefficients and coordinate terms before multiplying and summing them.
 This keeps the comparison finite when an unnormalized allowance or row value would overflow.
@@ -617,7 +625,7 @@ Constraint row scaling does not eliminate the need for meaningful variable units
 Focused behavioral tests reside in `tests/programming_behavior.rs` and `tests/least_squares_behavior.rs`.
 They cover analytic optima, multiplier signs, dependent equations, phase-I infeasibility, and recession rays.
 Simplex cases also reject material narrow-interval violations and accept row rounding within a wide coordinate allowance.
-A guarded optimum must also meet each caller row within the row's own scale.
+A guarded optimum must also meet each caller row within the row's own scale, also next to a coordinate width of `2^1022`.
 They retain feasible finite candidates when coordinate allowance sums exceed the floating-point range.
 Callback cases check that native and observed linear residuals use the same coordinate-scale allowance.
 They also cover degeneracy, tiny positive curvature, rank-deficient residuals, hard budgets, and false-success prevention.
