@@ -44,10 +44,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import functools
 import logging
 import math
 import time
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -152,6 +154,7 @@ class ContinuousAreaSettings(TypedDict, total=False):
     case_figures: bool | None
     keep_figures: bool
     logging_level: int | str | None
+    workers: int
 
 
 #: Small settings of a fast first run: one and two area values per bar, 100 samples per
@@ -370,6 +373,7 @@ def run(
     case_figures: bool | None = None,
     keep_figures: bool = True,
     logging_level: int | str | None = "debug",
+    workers: int = 1,
     results_folder: str | Path | None = None,
 ) -> ContinuousAreaStudy:
     """Compare box, planar-trimming, and corner-removal solution spaces over a batch of runs.
@@ -443,6 +447,14 @@ def run(
         Lowest severity of the progress records that each search writes (see
         :class:`designoptpy.sso.BoxSsoOptions`). ``"debug"`` writes every record: the label
         counts and the purity and measure of each iteration. ``None`` or ``"off"`` writes none.
+    workers : int, default=1
+        Worker processes of the runs. ``1`` runs them one after another in this process. A
+        larger value runs them in a process pool, at most one process per run. Each run builds
+        its own evaluator, options, and generators from its seed, so the study record is the
+        same for every worker count. The run lines print in run order when each run's result
+        arrives, and the elapsed times include the contention of the other processes. The
+        progress records of the searches stay in the worker processes and are not shown. The
+        total work does not fall.
     results_folder : str, pathlib.Path, or None, default=None
         Optional parent of a new timestamped ``continuous_area_stiffness`` run folder. The run
         folder records the console output, the figures in PNG and PDF, and ``Summary.csv``
@@ -547,6 +559,7 @@ def run(
         case_figures=case_figures,
         keep_figures=keep_figures,
         logging_level=logging_level,
+        workers=workers,
     )
     with (
         nullcontext()
@@ -572,27 +585,40 @@ def run(
         division_digits = len(str(max(settings["divisions"])))
         sample_digits = len(str(max(settings["sample_counts"])))
         runs: list[ContinuousAreaRun] = []
-        for index, (division, sample, seed) in enumerate(cases, start=1):
-            run_started = time.perf_counter()
-            runs.append(_run_case(settings, division, sample, seed))
-            print(
-                f"Run {index} of {len(cases)}: {division} divisions, {sample} samples, "
-                f"seed {seed}, {time.perf_counter() - run_started:.1f} s.",
-                flush=True,
-            )
-            _print_run_summary(runs[-1])
-            # The figures of one run repeat for every run, so they appear only on request.
-            if settings["case_figures"]:
-                case_folder = None
-                if run_folder is not None:
-                    case_folder = (
-                        run_folder
-                        / f"Divisions-{division:0{division_digits}d}"
-                        / f"Sample-{sample:0{sample_digits}d}"
-                        / f"Seed-{seed}"
-                    )
-                    case_folder.mkdir(parents=True)
-                kept_figures.extend(_plot_case_figures(runs[-1], case_folder))
+        pool = None
+        futures = []
+        if settings["workers"] > 1:
+            # Each run is independent, so a process pool can run them at the same time.
+            pool = ProcessPoolExecutor(max_workers=min(settings["workers"], len(cases)))
+            futures = [pool.submit(_run_case, settings, *case) for case in cases]
+        try:
+            for index, (division, sample, seed) in enumerate(cases, start=1):
+                run_started = time.perf_counter()
+                if pool is None:
+                    runs.append(_run_case(settings, division, sample, seed))
+                else:
+                    runs.append(futures[index - 1].result())
+                print(
+                    f"Run {index} of {len(cases)}: {division} divisions, {sample} samples, "
+                    f"seed {seed}, {time.perf_counter() - run_started:.1f} s.",
+                    flush=True,
+                )
+                _print_run_summary(runs[-1])
+                # The figures of one run repeat for every run, so they appear only on request.
+                if settings["case_figures"]:
+                    case_folder = None
+                    if run_folder is not None:
+                        case_folder = (
+                            run_folder
+                            / f"Divisions-{division:0{division_digits}d}"
+                            / f"Sample-{sample:0{sample_digits}d}"
+                            / f"Seed-{seed}"
+                        )
+                        case_folder.mkdir(parents=True)
+                    kept_figures.extend(_plot_case_figures(runs[-1], case_folder))
+        finally:
+            if pool is not None:
+                pool.shutdown(cancel_futures=True)
 
         # Plot the normalized measures and their tendency over the division counts.
         measure_figures, tendency_figure = plot_normalized_measures(runs)
@@ -914,6 +940,7 @@ def _checked_settings(
     case_figures: bool | None,
     keep_figures: bool,
     logging_level: int | str | None,
+    workers: int,
 ) -> ContinuousAreaSettings:
     """Check every keyword of :func:`run` and return them with tuples for the sequences.
 
@@ -922,7 +949,7 @@ def _checked_settings(
     seeds, divisions, bar_lengths, youngs_moduli, area_bounds, interpolation_points,
     stiffness_lower_factor, stiffness_upper_factor, methods, sample_counts, iterations,
     growth_rate, minimum_padding, maximum_padding, validation_samples, random_truss_count,
-    case_figures, keep_figures, logging_level
+    case_figures, keep_figures, logging_level, workers
         Keywords of :func:`run`, with the domains that its documentation states.
 
     Returns
@@ -1070,6 +1097,7 @@ def _checked_settings(
         "case_figures": case_figures,
         "keep_figures": keep_figures,
         "logging_level": logging_level,
+        "workers": count("workers", workers, 1),
     }
 
 
@@ -1120,24 +1148,9 @@ def _run_case(
         ]
     )
 
-    def stiffness(designs: FloatArray) -> FloatArray:
-        """Return the stiffness of each design as one performance column.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Positive finite area matrix of shape (n_samples, 2 * division), one row per
-            two-bar design.
-
-        Returns
-        -------
-        FloatArray
-            Total parallel stiffness as an (n_samples, 1) performance matrix, in newtons per
-            metre. The captured system parameters set bar lengths, moduli, and
-            integration-point count.
-        """
-        return two_bar_continuous_area_stiffness(designs, parameters)[:, None]
-
+    # Module-level functions with bound arguments (functools.partial), not local closures,
+    # so a run and its result can be sent to a worker process (``workers``).
+    stiffness = functools.partial(_stiffness_column, parameters=parameters)
     initial_stiffness = float(stiffness(initial[None, :])[0, 0])
     evaluator = MappingEvaluator(
         stiffness,
@@ -1172,40 +1185,18 @@ def _run_case(
     planar_trimming = PlanarTrimmingOptions(normalize_variables=True, trimming_slack=0.5)
     corner_trimming = CornerTrimmingOptions(normalize_variables=True, trimming_slack=0.5)
 
-    def planar_factory(bounds: Box) -> PlanarRegion:
-        """Return an empty planar region with the selected study policies.
-
-        Parameters
-        ----------
-        bounds : Box
-            Local outer bounds of one component, in square metres.
-
-        Returns
-        -------
-        PlanarRegion
-            Region that the component search initializes from its seed box.
-        """
-        return PlanarRegion(bounds, measure_estimation_factor=2, trimming_options=planar_trimming)
-
-    def corner_factory(bounds: Box) -> CornerRemovalRegion:
-        """Return an empty corner-removal region with the selected study policies.
-
-        Parameters
-        ----------
-        bounds : Box
-            Local outer bounds of one component, in square metres.
-
-        Returns
-        -------
-        CornerRemovalRegion
-            Region that the component search initializes from its seed box.
-        """
-        return CornerRemovalRegion(
-            bounds,
-            measure_estimation_factor=2,
-            check_redundancy_cadence=20,
-            trimming_options=corner_trimming,
-        )
+    # Each factory returns an empty region of one component from its local outer bounds (in
+    # square metres) with the selected study policies; the component search initializes it
+    # from its seed box.
+    planar_factory = functools.partial(
+        PlanarRegion, measure_estimation_factor=2, trimming_options=planar_trimming
+    )
+    corner_factory = functools.partial(
+        CornerRemovalRegion,
+        measure_estimation_factor=2,
+        check_redundancy_cadence=20,
+        trimming_options=corner_trimming,
+    )
 
     # Each component is drawn inside its own candidate region. Padding supplies extra
     # component rows for the shape construction and trimming. The advanced shape construction
@@ -1569,6 +1560,26 @@ def _write_summary_table(path: Path, runs: Sequence[ContinuousAreaRun]) -> None:
                         f"{search.elapsed_seconds:.3f}",
                     ]
                 )
+
+
+def _stiffness_column(designs: FloatArray, parameters: FloatArray) -> FloatArray:
+    """Return the stiffness of each design as one performance column.
+
+    Parameters
+    ----------
+    designs : FloatArray
+        Positive finite area matrix of shape (n_samples, 2 * division), one row per two-bar
+        design.
+    parameters : FloatArray
+        Bar lengths, moduli, and integration-point count of
+        :func:`two_bar_continuous_area_stiffness`.
+
+    Returns
+    -------
+    FloatArray
+        Total parallel stiffness as an (n_samples, 1) performance matrix, in newtons per metre.
+    """
+    return two_bar_continuous_area_stiffness(designs, parameters)[:, None]
 
 
 def _layout(division: int) -> ComponentLayout:

@@ -35,11 +35,14 @@ from designoptpy.core.arrays import (
 )
 from designoptpy.core.mapping import MappingResult
 from designoptpy.truss.analysis import (
+    ConditionMethod,
     TrussDesignRejectedError,
+    TrussGeometry,
     TrussModel,
     _element_values,
+    _solve_truss,
+    _validate_condition_method,
     _validate_connectivity,
-    analyze_truss,
     prepare_truss_geometry,
 )
 
@@ -129,6 +132,8 @@ def evaluate_truss_bar_properties(
     definition: TrussApplicationDefinition,
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
+    condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
     """Evaluate variable tube geometry and material properties per truss bar.
 
@@ -146,6 +151,17 @@ def evaluate_truss_bar_properties(
         Called as ``estimator(modulus, density)`` for each design and must return one finite
         score per element. Nonpositive scores satisfy the material conditions. Only ``None``
         omits this output group; a callable object whose Boolean value is false still counts.
+    material_feasibility_estimator_batch : callable, optional
+        Batch form of the material estimator: called once as ``estimator(modulus, density)``
+        with the ``(n_samples, n_elements)`` matrices of the batch, and must return finite
+        scores of the same shape. One call replaces ``n_samples`` calls of the per-design form.
+        Each row must get the score that it would get alone; an estimator that normalizes over
+        the batch would change the scores. Supply at most one of the two forms.
+    condition_method : {"exact", "hager-higham-estimate"}, default="exact"
+        Condition-number method of every equilibrium solve, passed to
+        :func:`~designoptpy.truss.analysis.analyze_truss`. The estimate saves solves on large
+        trusses. It is a lower bound, so a design near the rank limit can be accepted where the
+        exact method rejects it, and a conditioning warning can be omitted.
 
     Returns
     -------
@@ -168,11 +184,12 @@ def evaluate_truss_bar_properties(
     Raises
     ------
     ValueError
-        If the design layout is invalid, a design value is NaN or infinite, or the material
-        estimator returns an invalid result. Also if the tube section area or second moment of
-        area of an element with a valid section is not positive and finite. Also if the Euler
-        load of an evaluated design is not positive and finite. Also if a performance value of
-        an evaluated design is not finite.
+        If the design layout is invalid, a design value is NaN or infinite, both estimator
+        forms are supplied, a material estimator returns an invalid result, or
+        ``condition_method`` is not a method name.
+        Also if the tube section area or second moment of area of an element with a valid
+        section is not positive and finite. Also if the Euler load of an evaluated design is not
+        positive and finite. Also if a performance value of an evaluated design is not finite.
     TrussDesignRejectedError
         If the fixed geometry has a zero-length element or its supports leave a mechanism.
         This geometry is shared by every design, so the whole call fails.
@@ -227,6 +244,7 @@ def evaluate_truss_bar_properties(
     direction. Evaluated designs use ``-inf``, the neutral value of a satisfied deficit. The
     check has no margin to report, and the value does not change the worst deficit of the row.
     """
+    _validate_condition_method(condition_method)
     number_elements = _number_elements(definition)
     samples = _finite_design_blocks(designs, block_count=5 * number_elements)
     if samples.shape[1] != 5 * number_elements:
@@ -242,6 +260,8 @@ def evaluate_truss_bar_properties(
         density,
         yield_strength,
         material_feasibility_estimator,
+        material_feasibility_estimator_batch,
+        condition_method,
     )
 
 
@@ -252,6 +272,8 @@ def evaluate_truss_bar_properties_fixed_material(
     density: ArrayLike,
     yield_strength: ArrayLike,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
+    condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
     """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
 
@@ -267,7 +289,9 @@ def evaluate_truss_bar_properties_fixed_material(
         Positive finite scalar, per-element vector, or sample-by-element matrix. Density uses
         mass per volume; yield strength uses force per area. Scalar and per-element values are
         validated even for an empty design batch.
-    material_feasibility_estimator : callable, optional
+    material_feasibility_estimator, material_feasibility_estimator_batch : callable, optional
+        As in :func:`evaluate_truss_bar_properties`.
+    condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
 
     Returns
@@ -279,7 +303,8 @@ def evaluate_truss_bar_properties_fixed_material(
     Raises
     ------
     ValueError
-        If designs, fixed properties, or supplied scores are invalid. Also if a section
+        If designs, fixed properties, supplied scores, or ``condition_method`` are invalid.
+        Also if a section
         quantity or Euler load of an evaluated design is not positive and finite. Also if a
         performance value of an evaluated design is not finite.
     TrussDesignRejectedError
@@ -290,6 +315,7 @@ def evaluate_truss_bar_properties_fixed_material(
     Fixed density and yield strength are model parameters, not design values. A nonpositive
     parameter therefore raises for the whole call instead of rejecting rows.
     """
+    _validate_condition_method(condition_method)
     number_elements = _number_elements(definition)
     radius, thickness, modulus = _tube_triplets(designs, number_elements)
     rows = len(radius)
@@ -301,6 +327,8 @@ def evaluate_truss_bar_properties_fixed_material(
         _element_property(density, rows, number_elements, "density"),
         _element_property(yield_strength, rows, number_elements, "yield_strength"),
         material_feasibility_estimator,
+        material_feasibility_estimator_batch,
+        condition_method,
     )
 
 
@@ -312,6 +340,7 @@ def evaluate_movable_node_truss(
     young_moduli: ArrayLike,
     density: ArrayLike | None = None,
     moments_of_inertia: ArrayLike | None = None,
+    condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
     """Evaluate displacement, mass, stress, and buckling for movable nodes.
 
@@ -331,6 +360,8 @@ def evaluate_movable_node_truss(
         Positive finite scalar or per-element values used for mass and Euler buckling. Density
         uses mass per volume; the second moment of area uses length to the fourth power. When
         a value is absent, its output columns are omitted.
+    condition_method : {"exact", "hager-higham-estimate"}, default="exact"
+        As in :func:`evaluate_truss_bar_properties`.
 
     Returns
     -------
@@ -349,13 +380,15 @@ def evaluate_movable_node_truss(
     Raises
     ------
     ValueError
-        If inputs are malformed. Also if the Euler load of an evaluated design is not positive
-        and finite. Also if a performance value of an evaluated design is not finite.
+        If inputs or ``condition_method`` are malformed. Also if the Euler load of an evaluated
+        design is not positive and finite. Also if a performance value of an evaluated design
+        is not finite.
 
     Notes
     -----
-    For each design row, the function fills the NaN coordinates, prepares that geometry, and
-    solves equilibrium. The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
+    The function validates the loads, supports, areas, and moduli once for the batch. For each
+    design row, it fills the NaN coordinates, prepares that geometry, and solves equilibrium.
+    The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
     compression force divided by this load. Its numerator is constant across the batch and is
     computed once. Each row uses the lengths already prepared for its equilibrium solve. The
     load uses its plain formula. A load that overflows or underflows would give a false
@@ -379,6 +412,7 @@ def evaluate_movable_node_truss(
     node 0's second coordinate. The second fills node 1's first coordinate. The last two
     fill node 2's coordinates in column order.
     """
+    _validate_condition_method(condition_method)
     base = definition.node_positions
     variable_mask = np.isnan(base)
     samples = as_samples(designs, name="designs")
@@ -407,20 +441,31 @@ def evaluate_movable_node_truss(
     names = tuple(name for name, kept in zip(all_names, available, strict=True) if kept)
     performance = np.full((len(samples), len(names)), np.inf)
     structural_rejection = np.full((len(samples), 1), -np.inf)
+    # The batch shares loads and supports. One model validates them; its placeholder zero
+    # coordinates do not matter, because every row supplies its own geometry.
+    shared = TrussModel(
+        np.nan_to_num(base, nan=0.0),
+        definition.connectivity,
+        areas,
+        moduli,
+        definition.node_forces,
+        definition.prescribed_displacements,
+    )
+    fixed_dofs = ~np.isnan(shared.prescribed_displacements.reshape(-1))
     for index, sample in enumerate(samples):
         positions = base.copy()
         positions[variable_mask] = sample
-        model = TrussModel(
-            positions,
-            definition.connectivity,
-            areas,
-            moduli,
-            definition.node_forces,
-            definition.prescribed_displacements,
-        )
         try:
-            geometry = prepare_truss_geometry(model)
-            result = analyze_truss(model, geometry=geometry)
+            geometry = TrussGeometry(positions, definition.connectivity, fixed_dofs)
+            result = _solve_truss(
+                geometry,
+                areas,
+                moduli,
+                shared.node_forces,
+                np.asarray(shared.prescribed_displacements, dtype=np.float64),
+                condition_method,
+                warning_stacklevel=2,
+            )
         except TrussDesignRejectedError:
             structural_rejection[index] = np.inf
             continue
@@ -514,6 +559,8 @@ def _evaluate_tubes(
     density: FloatArray,
     yield_strength: FloatArray,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None,
+    condition_method: ConditionMethod,
 ) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
 
@@ -527,6 +574,12 @@ def _evaluate_tubes(
     material_feasibility_estimator : callable or None
         Called as ``estimator(modulus_row, density_row)``; it must return one finite score per
         element. ``None`` omits the material columns.
+    material_feasibility_estimator_batch : callable or None
+        Called once as ``estimator(modulus, density)`` with the sample-by-element matrices; it
+        must return finite scores of the same shape. At most one of the two forms is given.
+    condition_method : {"exact", "hager-higham-estimate"}
+        Condition-number method of each equilibrium solve (see
+        :func:`~designoptpy.truss.analysis.analyze_truss`).
 
     Returns
     -------
@@ -548,8 +601,8 @@ def _evaluate_tubes(
     -----
     The steps are:
 
-    1. The function prepares the fixed geometry once. Its rigidity does not depend on the
-       materials.
+    1. The function prepares the fixed geometry once and validates the loads and supports
+       once. The rigidity does not depend on the materials.
     2. It stores the geometry deficits of every design. The deficit is ``thickness - radius``,
        or ``+inf`` for an element whose radius, thickness, modulus, density, or yield
        strength is not positive (an invalid primitive value).
@@ -566,16 +619,31 @@ def _evaluate_tubes(
     4. It solves equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
        Each accepted solve is marked as satisfied (``-inf``) in the structural-rejection
        column. Every other design keeps ``+inf`` there.
-    5. It calls the material-feasibility estimator for every design, when one is supplied.
+    5. It calls the material-feasibility estimator for every design, or the batch estimator
+       once for the batch, when one is supplied.
        The estimator depends only on the materials, so it also scores designs with an
        invalid tube. Its scores never gate the solve of step 4.
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
-    material_columns = 0 if material_feasibility_estimator is None else number_elements
-    # Step 1: fixed geometry. Unit areas and moduli only build a model; they do not matter.
+    if (
+        material_feasibility_estimator is not None
+        and material_feasibility_estimator_batch is not None
+    ):
+        raise ValueError(
+            "supply material_feasibility_estimator or material_feasibility_estimator_batch, "
+            "not both"
+        )
+    has_material = (
+        material_feasibility_estimator is not None
+        or material_feasibility_estimator_batch is not None
+    )
+    material_columns = number_elements if has_material else 0
+    # Step 1: fixed geometry, loads, and supports. Unit areas and moduli only build a model
+    # that validates them once; they do not matter.
     unit = np.ones(number_elements)
-    geometry = prepare_truss_geometry(_model(definition, unit, unit))
+    shared = _model(definition, unit, unit)
+    geometry = prepare_truss_geometry(shared)
     lengths = geometry.lengths
     # Step 2: geometry deficits. A positive value has no physical tube. A nonpositive radius,
     # thickness, or material value is an invalid primitive and gets +inf. The last column is
@@ -609,11 +677,18 @@ def _evaluate_tubes(
         euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
     _require_positive_finite(euler_load, "Euler load")
     mass = np.sum(density[valid] * area * lengths, axis=1)
-    # Step 4: one equilibrium solve per kept design.
+    # Step 4: one equilibrium solve per kept design. Step 3 checked that its areas and moduli
+    # are positive and finite, so the solve needs no per-design model.
     for position, index in enumerate(valid.tolist()):
         try:
-            result = analyze_truss(
-                _model(definition, area[position], modulus[index]), geometry=geometry
+            result = _solve_truss(
+                geometry,
+                area[position],
+                modulus[index],
+                shared.node_forces,
+                np.asarray(shared.prescribed_displacements, dtype=np.float64),
+                condition_method,
+                warning_stacklevel=2,
             )
         except TrussDesignRejectedError:
             continue
@@ -627,8 +702,19 @@ def _evaluate_tubes(
             )
         )
         _require_finite_performance(performance[index], names)
-    # Step 5: material scores.
-    if material_feasibility_estimator is not None:
+    # Step 5: material scores, from one batch call or from one call per design.
+    if material_feasibility_estimator_batch is not None:
+        scores = as_float_array(
+            material_feasibility_estimator_batch(modulus, density),
+            name="material_feasibility_estimator_batch",
+        )
+        if scores.shape != (number_samples, number_elements) or np.any(~np.isfinite(scores)):
+            raise ValueError(
+                "material_feasibility_estimator_batch must return one finite score per sample "
+                "and element"
+            )
+        feasibility[:, number_elements:-1] = scores
+    elif material_feasibility_estimator is not None:
         for index in range(number_samples):
             score = as_float_array(
                 material_feasibility_estimator(modulus[index], density[index]),

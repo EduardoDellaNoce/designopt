@@ -116,3 +116,53 @@ Each component distribution and the X-Ray application has its own changelog:
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- **Result-signal change:** in `application_examples.uav_product_family`, each product of step 2 draws from its own random stream,
+  derived from `random_seed` and the product index, and each genetic algorithm run of step 6 draws from its own stream,
+  derived from `random_seed`, the component index, and the run index (`unit_stream`).
+  Before, the searches of steps 2 and 6 drew from the one generator of the run in order, and each search continued the draws of the one before it.
+  The seeded regions, assignments of the genetic runs, family costs, and cost percentages of the study change once,
+  within sampling variation; the search budgets are the same. Reason: independent streams make the products and the runs independent units.
+  The stream of a genetic run does not depend on the number of runs per component.
+  The step 6 runs still run one after another: a run result holds local functions of the cost search, so a worker process could not return it.
+- Add `UavFamilyOptions.workers` (default 1) to the product-family study. More workers grow the step 2 solution spaces of the products
+  in a process pool. The results do not depend on the worker count. The progress block of a product prints when that product ends,
+  and the search times include the contention of the other processes. With 3 iterations of 40 samples per phase,
+  five workers cut step 2 from about 15 s to about 8 s. `grow_solution_spaces` takes the run entropy instead of a generator.
+- `uav_seed_search.uav_variant_evaluator` returns an evaluator that can be pickled: its model call is a `functools.partial`
+  of a module-level function instead of a local closure. The responses do not change.
+- `simple_examples.benchmarking_surrogate`: each active-learning checkpoint reuses the model that the learner fitted on exactly
+  the same rows, and fits a new model only when none matches. Before, every checkpoint fitted a new model on rows that the learner
+  had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
+  The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
+  checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
+- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, `visualize_benchmark_functions.py`, and `inspect_optimization_decisions.py`
+  import Matplotlib and the plotting views only when a figure is requested. Before, every import of these scripts loaded them.
+  An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
+  an environment without a working Matplotlib now fails at the first figure request, not at import.
+- Add the option `hulls` to `quadrotor_uav.quadrotor_uav_model`, `drone_individual_design_model`, and `uav_seed_search.uav_variant_evaluator`,
+  and the option `hull` to `component_physical_feasibility`: preloaded catalogue facets from `component_hull_facets`.
+  `None` (the default) keeps the file check of every evaluation. Preloaded facets skip it, but do not detect a catalogue file
+  that changes during the run. `quadrotor_uav_model` also scores the blocks of its validated design matrix without validating each block again.
+  A one-row model evaluation took about 1.3 ms with preloaded facets instead of 2.1 ms; a one-row hull score about 0.14 ms instead of 0.39 ms.
+  Scores and measures do not change.
+- The seed search `run`, the product-family study, its `hull_constraint` functions, and its step 7 product models load the catalogue facets once.
+  Before, each one-row evaluation and constraint call checked the catalogue files. A catalogue file that changes during one of these runs
+  is no longer detected, and a missing catalogue raises when `hull_constraint` runs instead of at the first constraint call.
+- The product-family study shares the commonality searches of steps 3 and 5: one memoizing finder per component (`memoized_common_design`)
+  answers each subset of regions once. Before, step 5 searched again every subset that step 3 had searched. Covers, witnesses, stop reasons,
+  and the workflow counters do not change; the reported time of step 5 now counts only its new searches. In a small run, step 5 took 0.02 s instead of 5.6 s.
+  `component_family_search` and `commonality_heuristic` take an optional `finders` mapping.
+- Add `UavFamilyOptions.share_metaheuristic_answers` (default `False`): the genetic runs of one component in step 6 share one memoizing
+  commonality finder. Assignments and costs do not change. Tradeoff: the run times of the later runs no longer describe independent runs.
+  With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
+- Add the option `executor` (default `None`) to `simple_examples.benchmarking_solution_compensation_spaces.run_compensation_sweep`
+  and `simple_examples.benchmarking_surrogate.run_surrogate_sweep`. `None` keeps the serial loops and their progress timing.
+  An executor runs one task per benchmark repetition (compensation) or per benchmark (surrogate); the results do not depend on it.
+  With an executor, progress reports arrive in the calling process after each unit, in benchmark and repetition order.
+  With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
+  and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
+- Add the keyword `workers` (default 1) to `application_examples.continuous_area_stiffness.run`. More workers run the independent runs
+  of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
+  now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
+  per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.

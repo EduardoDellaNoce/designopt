@@ -53,10 +53,12 @@ from __future__ import annotations
 import argparse
 import copy
 import functools
+import io
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -101,12 +103,15 @@ from designoptpy.sso.family import (
     AssignmentVectorization,
     CliqueGroupingResult,
     CommonalityValidationResult,
+    CommonDesignFinder,
     CommonDesignOptions,
+    CommonDesignResult,
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
     SubproblemResult,
     clique_compatible_groups,
+    find_common_design,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
@@ -166,6 +171,11 @@ COMPONENT_NAMES: Final[tuple[ComponentName, ...]] = tuple(QUADROTOR_COMPONENTS)
 A_SPACE_MASK: Final[NDArray[np.bool_]] = np.array([True] * 10 + [False] * 3)
 #: Largest number usable as an unlimited pattern-search evaluation allowance.
 _UNLIMITED_EVALUATIONS: Final[int] = 2**62
+#: First spawn-key entry of the random stream of each product in step 2 (see
+#: :func:`unit_stream`).
+SOLUTION_SPACE_STREAM: Final[int] = 0
+#: First spawn-key entry of the random stream of each genetic algorithm run in step 6.
+METAHEURISTIC_STREAM: Final[int] = 1
 
 
 def _is_integer(value: object, minimum: int) -> bool:
@@ -207,8 +217,11 @@ class UavFamilyOptions:
     Attributes
     ----------
     random_seed : int or None, default=4
-        Seed of the one random generator of the run. ``None`` draws fresh operating-system
-        entropy. Every randomized step draws from this generator in step order.
+        Seed of the random streams of the run. ``None`` draws fresh operating-system entropy.
+        Each product of step 2 and each genetic algorithm run of step 6 draws from its own
+        stream, derived from this seed and the product index or the component and run indices
+        (:func:`unit_stream`). The seed and A-space searches of step 4 draw from one study
+        stream of this seed in step order.
     create_figures : bool, default=True
         Draw the summary figures after the run: for each component, the solution spaces and
         the family cost against the number of component designs, and with step 6 a
@@ -286,6 +299,19 @@ class UavFamilyOptions:
         Genetic algorithm population size.
     metaheuristic_generations : int, default=20
         Largest number of genetic algorithm generations.
+    share_metaheuristic_answers : bool, default=False
+        Let the genetic algorithm runs of one component (step 6) share the answers of their
+        commonality searches. The search is deterministic, so the assignments, designs, and
+        costs do not change. The run times of the later runs then no longer describe
+        independent runs, which the run-time summary of step 6 reports; this is why the
+        default is off.
+    workers : int, default=1
+        Worker processes of step 2. ``1`` grows the solution spaces of the products one after
+        another in this process. A larger value grows them in a process pool, at most one
+        process per product. Each product draws from its own stream, so the results do not
+        depend on this value. With more workers, the progress block of a product (its start
+        and end lines and its SSO records) prints when that product ends, and the search times
+        include the contention of the other processes. The total work does not fall.
 
     Raises
     ------
@@ -326,6 +352,8 @@ class UavFamilyOptions:
     number_metaheuristic_runs: int = 5
     metaheuristic_population_size: int = 5
     metaheuristic_generations: int = 20
+    share_metaheuristic_answers: bool = False
+    workers: int = 1
 
     def __post_init__(self) -> None:
         """Validate the counts, rates, and tolerances.
@@ -353,6 +381,7 @@ class UavFamilyOptions:
             "compensation_max_iterations",
             "number_metaheuristic_runs",
             "metaheuristic_generations",
+            "workers",
         )
         for name in positive:
             if not _is_integer(getattr(self, name), 1):
@@ -604,7 +633,16 @@ def hull_constraint(
         ``constraint(block)`` maps one component design of shape ``(width,)`` with positive
         finite values to a residual array of shape ``(1,)``: the largest hull facet deficit.
         A nonpositive value lies inside the hull.
+
+    Notes
+    -----
+    The function loads the facets once (:func:`~quadrotor_uav.component_hull_facets`), and
+    every call of the constraint reuses them. The family searches call the constraint with
+    one row at a time, so the file check per call of the model functions would be most of
+    its cost. The constraint therefore does not detect a catalogue file that changes during
+    the run; a missing or invalid catalogue raises when this function runs.
     """
+    facets = component_hull_facets(component, data_folder=data_folder)
 
     def constraint(block: FloatArray) -> FloatArray:
         """Return the hull deficit of one component design.
@@ -620,7 +658,7 @@ def hull_constraint(
             Largest facet deficit, shape ``(1,)``; nonpositive inside the hull.
         """
         return component_physical_feasibility(
-            component, np.asarray(block, dtype=np.float64)[None, :], data_folder=data_folder
+            component, np.asarray(block, dtype=np.float64)[None, :], hull=facets
         )
 
     return constraint
@@ -1097,12 +1135,41 @@ def component_layout(names: Sequence[ComponentName]) -> ComponentLayout:
     return ComponentLayout(indices, dimension=int(sum(index.size for index in indices)))
 
 
+def unit_stream(entropy: int, *key: int) -> np.random.Generator:
+    """Return the random generator of one independent unit of the study.
+
+    Parameters
+    ----------
+    entropy : int
+        Nonnegative entropy of the run: ``random_seed``, or the operating-system entropy that
+        :class:`numpy.random.SeedSequence` drew for ``random_seed=None``.
+    *key : int
+        Nonnegative identity of the unit. Step 2 uses ``(SOLUTION_SPACE_STREAM, product)``,
+        and step 6 uses ``(METAHEURISTIC_STREAM, component, run)``. The stream of a run does
+        not depend on the number of runs per component.
+
+    Returns
+    -------
+    numpy.random.Generator
+        New generator whose stream depends only on ``entropy`` and ``key``.
+
+    Notes
+    -----
+    :class:`numpy.random.SeedSequence` mixes the entropy with the spawn key, so units with
+    different keys get independent streams. The study stream of the run has the empty key, so
+    no unit shares it. A stream that depends only on the seed and the unit identity does not
+    depend on the order in which the units run. A process pool therefore gives the same
+    result as the serial loop.
+    """
+    return np.random.default_rng(np.random.SeedSequence(entropy, spawn_key=key))
+
+
 def grow_solution_spaces(
     problem: UavProblem,
     evaluators: Sequence[MappingEvaluator],
     seeds: FloatArray,
     settings: UavFamilyOptions,
-    rng: np.random.Generator,
+    entropy: int,
 ) -> tuple[ProductSolutionSpaces, ...]:
     """Grow a box and a component solution space around the seed of each product (step 2).
 
@@ -1111,18 +1178,20 @@ def grow_solution_spaces(
     problem : UavProblem
         Product definitions and design bounds.
     evaluators : sequence of MappingEvaluator
-        Deficit evaluator of each product.
+        Deficit evaluator of each product. With ``settings.workers > 1`` each evaluator must
+        pickle, as the evaluators of :func:`~uav_seed_search.uav_variant_evaluator` do.
     seeds : ndarray of shape (n_products, 13)
         Qualified seed of each product.
     settings : UavFamilyOptions
-        Study settings (:func:`sso_options`).
-    rng : numpy.random.Generator
-        Generator of the run; each search draws from it in product order.
+        Study settings (:func:`sso_options`), including ``workers``.
+    entropy : int
+        Entropy of the run (:func:`unit_stream`). Product ``p`` draws from
+        ``unit_stream(entropy, SOLUTION_SPACE_STREAM, p)``.
 
     Returns
     -------
     tuple of ProductSolutionSpaces
-        Box and component search of each product, with run times.
+        Box and component search of each product in product order, with run times.
 
     Notes
     -----
@@ -1133,33 +1202,141 @@ def grow_solution_spaces(
     cut by planes (planar trimming). A plane is redundant when the other planes already exclude
     everything it excludes; the regions check their planes for redundancy at every
     ``check_redundancy_cadence``-th update that adds cuts.
+
+    No search reads the result of another search, and each product draws from its own stream.
+    The products are therefore independent units. With ``settings.workers > 1``, a process
+    pool runs them, and each process returns the result and the progress text of its product.
+    The progress text holds the printed lines, the warnings, and, when the root logger of this
+    process has a handler, the log records in the :data:`logging.BASIC_FORMAT` layout. This
+    function prints the text of a product when its process ends.
+    """
+    design_space = Box(problem.design_lower, problem.design_upper)
+    names = problem.variant_names
+    streams = [unit_stream(entropy, SOLUTION_SPACE_STREAM, index) for index in range(len(names))]
+    if settings.workers == 1:
+        return tuple(
+            _product_solution_spaces(
+                evaluators[variant], seeds[variant], design_space, name, settings, streams[variant]
+            )
+            for variant, name in enumerate(names)
+        )
+    root = logging.getLogger()
+    log_level = root.getEffectiveLevel() if root.handlers else None
+    spaces: dict[int, ProductSolutionSpaces] = {}
+    with ProcessPoolExecutor(max_workers=min(settings.workers, len(names))) as pool:
+        futures = {
+            pool.submit(
+                _run_with_captured_progress,
+                log_level,
+                _product_solution_spaces,
+                evaluators[variant],
+                seeds[variant],
+                design_space,
+                name,
+                settings,
+                streams[variant],
+            ): variant
+            for variant, name in enumerate(names)
+        }
+        for future in as_completed(futures):
+            product, progress = future.result()
+            print(progress, end="", flush=True)
+            spaces[futures[future]] = product
+    return tuple(spaces[variant] for variant in range(len(names)))
+
+
+def _product_solution_spaces(
+    evaluator: MappingEvaluator,
+    seed: FloatArray,
+    design_space: Box,
+    name: str,
+    settings: UavFamilyOptions,
+    rng: np.random.Generator,
+) -> ProductSolutionSpaces:
+    """Grow the box and then the component solution space of one product (one unit of step 2).
+
+    Parameters
+    ----------
+    evaluator : MappingEvaluator
+        Deficit evaluator of the product.
+    seed : ndarray of shape (13,)
+        Qualified seed of the product.
+    design_space : Box
+        Design bounds of the study.
+    name : str
+        Product name of the progress lines.
+    settings : UavFamilyOptions
+        Study settings (:func:`sso_options`).
+    rng : numpy.random.Generator
+        Stream of the product; the box search draws from it first.
+
+    Returns
+    -------
+    ProductSolutionSpaces
+        Box and component search of the product, with run times.
     """
     box_options, component_options = sso_options(settings)
-    design_space = Box(problem.design_lower, problem.design_upper)
-    layout = component_layout(COMPONENT_NAMES)
-    spaces: list[ProductSolutionSpaces] = []
-    for variant, name in enumerate(problem.variant_names):
-        started = time.perf_counter()
-        print(f"Box solution space of {name}: started.", flush=True)
-        box = optimize_box(
-            evaluators[variant], seeds[variant], design_space, options=box_options, rng=rng
-        )
-        box_seconds = time.perf_counter() - started
-        print(f"Box solution space of {name}: {box_seconds:.1f} s.", flush=True)
-        started = time.perf_counter()
-        print(f"Component solution space of {name}: started.", flush=True)
-        component = optimize_components(
-            evaluators[variant],
-            seeds[variant],
-            design_space,
-            layout,
-            options=component_options,
-            rng=rng,
-        )
-        component_seconds = time.perf_counter() - started
-        print(f"Component solution space of {name}: {component_seconds:.1f} s.", flush=True)
-        spaces.append(ProductSolutionSpaces(box, component, box_seconds, component_seconds))
-    return tuple(spaces)
+    started = time.perf_counter()
+    print(f"Box solution space of {name}: started.", flush=True)
+    box = optimize_box(evaluator, seed, design_space, options=box_options, rng=rng)
+    box_seconds = time.perf_counter() - started
+    print(f"Box solution space of {name}: {box_seconds:.1f} s.", flush=True)
+    started = time.perf_counter()
+    print(f"Component solution space of {name}: started.", flush=True)
+    component = optimize_components(
+        evaluator,
+        seed,
+        design_space,
+        component_layout(COMPONENT_NAMES),
+        options=component_options,
+        rng=rng,
+    )
+    component_seconds = time.perf_counter() - started
+    print(f"Component solution space of {name}: {component_seconds:.1f} s.", flush=True)
+    return ProductSolutionSpaces(box, component, box_seconds, component_seconds)
+
+
+def _run_with_captured_progress[T](
+    log_level: int | None, task: Callable[..., T], *arguments: object
+) -> tuple[T, str]:
+    """Run one unit of the study in a worker process and keep its progress text.
+
+    Parameters
+    ----------
+    log_level : int or None
+        Level of the root logger of the parent process, or ``None`` when that logger has no
+        handler. With a level, the log records of the task join the progress text.
+    task : callable
+        Module-level function of one unit, called as ``task(*arguments)``.
+    *arguments : object
+        Picklable arguments of ``task``.
+
+    Returns
+    -------
+    tuple
+        The result of ``task`` and the text that it printed, warned, and logged.
+
+    Notes
+    -----
+    A worker process does not share the console capture of a run archive, and its records
+    would interleave with those of the other workers. The parent prints the returned text as
+    one block, so the run archive records it and each block stays readable.
+    """
+    buffer = io.StringIO()
+    root = logging.getLogger()
+    handler: logging.Handler | None = None
+    if log_level is not None:
+        handler = logging.StreamHandler(buffer)
+        handler.setFormatter(logging.Formatter(logging.BASIC_FORMAT))
+        root.addHandler(handler)
+        root.setLevel(log_level)
+    try:
+        with redirect_stdout(buffer), redirect_stderr(buffer):
+            result = task(*arguments)
+    finally:
+        if handler is not None:
+            root.removeHandler(handler)
+    return result, buffer.getvalue()
 
 
 def _cost_function(
@@ -1246,6 +1423,57 @@ def box_family_search(
     return FamilySearch("box", tuple(families))
 
 
+def memoized_common_design(options: CommonDesignOptions) -> CommonDesignFinder:
+    """Return a common-design finder that searches each subset of regions only once.
+
+    Parameters
+    ----------
+    options : CommonDesignOptions
+        Settings of :func:`~designoptpy.sso.family.find_common_design`, including the hull
+        constraint and its feasibility tolerance.
+
+    Returns
+    -------
+    CommonDesignFinder
+        ``finder(regions)`` returns ``find_common_design(regions, options)``. A repeated call
+        with the same region objects in the same order returns the stored result.
+
+    Notes
+    -----
+    Every family workflow starts with an empty memo, so steps 3 and 5 search the same subsets
+    of the same regions again, and so do the genetic runs of step 6. The search is
+    deterministic: a fixed start, one SLSQP solve, and one linear program after a miss. A
+    stored result therefore equals a new search; this reuse is memoization. The key is the
+    identity of the region objects in member order. The store keeps the regions, so no
+    identity can be reused while the store lives. A stored search miss stays a search miss
+    and prunes nothing. The workflow still checks each witness (exact bounds, membership,
+    score); the hull residual is checked inside ``find_common_design``. The workflow counts
+    each finder call and adds the evaluations of the returned result, so its counters keep
+    their values. Only the elapsed times fall.
+    """
+    answers: dict[tuple[int, ...], tuple[tuple[RegionQuery, ...], CommonDesignResult]] = {}
+
+    def finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
+        """Return the stored or new common-design result of these regions.
+
+        Parameters
+        ----------
+        regions : sequence of RegionQuery
+            Regions of one subset of products, in member order.
+
+        Returns
+        -------
+        CommonDesignResult
+            Result of :func:`~designoptpy.sso.family.find_common_design` with ``options``.
+        """
+        key = tuple(id(region) for region in regions)
+        if key not in answers:
+            answers[key] = (tuple(regions), find_common_design(regions, options))
+        return answers[key][1]
+
+    return finder
+
+
 def common_design_options(
     problem: UavProblem,
     name: ComponentName,
@@ -1294,6 +1522,7 @@ def component_family_search(
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     names: Sequence[ComponentName],
     settings: UavFamilyOptions,
+    finders: Mapping[ComponentName, CommonDesignFinder] | None = None,
 ) -> tuple[ComponentFamily, ...]:
     """Search the family assignments of component types inside component regions (step 3).
 
@@ -1319,6 +1548,10 @@ def component_family_search(
         Component type of each tuple.
     settings : UavFamilyOptions
         Study settings.
+    finders : mapping of ComponentName to CommonDesignFinder, optional
+        Commonality finder of each component type, for example the memoizing finders of
+        :func:`memoized_common_design` that step 5 reuses. ``None`` passes the options record
+        of :func:`common_design_options`, so the validation searches on its own.
 
     Returns
     -------
@@ -1341,7 +1574,9 @@ def component_family_search(
         started = time.perf_counter()
         validation = validate_component_commonality(
             regions,
-            common_design=common_design_options(problem, name, settings, with_constraint=True),
+            common_design=common_design_options(problem, name, settings, with_constraint=True)
+            if finders is None
+            else finders[name],
         )
         assignments: tuple[AssignmentScheme, ...] = ()
         bounds: list[tuple[FloatArray, FloatArray]] = []
@@ -1991,6 +2226,7 @@ def commonality_heuristic(
     problem: UavProblem,
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     settings: UavFamilyOptions,
+    finders: Mapping[ComponentName, CommonDesignFinder] | None = None,
 ) -> tuple[CliqueGroupingResult, ...]:
     """Estimate the fewest designs of each component with the clique heuristic (step 5).
 
@@ -2002,6 +2238,11 @@ def commonality_heuristic(
         Component region of each product, one tuple per component type.
     settings : UavFamilyOptions
         Study settings of the commonality checks.
+    finders : mapping of ComponentName to CommonDesignFinder, optional
+        Commonality finder of each component type. :func:`run` passes the memoizing finders
+        of step 3, so step 5 reads the answers of step 3 and searches only the subsets that
+        step 3 did not search; its run time then counts only those searches. ``None`` passes
+        the options record of :func:`common_design_options`, a standalone search.
 
     Returns
     -------
@@ -2019,7 +2260,9 @@ def commonality_heuristic(
     return tuple(
         clique_compatible_groups(
             regions,
-            common_design=common_design_options(problem, name, settings, with_constraint=True),
+            common_design=common_design_options(problem, name, settings, with_constraint=True)
+            if finders is None
+            else finders[name],
         )
         for name, regions in zip(COMPONENT_NAMES, regions_by_component, strict=True)
     )
@@ -2347,7 +2590,7 @@ def metaheuristic_study(
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     exhaustive: FamilySearch,
     settings: UavFamilyOptions,
-    rng: np.random.Generator,
+    entropy: int,
 ) -> tuple[ComponentMetaheuristic, ...]:
     """Repeat the genetic algorithm family search of each component type (step 6).
 
@@ -2361,8 +2604,9 @@ def metaheuristic_study(
         Exhaustive component family (step 3), the reference of the comparison.
     settings : UavFamilyOptions
         Study settings: runs, population, generations, allowances, and tolerance.
-    rng : numpy.random.Generator
-        Generator of the run; the runs draw from it in order.
+    entropy : int
+        Entropy of the study (:func:`unit_stream`). Run ``r`` of component ``c`` draws from
+        ``unit_stream(entropy, METAHEURISTIC_STREAM, c, r)``.
 
     Returns
     -------
@@ -2374,21 +2618,39 @@ def metaheuristic_study(
     A genetic algorithm evolves a population of assignments over generations, so it searches
     the assignments without enumerating them. Each proposed assignment gets a commonality
     check and the cost search of step 3 (:func:`hybrid_family_optimizer`). Repeated runs show
-    how reproducible the random search is; they prove no global optimum. The family check of
+    how reproducible the random search is; they prove no global optimum. Each run has its own
+    stream, so no run depends on the draws of another run. The runs still run one after
+    another: a run result holds local functions of the cost search, so a worker process
+    could not return it. The family check of
     these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
     default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
-    hull rows to the linear-program test.
+    hull rows to the linear-program test. With ``share_metaheuristic_answers``, the runs of one
+    component share one memoizing finder (:func:`memoized_common_design`), so a later run does
+    not repeat a commonality search of an earlier run; its run time then counts only its new
+    searches.
     """
     studies: list[ComponentMetaheuristic] = []
     genetic = AssignmentGeneticOptions(
         population_size=settings.metaheuristic_population_size,
         generations=settings.metaheuristic_generations,
     )
-    for name, regions, family in zip(
-        COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True
+    for component, (name, regions, family) in enumerate(
+        zip(COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True)
     ):
         runs: list[MetaheuristicFamilyResult] = []
         elapsed = np.zeros(settings.number_metaheuristic_runs)
+        common_design: CommonDesignOptions | CommonDesignFinder = common_design_options(
+            problem, name, settings, with_constraint=False
+        )
+        if settings.share_metaheuristic_answers:
+            # The family run adds the hull constraint and its tolerance to an options record,
+            # but a finder must carry them itself.
+            common_design = memoized_common_design(
+                replace(
+                    common_design_options(problem, name, settings, with_constraint=True),
+                    feasibility_tolerance=settings.constraint_tolerance,
+                )
+            )
         for index in range(settings.number_metaheuristic_runs):
             print(
                 f"Metaheuristic: component {name}, run {index + 1} of "
@@ -2411,10 +2673,8 @@ def metaheuristic_study(
                     constraint_function=hull_constraint(
                         name, data_folder=settings.feasibility_data_folder
                     ),
-                    common_design=common_design_options(
-                        problem, name, settings, with_constraint=False
-                    ),
-                    rng=rng,
+                    common_design=common_design,
+                    rng=unit_stream(entropy, METAHEURISTIC_STREAM, component, index),
                     feasibility_tolerance=settings.constraint_tolerance,
                 )
             )
@@ -2621,7 +2881,9 @@ class _ProductModel:
         variant : int
             Zero-based product row.
         data_folder : pathlib.Path or None
-            Catalogue folder of the model.
+            Catalogue folder of the model. Its facets load once here: the searches call the
+            model with one row at a time, and a file check per call would dominate. A
+            catalogue file that changes during the search is not detected.
 
         Returns
         -------
@@ -2630,7 +2892,9 @@ class _ProductModel:
         """
         self.problem = problem
         self.variant = variant
-        self.data_folder = data_folder
+        self.hulls = {
+            name: component_hull_facets(name, data_folder=data_folder) for name in COMPONENT_NAMES
+        }
         self._key = b""
         self._costs = np.zeros(len(COMPONENT_NAMES))
         self._performance = np.zeros(5)
@@ -2658,8 +2922,8 @@ class _ProductModel:
                 payload_mass=float(self.problem.payloads[self.variant]),
                 number_units=int(self.problem.number_units[self.variant]),
                 economies_of_scale_factor=self.problem.economies_of_scale_factor,
-                feasibility_data_folder=self.data_folder,
                 battery_voltage=self.problem.battery_voltage,
+                hulls=self.hulls,
             )
             self._key = key
             self._costs = result.performance[0, : len(COMPONENT_NAMES)]
@@ -3308,7 +3572,9 @@ def run(
 
     Notes
     -----
-    The run draws from one random generator seeded with ``random_seed``, in step order.
+    Each product of step 2 and each genetic run of step 6 draws from its own stream of
+    ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
+    ``random_seed`` in step order (:func:`unit_stream`).
     With a run folder, every figure is saved there and closed. Without one, the summary
     figures stay open (``keep_figures``) and the caller shows them with ``plt.show()``.
     The case figures (one per assignment and the convergence figures of every search) are
@@ -3344,13 +3610,20 @@ def run(
             "with Ctrl+C and call run(FAST_FIRST_RUN).",
             flush=True,
         )
+        # The catalogue facets load once; a file that changes during the run is not detected.
+        hulls = {
+            name: component_hull_facets(name, data_folder=settings.feasibility_data_folder)
+            for name in COMPONENT_NAMES
+        }
         evaluators = tuple(
-            uav_variant_evaluator(
-                problem, variant, feasibility_data_folder=settings.feasibility_data_folder
-            )
+            uav_variant_evaluator(problem, variant, hulls=hulls)
             for variant in range(len(problem.variant_names))
         )
-        rng = np.random.default_rng(settings.random_seed)
+        seed_sequence = np.random.SeedSequence(settings.random_seed)
+        # An integer seed, or the integer entropy that SeedSequence drew for None.
+        entropy = seed_sequence.entropy
+        assert isinstance(entropy, int)
+        rng = np.random.default_rng(seed_sequence)
         start_state: Mapping[str, object] = copy.deepcopy(rng.bit_generator.state)
         steps: dict[str, float] = {}
 
@@ -3363,7 +3636,7 @@ def run(
 
         # Step 2: box and component solution spaces of each product.
         step_started = time.perf_counter()
-        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, rng)
+        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, entropy)
         steps["solution_spaces"] = time.perf_counter() - step_started
         print(f"Step 2: grew the solution spaces in {steps['solution_spaces']:.1f} s.", flush=True)
         regions = [
@@ -3371,11 +3644,19 @@ def run(
             for index in range(len(COMPONENT_NAMES))
         ]
 
-        # Step 3: family design in the box and in the component spaces.
+        # Step 3: family design in the box and in the component spaces. One memoizing finder
+        # per component serves the commonality searches of steps 3 and 5.
         step_started = time.perf_counter()
+        finders = {
+            name: memoized_common_design(
+                common_design_options(problem, name, settings, with_constraint=True)
+            )
+            for name in COMPONENT_NAMES
+        }
         box_family = box_family_search(problem, spaces, settings)
         component_family = FamilySearch(
-            "component", component_family_search(problem, regions, COMPONENT_NAMES, settings)
+            "component",
+            component_family_search(problem, regions, COMPONENT_NAMES, settings, finders),
         )
         steps["family"] = time.perf_counter() - step_started
         print(f"Step 3: searched the families in {steps['family']:.1f} s.", flush=True)
@@ -3393,7 +3674,7 @@ def run(
         heuristic: tuple[CliqueGroupingResult, ...] | None = None
         if settings.run_commonality_heuristic:
             step_started = time.perf_counter()
-            heuristic = commonality_heuristic(problem, regions, settings)
+            heuristic = commonality_heuristic(problem, regions, settings, finders)
             steps["commonality_heuristic"] = time.perf_counter() - step_started
             print(
                 f"Step 5: estimated the fewest designs in {steps['commonality_heuristic']:.1f} s.",
@@ -3404,7 +3685,9 @@ def run(
         metaheuristic: tuple[ComponentMetaheuristic, ...] | None = None
         if settings.run_metaheuristic:
             step_started = time.perf_counter()
-            metaheuristic = metaheuristic_study(problem, regions, component_family, settings, rng)
+            metaheuristic = metaheuristic_study(
+                problem, regions, component_family, settings, entropy
+            )
             steps["metaheuristic"] = time.perf_counter() - step_started
 
         # Step 7: independent designs from several valid starts, the cost reference.
@@ -3471,11 +3754,20 @@ if __name__ == "__main__":
         action="store_true",
         help="run the small settings of FAST_FIRST_RUN instead of the full study",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="worker processes of step 2 (default 1); the results do not depend on it",
+    )
     arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers. Display the INFO records,
     # one per SSO iteration, while the searches run.
     logging.basicConfig(level=logging.INFO)
     run(
-        FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+        replace(
+            FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+            workers=arguments.workers,
+        ),
         results_folder="RESULTS",
     )

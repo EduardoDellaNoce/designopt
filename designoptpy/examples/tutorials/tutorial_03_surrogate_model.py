@@ -14,13 +14,11 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.surrogate import GaussianProcessSurrogate, PolynomialSurrogate
-from designoptpy.surrogate.plotting import plot_surrogate_sections
 
 
 def true_response(designs: FloatArray) -> FloatArray:
@@ -144,6 +142,12 @@ def run(
             raise RuntimeError("the fitted Gaussian process must report its covariance settings")
 
         if figure_path is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.surrogate.plotting import plot_surrogate_sections
+
             figure = plot_surrogate_sections(
                 gaussian, design_variable_names=["x"], measure_names=["response"]
             )

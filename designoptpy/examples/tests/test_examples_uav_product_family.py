@@ -22,22 +22,29 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designoptpy.sso.family import AssignmentScheme
+from designoptpy.core.geometry import Box
+from designoptpy.sso.family import AssignmentScheme, CommonDesignOptions, find_common_design
+from designoptpy.sso.regions import BoundingBoxRegion
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
     component_physical_feasibility,
 )
 from examples.application_examples.uav_product_family import (
     FAST_FIRST_RUN,
+    METAHEURISTIC_STREAM,
+    SOLUTION_SPACE_STREAM,
     UavFamilyOptions,
     UavFamilyResult,
     assignment_cost,
     component_hull_rows,
+    grow_solution_spaces,
     hybrid_family_optimizer,
+    memoized_common_design,
     run,
+    unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
-from examples.application_examples.uav_seed_search import uav_problem
+from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
 
 #: Smallest study that runs every step, including the compensation study: one SSO iteration
 #: per phase with ten samples, one start per compensation seed search, one genetic algorithm
@@ -291,6 +298,114 @@ def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
                 (search.total - summary.individual_total) / summary.individual_total * 100.0,
                 rtol=1e-12,
             )
+
+
+def test_unit_streams_are_reproducible_and_distinct_for_each_unit() -> None:
+    """Each study unit gets a reproducible stream that no other unit shares.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A product of step 2 has the key ``(SOLUTION_SPACE_STREAM, product)`` and a genetic run of
+    step 6 the key ``(METAHEURISTIC_STREAM, component, run)``. The same key must give the same
+    draws, so the worker count and the number of runs cannot change a unit's stream. Different
+    keys, including the empty key of the study stream, must give different draws.
+
+    Regression: two units, or a unit and the study stream, that draw the same random numbers.
+    """
+    keys = (
+        (SOLUTION_SPACE_STREAM, 0),
+        (SOLUTION_SPACE_STREAM, 1),
+        (METAHEURISTIC_STREAM, 0, 0),
+        (METAHEURISTIC_STREAM, 0, 1),
+        (METAHEURISTIC_STREAM, 1, 0),
+        (),
+    )
+    draws = [unit_stream(4, *key).random(4) for key in keys]
+    for key, values in zip(keys, draws, strict=True):
+        np.testing.assert_array_equal(unit_stream(4, *key).random(4), values)
+    assert len({values.tobytes() for values in draws}) == len(keys)
+
+
+def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
+    """A memoizing commonality finder returns the result of a new search, also when repeated.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    ``find_common_design`` is deterministic, so a stored answer must equal a new search of the
+    same regions. The intervals [0.6, 1] and [0.7, 1] share [0.7, 1], so their subset has a
+    witness. The interval [0, 0.2] shares no point with [0.6, 1], so that subset has none. The
+    finder must keep both answers apart and return each one again unchanged.
+
+    Regression: a memoizing finder that returns the answer of another subset or changes one.
+    """
+    domain = Box([0.0], [1.0])
+    low, high, higher = (
+        BoundingBoxRegion(domain, Box(lower, upper))
+        for lower, upper in (([0.0], [0.2]), ([0.6], [1.0]), ([0.7], [1.0]))
+    )
+    options = CommonDesignOptions()
+    finder = memoized_common_design(options)
+    for regions in ((high, higher), (low, high), (high, higher), (low, high)):
+        assert finder(regions) == find_common_design(regions, options)
+    assert finder((high, higher)).feasible
+    assert not finder((low, high)).feasible
+
+
+def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
+    """A process pool grows the same step 2 solution spaces as the serial run.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study, grown with one worker.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each product of step 2 draws from its own stream of the seed (``unit_stream``), so the
+    order and the process in which the products run cannot change their draws. Two worker
+    processes must therefore give the boxes, iteration counts, and component measures of the
+    serial run.
+
+    Regression: a worker count that changes the seeded solution spaces of step 2.
+    """
+    problem = tiny_study.problem
+    assert tiny_study.seeds is not None and tiny_study.solution_spaces is not None
+    seeds = np.vstack([search.seeds[0] for search in tiny_study.seeds])
+    evaluators = tuple(
+        uav_variant_evaluator(problem, variant) for variant in range(len(problem.variant_names))
+    )
+    parallel = grow_solution_spaces(
+        problem, evaluators, seeds, replace(_TINY_STUDY, workers=2), _TINY_STUDY.random_seed
+    )
+    for serial, pooled in zip(tiny_study.solution_spaces, parallel, strict=True):
+        for bound in ("lower", "upper"):
+            np.testing.assert_array_equal(
+                getattr(pooled.box.candidate_box, bound), getattr(serial.box.candidate_box, bound)
+            )
+        assert len(pooled.component.iterations) == len(serial.component.iterations)
+        np.testing.assert_array_equal(
+            np.asarray(pooled.component.final_component_measure),
+            np.asarray(serial.component.final_component_measure),
+        )
 
 
 def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:

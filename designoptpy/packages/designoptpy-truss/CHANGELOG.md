@@ -41,3 +41,24 @@ The [README](README.md) states the mechanical model, the result signals, and the
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- Add the option `condition_method` to `analyze_truss`, `evaluate_truss_bar_properties`,
+  `evaluate_truss_bar_properties_fixed_material`, and `evaluate_movable_node_truss`.
+  `"exact"` (the default) keeps the former behavior: one solve per free coordinate gives exact one-norm condition numbers.
+  `"hager-higham-estimate"` estimates each inverse norm with Hager's method and Higham's refinements from at most 10 solves.
+  Reason: with prepared geometry, the exact inverse norms dominate the analysis of a large truss.
+  On braced lattices the estimate made one analysis about 9 times faster at 580 free coordinates and about 23 times faster at 1416.
+  Tradeoff (solution quality): the estimate is a lower bound. Near the `1 / eps` rank limit it can accept a design that the
+  exact method rejects, and it can omit the `1e12` conditioning warning.
+  `TrussResult` gains the field `condition_method`, which names the method of its condition numbers.
+  An unknown method name raises `ValueError`, also for an empty batch.
+- `TrussGeometry` stores the compatibility matrix and its absolute values as derived fields:
+  `compatibility`, `compatibility_magnitude`, and, with supports, `free_compatibility_magnitude`.
+  Before, `analyze_truss` assembled the compatibility matrix again in every solve and formed its absolute values twice.
+  The stored sparse matrices have read-only data and index arrays, and record comparison ignores them.
+  A pickled `TrussGeometry` now holds only its source fields, and loading rebuilds and checks the derived fields.
+  Results are bit-identical. The two-bar tube evaluator with 200 designs ran about 14 percent faster.
+- Add the keyword `material_feasibility_estimator_batch` to `evaluate_truss_bar_properties` and `evaluate_truss_bar_properties_fixed_material`.
+  It is called once per batch with the `(n_samples, n_elements)` modulus and density matrices and returns scores of that shape.
+  The per-design `material_feasibility_estimator` stays and keeps its contract; supplying both raises `ValueError`.
+  Reason: one call replaces one estimator call per design. A batch estimator must score each row as it would score it alone.

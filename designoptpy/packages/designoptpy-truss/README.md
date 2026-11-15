@@ -103,7 +103,8 @@ Stable systems with verified equilibrium can remain usable despite ill-condition
   Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
 - The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
 - Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
-- Results include `conditioning_estimate` and `equilibrium_backward_error`.
+- Results include `conditioning_estimate`, `equilibrium_backward_error`, and the `condition_method` that computed the condition numbers.
+  The default method is exact; an estimate is available (see [Condition number computation](#condition-number-computation)).
 
 ## Application models as mappings
 
@@ -128,6 +129,8 @@ The group ends with one structural-rejection column (see the next section).
 Each tube evaluator retains every supplied `material_feasibility_estimator`.
 This includes callable objects whose Boolean value is false. A callable object supports calls with parentheses, like a function.
 Only `None` omits the material-feasibility output group.
+The keyword `material_feasibility_estimator_batch` is the batch form: one call with the sample-by-element modulus and density matrices returns all scores.
+Supply at most one of the two forms. Each row must get the score that it would get alone.
 Empty batches retain the defined output widths.
 
 Movable-node models return physical `stress[index]` columns in force-per-area units.
@@ -221,8 +224,11 @@ The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nea
 
 ## Prepared geometry and repeated batches
 
-`TrussGeometry` derives lengths, directions, and assembly indices from coordinates and connectivity.
+`TrussGeometry` derives lengths, directions, assembly indices, and the sparse compatibility matrices from coordinates, connectivity, and supports.
 Callers cannot supply those derived fields.
+The compatibility matrices are `compatibility`, its entrywise absolute value `compatibility_magnitude`, and, with supports, the absolute value of its free columns `free_compatibility_magnitude`.
+Their data and index arrays are read-only, and record comparison ignores them, because the source fields determine them.
+A pickled geometry stores only its source fields and rebuilds the derived fields when it is loaded.
 `prepare_truss_geometry(model)` also checks supports with QR factorization of the compatibility matrix after scaling each column to unit length.
 QR expresses a matrix as an orthogonal matrix times an upper triangular matrix.
 Column pivoting orders the columns so that the diagonal of the triangular factor reveals the numerical rank.
@@ -241,9 +247,13 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
 
 - Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
   Coordinates and connectivity must still match.
-- If supports change, the solver repeats their rigidity check.
+- If supports change, the solver repeats their rigidity check and slices the free columns of the stored compatibility matrix again.
 - Every solve rebuilds material stiffness and factorization.
+  It reuses the stored compatibility matrices, so the arithmetic and the results are those of a new assembly.
+  The stiffness itself is still assembled from its element triplets in every solve.
+  A reuse of its sparsity pattern would have to repeat the duplicate-summation order of SciPy exactly to keep the results bit-identical, so the solver does not do it.
 - The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
+  All application evaluators validate the loads, supports, and batch-wide bar properties once per call, not once per design.
 
 ### Factorization choice
 
@@ -255,10 +265,26 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
 
 ### Condition number computation
 
-- The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
-- It solves every unit column in blocks of at most 64 columns, using the existing factorization.
+The condition number of a matrix `M` is `norm(M) * norm(inverse(M))`; the one-norm of a matrix is its largest absolute column sum.
+The solver computes it before equilibration (the reported diagnostic) and after equilibration (the rank test).
+The option `condition_method` of `analyze_truss` and of the three application evaluators selects how.
+`TrussResult.condition_method` records the selected method.
+
+- `"exact"` (default): the solver solves every unit column in blocks of at most 64 columns, using the existing factorization.
+  The condition numbers are exact up to rounding.
   This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
-- The calculation costs more than selected probes, but it cannot miss a locally singular joint.
+  The calculation needs one solve per free coordinate, but it cannot miss a locally singular joint.
+- `"hager-higham-estimate"`: Hager's method with Higham's refinements, the method of LAPACK `xLACN2`, estimates each inverse norm.
+  It needs at most 10 solves per condition number, whatever the number of free coordinates, and uses no random numbers.
+  Each candidate value is `norm(inverse(M) x) / norm(x)` for one vector `x`, so the estimate is a lower bound of the exact value.
+  The estimate is often exact. When it is low, a design near the `1 / eps` rank limit can be accepted where the exact method rejects it,
+  and the `1e12` conditioning warning can be omitted.
+  For example, a locally singular joint among 248 independent supported bars (251 free coordinates in three dimensions)
+  is rejected by the exact method and accepted, with a conditioning warning, by the estimate.
+  Use the estimate for large batches of large trusses, where the solves of the exact method dominate the run time.
+  In one measurement on braced lattices with prepared geometry, the estimate made one analysis about 9 times faster
+  at 580 free coordinates and about 23 times faster at 1416 free coordinates.
+  For a few free coordinates the estimate is not faster, because the exact method then needs only one block solve.
 - `conditioning_estimate` reports the unscaled condition number. The field name reflects finite-precision arithmetic.
 - The separate equilibrium backward error checks force balance at the returned displacement.
 

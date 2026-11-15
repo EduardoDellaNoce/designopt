@@ -91,6 +91,10 @@ The default study of `run()` is a batch:
 
 - Each combination of a division count (area values per bar), a sample count, and a seed is one run.
   The defaults are the division counts 1 to 4, the sample counts 100 to 500 in steps of 100, and the seed 4: 20 runs.
+- The runs are independent: each builds its own evaluator, options, and generators from its seed.
+  `workers` (default 1) runs them in a process pool; the study record is the same for every worker count.
+  The run lines then print in run order as the results arrive, and the progress records of the searches stay in the worker processes.
+  In one measurement, 6 runs with 20 iterations per phase took 28 s with four workers instead of 46 s.
 - Each run searches the box, planar-trimming, and corner-removal solution spaces with 50 exploration and 50 consolidation iterations.
   In one measurement with 4 divisions and 500 samples, 200 iterations took about 6 times as long and gave smaller regions with higher validation purity.
   Component searches use 1,000 to 10,000 padding rows per iteration.
@@ -261,6 +265,12 @@ Cost searches:
   Tradeoff: the refined design lies inside the boundary by about its back-offs, so it can cost slightly more than a design on the boundary.
   The box searches use no back-off.
 - The commonality checks use a local SLSQP score search with `commonality_max_iterations` iterations; SLSQP has no evaluation limit.
+- The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
+  Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
+  In a small run, step 5 took 0.02 s instead of 5.6 s.
+- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder.
+  Their assignments and costs do not change, but the run times of the later runs then no longer describe independent runs.
+  With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 
@@ -269,14 +279,27 @@ Defaults and run time:
 - The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
 - The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
   The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
-- In the default run (random seed 4), the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+- In a default run with random seed 4 and the former single random generator, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
   Every commonality pattern was decided (none unresolved), and every genetic algorithm run found a finite family.
+  The per-product streams of step 2 and the per-run streams of step 6 (see below) change the seeded draws, so a new default run gives other percentages within sampling variation.
   The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
   Each product grows its component regions in a separate search, so they need not contain its box regions.
 - `run(FAST_FIRST_RUN)` runs every step with small budgets and writes no file.
   `uv run python examples/application_examples/uav_product_family.py --fast-first-run` records it below `RESULTS`.
   Its regions are small, so few products can share a design.
 - `run(UavFamilyOptions(run_optimization=False))` only evaluates the stored designs.
+
+Random streams and workers:
+
+- Each product of step 2 draws from its own random stream, derived from `random_seed` and the product index (`unit_stream`).
+  Each genetic algorithm run of step 6 draws from its own stream, derived from `random_seed`, the component, and the run; it does not depend on the number of runs.
+  The seed and A-space searches of step 4 draw from one study stream of `random_seed` in step order.
+- `workers` (default 1) sets the worker processes of step 2. With more workers, a process pool grows the solution spaces of the products at the same time.
+  The streams do not depend on the order of the products, so the results do not depend on the worker count.
+- With more workers, the progress block of a product prints when that product ends.
+  The total work stays the same, and the search times include the contention of the other processes.
+  In one measurement with 3 iterations of 40 samples per phase, five workers cut step 2 from about 15 s to about 8 s, including the start of the processes.
+- The evaluators of `uav_variant_evaluator` can be pickled, so a worker process receives the evaluator of its product.
 
 Figures:
 
@@ -301,6 +324,10 @@ Use `feasibility_data_folder` to select another compatible catalogue directory.
 - Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.
 - The model keeps the facets of the files that it read, keyed by path, file identity, size, and modification time.
   An edited or replaced file changes that key, so it takes effect at the next evaluation.
+- The file check is the larger part of the cost of a one-row evaluation.
+  A caller can therefore load the facets once with `component_hull_facets` and pass them as `hulls` (the model functions and `uav_variant_evaluator`) or `hull` (`component_physical_feasibility`).
+  The seed search, the product-family study, and its hull constraints load the facets once at their start, so they do not detect a catalogue file that changes during their run.
+  With preloaded facets, a one-row model evaluation took about 1.3 ms instead of 2.0 ms, and a one-row hull score about 0.14 ms instead of 0.38 ms.
 - Each catalogue stores a convex hull, the smallest convex region that encloses the component-property points of the catalogue.
 - Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when you interpret physical feasibility scores.
   Hull membership does not establish commercial availability.

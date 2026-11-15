@@ -12,18 +12,12 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.options import LocalOptions
-from designoptpy.point.plotting import (
-    PlotResult,
-    plot_point_line_search_progress,
-    plot_point_optimization_results,
-)
 from designoptpy.point.problem import Bounds, OptimizationProblem
 from designoptpy.point.results import OptimizationResult
 
@@ -111,6 +105,16 @@ def run(
             problem, options=LocalOptions(max_iterations=40) if options is None else options
         )
         if figure_folder is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.point.plotting import (
+                PlotResult,
+                plot_point_line_search_progress,
+                plot_point_optimization_results,
+            )
+
             folder = Path(figure_folder)
             dashboard = plot_point_optimization_results(result)
             try:

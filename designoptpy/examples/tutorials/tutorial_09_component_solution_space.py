@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import cast
 
 import numpy as np
-from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
@@ -34,7 +33,6 @@ from designoptpy.sso import (
     PlanarTrimmingOptions,
     optimize_components,
 )
-from designoptpy.sso.plotting import plot_region
 
 #: Exact acceptable interval of each component: ``x[0]**2 <= 1`` and ``x[1]**2 <= 0.25``.
 ANALYTIC_INTERVALS: tuple[tuple[float, float], ...] = ((-1.0, 1.0), (-0.5, 0.5))
@@ -217,6 +215,12 @@ def run(
             rng=np.random.default_rng(rng),
         )
         if figure_path is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            from matplotlib.figure import Figure
+
+            from designoptpy.sso.plotting import plot_region
+
             figure = Figure(figsize=(6.0, 3.0))
             try:
                 axes = figure.subplots()

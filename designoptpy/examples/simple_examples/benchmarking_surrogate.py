@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -354,8 +355,9 @@ def _active_learning_curve(
         Its result retains actual observed design rows.
     progress : callable, optional
         Receive ``(stage, count)`` during work. active-learning starts the requested final count;
-        active-round reports completed acquisition rounds; active-fit starts a checkpoint fit.
-        Omitted is quiet and adds no trace callback to the learner.
+        active-round reports completed acquisition rounds; active-fit starts a checkpoint (the
+        reuse of the learner's model of these rows, or a new fit). Omitted is quiet and adds no
+        trace callback to the learner.
 
     Returns
     -------
@@ -373,10 +375,16 @@ def _active_learning_curve(
     A Gaussian process models unknown responses through covariance between designs.
     The acquisition uses the trainer's unchanged zero exploration factor: signed limit margins
     rank predicted means nearest the requirement boundary. It does not maximize deviation alone.
-    The learner runs once, without a restart between checkpoints. Each checkpoint refits a new
-    model on the available prefix of the acquired sequence. The fit is deterministic for the
-    same rows, so this model equals the model that the learner fitted after the same number of
-    rows. Requested counts cannot replace missing observations after an early stop.
+    The learner runs once, without a restart between checkpoints. The learner fits a new model
+    of the study factory after each acquired row, and this function keeps those models. Each
+    checkpoint uses the kept model whose training designs and measures both equal the available
+    prefix of the acquired sequence. It fits a new model only when no kept model matches, for
+    example when an injected learner does not use the factory. The fit is deterministic for the
+    same rows, so the reused model equals a new fit, and the error rates do not change. This
+    reuse is memoization: a stored result replaces a repeated deterministic computation. After
+    an early stop, several budgets share one observed count; the function computes the error
+    rate of that count once. Requested counts cannot replace missing observations after an early
+    stop.
     """
     entry = options.benchmark
     n_initial = min(options.budgets)
@@ -411,6 +419,9 @@ def _active_learning_curve(
 
         training_options["trace_sink"] = report_round
 
+    # Every model that the learner creates; the checkpoints reuse the fitted ones.
+    learner_models: list[GaussianProcessSurrogate] = []
+
     def study_factory(**_options: object) -> GaussianProcessSurrogate:
         """Return a fresh unfitted Gaussian process under the study's fitting policy.
 
@@ -423,13 +434,16 @@ def _active_learning_curve(
         Returns
         -------
         GaussianProcessSurrogate
-            A fresh unfitted Gaussian process from :func:`_study_gaussian_process`.
+            A fresh unfitted Gaussian process from :func:`_study_gaussian_process`. It is also
+            appended to the kept models of the checkpoints.
 
         Notes
         -----
         Ignoring factory options preserves this study's explicit model-family policy.
         """
-        return _study_gaussian_process(options.fast_model_fitting)
+        model = _study_gaussian_process(options.fast_model_fitting)
+        learner_models.append(model)
+        return model
 
     result = training_function(
         study_factory,
@@ -448,21 +462,36 @@ def _active_learning_curve(
         raise ValueError(f"active learning model unavailable: {result.stop_reason}")
 
     points: list[ConvergencePoint] = []
+    errors: dict[int, float] = {}
     for budget in options.budgets:
         if progress is not None:
             progress("active-fit", budget)
         observed = min(budget, len(result.design_samples))
-        x = result.design_samples[:observed]
-        y = result.measures[:observed]
-        model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
-        error = _error_rate(
-            model,
-            test_points,
-            test_labels,
-            entry.desired_output_lower_limit,
-            entry.desired_output_upper_limit,
-        )
-        points.append(ConvergencePoint(observed, error, budget))
+        if observed not in errors:
+            x = result.design_samples[:observed]
+            y = result.measures[:observed]
+            # Reuse the learner's model of exactly these rows; fit one only when none matches.
+            model = next(
+                (
+                    kept
+                    for kept in learner_models
+                    if kept.design_samples is not None
+                    and kept.measures is not None
+                    and np.array_equal(kept.design_samples, x)
+                    and np.array_equal(kept.measures, y)
+                ),
+                None,
+            )
+            if model is None:
+                model = _study_gaussian_process(options.fast_model_fitting).fit(x, y)
+            errors[observed] = _error_rate(
+                model,
+                test_points,
+                test_labels,
+                entry.desired_output_lower_limit,
+                entry.desired_output_upper_limit,
+            )
+        points.append(ConvergencePoint(observed, errors[observed], budget))
     return tuple(points)
 
 
@@ -476,6 +505,7 @@ def run_surrogate_sweep(
     active_learning_function: Callable[..., ActiveLearningResult] = train_active,
     progress: Callable[[str, str, int], None] | None = None,
     results_folder: str | Path | None = None,
+    executor: Executor | None = None,
 ) -> tuple[BenchmarkSurrogateResult, ...]:
     """Return random-sampling and active-learning error curves for each benchmark.
 
@@ -521,7 +551,18 @@ def run_surrogate_sweep(
         Receive ``(benchmark_key, stage, count)`` synchronously while work occurs.
         random-fit and active-fit start requested checkpoints; active-learning starts the
         requested acquisition target in rows; active-round reports completed acquisition rounds.
-        Omitted keeps imported studies quiet. Callback exceptions stop the study.
+        Omitted keeps imported studies quiet. Callback exceptions stop the study. With an
+        ``executor``, each task records its reports, and this process passes them to the
+        callback when the result of the benchmark arrives, in benchmark order.
+    executor : concurrent.futures.Executor, optional
+        Runs the benchmarks as independent tasks, one per benchmark. ``None`` (default) runs
+        them one after another in this process. Each task builds its own test set and
+        generators from ``seed``, and the Gaussian process fit is deterministic for equal
+        rows, so the curves do not depend on the executor. The fits are many small
+        Python-level calls that hold the interpreter lock, so a
+        :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice; it needs a
+        picklable ``active_learning_function``, such as the default. The total work does not
+        fall. A recorded run keeps only the console of this process.
 
     Returns
     -------
@@ -571,48 +612,194 @@ def run_surrogate_sweep(
         ):
             raise ValueError("budgets must be nonempty distinct positive integers.")
         ordered_budgets = tuple(sorted(budgets))
+        settings = (ordered_budgets, n_test_samples, fast_model_fitting, seed)
         results: list[BenchmarkSurrogateResult] = []
-        for key in benchmark_keys:
-            entry = BENCHMARK_REGISTRY[key]
-            lower_bounds = entry.design_space_lower_bound
-            upper_bounds = entry.design_space_upper_bound
-            lower_limits = entry.desired_output_lower_limit
-            upper_limits = entry.desired_output_upper_limit
-            if lower_limits.shape != (1,):
-                raise ValueError(f"benchmark {key!r} must have exactly one desired-output limit")
-
-            rng = np.random.default_rng(seed)
-            test_points = rng.uniform(
-                lower_bounds, upper_bounds, size=(n_test_samples, lower_bounds.size)
-            )
-            test_measure = as_float_array(entry.function(test_points), name="benchmark output")
-            if test_measure.ndim == 1:
-                test_measure = test_measure[:, None]
-            test_labels = _classify(test_measure, lower_limits, upper_limits)
-
-            curve_options = _CurveOptions(entry, ordered_budgets, fast_model_fitting)
-            curve_progress = None if progress is None else partial(progress, key)
-            random_curve = _random_gp_curve(
-                options=curve_options,
-                test_points=test_points,
-                test_labels=test_labels,
-                rng=np.random.default_rng(seed + 1),
-                progress=curve_progress,
-            )
-            active_curve = _active_learning_curve(
-                options=curve_options,
-                test_points=test_points,
-                test_labels=test_labels,
-                rng=np.random.default_rng(seed + 1),
-                training_function=active_learning_function,
-                progress=curve_progress,
-            )
-            results.append(
-                BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
-            )
+        if executor is None:
+            for key in benchmark_keys:
+                results.append(
+                    _benchmark_curves(
+                        key,
+                        *settings,
+                        active_learning_function,
+                        None if progress is None else partial(progress, key),
+                    )
+                )
+        else:
+            # Check every benchmark first, so an invalid key raises before any task starts.
+            for key in benchmark_keys:
+                _single_limit_benchmark(key)
+            futures = [
+                executor.submit(
+                    _recorded_benchmark_curves,
+                    key,
+                    *settings,
+                    active_learning_function,
+                    progress is not None,
+                )
+                for key in benchmark_keys
+            ]
+            for key, future in zip(benchmark_keys, futures, strict=True):
+                result, reports = future.result()
+                if progress is not None:
+                    for stage, count in reports:
+                        progress(key, stage, count)
+                results.append(result)
         if archive is not None:
             print_surrogate_summary(results)
         return tuple(results)
+
+
+def _single_limit_benchmark(key: str) -> BenchmarkDefinition:
+    """Return a stored benchmark that has exactly one desired-output limit.
+
+    Parameters
+    ----------
+    key : str
+        Benchmark key in :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
+
+    Returns
+    -------
+    BenchmarkDefinition
+        The stored benchmark.
+
+    Raises
+    ------
+    KeyError
+        If the key is unavailable.
+    ValueError
+        If the benchmark has more than one desired-output limit.
+    """
+    entry = BENCHMARK_REGISTRY[key]
+    if entry.desired_output_lower_limit.shape != (1,):
+        raise ValueError(f"benchmark {key!r} must have exactly one desired-output limit")
+    return entry
+
+
+def _benchmark_curves(
+    key: str,
+    budgets: tuple[int, ...],
+    n_test_samples: int,
+    fast_model_fitting: bool,
+    seed: int,
+    active_learning_function: Callable[..., ActiveLearningResult],
+    progress: Callable[[str, int], None] | None,
+) -> BenchmarkSurrogateResult:
+    """Build the test set of one benchmark and run both curves (one unit of the sweep).
+
+    Parameters
+    ----------
+    key : str
+        Benchmark key with one desired-output limit.
+    budgets : tuple of int
+        Sorted distinct positive training budgets.
+    n_test_samples : int
+        Positive test-set size.
+    fast_model_fitting : bool
+        Gaussian-process fitting policy (see :func:`run_surrogate_sweep`).
+    seed : int
+        Base seed: the test set draws from ``seed``, and both curves start from ``seed + 1``.
+    active_learning_function : callable
+        Active learner with the ``train_active`` interface.
+    progress : callable, optional
+        Receives ``(stage, count)`` while the curves run.
+
+    Returns
+    -------
+    BenchmarkSurrogateResult
+        Random-sampling and active-learning curves of the benchmark.
+
+    Raises
+    ------
+    KeyError, ValueError
+        As in :func:`run_surrogate_sweep`.
+
+    Notes
+    -----
+    The unit builds all its generators from ``seed``, so no state passes between benchmarks.
+    """
+    entry = _single_limit_benchmark(key)
+    lower_bounds = entry.design_space_lower_bound
+    upper_bounds = entry.design_space_upper_bound
+    rng = np.random.default_rng(seed)
+    test_points = rng.uniform(lower_bounds, upper_bounds, size=(n_test_samples, lower_bounds.size))
+    test_measure = as_float_array(entry.function(test_points), name="benchmark output")
+    if test_measure.ndim == 1:
+        test_measure = test_measure[:, None]
+    test_labels = _classify(
+        test_measure, entry.desired_output_lower_limit, entry.desired_output_upper_limit
+    )
+    curve_options = _CurveOptions(entry, budgets, fast_model_fitting)
+    random_curve = _random_gp_curve(
+        options=curve_options,
+        test_points=test_points,
+        test_labels=test_labels,
+        rng=np.random.default_rng(seed + 1),
+        progress=progress,
+    )
+    active_curve = _active_learning_curve(
+        options=curve_options,
+        test_points=test_points,
+        test_labels=test_labels,
+        rng=np.random.default_rng(seed + 1),
+        training_function=active_learning_function,
+        progress=progress,
+    )
+    return BenchmarkSurrogateResult(key, entry.display_name, random_curve, active_curve)
+
+
+def _recorded_benchmark_curves(
+    key: str,
+    budgets: tuple[int, ...],
+    n_test_samples: int,
+    fast_model_fitting: bool,
+    seed: int,
+    active_learning_function: Callable[..., ActiveLearningResult],
+    record_progress: bool,
+) -> tuple[BenchmarkSurrogateResult, tuple[tuple[str, int], ...]]:
+    """Run :func:`_benchmark_curves` in an executor task and keep its progress reports.
+
+    Parameters
+    ----------
+    key, budgets, n_test_samples, fast_model_fitting, seed, active_learning_function
+        As in :func:`_benchmark_curves`.
+    record_progress : bool
+        Record the ``(stage, count)`` reports. ``False`` passes no progress callback, as a
+        serial sweep without ``progress`` does.
+
+    Returns
+    -------
+    tuple
+        The benchmark result and its reports in order.
+    """
+    reports: list[tuple[str, int]] = []
+
+    def record(stage: str, count: int) -> None:
+        """Keep one progress report of this task.
+
+        Parameters
+        ----------
+        stage : str
+            Stage name.
+        count : int
+            Count of the stage.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        reports.append((stage, count))
+
+    result = _benchmark_curves(
+        key,
+        budgets,
+        n_test_samples,
+        fast_model_fitting,
+        seed,
+        active_learning_function,
+        record if record_progress else None,
+    )
+    return result, tuple(reports)
 
 
 def print_surrogate_summary(results: Sequence[BenchmarkSurrogateResult]) -> None:

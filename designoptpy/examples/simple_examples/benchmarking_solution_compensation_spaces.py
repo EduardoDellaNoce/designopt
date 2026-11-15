@@ -48,7 +48,9 @@ good region needs many samples before it appears in the counts.
 from __future__ import annotations
 
 import argparse
+import functools
 from collections.abc import Callable, Sequence
+from concurrent.futures import Executor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -237,6 +239,7 @@ def run_compensation_sweep(
     seed: int = 13,
     progress: Callable[[str, str, int], None] | None = None,
     results_folder: str | Path | None = None,
+    executor: Executor | None = None,
 ) -> tuple[CompensationBenchmarkResult, ...]:
     """Return feasibility counts for both compensation configurations on each benchmark.
 
@@ -276,7 +279,18 @@ def run_compensation_sweep(
     progress : callable, optional
         Receive ``(benchmark_key, mode_name, repetition)`` immediately before each mode's work.
         Repetition is one-based. Omitted keeps imported study calls quiet.
-        The callback runs synchronously; its exceptions stop the study.
+        The callback runs synchronously; its exceptions stop the study. With an ``executor``,
+        it runs in this process after the result of a repetition arrives, once per mode, in
+        benchmark and repetition order.
+    executor : concurrent.futures.Executor, optional
+        Runs the repetitions as independent tasks, one per benchmark and repetition. ``None``
+        (default) runs them one after another in this process. Each task looks the benchmark
+        up by its key, builds its evaluators, and draws its sample from ``seed + i``, so the
+        counts do not depend on the executor or on the order of the tasks. The searches are
+        many small Python-level calls that hold the interpreter lock, so a
+        :class:`~concurrent.futures.ProcessPoolExecutor` is the useful choice. The total work
+        does not fall. The workers must not print, because a recorded run keeps only the
+        console of this process.
 
     Returns
     -------
@@ -295,7 +309,7 @@ def run_compensation_sweep(
     A Latin hypercube samples once from each equal coordinate stratum. Monte Carlo
     estimates use random samples.
     The seed sets the random-generator initial state, making the configured repetitions
-    reproducible.
+    reproducible. One repetition is the work of :func:`_repetition_counts`.
     """
     with (
         nullcontext()
@@ -312,35 +326,36 @@ def run_compensation_sweep(
             if isinstance(count, bool) or not isinstance(count, (int, np.integer)) or count < 1:
                 raise ValueError(f"{name} must be a positive integer.")
         results: list[CompensationBenchmarkResult] = []
-        for key in benchmark_keys:
+        pending = None
+        if executor is not None:
+            # Look every benchmark up first, so an unknown key raises before any task starts.
+            for key in benchmark_keys:
+                BENCHMARK_REGISTRY[key]
+            pending = [
+                [
+                    executor.submit(_repetition_counts, key, seed + run_index, n_points_per_run)
+                    for run_index in range(n_runs)
+                ]
+                for key in benchmark_keys
+            ]
+        for position, key in enumerate(benchmark_keys):
             entry = BENCHMARK_REGISTRY[key]
-            base_evaluator = MappingEvaluator(
-                entry.function,
-                performance_lower=entry.desired_output_lower_limit,
-                performance_upper=entry.desired_output_upper_limit,
-            )
-            mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
-            a_space_box = Box(
-                lower=entry.design_space_lower_bound[mask],
-                upper=entry.design_space_upper_bound[mask],
-            )
-
             counters: dict[str, list[int]] = {}
             for run_index in range(n_runs):
-                modes = _compensation_evaluator_modes(base_evaluator, entry)
-                rng = np.random.default_rng(seed + run_index)
-                a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
-                for name, evaluator in modes.items():
-                    counters.setdefault(name, [0, 0, 0])
+                if pending is None:
+                    started = None
                     if progress is not None:
-                        progress(key, name, run_index + 1)
-                    evaluation = evaluator.evaluate(a_samples)
-                    satisfied = np.all(evaluation.performance_deficit <= 0, axis=1)
-                    if evaluation.physical_feasibility_deficit.shape[1] > 0:
-                        satisfied &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
-                    counters[name][0] += int(np.sum(satisfied))
-                    counters[name][1] += int(np.sum(~satisfied))
-                    counters[name][2] += int(a_samples.shape[0])
+                        started = functools.partial(_report_mode, progress, key, run_index + 1)
+                    counts = _repetition_counts(key, seed + run_index, n_points_per_run, started)
+                else:
+                    counts = pending[position][run_index].result()
+                    if progress is not None:
+                        for name in counts:
+                            progress(key, name, run_index + 1)
+                for name, values in counts.items():
+                    totals = counters.setdefault(name, [0, 0, 0])
+                    for index, value in enumerate(values):
+                        totals[index] += value
 
             mode_results = tuple(
                 CompensationModeResult(name, satisfying, violating, total)
@@ -350,6 +365,94 @@ def run_compensation_sweep(
         if archive is not None:
             print_compensation_summary(results)
         return tuple(results)
+
+
+def _repetition_counts(
+    key: str,
+    run_seed: int,
+    n_points_per_run: int,
+    mode_started: Callable[[str], None] | None = None,
+) -> dict[str, tuple[int, int, int]]:
+    """Run both compensation modes on one Latin hypercube A-space sample (one repetition).
+
+    Parameters
+    ----------
+    key : str
+        Benchmark key in :data:`~designoptpy.point.benchmarks.BENCHMARK_REGISTRY`.
+    run_seed : int
+        Seed of the generator of this repetition's sample.
+    n_points_per_run : int
+        Positive number of A-space samples.
+    mode_started : callable, optional
+        Called with the mode name immediately before the work of that mode.
+
+    Returns
+    -------
+    dict of str to tuple of int
+        For each mode, in the order of :func:`_compensation_evaluator_modes`: the number of
+        samples with a found satisfying compensation, the number with a returned violating
+        one, and the number of samples.
+
+    Raises
+    ------
+    KeyError
+        If ``key`` is not in the stored benchmark list.
+
+    Notes
+    -----
+    The function builds new evaluators for the repetition, so no cached candidate state passes
+    between repetitions. Both modes evaluate the same sample, so their counts form a paired
+    comparison. The function is module level and takes only plain values, so an executor can
+    run it in another process.
+    """
+    entry = BENCHMARK_REGISTRY[key]
+    base_evaluator = MappingEvaluator(
+        entry.function,
+        performance_lower=entry.desired_output_lower_limit,
+        performance_upper=entry.desired_output_upper_limit,
+    )
+    mask = np.asarray(entry.compensation_is_a_space, dtype=bool)
+    a_space_box = Box(
+        lower=entry.design_space_lower_bound[mask],
+        upper=entry.design_space_upper_bound[mask],
+    )
+    modes = _compensation_evaluator_modes(base_evaluator, entry)
+    rng = np.random.default_rng(run_seed)
+    a_samples = latin_hypercube_sample(a_space_box, n_points_per_run, rng=rng)
+    counts: dict[str, tuple[int, int, int]] = {}
+    for name, evaluator in modes.items():
+        if mode_started is not None:
+            mode_started(name)
+        evaluation = evaluator.evaluate(a_samples)
+        satisfied = np.all(evaluation.performance_deficit <= 0, axis=1)
+        if evaluation.physical_feasibility_deficit.shape[1] > 0:
+            satisfied &= np.all(evaluation.physical_feasibility_deficit <= 0, axis=1)
+        counts[name] = (int(np.sum(satisfied)), int(np.sum(~satisfied)), int(a_samples.shape[0]))
+    return counts
+
+
+def _report_mode(
+    progress: Callable[[str, str, int], None], key: str, repetition: int, name: str
+) -> None:
+    """Forward the start of one mode to the study progress callback.
+
+    Parameters
+    ----------
+    progress : callable
+        Study callback, called as ``progress(key, name, repetition)``.
+    key : str
+        Benchmark key.
+    repetition : int
+        One-based repetition number.
+    name : str
+        Mode name.
+
+    Returns
+    -------
+    None
+        No return value.
+    """
+    progress(key, name, repetition)
 
 
 def print_compensation_summary(results: Sequence[CompensationBenchmarkResult]) -> None:

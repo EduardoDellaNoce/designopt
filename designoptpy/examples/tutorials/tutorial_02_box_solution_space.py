@@ -14,14 +14,11 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
-from matplotlib.figure import Figure
-from matplotlib.patches import Circle
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive
 from designoptpy.sso import BoxOptimizationResult, BoxSsoOptions, MappingEvaluator, optimize_box
-from designoptpy.sso.plotting import plot_box
 
 
 def largest_square_half_width(radius: float = 1.0) -> float:
@@ -181,6 +178,13 @@ def run(
             rng=np.random.default_rng(rng),
         )
         if figure_path is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            from matplotlib.figure import Figure
+            from matplotlib.patches import Circle
+
+            from designoptpy.sso.plotting import plot_box
+
             figure = Figure(figsize=(5.5, 5.5))
             try:
                 axes = figure.subplots()

@@ -23,7 +23,6 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
@@ -59,11 +58,6 @@ from designoptpy.point.methods.limited_memory_bfgs import (
 )
 from designoptpy.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
 from designoptpy.point.methods.trust_region import TrustRegionIteration, trust_region
-from designoptpy.point.plotting import (
-    PlotResult,
-    plot_bayesian_progress_1d,
-    plot_population_progress,
-)
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import OptimizationResult
 
@@ -255,9 +249,16 @@ def run(
             lower=[0.0],
             upper=[1.0],
         )
+        # Each iteration maximizes the expected improvement from trial_batch_size random starts,
+        # with one SLSQP run per start: 6 * 100 = 600 local acquisition searches here. The
+        # count trades search cost against the chance to miss the best peak of the expected
+        # improvement. 100 is the library default; a smaller count is faster, but it draws
+        # other random starts and can select other designs.
         bayesian = bayesian_optimization(
             line_problem,
-            options=BayesianOptions(max_iterations=6, initial_evaluations=4, rng=3),
+            options=BayesianOptions(
+                max_iterations=6, initial_evaluations=4, trial_batch_size=100, rng=3
+            ),
         )
 
         # Each row is a parameter set; each residual column corresponds to a datum.
@@ -378,6 +379,16 @@ def run(
             damped_step.next_damping,
         )
         if figure_folder is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.point.plotting import (
+                PlotResult,
+                plot_bayesian_progress_1d,
+                plot_population_progress,
+            )
+
             folder = Path(figure_folder)
             stages = plot_population_progress(evolution_stages, stage="differential_evolution")
             if not isinstance(stages, PlotResult):
