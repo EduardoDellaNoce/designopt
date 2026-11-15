@@ -514,15 +514,19 @@ def pareto_search(
         message = "The initial archive reached the hypervolume target."
 
     try:
+        # Ranks and crowding of the current population; the first generation ranks it here.
+        ranks: np.ndarray | None = None
+        crowding: FloatArray | None = None
         for iteration in range(1, options.max_iterations + 1):
             if status is OptimizationStatus.OBJECTIVE_THRESHOLD:
                 break
-            ranks, crowding = _constrained_ranking(
-                objectives,
-                constraints,
-                None,  # Preserve source tolerances when ranking feasible members.
-                options.front_tolerance,
-            )
+            if ranks is None or crowding is None:
+                ranks, crowding = _constrained_ranking(
+                    objectives,
+                    constraints,
+                    None,  # Preserve source tolerances when ranking feasible members.
+                    options.front_tolerance,
+                )
             offspring = _offspring(
                 problem,
                 population,
@@ -583,6 +587,12 @@ def pareto_search(
                 inequality_tolerance=constraints.inequality_tolerance,
                 equality_tolerance=constraints.equality_tolerance,
             )
+            # Selection takes complete lower fronts first, and infeasible survivors are a prefix
+            # of the sorted violations. Every dominator of a survivor therefore survives, so the
+            # survivor ranks equal the combined ranks. The crowding distance depends on the front
+            # members, so it is recomputed on the survivors.
+            ranks = combined_ranks[selected]
+            crowding = _crowding_values(objectives, constraints, ranks, None)
             previous_front = archive_objectives.copy()
             archive_designs, archive_objectives = _update_archive(
                 archive_designs,
@@ -598,13 +608,8 @@ def pareto_search(
             stall_iterations = (
                 stall_iterations + 1 if front_change <= options.front_tolerance else 0
             )
-            feasible = constraints.feasible()
-            current_nondominated = np.zeros(population.shape[0], dtype=bool)
-            if np.any(feasible):
-                feasible_indices = np.flatnonzero(feasible)
-                current_nondominated[feasible_indices] = nondominated_mask(
-                    objectives[feasible], tolerance=options.front_tolerance
-                )
+            # Rank zero among the feasible survivors is their nondominated mask.
+            current_nondominated = constraints.feasible() & (ranks == 0)
             hypervolume = (
                 last_hypervolume
                 if np.array_equal(previous_front, archive_objectives)
@@ -1386,15 +1391,10 @@ def _constrained_ranking(
     feasible = constraints.feasible(constraint_tolerance)
     violation = constraints.total_violation(constraint_tolerance)
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    crowding = np.zeros(objectives.shape[0], dtype=np.float64)
     next_rank = 0
     if np.any(feasible):
-        feasible_indices = np.flatnonzero(feasible)
         feasible_ranks = _nondominated_ranks(objectives[feasible], front_tolerance)
-        ranks[feasible_indices] = feasible_ranks
-        for rank in np.unique(feasible_ranks):
-            members = feasible_indices[feasible_ranks == rank]
-            crowding[members] = _crowding_distance(objectives[members])
+        ranks[feasible] = feasible_ranks
         next_rank = int(np.max(feasible_ranks)) + 1
     infeasible_indices = np.flatnonzero(~feasible)
     if infeasible_indices.size:
@@ -1403,8 +1403,51 @@ def _constrained_ranking(
         # A sorted violation that is not close to its predecessor starts a new dense level.
         new_level = ~np.isclose(sorted_violation[1:], sorted_violation[:-1])
         ranks[order] = next_rank + np.concatenate(([0], np.cumsum(new_level)))
-        crowding[order] = -sorted_violation
-    return ranks, crowding
+    return ranks, _crowding_values(objectives, constraints, ranks, constraint_tolerance)
+
+
+def _crowding_values(
+    objectives: FloatArray,
+    constraints: ConstraintValues,
+    ranks: np.ndarray,
+    constraint_tolerance: float | None,
+) -> FloatArray:
+    """Return the crowding value of each member for its rank.
+
+    The function computes the crowding distance of each feasible front, with the front members
+    in row order. An infeasible member gets its negative overall violation, so a smaller
+    violation is better within a dense violation rank.
+
+    Parameters
+    ----------
+    objectives : FloatArray
+        Objective rows, shape (n_population, n_objectives); finite at feasible rows.
+    constraints : ConstraintValues
+        Residuals of the same rows.
+    ranks : np.ndarray
+        Integer rank per row from :func:`_constrained_ranking`, shape (n_population,).
+    constraint_tolerance : float | None
+        Feasibility tolerance for every column, or None to use the tolerance of each source.
+
+    Returns
+    -------
+    FloatArray
+        Crowding distance of feasible rows (infinite at front boundaries), and the negative
+        overall violation of infeasible rows, shape (n_population,).
+
+    Raises
+    ------
+    ValueError
+        The span of an objective column in a front exceeds the float64 range.
+    """
+    feasible = constraints.feasible(constraint_tolerance)
+    crowding = np.zeros(objectives.shape[0], dtype=np.float64)
+    feasible_indices = np.flatnonzero(feasible)
+    for rank in np.unique(ranks[feasible]):
+        members = feasible_indices[ranks[feasible] == rank]
+        crowding[members] = _crowding_distance(objectives[members])
+    crowding[~feasible] = -constraints.total_violation(constraint_tolerance)[~feasible]
+    return crowding
 
 
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
