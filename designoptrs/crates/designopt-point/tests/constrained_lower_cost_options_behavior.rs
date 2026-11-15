@@ -7,10 +7,12 @@
 
 use designopt_core::Result;
 use designopt_point::constrained::{
+    AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    DifferenceScheme, NonlinearConstraints, SequentialOptions, sequential_quadratic_programming,
+    DifferenceScheme, NonlinearConstraints, PenaltyOptions, SequentialOptions,
+    augmented_lagrangian, penalty_barrier, sequential_quadratic_programming,
 };
-use designopt_point::line_search::{BacktrackingOptions, LineSearchPhase};
+use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions, LineSearchPhase};
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array1, ArrayView1};
 
@@ -101,6 +103,173 @@ fn one_sided_differences_reach_the_certified_optimum_with_fewer_rows() -> Result
     Ok(())
 }
 
+/// Observation reuse answers the inner start request and a known inner endpoint from storage.
+///
+/// This protects against a reuse that changes the inner results, the design, or the status, or
+/// that saves no model rows, in penalty and augmented-Lagrangian iterations.
+#[test]
+fn observation_reuse_keeps_the_result_with_fewer_model_rows() -> Result<()> {
+    let bounds = PointBounds::new(Array1::from_elem(2, -3.0), Array1::from_elem(2, 3.0))?;
+    let solve = |reuse: bool, augmented: bool| -> Result<ConstrainedOptimizationResult> {
+        let mut objective =
+            |x: ArrayView1<'_, f64>| Ok((x[0] - 2.0).powi(2) + (x[1] - 2.0).powi(2));
+        let mut residuals = |x: ArrayView1<'_, f64>| {
+            ConstraintResiduals::new(
+                Array1::from_vec(vec![x[0] - 0.5]),
+                Array1::from_vec(vec![x[1] - 1.0]),
+            )
+        };
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 1, 1e-6)?)?;
+        let start = Array1::zeros(2);
+        if augmented {
+            augmented_lagrangian(
+                &mut objective,
+                start.view(),
+                &bounds,
+                &mut constraints,
+                &AugmentedLagrangianOptions {
+                    reuse_observations: reuse,
+                    ..Default::default()
+                },
+                None,
+            )
+        } else {
+            penalty_barrier(
+                &mut objective,
+                start.view(),
+                &bounds,
+                &mut constraints,
+                &PenaltyOptions {
+                    common: ConstrainedOptions {
+                        max_iterations: 8,
+                        inner_solver: Some(ConstrainedInnerSolver::augmented_lagrangian_default()),
+                        ..PenaltyOptions::default().common
+                    },
+                    reuse_observations: reuse,
+                    ..Default::default()
+                },
+                None,
+            )
+        }
+    };
+    for augmented in [true, false] {
+        let fresh = solve(false, augmented)?;
+        let reused = solve(true, augmented)?;
+        assert_eq!(reused.status, fresh.status, "augmented {augmented}");
+        assert_eq!(reused.point, fresh.point);
+        assert_eq!(reused.n_iterations, fresh.n_iterations);
+        assert!(fresh.n_iterations > 0);
+        // The inner merit rows still count the answered start request.
+        assert_eq!(inner_merit_rows(&reused), inner_merit_rows(&fresh));
+        assert!(
+            reused.counts.objective < fresh.counts.objective
+                && reused.counts.constraints < fresh.counts.constraints,
+            "reused {:?}, fresh {:?}",
+            reused.counts,
+            fresh.counts
+        );
+    }
+    Ok(())
+}
+
+/// After a zero SQP step, the final stationarity check reuses the derivatives of the last sweep.
+///
+/// This protects against a final check that sweeps the same derivatives again at an unchanged
+/// design, and against a reuse that loses the certified result.
+#[test]
+fn zero_step_final_check_reuses_the_last_derivatives() -> Result<()> {
+    let bounds = PointBounds::new(Array1::zeros(1), Array1::from_elem(1, 3.0))?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 1.0).powi(2));
+    let mut residuals = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(Array1::from_vec(vec![x[0] - 2.0]), Array1::zeros(0))
+    };
+    let mut constraints =
+        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let result = sequential_quadratic_programming(
+        &mut objective,
+        Array1::from_elem(1, 1.0).view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        None,
+    )?;
+    assert_eq!(
+        result.status,
+        OptimizationStatus::Converged,
+        "{}",
+        result.message
+    );
+    assert!(result.success && result.stationarity.is_some());
+    // One derivative sweep serves the iteration and the final check.
+    assert_eq!(result.counts.gradient, 1);
+    Ok(())
+}
+
+/// A bound-only SQP solve calls its empty residual callback once, at the start.
+///
+/// This protects against residual calls that each charge a constraint row of the budget, and
+/// against a bound-only binding that skips the width check of its first call.
+#[test]
+fn bound_only_solve_checks_its_residual_callback_once() -> Result<()> {
+    let bounds = PointBounds::new(Array1::from_elem(2, -2.0), Array1::from_elem(2, 2.0))?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 0.5).powi(2) + (x[1] + 0.25).powi(2));
+    let mut calls = 0_usize;
+    let mut residuals = |_: ArrayView1<'_, f64>| {
+        calls += 1;
+        ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0))
+    };
+    let mut constraints = NonlinearConstraints::bound_only(&mut residuals);
+    let result = sequential_quadratic_programming(
+        &mut objective,
+        Array1::from_elem(2, 1.0).view(),
+        &bounds,
+        &mut constraints,
+        &SequentialOptions::default(),
+        None,
+    )?;
+    assert!(result.success, "{}", result.message);
+    assert!(optimum_distance(&result.point) < 1e-6, "{:?}", result.point);
+    assert_eq!(result.counts.constraints, 1);
+    assert_eq!(calls, 1);
+    let mut rows = |_: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(Array1::from_vec(vec![-1.0]), Array1::zeros(0))
+    };
+    let mut constraints = NonlinearConstraints::bound_only(&mut rows);
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] * x[0]);
+    assert!(
+        sequential_quadratic_programming(
+            &mut objective,
+            Array1::from_elem(2, 1.0).view(),
+            &bounds,
+            &mut constraints,
+            &SequentialOptions::default(),
+            None,
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+/// Return the merit rows and the endpoint of each quasi-Newton inner solve in the history.
+fn inner_merit_rows(result: &ConstrainedOptimizationResult) -> Vec<(usize, Array1<f64>)> {
+    result
+        .history
+        .iter()
+        .filter_map(|record| match record.inner_result.as_ref()? {
+            ConstrainedInnerResult::QuasiNewton(inner) => {
+                Some((inner.counts.objective, inner.point.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Return the largest coordinate distance from the bound-only optimum `(0.5, -0.25)`.
+fn optimum_distance(point: &Array1<f64>) -> f64 {
+    (point[0] - 0.5).abs().max((point[1] + 0.25).abs())
+}
+
 /// Armijo backtracking replaces the golden-section merit search and needs fewer merit samples.
 ///
 /// This protects against an Armijo option that the solver ignores, that changes the golden-section
@@ -111,9 +280,12 @@ fn armijo_merit_search_reaches_the_optimum_with_backtracking_records() -> Result
         use_bfgs: true,
         ..Default::default()
     };
-    assert!(golden.armijo_line_search.is_none());
+    assert!(matches!(
+        golden.line_search_options,
+        LineSearchOptions::GoldenSection(_)
+    ));
     let armijo = SequentialOptions {
-        armijo_line_search: Some(BacktrackingOptions::default()),
+        line_search_options: LineSearchOptions::Armijo(BacktrackingOptions::default()),
         ..golden.clone()
     };
     let reference = solve_ball_problem(&golden)?;

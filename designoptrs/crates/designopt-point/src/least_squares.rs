@@ -83,6 +83,13 @@ pub struct LeastSquaresOptions {
     pub rank_tolerance: Option<f64>,
     /// Retain selected attempted-step records. Progress observation does not require history.
     pub retain_history: bool,
+    /// Keep the residual Jacobian in each attempted-step record. Default: true.
+    ///
+    /// A record copies the `m x n` Jacobian of its starting design. With `m` residuals, `n`
+    /// variables, and `k` records, the history then holds `k m n` values. With this switch off,
+    /// `LeastSquaresIteration::jacobian` is `None`, and the history holds `O(k (m + n))` values.
+    /// The solver path, the counts, and the status do not change; only the records lose the matrix.
+    pub retain_derivatives: bool,
     /// Positive spacing for retained records. The first and latest attempts are also selected.
     pub history_stride: usize,
     /// Positive optional cap retaining the latest selected records.
@@ -101,6 +108,7 @@ impl Default for LeastSquaresOptions {
             jacobian_stencil: FirstDerivativeStencil::Central,
             rank_tolerance: None,
             retain_history: true,
+            retain_derivatives: true,
             history_stride: 1,
             history_limit: None,
         }
@@ -280,8 +288,8 @@ pub struct LeastSquaresIteration {
     pub objective_value: f64,
     /// Residual vector at the starting design.
     pub residuals: Array1<f64>,
-    /// Residual Jacobian at the starting design.
-    pub jacobian: Array2<f64>,
+    /// Residual Jacobian at the starting design. `None` when `retain_derivatives` is false.
+    pub jacobian: Option<Array2<f64>>,
     /// Objective gradient `J^Tr` at the starting design.
     pub gradient: Array1<f64>,
     /// Free-coordinate residual direction, or the projected-gradient fallback.
@@ -1028,7 +1036,7 @@ fn solve(
             point: endpoint.clone(),
             objective_value: value,
             residuals: starting_residuals,
-            jacobian: jacobian.clone(),
+            jacobian: options.retain_derivatives.then(|| jacobian.clone()),
             gradient,
             search_direction: if matches!(method, Method::LevenbergMarquardt(_)) {
                 proposal_step.clone()

@@ -441,6 +441,9 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?
                 }
+                "retain_derivatives" => {
+                    options.retain_derivatives = super::scalars::checked_extract(&value)?
+                }
                 "history_stride" => {
                     options.history_stride = super::scalars::checked_extract(&value)?
                 }
@@ -587,7 +590,13 @@ fn least_iteration<'py>(
     item.set_item("point", value.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", value.objective_value)?;
     item.set_item("residuals", value.residuals.to_owned().into_pyarray(py))?;
-    item.set_item("jacobian", value.jacobian.to_owned().into_pyarray(py))?;
+    item.set_item(
+        "jacobian",
+        value
+            .jacobian
+            .as_ref()
+            .map(|jacobian| jacobian.to_owned().into_pyarray(py)),
+    )?;
     item.set_item("gradient", value.gradient.to_owned().into_pyarray(py))?;
     item.set_item(
         "search_direction",

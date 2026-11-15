@@ -18,10 +18,13 @@ No callback runs before the solver starts. Every physical callback therefore cou
 A zero budget makes no callback, and the tolerance vectors and multipliers stay empty.
 
 Native SQP also accepts a bound-only model through `NonlinearConstraints::bound_only(callback)`.
-The callback must return two genuinely empty residual vectors. Its output widths remain validated.
+The callback must return two genuinely empty residual vectors.
+The solver checks the callback once at the start: its first residual request calls it, counts one constraint row, and validates the empty widths.
+Every later residual request, also the fresh final check, uses empty residuals without a call or a budget reservation.
+So a bound-only solve charges one constraint row, and the objective rows get the rest of `max_evaluations`.
+A callback that would return rows later is not called again, so that error is no longer found.
 SQP keeps the same displacement-bound quadratic program and final feasible-direction verification.
 Numerical constraint Jacobians have shape `(0,n)` and need no residual derivative probes.
-Endpoint residual callbacks still count when invoked, even when their output vectors are empty.
 `NonlinearConstraints::new` keeps its nonempty admission rule.
 Penalty/barrier, augmented Lagrangian, SLP, the MMA outer solver, and feasible-start recovery retain their existing nonempty admission rules.
 
@@ -138,6 +141,12 @@ The absence of rows must not tighten the test by a factor of 1000.
 Bound activity scales by positive finite coordinate width, or one otherwise.
 Barrier multipliers can also activate nearby inequalities when their derivative contribution exceeds the threshold.
 
+SLP and SQP pass the derivatives of their last iteration to this check.
+After a zero step, or a merit search rejected at step zero, the final design is the design of that sweep.
+The check then reuses those derivatives instead of sweeping again, when the iterations use the central stencil.
+A deterministic model gives the same derivatives, so the verdict does not change. The run saves `4n` rows.
+A run that ends after an accepted step sweeps fresh derivatives at its new design.
+
 An LP that ends without an optimum cannot certify stationarity.
 Failed verification changes a convergence claim to `Stalled`.
 A denied probe changes it to `MaxEvaluations`.
@@ -172,6 +181,14 @@ Multiplier estimates use `lambda_i=factor*B'(c_i)`.
 Barrier function derivatives use central differences in `log(-c)` with offset `1e-3`.
 The relative error for the inverse barrier is about `2e-7`. The default logarithmic barrier uses its exact derivative.
 These probes stay inside the barrier domain.
+
+Each outer iteration starts its inner solve at the accepted design.
+`PenaltyOptions::reuse_observations` and `AugmentedLagrangianOptions::reuse_observations` default to true.
+A one-row inner request at the accepted design then reuses the accepted observation, without a model call.
+The inner merit boundary still counts that row, so inner results do not change.
+After the inner solve, an endpoint equal to the accepted design, the latest observation, or the lowest-merit inner row reuses that observation.
+This saves up to two objective and two residual rows per outer iteration.
+The reuse assumes a deterministic model. A caller with a model that can change between calls sets the option to false.
 
 The default factor update halves the factor.
 It runs only when another subproblem will run.

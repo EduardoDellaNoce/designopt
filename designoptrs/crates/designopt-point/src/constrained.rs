@@ -6,7 +6,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::{cell::RefCell, rc::Rc, time::Instant};
+use std::{cell::RefCell, collections::VecDeque, rc::Rc, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box};
 use nalgebra::DMatrix;
@@ -296,6 +296,8 @@ pub struct NonlinearConstraints<'a> {
     pub tolerances: ConstraintTolerances,
     /// True until the first residual evaluation sizes an omitted tolerance.
     rows_pending: bool,
+    /// True for `bound_only`: a solver checks the empty widths once, then calls no more.
+    bound_only: bool,
     /// Meaning of a raw nonfinite objective or residual at the solver callback boundary.
     /// The default is an error. `with_rejection` selects explicit rejection.
     pub nonfinite_policy: NonfiniteModelPolicy,
@@ -570,6 +572,7 @@ impl<'a> NonlinearConstraints<'a> {
             callback,
             tolerances,
             rows_pending: false,
+            bound_only: false,
             nonfinite_policy: NonfiniteModelPolicy::Error,
         })
     }
@@ -605,6 +608,7 @@ impl<'a> NonlinearConstraints<'a> {
                     equality: Array1::zeros(0),
                 },
                 rows_pending: true,
+                bound_only: false,
                 nonfinite_policy: NonfiniteModelPolicy::Error,
             });
         }
@@ -628,7 +632,14 @@ impl<'a> NonlinearConstraints<'a> {
     ///
     /// The callback receives finite design vectors and must return two empty residual vectors.
     /// The solver's point bounds remain physical constraints. No artificial inequality is added.
-    /// Callback errors and unexpected residual widths remain errors at evaluation time.
+    ///
+    /// A constrained solver checks the callback once at the start: its first residual request
+    /// calls the callback, counts one constraint row, and checks that both widths are empty. A
+    /// callback error or a nonempty width is then an error. Every later residual request of the
+    /// solve, also the fresh final check, uses empty residuals without a call or a budget
+    /// reservation. So a bound-only solve charges one constraint row, and its objective rows get
+    /// the rest of the budget. The standalone `evaluate` and the population solvers still call the
+    /// callback every time.
     pub fn bound_only(callback: &'a mut dyn ConstraintCallback) -> Self {
         Self {
             callback,
@@ -637,6 +648,7 @@ impl<'a> NonlinearConstraints<'a> {
                 equality: Array1::zeros(0),
             },
             rows_pending: false,
+            bound_only: true,
             nonfinite_policy: NonfiniteModelPolicy::Error,
         }
     }
@@ -1229,6 +1241,17 @@ pub struct PenaltyOptions {
     pub initial_penalty_factor: f64,
     /// Finite factor in `(0,1)` applied after each completed outer iteration.
     pub factor_reduction: f64,
+    /// Answer known model observations from storage instead of calling the models again. Default: true.
+    ///
+    /// Each outer iteration starts its inner solve at the accepted design, whose objective and
+    /// residuals are known. The inner endpoint is often a design that the inner solve evaluated.
+    /// With this option, a one-row inner request at the accepted design, and an inner endpoint
+    /// equal to the accepted design, the latest observation, or the lowest-merit inner row, reuse
+    /// the stored values. This saves up to two objective and two residual rows per outer
+    /// iteration. The inner merit rows still count the answered request, so the inner results do
+    /// not change. Tradeoff: the reuse assumes a deterministic model. A caller with a model that
+    /// can return other values at the same design turns it off, so every observation is fresh.
+    pub reuse_observations: bool,
 }
 
 impl Default for PenaltyOptions {
@@ -1247,6 +1270,7 @@ impl Default for PenaltyOptions {
             mode: PenaltyMode::Exterior,
             initial_penalty_factor: 1.0,
             factor_reduction: 0.5,
+            reuse_observations: true,
         }
     }
 }
@@ -1282,6 +1306,10 @@ pub struct AugmentedLagrangianOptions {
     pub penalty_growth: f64,
     /// Required progress fraction in `(0,1)` for feasibility and inactive multipliers.
     pub required_progress: f64,
+    /// Answer the inner start request and an exactly known inner endpoint from stored
+    /// observations. Default: true. See `PenaltyOptions::reuse_observations`; the reuse assumes a
+    /// deterministic model.
+    pub reuse_observations: bool,
 }
 
 impl Default for AugmentedLagrangianOptions {
@@ -1297,6 +1325,7 @@ impl Default for AugmentedLagrangianOptions {
             maximum_penalty: 1e12,
             penalty_growth: 10.0,
             required_progress: 0.25,
+            reuse_observations: true,
         }
     }
 }
@@ -1488,8 +1517,25 @@ struct ModelCalls<'a, 'c> {
     clips: usize,
     budget_exhausted: bool,
     latest: Option<ModelPoint>,
+    /// True after the first residual call of a `bound_only` binding checked its empty widths.
+    bound_only_checked: bool,
 }
 impl ModelCalls<'_, '_> {
+    /// Return empty residuals for `count` rows when a bound-only binding was already checked.
+    ///
+    /// Output: `Some` without a call or a reservation after the first checked residual call of a
+    /// `NonlinearConstraints::bound_only` binding, else None, so the caller calls the callback.
+    fn checked_empty_residuals(&self, count: usize) -> Option<Vec<ConstraintResiduals>> {
+        (self.constraints.bound_only && self.bound_only_checked).then(|| {
+            (0..count)
+                .map(|_| ConstraintResiduals {
+                    inequality: Array1::zeros(0),
+                    equality: Array1::zeros(0),
+                })
+                .collect()
+        })
+    }
+
     /// Refresh only physical callback rows and batches. Derivative and subproblem counts stay local.
     fn refresh(&mut self) {
         let rows = self.ledger.counts();
@@ -1524,6 +1570,9 @@ impl ModelCalls<'_, '_> {
         bounds: &PointBounds,
     ) -> Result<Option<ConstraintResiduals>> {
         validate_point(point, bounds)?;
+        if let Some(mut empty) = self.checked_empty_residuals(1) {
+            return Ok(empty.pop());
+        }
         let Ok(mut reservation) = self.ledger.reserve(0, 1) else {
             self.refresh();
             return Ok(None);
@@ -1531,6 +1580,7 @@ impl ModelCalls<'_, '_> {
         reservation.begin_constraints(1)?;
         self.refresh();
         let values = self.constraints.evaluate(point)?;
+        self.bound_only_checked = self.constraints.bound_only;
         self.rejected += usize::from(values.rejected());
         Ok(Some(values))
     }
@@ -1580,6 +1630,9 @@ impl ModelCalls<'_, '_> {
         &mut self,
         points: ArrayView2<'_, f64>,
     ) -> Result<Option<Vec<ConstraintResiduals>>> {
+        if let Some(empty) = self.checked_empty_residuals(points.nrows()) {
+            return Ok(Some(empty));
+        }
         let Ok(mut reservation) = self.ledger.reserve(0, points.nrows()) else {
             self.refresh();
             return Ok(None);
@@ -1588,6 +1641,7 @@ impl ModelCalls<'_, '_> {
             reservation.begin_constraints(points.nrows())?;
             self.refresh();
             let values = self.constraints.evaluate_rows(points)?;
+            self.bound_only_checked = self.constraints.bound_only;
             self.rejected += values.iter().filter(|values| values.rejected()).count();
             return Ok(Some(values));
         }
@@ -1598,6 +1652,18 @@ impl ModelCalls<'_, '_> {
             let residuals = self.constraints.evaluate(point)?;
             self.rejected += usize::from(residuals.rejected());
             values.push(residuals);
+            // A bound-only binding passed its one width check, so the later rows need no call.
+            // The reservation ends here and releases the rows that it did not use.
+            if self.constraints.bound_only {
+                self.bound_only_checked = true;
+                let remaining = points.nrows() - values.len();
+                values.extend(
+                    self.checked_empty_residuals(remaining)
+                        .into_iter()
+                        .flatten(),
+                );
+                break;
+            }
         }
         Ok(Some(values))
     }
@@ -1900,10 +1966,31 @@ fn finite_merit(raw: f64) -> (f64, bool) {
     )
 }
 
+/// Return true when two designs have the same coordinates, bit for bit.
+fn same_design(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> bool {
+    first.len() == second.len()
+        && first
+            .iter()
+            .zip(second)
+            .all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
 /// Run the inner algorithm. Return None for denied work or unavailable physical derivative evidence.
 ///
 /// `scheme` is the stencil of the physical derivatives of the barrier step adaptation and of an
-/// analytic merit gradient.
+/// analytic merit gradient. The output pairs the inner result with the stored observation of its
+/// endpoint, when `reuse` is true and the endpoint equals a stored design.
+///
+/// With `reuse` (observation reuse), a one-row request of a native inner solver at the accepted
+/// design is answered from `accepted`, without a model call. The inner merit boundary still counts
+/// that row, so the inner result does not change. The endpoint is then matched, bit for bit,
+/// against the accepted design, the latest observation, and the lowest-merit inner row. A custom
+/// inner optimizer gets no answered request, and its endpoint is matched against the accepted
+/// design and the latest observation. The reuse assumes a deterministic model.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the accepted observation, the merit, the stencil, and the reuse choice explicit at each inner solve."
+)]
 fn inner_solve(
     calls: &mut ModelCalls<'_, '_>,
     accepted: &ModelPoint,
@@ -1912,7 +1999,8 @@ fn inner_solve(
     merit: &Merit<'_>,
     scheme: DifferenceScheme,
     callbacks: &mut ConstrainedCallbacks<'_>,
-) -> Result<Option<ConstrainedInnerResult>> {
+    reuse: bool,
+) -> Result<Option<(ConstrainedInnerResult, Option<ModelPoint>)>> {
     let point = &accepted.point;
     // A shrinking barrier needs smaller numerical probes than an unconstrained smooth scalar.
     // Estimate the nearest linearized boundary distance using physical residual derivatives.
@@ -1972,17 +2060,36 @@ fn inner_solve(
                 "custom inner optimizer returned an invalid bounded design".into(),
             )
         })?;
-        return Ok(Some(ConstrainedInnerResult::Custom(result)));
+        let endpoint = reuse
+            .then(|| {
+                [Some(accepted), calls.latest.as_ref()]
+                    .into_iter()
+                    .flatten()
+                    .find(|known| same_design(known.point.view(), result.point.view()))
+                    .cloned()
+            })
+            .flatten();
+        return Ok(Some((ConstrainedInnerResult::Custom(result), endpoint)));
     }
     let analytic = callbacks.gradient.is_some() || callbacks.jacobian.is_some();
     let shared = calls.ledger.clone();
     let row_batches = calls.accepts_row_batches();
     let calls_cell = std::cell::RefCell::new(calls);
     let callbacks_cell = std::cell::RefCell::new(callbacks);
+    // With `reuse`, the first lowest-merit inner observation, a likely inner endpoint.
+    let lowest: std::cell::RefCell<Option<(f64, ModelPoint)>> = std::cell::RefCell::new(None);
     let mut batch = |points: ArrayView2<'_, f64>| -> Result<Option<Array1<f64>>> {
         let mut calls = calls_cell.borrow_mut();
         for point in points.rows() {
             validate_point(point, bounds)?;
+        }
+        // A deterministic model returns the accepted observation again at the accepted design.
+        if reuse && points.nrows() == 1 && same_design(points.row(0), accepted.point.view()) {
+            let (scalar, clipped) =
+                finite_merit(merit.raw_value(accepted.objective, &accepted.residuals)?);
+            calls.clips += usize::from(clipped);
+            calls.latest = Some(accepted.clone());
+            return Ok(Some(Array1::from_elem(1, scalar)));
         }
         let Some(values) = calls.evaluate_batch(points)? else {
             return Ok(None);
@@ -1992,6 +2099,19 @@ fn inner_solve(
             let (scalar, clipped) = finite_merit(merit.raw_value(*objective, residuals)?);
             calls.clips += usize::from(clipped);
             scalars[index] = scalar;
+            if reuse {
+                let mut lowest = lowest.borrow_mut();
+                if lowest.as_ref().is_none_or(|(best, _)| scalar < *best) {
+                    *lowest = Some((
+                        scalar,
+                        ModelPoint {
+                            point: points.row(index).to_owned(),
+                            objective: *objective,
+                            residuals: residuals.clone(),
+                        },
+                    ));
+                }
+            }
         }
         Ok(Some(scalars))
     };
@@ -2064,7 +2184,39 @@ fn inner_solve(
     if calls_cell.borrow().budget_exhausted || unavailable_derivatives.get() {
         return Ok(None);
     }
-    outcome.map(Some)
+    let result = outcome?;
+    let endpoint = reuse
+        .then(|| {
+            let calls = calls_cell.borrow();
+            let lowest = lowest.borrow();
+            [
+                Some(accepted),
+                calls.latest.as_ref(),
+                lowest.as_ref().map(|(_, known)| known),
+            ]
+            .into_iter()
+            .flatten()
+            .find(|known| same_design(known.point.view(), result.point().view()))
+            .cloned()
+        })
+        .flatten();
+    Ok(Some((result, endpoint)))
+}
+
+/// Return the observation of an inner endpoint: the stored one when `known` holds it, else a fresh one.
+///
+/// A stored observation becomes the latest observation, as a fresh evaluation would. Return None
+/// when the budget denies the fresh evaluation.
+fn endpoint_observation(
+    calls: &mut ModelCalls<'_, '_>,
+    candidate: &Array1<f64>,
+    known: Option<ModelPoint>,
+) -> Result<Option<ModelPoint>> {
+    if let Some(value) = known {
+        calls.latest = Some(value.clone());
+        return Ok(Some(value));
+    }
+    Ok(calls.evaluate(candidate)?.complete())
 }
 
 /// Combine original objective and residual derivatives using the actual transformed model's chain rule.
@@ -2237,21 +2389,24 @@ fn convergence_status(
 
 /// Keep first, stride-aligned, and latest outer records, then enforce the optional recent-record cap.
 fn retain_record(
-    history: &mut Vec<ConstrainedIteration>,
+    history: &mut VecDeque<ConstrainedIteration>,
     record: ConstrainedIteration,
     options: &ConstrainedOptions,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.history_limit
-        && history.len() > limit
+    history.push_back(record);
+    // Each call adds one record after an optional removal, so at most one record exceeds the
+    // limit. A deque drops it in constant time, without moving the kept records.
+    if options
+        .history_limit
+        .is_some_and(|limit| history.len() > limit)
     {
-        history.drain(..history.len() - limit);
+        history.pop_front();
     }
 }
 
@@ -2311,8 +2466,13 @@ fn nonnegative(name: &str, value: f64) -> Result<()> {
 /// Measure first-order descent in the linearized feasible cone over a one-norm ball.
 ///
 /// Inputs are the final observation `value`, the start observation `initial` and its optional
-/// gradient, the options, the providers, and the barrier multipliers. The output is
-/// `(measure, threshold, passed)`, or None when derivative evidence is unavailable.
+/// gradient, the options, the providers, the barrier multipliers, and optional known derivatives
+/// with the design where they were taken. The output is `(measure, threshold, passed)`, or None
+/// when derivative evidence is unavailable.
+///
+/// Known derivatives replace the final derivative sweep when their design equals the final design
+/// bit for bit. The caller passes only derivatives of the same central stencil and steps, so a
+/// deterministic model gives the same values without new model rows.
 ///
 /// Split d into nonnegative positive and negative parts. Active bounds remove blocked
 /// parts. Inactive bounds do not truncate directions. The one-norm ball makes the
@@ -2337,6 +2497,7 @@ fn feasible_direction_stationarity(
     options: &ConstrainedOptions,
     callbacks: &mut ConstrainedCallbacks<'_>,
     multipliers: Option<&Array1<f64>>,
+    known: Option<(&Array1<f64>, &ModelDerivatives)>,
 ) -> Result<Option<(f64, f64, bool)>> {
     let policy = &options.stationarity;
     if (0..bounds.dimension()).all(|j| bounds.lower()[j] == bounds.upper()[j]) {
@@ -2374,17 +2535,27 @@ fn feasible_direction_stationarity(
     let threshold = base_threshold * scale;
     // The full sweep also probes inactive rows. A rejected or nonfinite probe there makes the
     // derivative evidence unavailable, which the check reports instead of a stationarity verdict.
-    let Some(derivatives) = model_derivatives(
-        calls,
-        value,
-        bounds,
-        options.gradient_step,
-        options.jacobian_step,
-        DifferenceScheme::Central,
-        callbacks,
-    )?
-    else {
-        return Ok(None);
+    // After a zero step the final design is the design of the last sweep, which is then reused.
+    let swept;
+    let derivatives = match known.filter(|(point, _)| same_design(point.view(), value.point.view()))
+    {
+        Some((_, derivatives)) => derivatives,
+        None => {
+            let Some(derivatives) = model_derivatives(
+                calls,
+                value,
+                bounds,
+                options.gradient_step,
+                options.jacobian_step,
+                DifferenceScheme::Central,
+                callbacks,
+            )?
+            else {
+                return Ok(None);
+            };
+            swept = derivatives;
+            &swept
+        }
     };
     let mut columns = Vec::new();
     for j in 0..bounds.dimension() {
@@ -2543,7 +2714,24 @@ fn objective_gradient_at(
     Ok(result.map(|matrix| matrix.row(0).to_owned()))
 }
 
+/// Return the derivatives of the last iteration for the final check, when they use its stencil.
+///
+/// Input: the common controls and the last `(design, derivatives)` pair of an SLP or SQP run.
+/// Output: the pair when the iterations use central differences, the stencil and steps of the
+/// final feasible-direction check; otherwise None, so the check sweeps its own derivatives.
+fn known_derivatives<'a>(
+    controls: &ConstrainedOptions,
+    last: Option<&'a (Array1<f64>, ModelDerivatives)>,
+) -> Option<(&'a Array1<f64>, &'a ModelDerivatives)> {
+    last.filter(|_| controls.difference_scheme == DifferenceScheme::Central)
+        .map(|(point, derivatives)| (point, derivatives))
+}
+
 /// Qualify an objective-change stop with original feasibility and the feasible-direction LP.
+///
+/// `known` holds the derivatives of the last iteration with the design where they were taken. SLP
+/// and SQP pass them when their iterations use the central stencil of the final check, so a run
+/// that ends on an unchanged design does not sweep the same derivatives again.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep accepted observations, derivative controls, multipliers, and the nominal stop decision visible during qualification."
@@ -2558,6 +2746,7 @@ fn qualify_stop(
     callbacks: &mut ConstrainedCallbacks<'_>,
     status: &mut OptimizationStatus,
     multipliers: Option<&Array1<f64>>,
+    known: Option<(&Array1<f64>, &ModelDerivatives)>,
 ) -> Result<(Option<f64>, Option<f64>)> {
     if *status != OptimizationStatus::Converged {
         return Ok((None, None));
@@ -2586,6 +2775,7 @@ fn qualify_stop(
         options,
         callbacks,
         multipliers,
+        known,
     )? {
         Some((measure, threshold, true)) => Ok((Some(measure), Some(threshold))),
         Some((measure, threshold, false)) => {
@@ -2616,7 +2806,7 @@ fn finish(
     inequality: Array1<f64>,
     equality: Array1<f64>,
     n_iterations: usize,
-    history: Vec<ConstrainedIteration>,
+    history: VecDeque<ConstrainedIteration>,
     _options: &ConstrainedOptions,
     start: Instant,
 ) -> Result<ConstrainedOptimizationResult> {
@@ -2730,7 +2920,7 @@ fn finish(
         inequality_multipliers: inequality,
         equality_multipliers: equality,
         elapsed_seconds: start.elapsed().as_secs_f64(),
-        history,
+        history: history.into(),
     })
 }
 
@@ -2804,11 +2994,12 @@ pub fn penalty_barrier_with_callbacks(
         clips: 0,
         budget_exhausted: false,
         latest: None,
+        bound_only_checked: false,
     };
     let mut point = initial_point.to_owned();
     let mut current = calls.evaluate(&point)?.complete();
     let initial = current.clone();
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut status = OptimizationStatus::MaxIterations;
     let mut factor = options.initial_penalty_factor;
@@ -2846,7 +3037,7 @@ pub fn penalty_barrier_with_callbacks(
                 mode: options.mode,
                 transform,
             };
-            let Some(inner) = inner_solve(
+            let Some((inner, known)) = inner_solve(
                 &mut calls,
                 current.as_ref().expect("complete accepted endpoint"),
                 bounds,
@@ -2854,6 +3045,7 @@ pub fn penalty_barrier_with_callbacks(
                 &merit,
                 controls.difference_scheme,
                 callbacks,
+                options.reuse_observations,
             )?
             else {
                 status = if calls.budget_exhausted {
@@ -2864,7 +3056,7 @@ pub fn penalty_barrier_with_callbacks(
                 break;
             };
             let candidate = inner.point().clone();
-            let Some(value) = calls.evaluate(&candidate)?.complete() else {
+            let Some(value) = endpoint_observation(&mut calls, &candidate, known)? else {
                 status = OptimizationStatus::MaxEvaluations;
                 break;
             };
@@ -2973,6 +3165,7 @@ pub fn penalty_barrier_with_callbacks(
         callbacks,
         &mut status,
         barrier.then_some(&lambda),
+        None,
     )?;
     let comp = current
         .as_ref()
@@ -3087,6 +3280,7 @@ fn augmented_lagrangian_impl(
         clips: 0,
         budget_exhausted: false,
         latest: None,
+        bound_only_checked: false,
     };
     let mut point = initial_point.to_owned();
     let mut current = calls.evaluate(&point)?.complete();
@@ -3096,7 +3290,7 @@ fn augmented_lagrangian_impl(
     let mut status = OptimizationStatus::MaxIterations;
     let mut penalty = options.initial_penalty;
     let mut previous_progress = f64::INFINITY;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut norm = None;
     let mut comp = None;
@@ -3126,7 +3320,7 @@ fn augmented_lagrangian_impl(
             inequality: &lambda,
             equality: &mu,
         };
-        let Some(inner) = inner_solve(
+        let Some((inner, known)) = inner_solve(
             &mut calls,
             current.as_ref().expect("complete accepted endpoint"),
             bounds,
@@ -3134,6 +3328,7 @@ fn augmented_lagrangian_impl(
             &merit,
             controls.difference_scheme,
             callbacks,
+            options.reuse_observations,
         )?
         else {
             status = if calls.budget_exhausted {
@@ -3144,7 +3339,7 @@ fn augmented_lagrangian_impl(
             break;
         };
         let candidate = inner.point().clone();
-        let Some(value) = calls.evaluate(&candidate)?.complete() else {
+        let Some(value) = endpoint_observation(&mut calls, &candidate, known)? else {
             status = OptimizationStatus::MaxEvaluations;
             break;
         };
@@ -3655,18 +3850,17 @@ pub struct SequentialOptions {
     pub initial_equality_multipliers: Option<Array1<f64>>,
     /// Native convex QP controls.
     pub quadratic_program_options: ActiveSetOptions,
-    /// Default SQP scalar search controls.
-    pub line_search_options: crate::line_search::GoldenSectionOptions,
-    /// Select Armijo backtracking for the native SQP merit search. `None`, the default, keeps the
-    /// golden-section search with `line_search_options`. A `line_search` callback replaces both.
+    /// Native SQP merit search and its controls. A `line_search` callback replaces it.
     ///
-    /// Backtracking accepts the first trial with `merit <= start + fraction * step * slope`. The
-    /// slope is the directional derivative of the L1 merit model, formed from the known gradient,
-    /// Jacobians, residuals, and merit weights, so it needs no model call. An improving full step
-    /// then costs one merit sample instead of about nine. Tradeoff: backtracking accepts a
-    /// sufficient decrease, not the interval minimum of golden section. Steps, iteration counts,
-    /// and a status near a tolerance can change.
-    pub armijo_line_search: Option<crate::line_search::BacktrackingOptions>,
+    /// The default, `LineSearchOptions::GoldenSection(GoldenSectionOptions::default())`, brackets
+    /// the merit minimum on the step interval and refines it. An improving full step costs about
+    /// nine merit samples. `LineSearchOptions::Armijo` selects backtracking instead. It accepts the
+    /// first trial with `merit <= start + fraction * step * slope`. The slope is the directional
+    /// derivative of the L1 merit model, formed from the known gradient, Jacobians, residuals, and
+    /// merit weights, so it needs no model call. An improving full step then costs one merit
+    /// sample. Tradeoff: backtracking accepts a sufficient decrease, not the interval minimum of
+    /// golden section. Steps, iteration counts, and a status near a tolerance can change.
+    pub line_search_options: crate::line_search::LineSearchOptions,
 }
 impl Default for SequentialOptions {
     /// Use the target SLP steering and SQP diagonal-shift defaults.
@@ -3695,8 +3889,9 @@ impl Default for SequentialOptions {
             initial_inequality_multipliers: None,
             initial_equality_multipliers: None,
             quadratic_program_options: ActiveSetOptions::default(),
-            line_search_options: Default::default(),
-            armijo_line_search: None,
+            line_search_options: crate::line_search::LineSearchOptions::GoldenSection(
+                crate::line_search::GoldenSectionOptions::default(),
+            ),
         }
     }
 }
@@ -3727,9 +3922,6 @@ impl SequentialOptions {
         }
         self.simplex_options.validate()?;
         self.line_search_options.validate()?;
-        if let Some(armijo) = &self.armijo_line_search {
-            armijo.validate()?;
-        }
         self.quadratic_program_options.validate()
     }
 }
@@ -4337,6 +4529,7 @@ fn slp_impl(
         clips: 0,
         budget_exhausted: false,
         latest: None,
+        bound_only_checked: false,
     };
     let mut point = initial_point.to_owned();
     let endpoint = calls.evaluate(&point)?;
@@ -4347,12 +4540,14 @@ fn slp_impl(
     let mut move_limit = options.move_limit;
     let mut weight = options.initial_penalty_weight;
     let mut reference_slope = None;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut status = OptimizationStatus::MaxIterations;
     let lambda = Array1::zeros(calls.constraints.tolerances.inequality.len());
     let mu = Array1::zeros(calls.constraints.tolerances.equality.len());
     let mut failed = None;
+    // Derivatives of the last completed iteration, with the design where they were taken.
+    let mut last_derivatives: Option<(Array1<f64>, ModelDerivatives)> = None;
     'outer: for iteration in 1..=controls.max_iterations {
         let Some(value) = &current else {
             status = OptimizationStatus::MaxEvaluations;
@@ -4598,6 +4793,7 @@ fn slp_impl(
             counts: calls.counts,
             elapsed_seconds: start.elapsed().as_secs_f64(),
         };
+        last_derivatives = Some((point, derivative));
         point = next.point.clone();
         current = Some(next);
         n_iterations = iteration;
@@ -4632,6 +4828,7 @@ fn slp_impl(
         callbacks,
         &mut status,
         None,
+        known_derivatives(controls, last_derivatives.as_ref()),
     )?;
     let mut result = finish(
         &mut calls,
@@ -5002,6 +5199,7 @@ fn sqp_impl(
         clips: 0,
         budget_exhausted: false,
         latest: None,
+        bound_only_checked: false,
     };
     let mut point = initial_point.to_owned();
     let endpoint = calls.evaluate(&point)?;
@@ -5020,7 +5218,7 @@ fn sqp_impl(
     let mut previous: Option<(Array1<f64>, ModelDerivatives)> = None;
     let mut iw = lambda.mapv(f64::abs);
     let mut ew = mu.mapv(f64::abs);
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut n_iterations = 0;
     let mut status = OptimizationStatus::MaxIterations;
     let mut modifications = 0;
@@ -5257,37 +5455,42 @@ fn sqp_impl(
                 };
                 if let Some(provider) = callbacks.line_search.as_deref_mut() {
                     provider.search(&mut merit, point.view(), direction.view(), maximum)
-                } else if let Some(armijo) = &options.armijo_line_search {
-                    let slope = sqp_merit_slope(value, &derivative, &iw, &ew, &direction);
-                    // A nonfinite model slope lets the search estimate the slope by differences.
-                    crate::line_search::backtracking_search(
-                        &mut merit,
-                        point.view(),
-                        direction.view(),
-                        maximum,
-                        Some(bounds),
-                        slope.is_finite().then_some(slope),
-                        armijo,
-                        Some(start_merit),
-                    )
-                    .map(|search| {
-                        last_trial_step = Some(search.last_trial_step);
-                        search.into()
-                    })
                 } else {
-                    crate::line_search::golden_section_search(
-                        &mut merit,
-                        point.view(),
-                        direction.view(),
-                        maximum,
-                        Some(bounds),
-                        &options.line_search_options,
-                        Some(start_merit),
-                    )
-                    .map(|search| {
-                        last_trial_step = Some(search.last_trial_step);
-                        search.into()
-                    })
+                    match &options.line_search_options {
+                        crate::line_search::LineSearchOptions::GoldenSection(golden) => {
+                            crate::line_search::golden_section_search(
+                                &mut merit,
+                                point.view(),
+                                direction.view(),
+                                maximum,
+                                Some(bounds),
+                                golden,
+                                Some(start_merit),
+                            )
+                            .map(|search| {
+                                last_trial_step = Some(search.last_trial_step);
+                                search.into()
+                            })
+                        }
+                        crate::line_search::LineSearchOptions::Armijo(armijo) => {
+                            let slope = sqp_merit_slope(value, &derivative, &iw, &ew, &direction);
+                            // A nonfinite model slope lets the search estimate the slope by differences.
+                            crate::line_search::backtracking_search(
+                                &mut merit,
+                                point.view(),
+                                direction.view(),
+                                maximum,
+                                Some(bounds),
+                                slope.is_finite().then_some(slope),
+                                armijo,
+                                Some(start_merit),
+                            )
+                            .map(|search| {
+                                last_trial_step = Some(search.last_trial_step);
+                                search.into()
+                            })
+                        }
+                    }
                 }
             };
             if calls.budget_exhausted {
@@ -5435,6 +5638,7 @@ fn sqp_impl(
         callbacks,
         &mut status,
         None,
+        known_derivatives(controls, previous.as_ref()),
     )?;
     let mut result = finish(
         &mut calls,
@@ -5501,7 +5705,7 @@ pub fn sequential_linear_programming(
 /// Empty nonlinear channels select the same bound-only SQP model; no residual row is synthesized.
 /// Solve full displacement models with hard affine residual constraints. Apply the chosen curvature policy.
 /// Damped BFGS is optional. Both secant gradients use the newest multipliers.
-/// The merit search is golden section by default, or Armijo backtracking with `armijo_line_search`.
+/// `line_search_options` selects the merit search: golden section by default, or Armijo backtracking.
 /// A native search evaluates its accepted step last, and that observation is the new design.
 /// A custom `line_search` endpoint is evaluated again.
 /// Explicit line-search rejection retains the design. A final feasible-direction LP qualifies a stopping claim.
@@ -5696,6 +5900,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         clips: 0,
         budget_exhausted: false,
         latest: None,
+        bound_only_checked: false,
     };
     let mut point = initial_point.to_owned();
     let endpoint = calls.evaluate(&point)?;
@@ -5708,7 +5913,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
     let mut distance = &widths * options.initial_asymptote_fraction;
     let mut previous = point.clone();
     let mut previous_previous = point.clone();
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut status = OptimizationStatus::MaxIterations;
     let mut n_iterations = 0;
     let mut initial_gradient = None;
@@ -6046,6 +6251,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         controls,
         callbacks,
         &mut status,
+        None,
         None,
     )?;
     let mut result = finish(

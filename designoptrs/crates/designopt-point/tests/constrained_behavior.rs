@@ -253,6 +253,9 @@ fn feasible_start_recovers_an_interior_without_an_objective() -> Result<()> {
 }
 
 /// A changed final physical callback invalidates cached first-order evidence.
+///
+/// The model changes between calls, so the test turns observation reuse off: every observation
+/// is then fresh, and the final independent check sees the changed residual.
 #[test]
 fn final_independent_residual_check_rejects_changed_physical_models() -> Result<()> {
     let bounds = PointBounds::new(array![0.0], array![0.0])?;
@@ -269,7 +272,10 @@ fn final_independent_residual_check_rejects_changed_physical_models() -> Result<
         array![0.0].view(),
         &bounds,
         &mut constraints,
-        &AugmentedLagrangianOptions::default(),
+        &AugmentedLagrangianOptions {
+            reuse_observations: false,
+            ..Default::default()
+        },
         None,
     )?;
     assert!(result.final_checked);

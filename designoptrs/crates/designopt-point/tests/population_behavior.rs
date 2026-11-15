@@ -429,6 +429,67 @@ fn sampling_threshold_and_explicit_budget_remain_distinct() {
 }
 
 #[test]
+/// Each direct-sampling batch record keeps only its own rows, in the scalar and the domain form.
+///
+/// This protects against batch records that copy every earlier row again, which made history
+/// memory grow like `count^1.5`, and against records that lose an evaluated sample.
+fn sampling_batch_records_hold_every_sample_once() {
+    let bounds = square_bounds();
+    let points = array![
+        [1.0, 1.0],
+        [0.0, 0.0],
+        [0.5, 0.5],
+        [-1.0, -1.0],
+        [0.25, 0.0]
+    ];
+    let options = BruteForceOptions {
+        batch_size: Some(2),
+        ..BruteForceOptions::default()
+    };
+    let result = brute_force_sampling(
+        &mut quadratic_value,
+        &bounds,
+        Some(points.view()),
+        &mut ChaCha8Rng::seed_from_u64(3),
+        &options,
+        None,
+    )
+    .unwrap();
+    let sizes: Vec<usize> = result
+        .history
+        .iter()
+        .map(|record| record.population.as_ref().unwrap().points.nrows())
+        .collect();
+    assert_eq!(sizes, vec![2, 2, 1]);
+    let recorded: Vec<f64> = result
+        .history
+        .iter()
+        .flat_map(|record| record.population.as_ref().unwrap().points.iter().copied())
+        .collect();
+    assert_eq!(recorded, points.iter().copied().collect::<Vec<f64>>());
+
+    let mut objective = |x: ArrayView1<'_, f64>| quadratic_value(x);
+    let mut problem = PopulationProblem::new(&mut objective, &bounds);
+    let domain = brute_force_sampling_with_domain(
+        &mut problem,
+        Some(points.view()),
+        &mut ChaCha8Rng::seed_from_u64(3),
+        &options,
+        &PopulationFeasibilityOptions::default(),
+        None,
+    )
+    .unwrap();
+    let recorded: Vec<Vec<f64>> = domain
+        .history
+        .iter()
+        .flat_map(|record| record.population.as_ref().unwrap().iter())
+        .map(|candidate| candidate.point.to_vec())
+        .collect();
+    let expected: Vec<Vec<f64>> = points.rows().into_iter().map(|row| row.to_vec()).collect();
+    assert_eq!(recorded, expected);
+}
+
+#[test]
 /// A denied complete initialization retains its plan and manufactures no evaluated objective or feasibility.
 fn zero_and_short_budgets_return_only_evaluated_evidence() {
     let bounds = square_bounds();

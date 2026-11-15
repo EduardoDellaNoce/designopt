@@ -135,7 +135,8 @@ value_record!(NelderMeadResult {
 value_name!(CgStopReason, NelderMeadOperation);
 
 option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,
-    gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, history_stride, history_limit });
+    gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, retain_derivatives,
+    history_stride, history_limit });
 option_record!(GaussNewtonOptions, "gauss-newton" { common, max_backtracks, sufficient_decrease_fraction, step_contraction_factor });
 option_record!(LevenbergMarquardtOptions, "levenberg-marquardt" { common, initial_damping,
     minimum_damping, maximum_damping, damping_increase, damping_decrease, acceptance_threshold });

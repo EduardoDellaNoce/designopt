@@ -82,6 +82,7 @@ population_result_record!(ParetoResult {
 value_record!(FeasiblePopulationCandidate {
     point,
     objective_value,
+    objective_skipped,
     residuals,
     domain_feasible,
     physically_feasible,
@@ -116,6 +117,7 @@ population_result_record!(FeasiblePopulationResult {
     best_objective,
     counts,
     invalid_objectives,
+    reused_evaluations,
     n_iterations,
     population_spread_satisfied,
     all_physical_feasible,
@@ -132,6 +134,7 @@ population_result_record!(FeasiblePopulationResult {
 value_record!(FeasibleParetoCandidate {
     point,
     objectives,
+    objective_skipped,
     residuals,
     domain_feasible,
     physically_feasible,
@@ -164,6 +167,7 @@ population_result_record!(FeasibleParetoResult {
     objective_count,
     counts,
     invalid_objectives,
+    reused_evaluations,
     best_violation,
     best_infeasible,
     n_iterations,

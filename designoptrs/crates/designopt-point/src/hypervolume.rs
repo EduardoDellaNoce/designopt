@@ -12,6 +12,8 @@ use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use serde::Serialize;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 
 /// A hypervolume target: stop a Pareto search when its archive dominates at least `target`.
 ///
@@ -28,7 +30,8 @@ pub struct HypervolumeTarget {
 
 impl HypervolumeTarget {
     /// Check a nonempty finite reference point and a positive finite target.
-    /// Return an input error otherwise. The objective count is checked when the archive is known.
+    /// Return an input error otherwise. The Pareto searches compare the reference width with the
+    /// objective count at their first evaluated objective vector, whatever the archive holds.
     pub fn validate(&self) -> Result<()> {
         if self.reference_point.is_empty()
             || self.reference_point.iter().any(|value| !value.is_finite())
@@ -44,10 +47,11 @@ impl HypervolumeTarget {
     }
 }
 
-/// Choose optional preprocessing and threads for `pareto_hypervolume_with_options`.
+/// Choose optional preprocessing, slicing shortcuts, and threads for
+/// `pareto_hypervolume_with_options`.
 ///
-/// The default keeps every row and uses one thread, so it gives the same value as
-/// `pareto_hypervolume`.
+/// The default keeps every row, slices every cross-section, and uses one thread, so it gives the
+/// same value as `pareto_hypervolume`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HypervolumeOptions {
     /// Remove each row whose box another row contains before the slicing. Default: false.
@@ -59,6 +63,33 @@ pub struct HypervolumeOptions {
     /// the default gives `None`. The filter costs at most `n^2 * m` comparisons for `n` rows and
     /// `m` objectives, which can exceed the work that it saves when few rows are contained.
     pub remove_dominated_rows: bool,
+    /// Remove contained rows from every cross-section at every slicing depth, and reuse the last
+    /// cross-section measure while its row list does not change. Default: false.
+    ///
+    /// The cross-section of a slice is the union of the boxes of the rows above the slice, over
+    /// the first `depth - 1` objectives. A row whose box another row of that cross-section
+    /// contains adds no measure there, and it never adds measure in a later slice either, because
+    /// the cross-sections only grow. So the row leaves the list for good. An entering row that a
+    /// kept row contains leaves the list unchanged, and its slice reuses the last measure. The
+    /// exact measure does not change. Tradeoff: without the contained rows, a lower depth merges
+    /// slices, so the sum has other terms and can differ in the last bits, and a value near a
+    /// target can change a stop decision. A removed row makes no thin slice, so the result can be
+    /// a value where the default gives `None`. Each entering row costs one containment pass over
+    /// the kept rows of its cross-section. The gain is largest for four or more objectives.
+    pub remove_contained_section_rows: bool,
+    /// Measure every three-objective cross-section by a dimension sweep. Default: false.
+    ///
+    /// The default sweeps the two-objective staircase of every slice again, which costs
+    /// `O(n^2 log n)` for `n` rows of three objectives. The dimension sweep keeps the staircase in
+    /// an ordered map and keeps its area: an entering row adds the area that it covers beyond the
+    /// staircase and removes the staircase rows that it dominates. Each row enters and leaves at
+    /// most once, so three objectives cost `O(n log n)`, and `m` objectives about
+    /// `n^(m-2) log n`. The area is then a running sum of added and removed terms. Its value is
+    /// unavailable when any positive added or removed area term is below the normal range
+    /// (`f64::MIN_POSITIVE`), as a staircase term is in the default. Tradeoff: the terms are added
+    /// in another order, so the value can differ in the last bits, and a value near a target can
+    /// change a stop decision.
+    pub dimension_sweep: bool,
     /// Number of threads for the top-level slices of four or more objectives.
     /// Default: `WorkerCount::ONE`, the serial loop.
     ///
@@ -67,8 +98,19 @@ pub struct HypervolumeOptions {
     /// Two and three objectives stay serial, and so do fronts whose slicing visits fewer than
     /// `2^20` rows (`n^(m-1) / (m-1)!` for `n` rows and `m` objectives, for example fewer than
     /// 185 rows of four objectives or 71 rows of five). One call is then short, and thread starts
-    /// would cost more than they save.
+    /// would cost more than they save. With `remove_contained_section_rows`, the section list of a
+    /// slice depends on the lists before it, so one serial pass builds the lists and the threads
+    /// measure them; the value is again the same, bit for bit.
     pub workers: WorkerCount,
+}
+
+/// The slicing shortcuts of `HypervolumeOptions` that every recursion depth reads.
+#[derive(Debug, Clone, Copy)]
+struct Slicing {
+    /// Remove contained rows from each cross-section, and reuse an unchanged measure.
+    contained: bool,
+    /// Measure three-column cross-sections by a dimension sweep.
+    sweep: bool,
 }
 
 /// Smallest estimated slicing work, in row visits, for which the top-level slices use threads.
@@ -77,6 +119,11 @@ pub struct HypervolumeOptions {
 /// starts cost about as much as the parallel slices save. The value changes only the run time,
 /// never a result.
 const PARALLEL_MINIMUM_VISITS: f64 = 1_048_576.0;
+
+/// Largest number of row indices in the copied section lists of one block of
+/// `parallel_contained_slices`, about 8 MB. The value changes only the memory and the run time,
+/// never a result.
+const CONTAINED_BLOCK_ENTRIES: usize = 1 << 20;
 
 /// Return the estimated row visits `n^(m-1) / (m-1)!` of the slicing for `count` rows and
 /// `columns` objectives. The estimate only chooses between the serial and the parallel loop.
@@ -129,9 +176,12 @@ pub fn pareto_hypervolume(
 /// Inputs, output, errors, and the slicing method are those of `pareto_hypervolume`. `options`
 /// selects the preprocessing; the default options give the same value as `pareto_hypervolume`.
 /// With `remove_dominated_rows`, the rows that another row contains are removed after the
-/// distances are formed. Of several equal rows, the first one stays. See `HypervolumeOptions`
-/// for the effect on rounding and on the unavailable signal. With `workers` above one, four or
-/// more objectives compute the top-level slices on several threads; the value does not change.
+/// distances are formed. Of several equal rows, the first one stays. With
+/// `remove_contained_section_rows`, every cross-section drops its contained rows during the
+/// slicing. With `dimension_sweep`, every three-objective cross-section is measured by a dimension
+/// sweep. See `HypervolumeOptions` for the effect of these three options on rounding and on the
+/// unavailable signal. With `workers` above one, four or more objectives compute the top-level
+/// slices on several threads; the value does not change.
 pub fn pareto_hypervolume_with_options(
     objectives: ArrayView2<'_, f64>,
     reference: ArrayView1<'_, f64>,
@@ -197,7 +247,12 @@ pub fn pareto_hypervolume_with_options(
     if distances.iter().any(|value| *value < f64::MIN_POSITIVE) {
         return Ok(None);
     }
-    let Some(scaled) = sliced_hypervolume(&distances, columns, count, options.workers) else {
+    let slicing = Slicing {
+        contained: options.remove_contained_section_rows,
+        sweep: options.dimension_sweep,
+    };
+    let Some(scaled) = sliced_hypervolume(&distances, columns, count, options.workers, slicing)
+    else {
         return Ok(None);
     };
     let exponent = i32::try_from(total_exponent).unwrap_or(if total_exponent > 0 {
@@ -240,11 +295,13 @@ fn without_contained_rows(distances: &[f64], columns: usize) -> Vec<f64> {
 /// otherwise the last distance, largest first. A stable sort keeps equal values in input order.
 /// `workers` above one computes the top-level slices of four or more columns on several threads,
 /// when the slicing visits at least `PARALLEL_MINIMUM_VISITS` rows. The value does not change.
+/// `slicing` selects the optional shortcuts of `HypervolumeOptions`.
 fn sliced_hypervolume(
     distances: &[f64],
     columns: usize,
     count: usize,
     workers: WorkerCount,
+    slicing: Slicing,
 ) -> Option<f64> {
     let value = |row: usize, column: usize| distances[row * columns + column];
     if columns == 1 {
@@ -260,19 +317,19 @@ fn sliced_hypervolume(
         && !workers.is_serial()
         && slicing_visits(count, columns) >= PARALLEL_MINIMUM_VISITS
     {
-        return parallel_top_slices(distances, columns, &sorted, workers);
+        return parallel_top_slices(distances, columns, &sorted, workers, slicing);
     }
     // One reusable section list per slicing depth from three columns up to `columns`.
     let mut sections: Vec<Vec<usize>> = (2..columns).map(|_| Vec::with_capacity(count)).collect();
-    sliced_measure(distances, columns, &sorted, columns, &mut sections)
+    sliced_measure(distances, columns, &sorted, columns, &mut sections, slicing)
 }
 
 /// Return the measure over the first `depth >= 3` columns of the rows in `sorted`.
 ///
 /// Inputs: row-major distances with `width` columns per row, the rows of this cross-section
 /// sorted by column `depth - 1` with the largest value first (equal values in their stable sort
-/// order), and one section list per lower depth: `sections[depth - 3]` belongs to this depth.
-/// Output: as for `sliced_hypervolume`.
+/// order), one section list per lower depth: `sections[depth - 3]` belongs to this depth, and the
+/// slicing shortcuts. Output: as for `sliced_hypervolume`.
 ///
 /// Behavior (slicing): between the level of row `k` and the level of row `k + 1` in `sorted`, the
 /// cross-section is the union of the boxes of the rows `sorted[..=k]`. Its measure over the first
@@ -282,13 +339,22 @@ fn sliced_hypervolume(
 /// behind every entry with an equal or larger key, which is where a stable sort of the prefix puts
 /// it, because it is the latest row of the prefix. So the list is the stable sort of the prefix,
 /// and the next depth adds the same terms in the same order as a sort of a copied prefix would.
+///
+/// With `slicing.contained`, the list keeps only the rows that no other row of the prefix contains
+/// (see `enter_uncontained`). It is then the stable sort of those rows, and a slice whose list did
+/// not change since the last measured slice reuses that measure. With `slicing.sweep`, a
+/// three-column cross-section is measured by `swept_measure` instead.
 fn sliced_measure(
     distances: &[f64],
     width: usize,
     sorted: &[usize],
     depth: usize,
     sections: &mut [Vec<usize>],
+    slicing: Slicing,
 ) -> Option<f64> {
+    if depth == 3 && slicing.sweep {
+        return swept_measure(distances, width, sorted);
+    }
     let value = |row: usize, column: usize| distances[row * width + column];
     let last = depth - 1;
     // The next depth sorts by its first distance when it has two columns, else by its last one.
@@ -297,20 +363,38 @@ fn sliced_measure(
     let section = &mut own[0];
     section.clear();
     let mut volume = 0.0;
+    // The measure of the last measured section. It stays valid while no row enters the section.
+    let mut known: Option<f64> = None;
     for k in 0..sorted.len() {
         let row = sorted[k];
-        let entering = value(row, next_key);
-        let position = section.partition_point(|&other| value(other, next_key) >= entering);
-        section.insert(position, row);
+        if slicing.contained {
+            if enter_uncontained(distances, width, section, row, last, next_key) {
+                known = None;
+            }
+        } else {
+            let entering = value(row, next_key);
+            let position = section.partition_point(|&other| value(other, next_key) >= entering);
+            section.insert(position, row);
+        }
         let upper = value(row, last);
         let lower = sorted.get(k + 1).map_or(0.0, |&next| value(next, last));
         let thickness = upper - lower;
         if thickness > 0.0 {
-            let measure = if depth == 3 {
-                staircase_area(distances, width, section)?
-            } else {
-                sliced_measure(distances, width, section, depth - 1, lower_sections)?
+            let measure = match known {
+                Some(measure) => measure,
+                None if depth == 3 => staircase_area(distances, width, section)?,
+                None => sliced_measure(
+                    distances,
+                    width,
+                    section,
+                    depth - 1,
+                    lower_sections,
+                    slicing,
+                )?,
             };
+            if slicing.contained {
+                known = Some(measure);
+            }
             let slice = thickness * measure;
             if slice < f64::MIN_POSITIVE {
                 return None;
@@ -321,25 +405,177 @@ fn sliced_measure(
     Some(volume)
 }
 
+/// Insert `row` into a cross-section list unless a kept row contains it, and return whether the
+/// list changed.
+///
+/// Inputs: row-major distances with `width` columns per row, the section list sorted by
+/// `next_key` (largest first, equal keys in entry order), the entering row, and the number of
+/// cross-section columns `columns`. Row `a` contains row `b` when `a_j >= b_j` for every
+/// `j < columns`. Output: false when a kept row contains `row`, including an equal kept row; the
+/// list then stays as it is. Otherwise the kept rows that `row` contains leave the list, `row`
+/// enters behind every kept row with an equal or larger key, and the output is true.
+///
+/// Theory: the box of a contained row lies inside the box of the containing row, so it adds no
+/// measure to this cross-section. The cross-sections of later slices hold every row of this one,
+/// so the containing row, or a later row that contains it, is always present. A removed row
+/// therefore never adds measure again. The list stays the stable sort of the kept rows.
+fn enter_uncontained(
+    distances: &[f64],
+    width: usize,
+    section: &mut Vec<usize>,
+    row: usize,
+    columns: usize,
+    next_key: usize,
+) -> bool {
+    let value = |row: usize, column: usize| distances[row * width + column];
+    let contains = |a: usize, b: usize| (0..columns).all(|j| value(a, j) >= value(b, j));
+    if section.iter().any(|&kept| contains(kept, row)) {
+        return false;
+    }
+    section.retain(|&kept| !contains(row, kept));
+    let entering = value(row, next_key);
+    let position = section.partition_point(|&other| value(other, next_key) >= entering);
+    section.insert(position, row);
+    true
+}
+
+/// Return the measure over the first three columns of the rows in `sorted` by a dimension sweep.
+///
+/// Inputs: row-major distances with `width` columns per row, and the rows sorted by the third
+/// distance with the largest value first. Output: as for `sliced_measure` at depth three, or
+/// `None` when a positive added or removed area term, or a slice product, falls below the normal
+/// range.
+///
+/// Behavior: the rows enter in the slicing order. The staircase of the entered rows over the
+/// first two distances stays in an ordered map, with its area. Each slice then adds its thickness
+/// times that area. `enter_staircase` updates the map and the area for one row.
+///
+/// Theory: this is the dimension-sweep method for three objectives. Each row enters the staircase
+/// once and leaves it at most once, so the work is `O(n log n)` for `n` rows instead of one
+/// staircase sweep per slice.
+fn swept_measure(distances: &[f64], width: usize, sorted: &[usize]) -> Option<f64> {
+    let value = |row: usize, column: usize| distances[row * width + column];
+    // First distance (as its bit pattern) -> second distance of the staircase rows.
+    let mut staircase: BTreeMap<u64, f64> = BTreeMap::new();
+    let mut removed = Vec::new();
+    let mut area = 0.0;
+    let mut volume = 0.0;
+    for k in 0..sorted.len() {
+        let row = sorted[k];
+        area = enter_staircase(
+            &mut staircase,
+            &mut removed,
+            area,
+            value(row, 0),
+            value(row, 1),
+        )?;
+        let upper = value(row, 2);
+        let lower = sorted.get(k + 1).map_or(0.0, |&next| value(next, 2));
+        let thickness = upper - lower;
+        if thickness > 0.0 {
+            let slice = thickness * area;
+            if slice < f64::MIN_POSITIVE {
+                return None;
+            }
+            volume += slice;
+        }
+    }
+    Some(volume)
+}
+
+/// Add the box `[0, x] x [0, y]` to a two-objective staircase and return the new area.
+///
+/// Inputs: the staircase rows as a map from the bit pattern of the first distance `x_i` to the
+/// second distance `y_i`, a reusable list for removed keys, the current area, and the positive
+/// distances `x` and `y` of the entering row. The bit patterns of positive doubles sort like their
+/// values. In the staircase, `y_i` falls strictly as `x_i` grows, so no row dominates another.
+/// Output: the area of the union with the new box, or `None` when a positive added or removed area
+/// term falls below the normal range.
+///
+/// Behavior: a row with `x_i >= x` and `y_i >= y` dominates the box, and the area does not change.
+/// Otherwise the staircase in decreasing `x_i` reads: the rows with `x_i > x`, whose last height is
+/// `base`; the rows with `x_i <= x` and `y_i <= y`, which the box dominates; and the next row `N`,
+/// with `y_N > y`. In the staircase sum `sum x_i (y_i - y_(i-1))`, the box adds the term
+/// `x (y - base)`. The dominated rows remove their terms `x_i (y_i - y_(i-1))`, and row `N` loses
+/// the part `x_N (y - h)` of its term, where `h` is the height before `N`. The new area is the old
+/// area plus the added term minus the removed terms, summed in this order.
+fn enter_staircase(
+    staircase: &mut BTreeMap<u64, f64>,
+    removed: &mut Vec<u64>,
+    area: f64,
+    x: f64,
+    y: f64,
+) -> Option<f64> {
+    let key = x.to_bits();
+    // The row with the smallest x_i >= x has the largest height among the rows that reach x.
+    if staircase
+        .range(key..)
+        .next()
+        .is_some_and(|(_, &top)| top >= y)
+    {
+        return Some(area);
+    }
+    let base = staircase
+        .range((Bound::Excluded(key), Bound::Unbounded))
+        .next()
+        .map_or(0.0, |(_, &top)| top);
+    let added = x * (y - base);
+    if added < f64::MIN_POSITIVE {
+        return None;
+    }
+    let mut change = added;
+    let mut height = base;
+    removed.clear();
+    // The rows with x_i <= x, in decreasing x_i, have increasing heights.
+    for (&other, &top) in staircase.range(..=key).rev() {
+        let width = f64::from_bits(other);
+        let term = if top <= y {
+            removed.push(other);
+            width * (top - height)
+        } else {
+            // Zero when a removed row had the height y. Only a positive term can be lost.
+            width * (y - height)
+        };
+        if term > 0.0 && term < f64::MIN_POSITIVE {
+            return None;
+        }
+        change -= term;
+        if top > y {
+            break;
+        }
+        height = top;
+    }
+    for other in removed.iter() {
+        staircase.remove(other);
+    }
+    staircase.insert(key, y);
+    Some(area + change)
+}
+
 /// Return the measure over all `width >= 4` columns, with the top-level slices on several threads.
 ///
 /// Inputs: row-major distances with `width` columns per row, all rows sorted by the last column
-/// with the largest value first, and the worker count. Output: the value of `sliced_measure` at
-/// depth `width`, bit for bit, or `None` in the same cases.
+/// with the largest value first, the worker count, and the slicing shortcuts. Output: the value of
+/// `sliced_measure` at depth `width`, bit for bit, or `None` in the same cases.
 ///
 /// Slice `k` reads only the prefix `sorted[..=k]` and lower section lists of its own, so the slices
 /// are independent. `top_slice_volume` computes one slice. The volumes are added in slice order,
 /// as in `sliced_measure`, so the sum has the same rounding. A parallel reduction in another order
 /// would change the last bits and could change a target stop decision.
 /// After an unavailable slice, no new slice starts. Slices that already run are dropped.
+/// With `slicing.contained`, `parallel_contained_slices` computes the value instead.
 fn parallel_top_slices(
     distances: &[f64],
     width: usize,
     sorted: &[usize],
     workers: WorkerCount,
+    slicing: Slicing,
 ) -> Option<f64> {
+    if slicing.contained {
+        return parallel_contained_slices(distances, width, sorted, workers, slicing);
+    }
     let volumes = try_map_ordered(workers, sorted, |k, _| {
-        top_slice_volume(distances, width, sorted, k).ok_or(())
+        top_slice_volume(distances, width, sorted, k, slicing).ok_or(())
     })
     .ok()?;
     let mut volume = 0.0;
@@ -360,7 +596,13 @@ fn parallel_top_slices(
 /// stable sort of the prefix gives the same list and the same terms in the same order.
 /// A slice of zero thickness adds no term there. Here it adds an exact zero to a nonnegative sum,
 /// which does not change any bit of the sum.
-fn top_slice_volume(distances: &[f64], width: usize, sorted: &[usize], k: usize) -> Option<f64> {
+fn top_slice_volume(
+    distances: &[f64],
+    width: usize,
+    sorted: &[usize],
+    k: usize,
+    slicing: Slicing,
+) -> Option<f64> {
     let value = |row: usize, column: usize| distances[row * width + column];
     let last = width - 1;
     let upper = value(sorted[k], last);
@@ -374,9 +616,88 @@ fn top_slice_volume(distances: &[f64], width: usize, sorted: &[usize], k: usize)
     section.sort_by(|&first, &second| value(second, next_key).total_cmp(&value(first, next_key)));
     // One section list per slicing depth from three columns up to `width - 1`.
     let mut sections: Vec<Vec<usize>> = (3..width).map(|_| Vec::with_capacity(k + 1)).collect();
-    let measure = sliced_measure(distances, width, &section, width - 1, &mut sections)?;
+    let measure = sliced_measure(
+        distances,
+        width,
+        &section,
+        width - 1,
+        &mut sections,
+        slicing,
+    )?;
     let slice = thickness * measure;
     (slice >= f64::MIN_POSITIVE).then_some(slice)
+}
+
+/// Return the measure of `sliced_measure` at depth `width >= 4` with contained rows removed from
+/// every cross-section, with the top-level cross-section measures on several threads.
+///
+/// Inputs and output: as for `parallel_top_slices`, with `slicing.contained` set.
+///
+/// The section list of a slice depends on the lists before it, so one serial pass builds the
+/// lists with `enter_uncontained`, as `sliced_measure` does. Each slice of positive thickness
+/// whose list changed gets a copy of its list. A block of copies with about
+/// `CONTAINED_BLOCK_ENTRIES` row indices in all is measured on several threads, which bounds the
+/// memory of the copies; typical fronts need one block, so the threads start once. The slice
+/// volumes of a block are then added in slice order; a slice with an unchanged list reuses the last
+/// measure, as in `sliced_measure`. So the sum has the same terms in the same order, and an
+/// unavailable measure or slice product gives `None`, as the serial slicing does.
+fn parallel_contained_slices(
+    distances: &[f64],
+    width: usize,
+    sorted: &[usize],
+    workers: WorkerCount,
+    slicing: Slicing,
+) -> Option<f64> {
+    let value = |row: usize, column: usize| distances[row * width + column];
+    let last = width - 1;
+    let next_key = width - 2;
+    let mut section = Vec::with_capacity(sorted.len());
+    // Lists to measure with their total row indices, and per pending slice its thickness and
+    // whether it has a new list.
+    let mut lists: Vec<Vec<usize>> = Vec::new();
+    let mut entries = 0_usize;
+    let mut pending: Vec<(f64, bool)> = Vec::new();
+    let mut changed = false;
+    let mut known = None;
+    let mut volume = 0.0;
+    for k in 0..sorted.len() {
+        changed |= enter_uncontained(distances, width, &mut section, sorted[k], last, next_key);
+        let upper = value(sorted[k], last);
+        let lower = sorted.get(k + 1).map_or(0.0, |&next| value(next, last));
+        let thickness = upper - lower;
+        if thickness > 0.0 {
+            if changed {
+                entries += section.len();
+                lists.push(section.clone());
+            }
+            pending.push((thickness, changed));
+            changed = false;
+        }
+        if entries < CONTAINED_BLOCK_ENTRIES && k + 1 < sorted.len() {
+            continue;
+        }
+        // Every list is a separate cross-section with lower section lists of its own.
+        let measures = try_map_ordered(workers, &lists, |_, list| {
+            let mut sections: Vec<Vec<usize>> =
+                (3..width).map(|_| Vec::with_capacity(list.len())).collect();
+            sliced_measure(distances, width, list, width - 1, &mut sections, slicing).ok_or(())
+        })
+        .ok()?;
+        let mut fresh = measures.into_iter();
+        for (thickness, new) in pending.drain(..) {
+            if new {
+                known = fresh.next();
+            }
+            let slice = thickness * known.expect("the first measured slice has a new list");
+            if slice < f64::MIN_POSITIVE {
+                return None;
+            }
+            volume += slice;
+        }
+        lists.clear();
+        entries = 0;
+    }
+    Some(volume)
 }
 
 /// Return the staircase area over the first two columns of the rows in `sorted`.

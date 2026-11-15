@@ -217,6 +217,123 @@ fn threaded_slices_keep_the_value_and_the_unavailable_signal() {
     );
 }
 
+/// The dimension sweep and the contained-row shortcut keep the exact measure of integer fronts,
+/// stay within rounding of the default on real fronts, and do not depend on the worker count.
+/// It protects the two optional slicing shortcuts against a lost or doubled staircase term, a
+/// wrong cross-section list, and threaded slices that read another list than the serial slicing.
+#[test]
+fn optional_slicing_shortcuts_keep_the_measure() {
+    let sweep = HypervolumeOptions {
+        dimension_sweep: true,
+        ..Default::default()
+    };
+    let contained = HypervolumeOptions {
+        remove_contained_section_rows: true,
+        ..Default::default()
+    };
+    let both = HypervolumeOptions {
+        dimension_sweep: true,
+        remove_contained_section_rows: true,
+        ..Default::default()
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(17);
+    // Small integer distances keep every product and sum exact, so all forms agree bit for bit.
+    for objectives in [3_usize, 4, 5] {
+        let rows =
+            Array2::from_shape_fn((40, objectives), |_| f64::from(rng.random_range(0_u8..6)));
+        let reference = Array1::from_elem(objectives, 7.0);
+        let exact = pareto_hypervolume(rows.view(), reference.view()).unwrap();
+        for options in [&sweep, &contained, &both] {
+            assert_eq!(
+                pareto_hypervolume_with_options(rows.view(), reference.view(), options).unwrap(),
+                exact,
+                "{objectives} objectives, {options:?}"
+            );
+        }
+    }
+    for objectives in [3_usize, 4] {
+        let rows = Array2::from_shape_fn((60, objectives), |_| rng.random_range(0.0..1.0));
+        let reference = Array1::from_elem(objectives, 1.25);
+        let exact = pareto_hypervolume(rows.view(), reference.view())
+            .unwrap()
+            .unwrap();
+        for options in [&sweep, &contained, &both] {
+            let value = pareto_hypervolume_with_options(rows.view(), reference.view(), options)
+                .unwrap()
+                .unwrap();
+            assert!((value - exact).abs() <= 1e-12 * exact, "{value} {exact}");
+        }
+    }
+    // Threaded top-level slices read the same contained lists as the serial slicing.
+    let front = Array2::from_shape_fn((200, 4), |_| rng.random_range(0.0..1.0));
+    let reference = Array1::from_elem(4, 1.5);
+    for options in [contained, both] {
+        let threads = HypervolumeOptions {
+            workers: WorkerCount::new(3).unwrap(),
+            ..options
+        };
+        assert_eq!(
+            pareto_hypervolume_with_options(front.view(), reference.view(), &threads).unwrap(),
+            pareto_hypervolume_with_options(front.view(), reference.view(), &options).unwrap()
+        );
+    }
+}
+
+/// A reference point of another width fails at the first evaluated objective vector, also when
+/// the physically feasible archive stays empty, so a wrong target costs one objective call.
+/// It protects against a wrong target found only after the whole initial population, or never.
+#[test]
+fn reference_width_fails_at_the_first_objective_vector() {
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let initial = array![[0.0], [0.5], [1.0]];
+    let options = ParetoSearchOptions {
+        hypervolume_target: Some(HypervolumeTarget {
+            reference_point: array![1.1, 1.1, 1.1],
+            target: 1.0,
+        }),
+        ..line_front_options(1.0)
+    };
+    let mut calls = 0_usize;
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        calls += 1;
+        Ok(array![x[0], 1.0 - x[0]])
+    };
+    let error = pareto_search(
+        &mut objective,
+        &bounds,
+        Some(initial.view()),
+        &mut ChaCha8Rng::seed_from_u64(3),
+        &options,
+        None,
+    );
+    assert!(error.is_err());
+    assert_eq!(calls, 1);
+    // Every design violates the constraint, so the archive stays empty.
+    let mut calls = 0_usize;
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+        calls += 1;
+        Ok(array![x[0], 1.0 - x[0]])
+    };
+    let mut residuals = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![1.0], array![]);
+    let mut constraints = NonlinearConstraints::new(
+        &mut residuals,
+        ConstraintTolerances::uniform(1, 0, 0.0).unwrap(),
+    )
+    .unwrap();
+    let mut problem = ParetoProblem::new(&mut objective, &bounds);
+    problem.constraints = Some(&mut constraints);
+    let error = pareto_search_with_domain(
+        &mut problem,
+        Some(initial.view()),
+        &mut ChaCha8Rng::seed_from_u64(3),
+        &options,
+        &PopulationFeasibilityOptions::default(),
+        None,
+    );
+    assert!(error.is_err());
+    assert_eq!(calls, 1);
+}
+
 /// A thin box keeps its measure when the product of its narrow sides alone would underflow.
 /// It protects the power-of-two scaling of each objective.
 #[test]

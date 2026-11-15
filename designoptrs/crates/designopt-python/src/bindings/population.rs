@@ -515,6 +515,9 @@ pub(super) fn scalar_options(
                 ("genetic-algorithm", "maximum_population_age") => {
                     genetic.maximum_population_age = super::scalars::checked_extract(&value)?
                 }
+                ("genetic-algorithm", "reuse_equal_designs") => {
+                    genetic.reuse_equal_designs = super::scalars::checked_extract(&value)?
+                }
                 ("genetic-algorithm", "fitness_exponent") => {
                     genetic.fitness = GeneticFitness::Normalized {
                         exponent: super::scalars::checked_extract(&value)?,

@@ -2,6 +2,7 @@
 
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, Param, ParamKind as K, Registry, Value};
+use designopt_core::parallel::WorkerCount;
 use designopt_point::population::*;
 use ndarray::{Array1, Array2};
 use rand::SeedableRng;
@@ -24,7 +25,40 @@ option_alias_record!(ParetoSearchOptions, "Pareto" {
     "mutation_scale" => mutation_scale, "max_stall_iterations" => max_stall_iterations, "front_tolerance" => front_tolerance,
     "archive_size_limit" => archive_size_limit, "history" => history, "sampling" => sampling,
     "invalid_objective" => invalid_objective, "retain_populations" => retain_populations, "evaluation_budget" => evaluation_ledger,
-    "hypervolume_target" => hypervolume_target });
+    "hypervolume_target" => hypervolume_target, "hypervolume_options" => hypervolume_options });
+
+impl FromValue for HypervolumeOptions {
+    /// Read the optional hypervolume controls of a Pareto search. Omitted fields keep the defaults:
+    /// no preprocessing, the exact slicing, and one worker. `workers` must be at least one.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "hypervolume",
+            &[
+                "remove_dominated_rows",
+                "remove_contained_section_rows",
+                "dimension_sweep",
+                "workers",
+            ],
+        )? {
+            match name.as_str() {
+                "remove_dominated_rows" => options.remove_dominated_rows = bool::read(value)?,
+                "remove_contained_section_rows" => {
+                    options.remove_contained_section_rows = bool::read(value)?
+                }
+                "dimension_sweep" => options.dimension_sweep = bool::read(value)?,
+                "workers" => {
+                    options.workers = WorkerCount::new(value.as_usize()?).ok_or_else(|| {
+                        BridgeError::invalid("hypervolume workers must be at least one")
+                    })?
+                }
+                _ => unreachable!("validated hypervolume option"),
+            }
+        }
+        Ok(options)
+    }
+}
 
 impl FromValue for HypervolumeTarget {
     /// Read a record with exactly `reference_point` and `target`. Both are required, and the native

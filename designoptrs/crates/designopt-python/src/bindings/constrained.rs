@@ -314,41 +314,10 @@ fn sequential_option(
             options.quadratic_program_options =
                 super::programming::active_set_options(Some(value.cast::<PyDict>()?))?
         }
+        // The SQP merit search policy: `kind` "golden-section" (the default when omitted) or
+        // "backtracking_search" for Armijo, with the controls of that policy.
         "line_search_options" => {
-            for (key, value) in value.cast::<PyDict>()? {
-                let name: String = key.extract()?;
-                match name.as_str() {
-                    "max_iterations" => {
-                        options.line_search_options.max_iterations =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "sectioning_relative_tolerance" => {
-                        options.line_search_options.sectioning_relative_tolerance =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "initial_step" => {
-                        options.line_search_options.initial_step =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "initial_step_relative_factor" => {
-                        options.line_search_options.initial_step_relative_factor =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "bracketing_update_factor" => {
-                        options.line_search_options.bracketing_update_factor =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    "retain_history" => {
-                        options.line_search_options.retain_history =
-                            super::scalars::checked_extract(&value)?
-                    }
-                    _ => {
-                        return Err(PyValueError::new_err(format!(
-                            "Unknown SQP line-search option: {name}"
-                        )));
-                    }
-                }
-            }
+            options.line_search_options = super::gradient::line_options(value.cast::<PyDict>()?)?
         }
         _ => {
             return Err(PyValueError::new_err(format!(
@@ -831,6 +800,12 @@ fn optimize_constrained<'py>(
                 }
                 "factor_reduction" if matches!(method, "penalty" | "barrier") => {
                     penalty.factor_reduction = super::scalars::checked_extract(&value)?
+                }
+                "reuse_observations" if matches!(method, "penalty" | "barrier") => {
+                    penalty.reuse_observations = super::scalars::checked_extract(&value)?
+                }
+                "reuse_observations" if method == "augmented-lagrangian" => {
+                    augmented.reuse_observations = super::scalars::checked_extract(&value)?
                 }
                 "initial_penalty" if method == "augmented-lagrangian" => {
                     augmented.initial_penalty = super::scalars::checked_extract(&value)?

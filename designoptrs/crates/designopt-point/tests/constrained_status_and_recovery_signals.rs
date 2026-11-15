@@ -5,6 +5,7 @@
 
 use designopt_core::{DesignBox, Result};
 use designopt_point::constrained::*;
+use designopt_point::line_search::{GoldenSectionOptions, LineSearchOptions};
 use designopt_point::{OptimizationStatus, PatternSearchOptions, PointBounds};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
@@ -363,7 +364,10 @@ fn line_search_history_retention_does_not_change_the_sqp_status() -> Result<()> 
             ..Default::default()
         };
         options.common.stationarity.verify = false;
-        options.line_search_options.retain_history = retain_history;
+        options.line_search_options = LineSearchOptions::GoldenSection(GoldenSectionOptions {
+            retain_history,
+            ..Default::default()
+        });
         let result = sequential_quadratic_programming_with_callbacks(
             &mut objective,
             array![0.0].view(),

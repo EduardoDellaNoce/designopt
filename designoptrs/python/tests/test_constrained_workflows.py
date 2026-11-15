@@ -268,6 +268,40 @@ class NativeConstrainedBehavior(unittest.TestCase):
                 [0.0], bounds, inequality_tolerances=[1e-6])
         self.assertIs(context.exception, sentinel)
 
+    def test_sqp_merit_search_and_observation_reuse_options_reach_the_optimum(self) -> None:
+        """Armijo merit search and observation reuse keep the optimum with fewer model rows.
+
+        Protects the line_search_options policy record of SQP and the reuse_observations switch
+        of the augmented Lagrangian: both reach the analytic optimum, and both save model rows.
+        """
+        bounds = PointBounds([-3.0, -3.0], [3.0, 3.0])
+
+        def objective(point: FloatArray) -> float:
+            """Return the squared distance to (2, 2)."""
+            return float((point[0] - 2.0) ** 2 + (point[1] - 2.0) ** 2)
+
+        def residuals(point: FloatArray) -> ConstraintResiduals:
+            """Require x0 <= 0.5 and x1 = 1."""
+            return ConstraintResiduals([point[0] - 0.5], [point[1] - 1.0])
+
+        golden = optimize_constrained("sqp", objective, residuals, [0.0, 0.0], bounds,
+            inequality_tolerances=[1e-6], equality_tolerances=[1e-6], options={"use_bfgs": True})
+        armijo = optimize_constrained("sqp", objective, residuals, [0.0, 0.0], bounds,
+            inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
+            options={"use_bfgs": True, "line_search_options": {"kind": "backtracking_search"}})
+        fresh = optimize_constrained("augmented-lagrangian", objective, residuals, [0.0, 0.0], bounds,
+            inequality_tolerances=[1e-6], equality_tolerances=[1e-6],
+            options={"reuse_observations": False})
+        reused = optimize_constrained("augmented-lagrangian", objective, residuals, [0.0, 0.0], bounds,
+            inequality_tolerances=[1e-6], equality_tolerances=[1e-6])
+        for result in (golden, armijo, fresh, reused):
+            self.assertTrue(result["success"], result["message"])
+            np.testing.assert_allclose(result["point"], [0.5, 1.0], atol=2e-6)
+        self.assertLess(armijo["counts"]["objective"], golden["counts"]["objective"])
+        np.testing.assert_array_equal(reused["point"], fresh["point"])
+        self.assertLess(reused["counts"]["objective"], fresh["counts"]["objective"])
+        self.assertLess(reused["counts"]["constraints"], fresh["counts"]["constraints"])
+
 
 if __name__ == "__main__":
     unittest.main()

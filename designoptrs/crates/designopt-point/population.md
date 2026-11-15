@@ -178,8 +178,13 @@ Project mutated candidates to the box.
 These named alternatives change exploration and can change solution quality.
 
 After projection, compare selected proposals with the generation-start population.
-Reuse the first equal row's original observation. Novel duplicate siblings remain separate evaluations.
-`evaluation_is_reused` records this decision.
+Reuse the first equal row's original observation. By default, novel duplicate siblings remain separate evaluations.
+`GeneticAlgorithmOptions::reuse_equal_designs` (default false) also keeps every evaluated design by its exact coordinate bits.
+A changed proposal equal to a stored design, or to an earlier sibling of its batch, then takes that observation without a call.
+Evaluation draws no random numbers, so a deterministic objective gives the same search path with fewer calls.
+The reuse assumes a deterministic objective. A budget-limited run continues further, and memory grows with the distinct designs.
+The domain form uses `PopulationFeasibilityOptions::reuse_equal_designs` instead and rejects the scalar switch.
+`evaluation_is_reused` records each reuse decision.
 Invoke a mutation callback only when at least one row was selected.
 Increment each member's age, then replace it after strict improvement or excessive age.
 The default maximum age is ten; replacement occurs when the incremented age exceeds ten.
@@ -270,6 +275,12 @@ The hypervolume of an archive is the measure of the objective region that the ar
 and hypervolume by slicing objectives (HSO) for more, with work that grows at most like `n^(m-1)`.
 Each objective is scaled by an exact power of two first, so a thin box keeps its measure.
 A value beyond the floating-point range is unavailable (`None`) and never reaches a target.
+The first evaluated objective vector fixes the objective count. A reference point of another width is then an input error at once.
+The check does not wait for an archive row, so a constrained run whose archive stays empty also returns this error.
+`ParetoSearchOptions::hypervolume_options` passes `HypervolumeOptions` to the target measure.
+Its default keeps the exact slicing on one thread. `workers` changes only the run time.
+`remove_dominated_rows`, `remove_contained_section_rows`, and `dimension_sweep` keep the exact measure, but their sums have other terms.
+The last bits can then differ, so a value at the target boundary can change the stop generation and the counts.
 
 After each archive update, including the initial archive, a hypervolume at or above the target stops the run with `ObjectiveThreshold` and success.
 A reached target takes precedence over a progress-callback stop of the same generation.
@@ -327,6 +338,9 @@ A batch can include observations after its first threshold hit.
 The final population contains all evaluated rows when retention is requested.
 The initial population contains only the first evaluated row.
 Optional batch history contains the best finite observation so far.
+With `history.populations`, each batch record also keeps the rows of its own batch, and no earlier rows.
+The records together therefore hold every evaluated sample exactly once, and history memory grows linearly with the sample count.
+The domain form follows the same rule. Its record checks of spread and physical feasibility still read every evaluated row.
 
 ## Constrained and integer population methods
 
@@ -402,7 +416,12 @@ Very large integer intervals do not imply exact representation of every mathemat
 Default initialization still samples a continuous box, then rounds integer coordinates.
 This preserves the existing sampler choice, including optional Latin-hypercube initialization.
 Rounded samples are not generally uniform over the integer lattice.
-Duplicate projected designs remain separate population rows and consume actual callback calls.
+Duplicate projected designs remain separate population rows and, by default, consume actual callback calls.
+`PopulationFeasibilityOptions::reuse_equal_designs` (default false) stores every evaluated candidate by the exact bit pattern of its projected design.
+A later equal design then reuses the stored candidate without a callback or a reserved row, and `reused_evaluations` counts it.
+The genetic algorithm then also reuses equal siblings and designs of earlier generations, and marks them in `evaluation_is_reused`.
+The reuse assumes a deterministic model. A budget-limited run can then continue further, so its result can differ.
+Memory grows with the number of distinct designs.
 Differential evolution does not enumerate the integer lattice or certify its global optimum.
 
 ### Feasible-first comparison
@@ -444,6 +463,12 @@ Reserve both callback slots before evaluating a design.
 Call the original objective first, then physical constraints at that same projected design.
 Both callbacks run even for physically infeasible observations.
 This preserves original objective evidence for diagnostics and exact violation-tie comparisons.
+`PopulationFeasibilityOptions::infeasible_objective` selects this order. Its default `Evaluate` is the order above.
+`Skip` calls the constraints first and calls the objective only when every residual meets its tolerance.
+A skipped design stores `objective_value = None` and `objective_skipped = true`.
+Tradeoff: `Skip` saves the objective calls of infeasible designs, but exact violation ties lose their objective tie-break, and `best_objective` and the objective spread test see fewer values.
+Differential evolution, particle swarm, direct sampling, and Pareto search accept `Skip`.
+The genetic algorithm and covariance adaptation reject it, because they select among finite objectives.
 If either callback fails, propagate its error unchanged.
 No partially evaluated design enters the population or the retained best records.
 A zero constraint cap with declared constraints returns no fabricated feasibility and invokes neither callback.

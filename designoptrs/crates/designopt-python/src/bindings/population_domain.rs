@@ -50,6 +50,20 @@ fn feasibility_options(
                         }
                     }
                 }
+                "infeasible_objective" => {
+                    options.infeasible_objective = match value.extract::<String>()?.as_str() {
+                        "evaluate" => InfeasibleObjectiveEvaluation::Evaluate,
+                        "skip" => InfeasibleObjectiveEvaluation::Skip,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "infeasible_objective must be evaluate or skip",
+                            ));
+                        }
+                    }
+                }
+                "reuse_equal_designs" => {
+                    options.reuse_equal_designs = super::scalars::checked_extract(&value)?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown population feasibility option: {name}"
@@ -69,6 +83,7 @@ fn candidate_to_python<'py>(
     let item = PyDict::new(py);
     item.set_item("point", candidate.point.to_owned().into_pyarray(py))?;
     item.set_item("objective_value", candidate.objective_value)?;
+    item.set_item("objective_skipped", candidate.objective_skipped)?;
     item.set_item(
         "residuals",
         PyConstraintResiduals {
@@ -298,6 +313,7 @@ fn result_to_python<'py>(
     )?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("invalid_objectives", result.invalid_objectives)?;
+    item.set_item("reused_evaluations", result.reused_evaluations)?;
     item.set_item("n_iterations", result.n_iterations)?;
     item.set_item(
         "population_spread_satisfied",
@@ -816,6 +832,7 @@ fn pareto_candidate_to_python<'py>(
             .as_ref()
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
+    item.set_item("objective_skipped", candidate.objective_skipped)?;
     item.set_item(
         "residuals",
         PyConstraintResiduals {
@@ -1099,6 +1116,7 @@ fn pareto_search_domain<'py>(
     item.set_item("objective_count", result.objective_count)?;
     item.set_item("counts", counts_to_python(py, &result.counts)?)?;
     item.set_item("invalid_objectives", result.invalid_objectives)?;
+    item.set_item("reused_evaluations", result.reused_evaluations)?;
     item.set_item(
         "best_violation",
         result

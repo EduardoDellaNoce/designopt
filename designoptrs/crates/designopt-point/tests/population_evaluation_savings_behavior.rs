@@ -14,8 +14,8 @@ use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
 };
 use designopt_point::population::*;
-use ndarray::{Array1, ArrayView1, array};
-use rand::SeedableRng;
+use ndarray::{Array1, Array2, ArrayView1, array};
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Return small differential-evolution options without a spread stop.
@@ -280,4 +280,71 @@ fn skipped_final_check_keeps_the_observed_archive() {
         result.public_status(),
         OptimizationStatus::ObjectiveThreshold
     );
+}
+
+/// The scalar genetic algorithm reuses every earlier observation under `reuse_equal_designs`.
+///
+/// Variable-exchange crossover without mutation only recombines the integer start coordinates, so
+/// designs repeat after they leave the population. It protects against a reuse that changes the
+/// search path or the result, that saves no call, or that leaves reused rows unmarked.
+#[test]
+fn scalar_genetic_reuse_keeps_the_path_with_fewer_calls() {
+    let bounds = DesignBox::new(Array1::zeros(3), Array1::from_elem(3, 3.0)).unwrap();
+    let mut draw = ChaCha8Rng::seed_from_u64(2);
+    let initial = Array2::from_shape_fn((12, 3), |_| f64::from(draw.random_range(0_u8..4)));
+    let solve = |reuse_equal_designs: bool| {
+        let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+            Ok((x[0] - 1.0).powi(2) + (x[1] - 2.0).powi(2) + (x[2] - 1.0).powi(2))
+        };
+        let options = GeneticAlgorithmOptions {
+            population: PopulationOptions {
+                population_size: 12,
+                max_iterations: 30,
+                population_tolerance: None,
+                ..PopulationOptions::default()
+            },
+            mutation_rate: 0.0,
+            crossover: GeneticCrossover::VariableExchange,
+            selection: GeneticSelection::Tournament { size: 2 },
+            fitness: GeneticFitness::Rank,
+            reuse_equal_designs,
+            ..GeneticAlgorithmOptions::default()
+        };
+        genetic_algorithm(
+            &mut objective,
+            &bounds,
+            Some(initial.view()),
+            &mut ChaCha8Rng::seed_from_u64(2),
+            &options,
+            None,
+        )
+        .unwrap()
+    };
+    let reused_rows = |result: &PopulationResult| -> usize {
+        result
+            .history
+            .iter()
+            .filter_map(|record| match &record.details {
+                Some(PopulationDetails::Genetic {
+                    evaluation_is_reused,
+                    ..
+                }) => Some(
+                    evaluation_is_reused
+                        .iter()
+                        .filter(|&&reused| reused)
+                        .count(),
+                ),
+                _ => None,
+            })
+            .sum()
+    };
+    let fresh = solve(false);
+    let reused = solve(true);
+    assert_eq!(reused.status, fresh.status);
+    assert_eq!(reused.point, fresh.point);
+    assert_eq!(reused.objective_value, fresh.objective_value);
+    assert_eq!(reused.n_iterations, fresh.n_iterations);
+    let saved = fresh.counts.objective - reused.counts.objective;
+    assert!(saved > 0, "no call was saved");
+    assert_eq!(reused_rows(&reused), reused_rows(&fresh) + saved);
 }

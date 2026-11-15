@@ -76,6 +76,9 @@ Defaults are 100 completed steps, unlimited rows, gradient tolerance `1e-8`,
 relative step tolerance `1e-12`, Jacobian step `cbrt(EPSILON)`, and rank threshold `max(rows, columns) * EPSILON`.
 `rank_tolerance` replaces that threshold with a relative singular-value cutoff in `(0, 1)`.
 History stores starting residual/Jacobian data, bounded directions, acceptance, damping, and actual counts.
+`retain_derivatives` (default true) keeps the Jacobian in each record. With false, `jacobian` is `None`.
+A record then holds no `m x n` matrix, so the history needs `O(k (m + n))` values for `k` records instead of `O(k m n)`.
+The switch changes only the records, not the path, the counts, or the status.
 History retention does not change callback timing or work.
 The solver builds an iteration record only when history is retained or a progress callback observes it.
 

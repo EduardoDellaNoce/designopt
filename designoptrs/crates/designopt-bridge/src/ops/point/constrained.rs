@@ -129,7 +129,7 @@ read_record!(CustomInnerResult {
     message
 });
 option_record!(StationarityOptions, "stationarity" { verify, tolerance, active_set_tolerance, radius, simplex_options });
-option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress });
+option_record!(AugmentedLagrangianOptions, "augmented-lagrangian" { common, initial_penalty, maximum_penalty, penalty_growth, required_progress, reuse_observations });
 option_record!(SequentialOptions, "sequential" { common, hessian_step, move_limit, relative_move_limit,
     move_limit_update, minimum_move_limit, initial_penalty_weight, optimality_tolerance,
     simplex_options, use_bfgs, curvature_policy, minimum_subproblem_curvature, normalize_direction,
@@ -544,6 +544,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 "duality_gap_tolerance" => penalty.duality_gap_tolerance = f64::read(value)?,
                 "initial_penalty_factor" => penalty.initial_penalty_factor = f64::read(value)?,
                 "factor_reduction" => penalty.factor_reduction = f64::read(value)?,
+                "reuse_observations" => penalty.reuse_observations = bool::read(value)?,
                 "penalty_function" if method == "penalty" => {
                     penalty.penalty_function = Some(transform(value, &callbacks)?)
                 }

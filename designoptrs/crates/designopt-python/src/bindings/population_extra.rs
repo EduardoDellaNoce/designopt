@@ -158,6 +158,37 @@ fn hypervolume_target(value: &Bound<'_, PyAny>) -> PyResult<Option<HypervolumeTa
     }))
 }
 
+/// Read the optional hypervolume controls of a Pareto search from a dictionary.
+///
+/// Keys: `remove_dominated_rows`, `remove_contained_section_rows`, and `dimension_sweep` (Booleans,
+/// default false), and `workers` (an integer, at least one, default one). Omitted keys keep the
+/// exact slicing on one thread. Threads run only native slicing work and hold no Python object.
+fn hypervolume_options(dictionary: &Bound<'_, PyDict>) -> PyResult<HypervolumeOptions> {
+    let mut options = HypervolumeOptions::default();
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match name.as_str() {
+            "remove_dominated_rows" => {
+                options.remove_dominated_rows = super::scalars::checked_extract(&value)?
+            }
+            "remove_contained_section_rows" => {
+                options.remove_contained_section_rows = super::scalars::checked_extract(&value)?
+            }
+            "dimension_sweep" => options.dimension_sweep = super::scalars::checked_extract(&value)?,
+            "workers" => {
+                options.workers =
+                    super::distance::worker_count(super::scalars::checked_extract(&value)?)?
+            }
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown hypervolume option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(options)
+}
+
 /// Copy a hypervolume target to a dictionary, or `None` without a target.
 pub(super) fn hypervolume_target_to_python<'py>(
     py: Python<'py>,
@@ -222,6 +253,9 @@ pub(super) fn pareto_options(
                     options.archive_size_limit = super::scalars::checked_extract(&value)?
                 }
                 "hypervolume_target" => options.hypervolume_target = hypervolume_target(&value)?,
+                "hypervolume_options" => {
+                    options.hypervolume_options = hypervolume_options(value.cast::<PyDict>()?)?
+                }
                 "history" | "sampling" | "invalid_objective" | "retain_populations"
                 | "evaluation_budget" => shared_option(py, &name, &value, &mut shared)?,
                 _ => {

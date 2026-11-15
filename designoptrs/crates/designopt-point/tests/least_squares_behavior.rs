@@ -55,6 +55,43 @@ fn damping_acceptance_threshold_preserves_the_rejected_trial_update_regime() {
     );
 }
 
+/// Records without the Jacobian keep the solver path, the counts, and the status.
+///
+/// This protects the `retain_derivatives` switch against a change of the numerical result and
+/// against records that still copy the residual Jacobian.
+#[test]
+fn records_without_jacobians_keep_the_levenberg_marquardt_result() {
+    let solve = |retain_derivatives: bool| {
+        let mut residual = |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> {
+            Ok(array![x[0] * x[0] - 2.0, x[0] * x[1] - 1.0, x[1] - 0.5])
+        };
+        let options = LevenbergMarquardtOptions {
+            common: LeastSquaresOptions {
+                retain_derivatives,
+                ..LeastSquaresOptions::default()
+            },
+            ..LevenbergMarquardtOptions::default()
+        };
+        levenberg_marquardt(
+            &mut residual,
+            array![1.0, 1.0].view(),
+            None,
+            &options,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let full = solve(true);
+    let lean = solve(false);
+    assert_eq!(lean.status, full.status);
+    assert_eq!(lean.point, full.point);
+    assert_eq!(lean.counts, full.counts);
+    assert!(!full.history.is_empty());
+    assert!(full.history.iter().all(|record| record.jacobian.is_some()));
+    assert!(lean.history.iter().all(|record| record.jacobian.is_none()));
+}
+
 /// Verify linear stationarity on a permitted pass after the accepted Gauss-Newton step.
 #[test]
 fn linear_residuals_converge_on_a_permitted_verification_pass() {

@@ -10,7 +10,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result, sample_box, sample_latin_hypercube};
@@ -21,8 +21,8 @@ use rand::{Rng, RngCore};
 use crate::accounting::{EvaluationBudget, EvaluationLedger, EvaluationReservation};
 use crate::constrained::{ConstraintResiduals, ConstraintTolerances, NonlinearConstraints};
 use crate::evaluation::{call_objective_rows, objective_channel};
-pub use crate::hypervolume::HypervolumeTarget;
-use crate::hypervolume::pareto_hypervolume;
+use crate::hypervolume::pareto_hypervolume_with_options;
+pub use crate::hypervolume::{HypervolumeOptions, HypervolumeTarget};
 use crate::{EvaluationCounts, Objective, OptimizationStatus};
 
 /// Decide how a scalar or vector callback's nonfinite observations affect the search.
@@ -1128,6 +1128,18 @@ pub struct GeneticAlgorithmOptions {
     pub crossover: GeneticCrossover,
     /// Per-selected-individual mutation strategy.
     pub mutation: GeneticMutation,
+    /// Reuse the observation of every design evaluated earlier in the run. Default: false.
+    ///
+    /// The default reuses only the observations of the generation-start rows. With this switch,
+    /// the scalar `genetic_algorithm` also keeps every evaluated design by the exact bit pattern
+    /// of its coordinates. A changed proposal equal to a stored design, or to an earlier sibling
+    /// of its own batch, then takes that observation without an objective call, and
+    /// `evaluation_is_reused` marks it. Evaluation draws no random numbers, so a deterministic
+    /// objective gives the same search path with fewer calls. Tradeoff: the reuse assumes a
+    /// deterministic objective, a budget-limited run continues further, and memory grows with the
+    /// number of distinct designs. The domain form reads
+    /// `PopulationFeasibilityOptions::reuse_equal_designs` instead and rejects this switch.
+    pub reuse_equal_designs: bool,
 }
 
 impl Default for GeneticAlgorithmOptions {
@@ -1141,6 +1153,7 @@ impl Default for GeneticAlgorithmOptions {
             selection: GeneticSelection::RouletteWheel,
             crossover: GeneticCrossover::Heuristic,
             mutation: GeneticMutation::UniformCoordinate,
+            reuse_equal_designs: false,
         }
     }
 }
@@ -1150,7 +1163,8 @@ impl Default for GeneticAlgorithmOptions {
 /// Inputs are a mutable objective, finite-width box, optional feasible initial rows, mutable RNG,
 /// options, and optional progress callback. Return the global finite incumbent, counts, stop reason,
 /// and optional population/operator records. The incumbent survives non-improving age replacements.
-/// Selected projected proposals reuse the first equal generation-start observation. New siblings are not cached.
+/// Selected projected proposals reuse the first equal generation-start observation. By default,
+/// new siblings and designs of earlier generations are not cached; `reuse_equal_designs` caches them.
 /// Form floor(n/2) pairs;
 /// an odd final slot remains available for mutation. Evaluate a complete variation batch or stop
 /// before it. A nonfinite objective is an error by default, as in every other method.
@@ -1180,6 +1194,15 @@ pub fn genetic_algorithm(
     let initial_state = state.clone();
     let n = options.population.population_size;
     let d = bounds.dimension();
+    // With `reuse_equal_designs`, the first observation of every evaluated design, by design key.
+    let mut observations: Option<HashMap<Vec<u64>, Option<f64>>> =
+        options.reuse_equal_designs.then(|| {
+            let mut stored = HashMap::new();
+            for (row, value) in state.points.rows().into_iter().zip(&state.objectives) {
+                stored.entry(owned_design_key(row)).or_insert(*value);
+            }
+            stored
+        });
     let mut status = initial_stop(bounds, &state, &run, n);
     if status.is_none() {
         let mut ages = vec![1usize; n];
@@ -1273,12 +1296,33 @@ pub fn genetic_algorithm(
                 status = Some(PopulationStop::NumericalError);
                 break;
             }
-            // Reuse only generation-start observations. New duplicate siblings remain separate calls.
+            // Reuse generation-start observations. By default, new duplicate siblings remain
+            // separate calls.
             let reused = matching_population_rows(&candidates, &starting, &changed);
-            let evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
-            let fresh: Vec<usize> = (0..n)
-                .filter(|&row| changed[row] && reused[row].is_none())
-                .collect();
+            let mut evaluation_is_reused: Vec<_> = reused.iter().map(Option::is_some).collect();
+            // With `reuse_equal_designs`, a changed row without a generation-start match takes a
+            // stored observation of the run, or shares the call of an equal earlier sibling.
+            let mut stored = vec![None; n];
+            let mut sibling = vec![None; n];
+            let mut first_row: HashMap<Vec<u64>, usize> = HashMap::new();
+            let mut fresh = Vec::with_capacity(n);
+            for row in (0..n).filter(|&row| changed[row] && reused[row].is_none()) {
+                if let Some(observations) = observations.as_ref() {
+                    let key = owned_design_key(candidates.row(row));
+                    if let Some(value) = observations.get(&key) {
+                        stored[row] = Some(*value);
+                        evaluation_is_reused[row] = true;
+                        continue;
+                    }
+                    if let Some(&first) = first_row.get(&key) {
+                        sibling[row] = Some(first);
+                        evaluation_is_reused[row] = true;
+                        continue;
+                    }
+                    first_row.insert(key, row);
+                }
+                fresh.push(row);
+            }
             if !run.fits(fresh.len()) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
@@ -1288,9 +1332,15 @@ pub fn genetic_algorithm(
                 .evaluate_rows(candidates.select(Axis(0), &fresh).view())?
                 .into_iter();
             let mut accepted = vec![false; n];
+            let mut row_values = vec![None; n];
             for row in 0..n {
                 let value = if let Some(known) = reused[row] {
                     previous_values[known]
+                } else if let Some(value) = stored[row] {
+                    value
+                } else if let Some(first) = sibling[row] {
+                    // The first equal sibling has a lower row index, so its value is known.
+                    row_values[first]
                 } else if changed[row] {
                     fresh_values
                         .next()
@@ -1298,6 +1348,7 @@ pub fn genetic_algorithm(
                 } else {
                     previous_values[row]
                 };
+                row_values[row] = value;
                 ages[row] = ages[row].saturating_add(1);
                 if better(value, state.objectives[row])
                     || ages[row] > options.maximum_population_age
@@ -1308,6 +1359,13 @@ pub fn genetic_algorithm(
                         ages[row] = 1;
                     }
                     accepted[row] = true;
+                }
+            }
+            if let Some(observations) = observations.as_mut() {
+                for &row in &fresh {
+                    observations
+                        .entry(owned_design_key(candidates.row(row)))
+                        .or_insert(row_values[row]);
                 }
             }
             let details =
@@ -1898,6 +1956,8 @@ impl Default for BruteForceOptions {
 /// hard budget. `points = None` evaluates `options.initial_designs` first, then generates the rest of
 /// max_evaluations rows using the supplied RNG. Return the best finite observation, counts, stop reason,
 /// and optional evaluated sample/batch records. A zero budget performs no evaluations and has no incumbent.
+/// A batch record holds the best finite observation so far and, with `history.populations`, only
+/// the rows of its own batch. The records together therefore hold every evaluated sample once.
 /// Check the finite objective threshold only after a complete batch. Without an explicit batch
 /// size, use ceil(sqrt(sample_count)) rows, independently of the threshold.
 /// Finishing explicit samples or exhausting a call budget is unsuccessful completion. A threshold
@@ -1967,14 +2027,16 @@ pub fn brute_force_sampling(
         values.extend(
             run.evaluate_rows(candidates.slice_axis(Axis(0), Slice::from(processed..end)))?,
         );
+        let first = processed;
         processed = end;
         iteration += 1;
-        // The batch record holds every processed row. Copy them only when a record keeps them.
+        // A batch record holds only the rows of its own batch, so the records together hold every
+        // evaluated sample exactly once. Copy them only when a record keeps them.
         let observed = || ScalarPopulation {
             points: candidates
-                .slice_axis(Axis(0), Slice::from(..processed))
+                .slice_axis(Axis(0), Slice::from(first..processed))
                 .to_owned(),
-            objectives: values.clone(),
+            objectives: values[first..processed].to_vec(),
         };
         if run.record_with(iteration, observed, None, &mut progress) {
             status = PopulationStop::Stopped;
@@ -2581,6 +2643,8 @@ pub struct DirectSamplingOptions {
 /// finite incumbent. Finishing samples or exhausting either independent budget is unsuccessful.
 /// With automatic batching, a short final budget batch is still evaluated. Explicit batch sizes
 /// preserve complete-batch stopping and can leave unused budget.
+/// A batch record keeps only the candidates of its own batch in `population`, so the records
+/// together hold every evaluated design once. Its spread and physical checks read every evaluated row.
 pub fn brute_force_sampling_with_domain(
     problem: &mut PopulationProblem<'_, '_>,
     points: Option<ArrayView2<'_, f64>>,
@@ -2753,9 +2817,12 @@ pub fn brute_force_sampling_with_callbacks(
         }
         // The samples of one batch are independent, so they form one callback batch per channel.
         state.extend(run.evaluate_rows(problem, &domain, points.view())?);
+        let first = processed;
         processed = end;
         iteration += 1;
-        if run.record(iteration, &state, None, &mut progress) {
+        // A batch record holds only the rows of its own batch, so the records together hold every
+        // evaluated sample exactly once. The physical checks of the record still read every row.
+        if run.record_rows(iteration, &state, &state[first..], None, &mut progress) {
             status = FeasiblePopulationStop::Stopped;
             break;
         }
@@ -2881,7 +2948,7 @@ struct PhysicalPopulationRun<'options> {
     best_violation: Option<FeasiblePopulationCandidate>,
     best_infeasible: Option<FeasiblePopulationCandidate>,
     best_objective: Option<FeasiblePopulationCandidate>,
-    history: Vec<FeasiblePopulationIteration>,
+    history: VecDeque<FeasiblePopulationIteration>,
     initial_plan: Option<Array2<f64>>,
     started: Instant,
     outside_points: SamplingOutsidePolicy,
@@ -2914,7 +2981,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             best_violation: None,
             best_infeasible: None,
             best_objective: None,
-            history: Vec::new(),
+            history: VecDeque::new(),
             initial_plan: None,
             started: Instant::now(),
             outside_points: SamplingOutsidePolicy::Reject,
@@ -3237,6 +3304,23 @@ impl<'options> PhysicalPopulationRun<'options> {
         details: Option<PopulationDetails>,
         progress: &mut Option<&mut FeasiblePopulationProgressCallback<'_>>,
     ) -> bool {
+        self.record_rows(iteration, state, state, details, progress)
+    }
+
+    /// Record a completed iteration as `record` does, with a separate population snapshot.
+    ///
+    /// Inputs: `state`, the rows that the spread and physical checks of the record read, and
+    /// `rows`, the rows that the record keeps when `history.populations` is true. Direct sampling
+    /// passes all evaluated rows as `state` and the rows of the last batch as `rows`.
+    /// Output: the stop request of the progress callback.
+    fn record_rows(
+        &mut self,
+        iteration: usize,
+        state: &[FeasiblePopulationCandidate],
+        rows: &[FeasiblePopulationCandidate],
+        details: Option<PopulationDetails>,
+        progress: &mut Option<&mut FeasiblePopulationProgressCallback<'_>>,
+    ) -> bool {
         self.counts = self.ledger.counts();
         self.completed = iteration;
         if !self.options.history.retain && progress.is_none() {
@@ -3254,7 +3338,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             invalid_objectives: self.invalid,
             population_spread_satisfied: spread,
             all_physical_feasible: physical,
-            population: self.options.history.populations.then(|| state.to_vec()),
+            population: self.options.history.populations.then(|| rows.to_vec()),
             details,
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
         };
@@ -3336,7 +3420,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             outside_points: self.outside_points,
             initial_population: self.options.retain_populations.then_some(initial),
             final_population: self.options.retain_populations.then_some(state),
-            history: self.history,
+            history: self.history.into(),
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
         }
     }
@@ -4006,6 +4090,11 @@ pub fn genetic_algorithm_with_callbacks(
     if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
         return input_error(
             "the genetic algorithm needs finite objectives for selection; it cannot skip the objective at infeasible designs",
+        );
+    }
+    if options.reuse_equal_designs {
+        return input_error(
+            "the domain genetic algorithm reads PopulationFeasibilityOptions::reuse_equal_designs, not GeneticAlgorithmOptions::reuse_equal_designs",
         );
     }
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
@@ -4769,6 +4858,11 @@ pub struct ParetoSearchOptions {
     /// including the initial archive, whose hypervolume reaches the target. The target is a second
     /// success besides the archive stall; a stall before the target still reports `Converged`.
     pub hypervolume_target: Option<HypervolumeTarget>,
+    /// Preprocessing, slicing shortcuts, and threads of the target hypervolume. The default keeps
+    /// the exact slicing on one thread. Only a run with `hypervolume_target` computes the measure.
+    /// `workers` changes only the run time. The other options can change the last bits of the
+    /// measure, and so a stop decision at the target boundary; see `HypervolumeOptions`.
+    pub hypervolume_options: HypervolumeOptions,
 }
 
 impl Default for ParetoSearchOptions {
@@ -4790,6 +4884,7 @@ impl Default for ParetoSearchOptions {
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
             hypervolume_target: None,
+            hypervolume_options: HypervolumeOptions::default(),
         }
     }
 }
@@ -4935,6 +5030,7 @@ pub fn pareto_search(
         reserved_rows: 0,
         objective,
         expected: None,
+        reference_width: target.map(|target| target.reference_point.len()),
         evaluations: 0,
         invalid: 0,
         policy: options.invalid_objective,
@@ -4969,7 +5065,7 @@ pub fn pareto_search(
         options.front_tolerance,
         options.archive_size_limit,
     )?;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut completed = 0;
     let mut stall = 0;
     // Test the target first, so a run without a target copies no archive rows.
@@ -4977,6 +5073,7 @@ pub fn pareto_search(
         Some(target) => target_hypervolume(
             &archive_objectives(&archive, calls.expected.unwrap_or(0)),
             target,
+            &options.hypervolume_options,
         )?,
         None => None,
     };
@@ -5064,7 +5161,7 @@ pub fn pareto_search(
                 && let Some(target) = target
             {
                 let rows = archive_objectives(&archive, calls.expected.unwrap_or(0));
-                hypervolume = target_hypervolume(&rows, target)?;
+                hypervolume = target_hypervolume(&rows, target, &options.hypervolume_options)?;
                 archive_rows = Some(rows);
             }
             let mut combined = Array2::zeros((combined_count, d));
@@ -5178,24 +5275,29 @@ pub fn pareto_search(
         elapsed_seconds: started.elapsed().as_secs_f64(),
         initial_population: options.retain_populations.then_some(initial_state),
         final_population: options.retain_populations.then_some(state),
-        history,
+        history: history.into(),
         final_hypervolume: hypervolume,
         hypervolume_target: options.hypervolume_target.clone(),
     })
 }
 
-/// Return the hypervolume of archive objective rows for a target.
+/// Return the hypervolume of archive objective rows for a target, with the options of the search.
 /// Return None when the value is unavailable, for example on overflow. An empty archive gives zero.
 /// Callers test for a target first, so a run without a target builds no objective matrix.
-/// Errors: the reference point width differs from the objective count.
-fn target_hypervolume(objectives: &Array2<f64>, target: &HypervolumeTarget) -> Result<Option<f64>> {
+/// Errors: the reference point width differs from the objective count. The searches check this
+/// width already at their first evaluated objective vector.
+fn target_hypervolume(
+    objectives: &Array2<f64>,
+    target: &HypervolumeTarget,
+    options: &HypervolumeOptions,
+) -> Result<Option<f64>> {
     if objectives.nrows() == 0 {
         return Ok(Some(0.0));
     }
     if target.reference_point.len() != objectives.ncols() {
         return input_error("hypervolume reference point needs one value per objective");
     }
-    pareto_hypervolume(objectives.view(), target.reference_point.view())
+    pareto_hypervolume_with_options(objectives.view(), target.reference_point.view(), options)
 }
 
 /// Return whether an available hypervolume reaches the target. An unavailable value never does.
@@ -5239,9 +5341,23 @@ struct MultiobjectiveCalls<'a> {
     reserved_rows: usize,
     objective: &'a mut dyn MultiObjective,
     expected: Option<usize>,
+    /// Width of the hypervolume reference point, or None without a target.
+    reference_width: Option<usize>,
     evaluations: usize,
     invalid: usize,
     policy: InvalidObjectivePolicy,
+}
+
+/// Return an input error when a hypervolume reference point does not have one value per objective.
+///
+/// Inputs: the reference width, or None without a target, and the objective count of the first
+/// evaluated vector. `HypervolumeTarget::validate` cannot know that count, so the Pareto searches
+/// call this check at their first evaluated objective vector, whatever the archive holds.
+fn check_reference_width(reference_width: Option<usize>, objectives: usize) -> Result<()> {
+    if reference_width.is_some_and(|width| width != objectives) {
+        return input_error("hypervolume reference point needs one value per objective");
+    }
+    Ok(())
 }
 
 impl MultiobjectiveCalls<'_> {
@@ -5309,12 +5425,18 @@ impl MultiobjectiveCalls<'_> {
 
     /// Check the width of one returned objective vector and apply the nonfinite policy.
     /// Return the finite vector, or None for a rejected nonfinite vector under `Reject`.
+    ///
+    /// The first vector fixes the objective count. A hypervolume reference point of another
+    /// width is then an input error at once, so a wrong target costs one objective call.
     fn accept(&mut self, value: Array1<f64>) -> Result<Option<Array1<f64>>> {
         if value.len() < 2 || self.expected.is_some_and(|count| count != value.len()) {
             return Err(DesignOptError::Evaluation(
                 "Pareto objective must return at least two columns with a constant vector length"
                     .into(),
             ));
+        }
+        if self.expected.is_none() {
+            check_reference_width(self.reference_width, value.len())?;
         }
         self.expected = Some(value.len());
         if value.iter().any(|x| !x.is_finite()) {
@@ -5937,12 +6059,16 @@ pub fn pareto_search_with_callbacks(
     let initial_state = state.clone();
     let mut archive = Vec::new();
     merge_physical_archive(&mut archive, &state, options)?;
-    let mut history = Vec::new();
+    let mut history = VecDeque::new();
     let mut completed = 0;
     let mut stall = 0;
     // Test the target first, so a run without a target copies no archive rows.
     let mut hypervolume = match target {
-        Some(target) => target_hypervolume(&physical_archive_objectives(&archive), target)?,
+        Some(target) => target_hypervolume(
+            &physical_archive_objectives(&archive),
+            target,
+            &options.hypervolume_options,
+        )?,
         None => None,
     };
     // Ranks of the survivors from the last combined ranking. None before the first generation.
@@ -6015,8 +6141,11 @@ pub fn pareto_search_with_callbacks(
                 if update.added
                     && let Some(target) = target
                 {
-                    hypervolume =
-                        target_hypervolume(&physical_archive_objectives(&archive), target)?;
+                    hypervolume = target_hypervolume(
+                        &physical_archive_objectives(&archive),
+                        target,
+                        &options.hypervolume_options,
+                    )?;
                 }
                 state.extend(offspring);
                 let (ranks, crowding) = physical_pareto_ranking(
@@ -6149,9 +6278,11 @@ pub fn pareto_search_with_callbacks(
     // same order, and the last search value is the value of this archive.
     let final_hypervolume = match target {
         Some(_) if verified && verification_rejections.is_empty() => hypervolume,
-        Some(target) if verified => {
-            target_hypervolume(&physical_archive_objectives(&archive), target)?
-        }
+        Some(target) if verified => target_hypervolume(
+            &physical_archive_objectives(&archive),
+            target,
+            &options.hypervolume_options,
+        )?,
         _ => None,
     };
     let target_holds = status != FeasiblePopulationStop::ObjectiveThreshold
@@ -6190,7 +6321,7 @@ pub fn pareto_search_with_callbacks(
         violation_ties: problem.violation_ties,
         initial_population: options.retain_populations.then_some(initial_state),
         final_population: options.retain_populations.then_some(state),
-        history,
+        history: history.into(),
         elapsed_seconds: run.started.elapsed().as_secs_f64(),
         final_hypervolume,
         hypervolume_target: options.hypervolume_target.clone(),
@@ -6478,6 +6609,17 @@ impl<'a> PhysicalParetoRun<'a> {
                         "Pareto objectives require a stable vector length of at least two",
                     );
                 }
+                // The first vector fixes the objective count, so a wrong reference width fails
+                // here, also when no row ever enters the physically feasible archive.
+                if self.expected.is_none() {
+                    check_reference_width(
+                        self.options
+                            .hypervolume_target
+                            .as_ref()
+                            .map(|target| target.reference_point.len()),
+                        values.len(),
+                    )?;
+                }
                 self.expected = Some(values.len());
                 if values.iter().all(|x| x.is_finite()) {
                     Some(values)
@@ -6706,7 +6848,7 @@ struct ScalarRun<'a> {
     invalid: usize,
     completed: usize,
     best: Option<(Array1<f64>, f64)>,
-    history: Vec<PopulationIteration>,
+    history: VecDeque<PopulationIteration>,
     initial_plan: Option<Array2<f64>>,
 }
 
@@ -6727,7 +6869,7 @@ impl<'a> ScalarRun<'a> {
             invalid: 0,
             completed: 0,
             best: None,
-            history: Vec::new(),
+            history: VecDeque::new(),
             initial_plan: None,
         }
     }
@@ -6931,7 +7073,7 @@ impl<'a> ScalarRun<'a> {
             elapsed_seconds: self.started.elapsed().as_secs_f64(),
             initial_population: self.options.retain_populations.then_some(initial),
             final_population: self.options.retain_populations.then_some(final_state),
-            history: self.history,
+            history: self.history.into(),
         }
     }
 }
@@ -7069,23 +7211,22 @@ fn validate_history(options: &PopulationHistoryOptions) -> Result<()> {
 
 /// Retain the first, stride-aligned, and latest records, subject to the optional newest-record cap.
 fn retain_record<T>(
-    history: &mut Vec<T>,
+    history: &mut VecDeque<T>,
     record: T,
     options: &PopulationHistoryOptions,
     index: impl Fn(&T) -> usize,
 ) {
     if history
-        .last()
+        .back()
         .is_some_and(|x| index(x) != 1 && !index(x).is_multiple_of(options.stride))
     {
-        history.pop();
+        history.pop_back();
     }
-    history.push(record);
-    if let Some(limit) = options.limit {
-        let excess = history.len().saturating_sub(limit);
-        if excess > 0 {
-            history.drain(..excess);
-        }
+    history.push_back(record);
+    // Each call adds one record after an optional removal, so at most one record exceeds the
+    // limit. A deque drops it in constant time, without moving the kept records.
+    if options.limit.is_some_and(|limit| history.len() > limit) {
+        history.pop_front();
     }
 }
 

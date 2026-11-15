@@ -324,5 +324,47 @@ class NativePopulationBehavior(unittest.TestCase):
         self.assertEqual(result["counts"]["objective_batches"], 5)
         self.assertEqual(expected["counts"]["objective_batches"], 30)
 
+    def test_domain_evaluation_savings_and_hypervolume_options_reach_the_records(self) -> None:
+        """Skipped objectives, reused designs, and hypervolume controls reach the Python records.
+
+        Protects the feasibility keys infeasible_objective and reuse_equal_designs, the result
+        fields objective_skipped and reused_evaluations, and the Pareto hypervolume_options record.
+        """
+        bounds = DesignBox([-2.0], [2.0])
+        rows = np.array([[-2.0], [-1.0], [1.0], [-1.0], [2.0]])
+        objective_calls: list[float] = []
+
+        def objective(point: FloatArray) -> float:
+            """Record each objective call and return the squared design."""
+            objective_calls.append(float(point[0]))
+            return float(point[0] ** 2)
+
+        result = optimize_population_domain("sampling", objective, bounds, initial=rows,
+            constraints=lambda point: ConstraintResiduals([0.5 - point[0]]),
+            inequality_tolerances=[0.0], integer_variables=[0], options={"max_evaluations": 10},
+            feasibility={"infeasible_objective": "skip", "reuse_equal_designs": True})
+        self.assertEqual(objective_calls, [1.0, 2.0])
+        self.assertEqual(result["reused_evaluations"], 1)
+        population = result["final_population"]
+        assert population is not None
+        self.assertEqual([item["objective_skipped"] for item in population],
+            [True, True, False, True, False])
+        self.assertIsNone(population[0]["objective_value"])
+
+        def tradeoff(point: FloatArray) -> FloatArray:
+            """Return three conflicting objectives of one coordinate."""
+            return np.array([point[0], 1.0 - point[0], (point[0] - 0.5) ** 2])
+
+        reference = {"reference_point": [1.5, 1.5, 1.5], "target": 100.0}
+        line = DesignBox([0.0], [1.0])
+        options = {"population_size": 8, "max_iterations": 3, "hypervolume_target": reference}
+        exact = pareto_search(tradeoff, line, seed=2, options=options)
+        swept = pareto_search(tradeoff, line, seed=2, options={**options,
+            "hypervolume_options": {"dimension_sweep": True, "workers": 2}})
+        assert exact["final_hypervolume"] is not None and swept["final_hypervolume"] is not None
+        self.assertAlmostEqual(swept["final_hypervolume"], exact["final_hypervolume"], places=12)
+        with self.assertRaises(ValueError):
+            pareto_search(tradeoff, line, options={**options, "hypervolume_options": {"workers": 0}})
+
 if __name__ == "__main__":
     unittest.main()

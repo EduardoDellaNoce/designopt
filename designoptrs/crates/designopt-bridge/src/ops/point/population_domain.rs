@@ -16,8 +16,9 @@ use rand_chacha::ChaCha8Rng;
 named_enum!(IntegerProjection { "ties-to-even" => TiesToEven, "ties-away-from-zero" => TiesAwayFromZero });
 named_enum!(InfeasibleSpreadPolicy { "continue-search" => ContinueSearch, "stop-with-evidence" => StopWithEvidence });
 named_enum!(SamplingOutsidePolicy { "reject" => Reject, "sweep" => Sweep });
+named_enum!(InfeasibleObjectiveEvaluation { "evaluate" => Evaluate, "skip" => Skip });
 option_record!(PopulationFeasibilityOptions, "population feasibility" { max_constraint_evaluations,
-    integer_projection, infeasible_spread });
+    integer_projection, infeasible_spread, infeasible_objective, reuse_equal_designs });
 option_record!(DirectSamplingOptions, "direct sampling control" { outside_points });
 
 impl ToValue for ParetoViolationTies {
