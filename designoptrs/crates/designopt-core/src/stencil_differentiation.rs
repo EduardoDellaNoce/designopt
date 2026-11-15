@@ -247,8 +247,8 @@ impl StencilDifferentiationPlan {
         }
 
         let mut cache = HashMap::<Vec<u64>, CachedWeights>::new();
-        // One reused key buffer; a cache hit then needs no key allocation.
-        let mut key = Vec::new();
+        // Reused fitting buffers; a cache hit then allocates only the arrays of the returned stencil.
+        let mut scratch = FitScratch::default();
         let mut layouts = Vec::with_capacity(samples.nrows());
         let mut total_rows = 0usize;
         let mut reciprocal_condition = 1.0_f64;
@@ -265,7 +265,7 @@ impl StencilDifferentiationPlan {
                     steps[(sample_index, coordinate)],
                     order,
                     &mut cache,
-                    &mut key,
+                    &mut scratch,
                     sample_index,
                     coordinate,
                 )?;
@@ -595,9 +595,23 @@ struct CachedWeights {
     ill_conditioned: bool,
 }
 
+/// Reused buffers of [`fit_stencil`]. Each call overwrites them, so no state passes between coordinates.
+#[derive(Default)]
+struct FitScratch {
+    /// Fitted offsets: the requested offsets, shifted toward the side with more room when needed.
+    offsets: Vec<f64>,
+    /// Physical nodes aligned with the fitted offsets.
+    nodes: Vec<f64>,
+    /// Cache key: the bit patterns of the fitted offsets.
+    key: Vec<u64>,
+    /// Offset indices with a nonzero weight, the zero offset first.
+    indices: Vec<usize>,
+}
+
 /// Fit one finite coordinate inside ordered bounds and return its applied nodes, or None for a fixed coordinate.
 /// Nodes are validated before cached polynomial weights. Only exactly zero weights can omit a node.
-/// `key` is reused scratch storage for the cache key, the bit patterns of the fitted offsets.
+/// `scratch` holds reused buffers for the fitted offsets, the nodes, the cache key, and the used indices.
+/// A cache hit looks up the key once and allocates only the arrays of the returned stencil.
 #[allow(clippy::too_many_arguments)]
 fn fit_stencil(
     point: f64,
@@ -607,14 +621,21 @@ fn fit_stencil(
     mut step: f64,
     order: DerivativeOrder,
     cache: &mut HashMap<Vec<u64>, CachedWeights>,
-    key: &mut Vec<u64>,
+    scratch: &mut FitScratch,
     sample: usize,
     coordinate: usize,
 ) -> Result<Option<FittedCoordinateStencil>> {
     if lower == upper {
         return Ok(None);
     }
-    let mut offsets = requested.to_owned();
+    let FitScratch {
+        offsets,
+        nodes,
+        key,
+        indices,
+    } = scratch;
+    offsets.clear();
+    offsets.extend(requested.iter().copied());
     let lowest = offsets.iter().copied().fold(f64::INFINITY, f64::min);
     let highest = offsets.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if point + step * lowest < lower || point + step * highest > upper {
@@ -623,24 +644,22 @@ fn fit_stencil(
         } else {
             highest
         };
-        offsets -= shift;
+        for offset in offsets.iter_mut() {
+            *offset -= shift;
+        }
     }
-    for &offset in &offsets {
+    for &offset in offsets.iter() {
         if offset < 0.0 {
             step = step.min((point - lower) / -offset);
         } else if offset > 0.0 {
             step = step.min((upper - point) / offset);
         }
     }
-    let nodes = offsets.mapv(|offset| point + step * offset);
-    validate_nodes(
-        nodes.view(),
-        point,
-        offsets.view(),
-        step,
-        sample,
-        coordinate,
-    )?;
+    nodes.clear();
+    nodes.extend(offsets.iter().map(|&offset| point + step * offset));
+    let offsets = ArrayView1::from(offsets.as_slice());
+    let nodes = ArrayView1::from(nodes.as_slice());
+    validate_nodes(nodes, point, offsets, step, sample, coordinate)?;
     if step <= 0.0 || !step.is_finite() || nodes.iter().any(|&node| node < lower || node > upper) {
         return Err(DesignOptError::Numerical(format!(
             "step_size gives no distinct finite stencil inside the bounds at sample {sample}, coordinate {coordinate}"
@@ -648,44 +667,59 @@ fn fit_stencil(
     }
     key.clear();
     key.extend(offsets.iter().map(|offset| offset.to_bits()));
-    if !cache.contains_key(key.as_slice()) {
-        let diagnostic = finite_differences_coefficients_with_diagnostics(offsets.view(), 1, 1e-12)
-            .map_err(|error| {
+    if let Some(weights) = cache.get(key.as_slice()) {
+        return Ok(Some(applied_stencil(
+            offsets, nodes, weights, step, indices,
+        )));
+    }
+    let diagnostic =
+        finite_differences_coefficients_with_diagnostics(offsets, 1, 1e-12).map_err(|error| {
+            DesignOptError::Numerical(format!(
+                "relative_points fitted weights are invalid: {error}"
+            ))
+        })?;
+    let second = if order == DerivativeOrder::Hessian {
+        Some(
+            finite_differences_coefficients(offsets, 2).map_err(|error| {
                 DesignOptError::Numerical(format!(
                     "relative_points fitted weights are invalid: {error}"
                 ))
-            })?;
-        let second = if order == DerivativeOrder::Hessian {
-            Some(
-                finite_differences_coefficients(offsets.view(), 2).map_err(|error| {
-                    DesignOptError::Numerical(format!(
-                        "relative_points fitted weights are invalid: {error}"
-                    ))
-                })?,
-            )
-        } else {
-            None
-        };
-        if !reproduces_moments(offsets.view(), diagnostic.coefficients.view(), 1)
-            || second
-                .as_ref()
-                .is_some_and(|weights| !reproduces_moments(offsets.view(), weights.view(), 2))
-        {
-            return Err(DesignOptError::Numerical(
-                "relative_points weights miss their polynomial moment equations".into(),
-            ));
-        }
-        cache.insert(
-            key.clone(),
-            CachedWeights {
-                first: diagnostic.coefficients,
-                second,
-                reciprocal_condition: diagnostic.reciprocal_condition,
-                ill_conditioned: diagnostic.ill_conditioned,
-            },
-        );
+            })?,
+        )
+    } else {
+        None
+    };
+    if !reproduces_moments(offsets, diagnostic.coefficients.view(), 1)
+        || second
+            .as_ref()
+            .is_some_and(|weights| !reproduces_moments(offsets, weights.view(), 2))
+    {
+        return Err(DesignOptError::Numerical(
+            "relative_points weights miss their polynomial moment equations".into(),
+        ));
     }
-    let weights = &cache[key.as_slice()];
+    let weights = CachedWeights {
+        first: diagnostic.coefficients,
+        second,
+        reciprocal_condition: diagnostic.reciprocal_condition,
+        ill_conditioned: diagnostic.ill_conditioned,
+    };
+    let stencil = applied_stencil(offsets, nodes, &weights, step, indices);
+    cache.insert(key.clone(), weights);
+    Ok(Some(stencil))
+}
+
+/// Keep the nodes with a nonzero first or second weight, the zero offset first, and copy their offsets and weights.
+///
+/// Inputs are the fitted offsets and nodes, their solved weights, the fitted step, and a reused index buffer.
+/// Output is the applied stencil with an empty row list, which the plan fills when it assigns evaluation rows.
+fn applied_stencil(
+    offsets: ArrayView1<'_, f64>,
+    nodes: ArrayView1<'_, f64>,
+    weights: &CachedWeights,
+    step: f64,
+    indices: &mut Vec<usize>,
+) -> FittedCoordinateStencil {
     let used = |i: usize| {
         weights.first[i] != 0.0
             || weights
@@ -693,11 +727,13 @@ fn fit_stencil(
                 .as_ref()
                 .is_some_and(|second| second[i] != 0.0)
     };
-    let indices: Vec<usize> = (0..offsets.len())
-        .filter(|&i| used(i) && offsets[i] == 0.0)
-        .chain((0..offsets.len()).filter(|&i| used(i) && offsets[i] != 0.0))
-        .collect();
-    Ok(Some(FittedCoordinateStencil {
+    indices.clear();
+    indices.extend(
+        (0..offsets.len())
+            .filter(|&i| used(i) && offsets[i] == 0.0)
+            .chain((0..offsets.len()).filter(|&i| used(i) && offsets[i] != 0.0)),
+    );
+    FittedCoordinateStencil {
         relative_points: Array1::from_iter(indices.iter().map(|&i| offsets[i])),
         nodes: Array1::from_iter(indices.iter().map(|&i| nodes[i])),
         first_coefficients: Array1::from_iter(indices.iter().map(|&i| weights.first[i])),
@@ -709,7 +745,7 @@ fn fit_stencil(
         evaluation_rows: Vec::with_capacity(indices.len()),
         reciprocal_condition: weights.reciprocal_condition,
         ill_conditioned: weights.ill_conditioned,
-    }))
+    }
 }
 
 /// Check raw fitted polynomial moments. Each residual must be at most 1e-6 times its term magnitude plus target magnitude.

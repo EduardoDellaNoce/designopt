@@ -549,12 +549,13 @@ class SimplexOptions(TypedDict, total=False):
     pivot_rule: Literal['dantzig', 'bland']
 
 class ActiveSetOptions(TypedDict, total=False):
-    """Control convex quadratic working-set steps, feasibility repair, and rank checks."""
+    """Control convex quadratic working-set steps, feasibility repair, rank checks, and the tangent basis."""
     max_iterations: int
     feasibility_max_iterations: int
     feasibility_tolerance: float
     optimality_tolerance: float
     rank_tolerance: float
+    tangent_basis: Literal['gram-schmidt', 'householder']
     retain_history: bool
 
 class KktEvidence(TypedDict):

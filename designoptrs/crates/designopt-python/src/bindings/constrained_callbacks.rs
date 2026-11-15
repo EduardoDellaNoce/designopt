@@ -680,6 +680,13 @@ fn active_options_to_python<'py>(
     item.set_item("feasibility_tolerance", options.feasibility_tolerance)?;
     item.set_item("optimality_tolerance", options.optimality_tolerance)?;
     item.set_item("rank_tolerance", options.rank_tolerance)?;
+    item.set_item(
+        "tangent_basis",
+        match options.tangent_basis {
+            TangentBasis::GramSchmidt => "gram-schmidt",
+            TangentBasis::Householder => "householder",
+        },
+    )?;
     item.set_item("retain_history", options.retain_history)?;
     Ok(item)
 }

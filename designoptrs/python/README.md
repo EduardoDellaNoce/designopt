@@ -376,6 +376,8 @@ Their conventions are `A @ x <= b` and `E @ x == d`.
 
 `solve_linear_program` uses native two-phase simplex.
 `solve_quadratic_program` uses native convex active-set steps and can repair starting feasibility through simplex.
+Its option `tangent_basis="householder"` builds the tangent basis from one QR factor, which is faster for larger models.
+The default `"gram-schmidt"` keeps the explicit projections; the two choices can differ by rounding.
 Both return candidate, objective, status, feasibility, multipliers, elapsed time, and optional iteration records.
 Success requires independent numerical optimality qualification.
 Karush–Kuhn–Tucker (KKT) evidence keeps primal feasibility, stationarity, dual feasibility, and complementarity separate.

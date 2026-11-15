@@ -39,6 +39,25 @@ class NativeLocalAndProgrammingBehavior(unittest.TestCase):
         np.testing.assert_allclose(stopped["point"], [-2.5], atol=0.0)
         self.assertIsNotNone(stopped["preparation_result"])
 
+    def test_householder_tangent_basis_reaches_the_same_quadratic_optimum(self) -> None:
+        """Protect the tangent_basis option: both bases reach the analytic optimum; other names fail.
+
+        The iteration counts can differ by rounding, so the test compares only the qualified optimum.
+        """
+        quadratic = QuadraticProgram([[1.0, 0.0], [0.0, 1.0]], [-2.0, -2.0], [0.0, 0.0], [3.0, 3.0],
+            constraints={"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [1.0]})
+        results = [
+            solve_quadratic_program(quadratic, [0.0, 0.0], options={"tangent_basis": basis})
+            for basis in ("gram-schmidt", "householder")
+        ]
+        for result in results:
+            self.assertTrue(result["success"], result["message"])
+            self.assertEqual(result["status"], "optimal")
+            np.testing.assert_allclose(result["point"], [0.5, 0.5], atol=1e-12)
+            np.testing.assert_allclose(result["inequality_multipliers"], [1.0], atol=1e-12)
+        with self.assertRaises(ValueError):
+            solve_quadratic_program(quadratic, [0.0, 0.0], options={"tangent_basis": "qr"})  # type: ignore[typeddict-item]
+
     def test_benchmark_coefficients_change_values_and_reject_nonfinite_controls(self) -> None:
         """Explicit coefficients change the landscape while omitted values keep published defaults."""
         np.testing.assert_allclose(ackley([[1.0, 1.0]], a=10.0), [1.8126924692201816], rtol=1e-14)

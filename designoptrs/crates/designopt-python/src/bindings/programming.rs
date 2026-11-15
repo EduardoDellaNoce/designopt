@@ -3,7 +3,7 @@
 use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, ProgramResult,
-    QuadraticProgram, SimplexOptions, solve_linear_program, solve_quadratic_program,
+    QuadraticProgram, SimplexOptions, TangentBasis, solve_linear_program, solve_quadratic_program,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
@@ -403,6 +403,18 @@ pub(super) fn active_set_options(
                 }
                 "rank_tolerance" => {
                     settings.rank_tolerance = super::scalars::checked_extract(&value)?
+                }
+                "tangent_basis" => {
+                    let basis: String = value.extract()?;
+                    settings.tangent_basis = match basis.as_str() {
+                        "gram-schmidt" => TangentBasis::GramSchmidt,
+                        "householder" => TangentBasis::Householder,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "tangent_basis must be 'gram-schmidt' or 'householder'",
+                            ));
+                        }
+                    };
                 }
                 "retain_history" => {
                     settings.retain_history = super::scalars::checked_extract(&value)?

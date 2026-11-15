@@ -11,7 +11,7 @@
 use std::{cmp::Ordering, time::Instant};
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use nalgebra::{DMatrix, DVector, SVD, SymmetricEigen};
+use nalgebra::{DMatrix, DVector, Dyn, QR, SVD, SymmetricEigen};
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 
 use crate::OptimizationStatus;
@@ -272,6 +272,26 @@ impl SimplexOptions {
     }
 }
 
+/// Select how the active-set solver builds the orthonormal tangent basis of its working set.
+///
+/// A tangent basis `Z` spans every direction that keeps the working rows `W` unchanged: `W Z = 0`.
+/// The reduced Hessian `Zᵀ H Z` and the projected gradient `Zᵀ g` then define each tangent step.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TangentBasis {
+    /// Project each coordinate axis against the Gram-Schmidt row basis and the accepted tangent columns, twice.
+    /// This costs about `4 n³` operations per iteration for `n` coordinates.
+    #[default]
+    GramSchmidt,
+    /// Take the last `n - k` columns of the full orthogonal factor of one Householder QR of `Wᵀ` (`n x k`).
+    /// The same factor also gives the working-set multipliers. This costs about `4 n² k` operations per iteration.
+    /// Tradeoff: it is another orthonormal basis of the same tangent space, so the reduced Hessian, the steps,
+    /// and the multipliers change by rounding. For an active bound row, Gram-Schmidt keeps the other coordinate axes
+    /// exactly, but the Householder columns have rounding-level components across the row. A step can then leave the
+    /// bound by a rounding-level amount and need one more working-set change. The active-set history, the iteration
+    /// count, and in a near-degenerate model the status can therefore differ from the default.
+    Householder,
+}
+
 /// Configure feasible active-set steps for convex quadratic models.
 #[derive(Clone, Debug)]
 pub struct ActiveSetOptions {
@@ -284,13 +304,17 @@ pub struct ActiveSetOptions {
     /// Positive relative tolerance for Karush-Kuhn-Tucker (KKT) residuals and the gap.
     pub optimality_tolerance: f64,
     /// Positive relative rank threshold for working-set row independence.
+    /// Both tangent bases keep the Gram-Schmidt independence test of working rows.
     pub rank_tolerance: f64,
+    /// Construction of the tangent basis. The default [`TangentBasis::GramSchmidt`] keeps the explicit projections.
+    pub tangent_basis: TangentBasis,
     /// Keep attempted active-set iterations.
     pub retain_history: bool,
 }
 
 impl Default for ActiveSetOptions {
-    /// Return 100 active-set attempts, 100 repair pivots, 1e-10 tolerances, and retained history.
+    /// Return 100 active-set attempts, 100 repair pivots, 1e-10 tolerances, the Gram-Schmidt tangent basis,
+    /// and retained history.
     ///
     /// The DesignOptPy active-set solver uses the same limits and tolerances.
     fn default() -> Self {
@@ -300,6 +324,7 @@ impl Default for ActiveSetOptions {
             feasibility_tolerance: 1e-10,
             optimality_tolerance: 1e-10,
             rank_tolerance: 1e-12,
+            tangent_basis: TangentBasis::GramSchmidt,
             retain_history: true,
         }
     }
@@ -519,6 +544,7 @@ struct Tableau {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TableauRules {
     /// The pivot tolerance, the reset of a negative leaving right-hand side, and no row for an implied upper bound.
+    /// Its `Optimal` decision also needs each caller row within the row's own scale ([`RowAllowance::OwnScale`]).
     Guarded,
     /// Every positive entry can block or become a pivot, no right-hand side is reset, and every finite upper bound has a row.
     Plain,
@@ -535,6 +561,20 @@ impl TableauRules {
             Self::Plain => 0.0,
         }
     }
+}
+
+/// Select the allowance of a caller row in the simplex feasibility qualification.
+///
+/// Both allowances multiply the feasibility tolerance `t`. `s` is the coordinate scale: the bound width, or one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowAllowance {
+    /// `t * (abs(b) + abs(A) * (abs(x) + s))`. The width term covers the rounding of a tableau that works in `x / s` units.
+    /// `feasible`, `evidence.primal_residual`, the plain `Optimal` decision, and the linear callback check use it.
+    WidthScaled,
+    /// `t * (abs(b) + abs(A) * abs(x))`: the row's own scale at the point, without the width term.
+    /// It caps the width-scaled allowance, so a violation above a rounding-level share of the row's own terms fails.
+    /// Only the `Optimal` decision of the guarded tableau uses it.
+    OwnScale,
 }
 
 /// Share the inputs, the tableau rules, the pivot count, and the retained history across all phases of one solve.
@@ -600,7 +640,8 @@ enum PhaseEnd {
 /// `NumericalError`, the solve runs the plain tableau once: every positive entry can block or become a pivot, no
 /// right-hand side is reset, and every finite upper bound has a row. Explicit bound rows act as clean blocking rows
 /// when no floor guards the pivots. The plain result replaces the guarded result only when it is `Optimal`,
-/// `Unbounded`, or `Infeasible`, which need the same certificates as in the guarded run. A program that the plain
+/// `Unbounded`, or `Infeasible`, which need the same certificates as in the guarded run, except the own-scale row check
+/// of a guarded `Optimal` described below. A program that the plain
 /// tableau certifies thus keeps a certified result, unless the guarded run exhausts the pivot budget first.
 /// The plain run has its own full pivot budget. With a plain result, `n_iterations` counts the pivots of both runs.
 /// `phase_one_iterations`, `phase_one_objective`, the history, the multipliers, and the evidence describe the plain run,
@@ -618,6 +659,12 @@ enum PhaseEnd {
 /// Coordinate scale `s` is the positive finite bound width, or the maximum endpoint magnitude after width overflow.
 /// Fixed or unbounded coordinates use one.
 /// Wide bounds loosen qualification; narrow bounds tighten it.
+/// A guarded `Optimal` also needs each caller row within the row's own scale `t * (abs(b) + abs(A) * abs(x))`,
+/// which caps the width-scaled allowance. A hidden true entry can leave the guarded run at a wrong basis, and a wide
+/// `s` can hide the row violation of its point. A guarded result that fails this check returns `NumericalError`, so the
+/// plain fallback runs. The plain result keeps the width-scaled allowance. `feasible` and `evidence.primal_residual`
+/// use the width-scaled allowance in both runs. Tradeoff: a correct guarded optimum whose row rounding exceeds the
+/// own-scale allowance costs one plain run.
 /// `Unbounded` requires an origin that is feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
 /// A failed check gives `NumericalError`.
 /// Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can give `NumericalError`.
@@ -786,8 +833,23 @@ fn simplex_run(
                         options.optimality_tolerance,
                     )
                 {
-                    result.status = OptimizationStatus::Optimal;
-                    result.message = "Original-model feasibility, multiplier signs, stationarity, complementarity, and the dual lower bound passed.".into();
+                    // The pivot tolerance can hide a true small entry, so the guarded run can stop at a wrong basis.
+                    // The width term of a wide coordinate can then hide the row violation of that point.
+                    // A guarded optimum therefore also needs every caller row within the row's own scale.
+                    if rules == TableauRules::Plain
+                        || simplex_primal_residual(
+                            &result.point,
+                            &program.constraints,
+                            &program.bounds,
+                            RowAllowance::OwnScale,
+                        ) <= options.feasibility_tolerance
+                    {
+                        result.status = OptimizationStatus::Optimal;
+                        result.message = "Original-model feasibility, multiplier signs, stationarity, complementarity, and the dual lower bound passed.".into();
+                    } else {
+                        result.status = OptimizationStatus::NumericalError;
+                        result.message = "The guarded basis passed the endpoint checks, but its point violates a caller row by more than the feasibility tolerance times the row's own scale.".into();
+                    }
                 } else {
                     result.status = OptimizationStatus::NumericalError;
                     result.message = "The simplex basis stopped improving, but independent endpoint checks did not qualify optimality.".into();
@@ -838,7 +900,8 @@ fn simplex_run(
 ///
 /// # Algorithm and limits
 /// Keep independent active rows as a working set. Tangent directions preserve these rows.
-/// One orthonormal row basis of the working set per iteration gives the tangent basis and the blocking-row test.
+/// One orthonormal row basis of the working set per iteration gives the blocking-row test and the default tangent basis.
+/// [`ActiveSetOptions::tangent_basis`] can instead take the tangent basis and the multipliers from one Householder QR.
 /// When a shifted Cholesky factorization certifies clearly positive reduced curvature, it gives the Newton step.
 /// Otherwise, solve the reduced quadratic with symmetric eigenvectors and independently resolved positive curvature.
 /// Retain tiny positive curvature when cancellation does not obscure its sign.
@@ -1009,9 +1072,14 @@ pub fn solve_quadratic_program(
             break;
         }
         let w = working_matrix(&model, &equality_rows, &active);
-        // One orthonormal row basis per iteration serves the tangent basis and the blocking-row test.
+        // One orthonormal row basis per iteration serves the blocking-row test and the default tangent basis.
         let mut basis = row_basis(&w, options.rank_tolerance);
-        let z = null_space(&basis, n, options.rank_tolerance);
+        // The Householder choice factors `Wᵀ` once, for the tangent basis and for the multipliers.
+        let factor = householder_factor(&w, options.tangent_basis);
+        let z = match &factor {
+            Some(factor) => householder_null_space(factor, n, w.nrows()),
+            None => null_space(&basis, n, options.rank_tolerance),
+        };
         let (direction, ray) = match tangent_direction(&h, &gradient, &z) {
             Some(value) => value,
             None => {
@@ -1022,7 +1090,7 @@ pub fn solve_quadratic_program(
             }
         };
         // Multipliers belong to the corrected point `x + p`, where the step has removed the tangent gradient.
-        let multipliers = solve_multipliers(&w, &(&gradient + &h * &direction));
+        let multipliers = solve_multipliers(&w, factor.as_ref(), &(&gradient + &h * &direction));
         // Smallness requests a KKT check. It cannot discard a represented nonstationary step.
         let direction_small = multipliers.as_ref().is_some_and(|multipliers| {
             quadratic_stationary(
@@ -1259,15 +1327,19 @@ pub fn solve_quadratic_program(
     if result.status != OptimizationStatus::Optimal {
         let gradient = &h * &x + &c;
         let w = working_matrix(&model, &equality_rows, &active);
-        let z = null_space(
-            &row_basis(&w, options.rank_tolerance),
-            n,
-            options.rank_tolerance,
-        );
+        let factor = householder_factor(&w, options.tangent_basis);
+        let z = match &factor {
+            Some(factor) => householder_null_space(factor, n, w.nrows()),
+            None => null_space(
+                &row_basis(&w, options.rank_tolerance),
+                n,
+                options.rank_tolerance,
+            ),
+        };
         // An unresolved tangent solve leaves no correction, so the multipliers use the plain gradient.
         let corrected = tangent_direction(&h, &gradient, &z)
             .map_or_else(|| gradient.clone(), |(p, _)| &gradient + &h * p);
-        if let Some(values) = solve_multipliers(&w, &corrected) {
+        if let Some(values) = solve_multipliers(&w, factor.as_ref(), &corrected) {
             let mut lambda = DVector::zeros(model.a.nrows());
             let mut nu = DVector::zeros(model.e.nrows());
             for (k, &i) in equality_rows.iter().enumerate() {
@@ -2802,9 +2874,13 @@ fn simplex_coordinate_scales(bounds: &ProgramBounds) -> Array1<f64> {
     }))
 }
 
-/// Normalize a finite affine row's coordinate-scale allowance before multiplying and summing its terms.
-/// Supply matching finite coefficients, a finite right-hand side and point, and positive finite coordinate scales.
+/// Normalize a finite affine row's allowance before multiplying and summing its terms.
+/// Supply matching finite coefficients, a finite right-hand side and point, positive finite coordinate scales,
+/// and the allowance rule.
 /// Return the coefficient divisor, coordinate divisor, and the allowance divided by both divisors.
+/// [`RowAllowance::WidthScaled`] gives `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
+/// [`RowAllowance::OwnScale`] gives `abs(rhs) + abs(A) * abs(x)`, with the same divisors.
+/// The divisors only normalize: a residual divided by the same divisors keeps its ratio to the allowance.
 /// Each normalized term stays bounded even when the unnormalized allowance exceeds the floating-point range.
 /// Only nonzero row columns set the coordinate divisor, so unrelated coordinate scales cannot erase a residual.
 /// Native simplex and its linear callback check use these same terms.
@@ -2813,6 +2889,7 @@ fn simplex_row_allowance(
     rhs: f64,
     point: &Array1<f64>,
     coordinate_scale: &Array1<f64>,
+    rule: RowAllowance,
 ) -> (f64, f64, f64) {
     let row_scale = row
         .iter()
@@ -2827,8 +2904,11 @@ fn simplex_row_allowance(
         + (0..point.len())
             .filter(|&j| row[j] != 0.0)
             .map(|j| {
-                (row[j].abs() / row_scale)
-                    * (point[j].abs() / point_scale + coordinate_scale[j] / point_scale)
+                let width = match rule {
+                    RowAllowance::WidthScaled => coordinate_scale[j] / point_scale,
+                    RowAllowance::OwnScale => 0.0,
+                };
+                (row[j].abs() / row_scale) * (point[j].abs() / point_scale + width)
             })
             .sum::<f64>();
     (row_scale, point_scale, allowance)
@@ -2836,12 +2916,13 @@ fn simplex_row_allowance(
 
 /// Qualify a finite simplex candidate against affine rows and bounds in caller coordinates.
 ///
-/// Inputs are matching finite affine coefficients and ordered bounds, including outward infinities.
+/// Inputs are matching finite affine coefficients, ordered bounds, including outward infinities, and the row allowance rule.
 /// Return the largest violation divided by its arithmetic and coordinate scale.
 /// Nonfinite candidates return infinity. An exact zero row contributes zero.
 /// Coordinate scales use positive finite bound widths, maximum endpoint magnitudes after width overflow, or one otherwise.
-/// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)`.
-/// Bound scales are `coordinate_scale + abs(bound) + abs(x)`.
+/// Row scales are `abs(rhs) + abs(A) * (abs(x) + coordinate_scale)` with [`RowAllowance::WidthScaled`],
+/// and `abs(rhs) + abs(A) * abs(x)` with [`RowAllowance::OwnScale`].
+/// Bound scales are `coordinate_scale + abs(bound) + abs(x)` with both rules.
 /// Normalize row allowances before sums, an overflowing row value before its comparison, and bound operands before subtraction.
 /// These steps preserve finite extreme-scale checks.
 /// This simplex-only rule keeps quadratic qualification and exact recession checks independent.
@@ -2849,6 +2930,7 @@ fn simplex_primal_residual(
     x: &Array1<f64>,
     constraints: &LinearConstraints,
     bounds: &ProgramBounds,
+    rule: RowAllowance,
 ) -> f64 {
     if x.iter().any(|v| !v.is_finite()) {
         return f64::INFINITY;
@@ -2869,7 +2951,7 @@ fn simplex_primal_residual(
     ] {
         for i in 0..rhs.len() {
             let (row_scale, point_scale, allowance) =
-                simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale);
+                simplex_row_allowance(matrix.row(i), rhs[i], x, &coordinate_scale, rule);
             let value: f64 = (0..x.len()).map(|j| matrix[(i, j)] * x[j]).sum();
             let difference = value - rhs[i];
             let difference = if difference.is_finite() {
@@ -2996,7 +3078,8 @@ fn restore_bound_roundoff(point: &mut Array1<f64>, bounds: &ProgramBounds, toler
 }
 
 /// Independently reconstruct KKT residuals and a convex tangent lower bound in original units.
-/// Linear models use simplex coordinate scales. Quadratic models retain the unit-floor primal rule.
+/// Linear models use simplex coordinate scales with the width-scaled row allowance.
+/// Quadratic models retain the unit-floor primal rule.
 /// `solve_linear_program` replaces the two bound fields with its weak-duality bound.
 fn kkt_evidence(
     x: &Array1<f64>,
@@ -3126,7 +3209,7 @@ fn kkt_evidence(
         primal_residual: if q.is_some() {
             primal_residual(x, constraints, bounds)
         } else {
-            simplex_primal_residual(x, constraints, bounds)
+            simplex_primal_residual(x, constraints, bounds, RowAllowance::WidthScaled)
         },
         stationarity_residual: finite.then_some(stationarity),
         dual_residual: finite.then_some(dual),
@@ -3473,6 +3556,29 @@ fn null_space(rows: &[DVector<f64>], n: usize, tolerance: f64) -> DMatrix<f64> {
     DMatrix::from_fn(n, columns.len(), |i, j| columns[j][i])
 }
 
+/// Factor `Wᵀ = Q R` by Householder QR when the option selects [`TangentBasis::Householder`].
+///
+/// Input is the `k x n` working matrix and the tangent basis choice. Output is the factor, or None for Gram-Schmidt.
+fn householder_factor(w: &DMatrix<f64>, choice: TangentBasis) -> Option<QR<f64, Dyn, Dyn>> {
+    (choice == TangentBasis::Householder).then(|| w.transpose().qr())
+}
+
+/// Return an orthonormal tangent basis from the Householder QR of `Wᵀ`.
+///
+/// Input is the factor of the `n x k` matrix `Wᵀ`, the number of coordinates `n`, and the number of working rows `k`.
+/// Output is the `n x (n - k)` matrix of the last columns of the full orthogonal factor `Q = H_1 ... H_k`,
+/// or an `n x 0` matrix when `k >= n`.
+/// The first `k` columns of `Q` span the columns of `Wᵀ`, which are the working rows, and `Q` is orthogonal.
+/// The last `n - k` columns are therefore orthonormal and orthogonal to every working row.
+/// Applying the `k` reflectors to the identity costs about `4 n² k` operations.
+fn householder_null_space(factor: &QR<f64, Dyn, Dyn>, n: usize, k: usize) -> DMatrix<f64> {
+    let k = k.min(n);
+    // `q_tr_mul` applies `Qᵀ`, so the rows of the result are the columns of `Q`.
+    let mut transposed = DMatrix::identity(n, n);
+    factor.q_tr_mul(&mut transposed);
+    transposed.rows(k, n - k).transpose()
+}
+
 /// Test relative quadratic stationarity and step size in each finite coordinate.
 /// Each coordinate test also allows whole-vector rounding, because a coordinate with a tiny local
 /// scale cannot resolve its own terms below the error of the orthogonal solves.
@@ -3716,16 +3822,29 @@ fn certified_positive_step(
 
 /// Solve `Wᵀ multipliers = -gradient` in the least-squares sense by Householder QR.
 ///
+/// Inputs are the working matrix `W`, an optional Householder QR of `Wᵀ` that the caller already has,
+/// and the gradient. Without a factor, the solve factors `Wᵀ` itself. Both give the same arithmetic.
 /// The caller supplies the gradient at the corrected point, `g + H p`, so the multipliers
 /// describe the point that a final small correction reaches.
 /// The working set has independent rows by construction, so `Wᵀ` has full column rank.
 /// QR is backward stable on nearly dependent rows, and multiplier signs decide row releases.
 /// Return None when a pivot is exactly zero or a multiplier is not finite.
-fn solve_multipliers(w: &DMatrix<f64>, gradient: &DVector<f64>) -> Option<DVector<f64>> {
+fn solve_multipliers(
+    w: &DMatrix<f64>,
+    factor: Option<&QR<f64, Dyn, Dyn>>,
+    gradient: &DVector<f64>,
+) -> Option<DVector<f64>> {
     if w.nrows() == 0 {
         return Some(DVector::zeros(0));
     }
-    let factor = w.transpose().qr();
+    let owned;
+    let factor = match factor {
+        Some(factor) => factor,
+        None => {
+            owned = w.transpose().qr();
+            &owned
+        }
+    };
     let values = factor
         .r()
         .solve_upper_triangular(&(factor.q().transpose() * -gradient))?;
@@ -4153,8 +4272,13 @@ fn qualify_callback_candidate(
                 continue;
             }
             if let Some(coordinate_scale) = &coordinate_scale {
-                let (row_scale, point_scale, allowance) =
-                    simplex_row_allowance(matrix.row(i), rhs[i], &result.point, coordinate_scale);
+                let (row_scale, point_scale, allowance) = simplex_row_allowance(
+                    matrix.row(i),
+                    rhs[i],
+                    &result.point,
+                    coordinate_scale,
+                    RowAllowance::WidthScaled,
+                );
                 let relative_residual = ((residual / row_scale) / point_scale) / allowance;
                 feasible &= relative_residual.is_finite() && relative_residual <= tolerance;
                 continue;

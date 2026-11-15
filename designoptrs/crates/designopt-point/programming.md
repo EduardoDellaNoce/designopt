@@ -262,6 +262,7 @@ Therefore, when the guarded run returns `NumericalError`, the solver runs the pl
 The plain tableau is the textbook tableau: every positive entry can block or become a pivot, no right-hand side is reset, and every finite upper bound has a row.
 Explicit bound rows act as clean blocking rows when no floor guards the pivots.
 The plain result replaces the guarded result only when it is `Optimal`, `Unbounded`, or `Infeasible`, with the same certificates as in the guarded run.
+Only a guarded `Optimal` also needs the own-scale row check described under the final finite-point feasibility below.
 A program that the plain tableau certifies thus keeps a certified result, unless the guarded run exhausts the pivot budget first.
 The plain run has its own full pivot budget. With a plain result, `n_iterations` counts the pivots of both runs.
 `phase_one_iterations`, `phase_one_objective`, the history, the multipliers, and the evidence describe the plain run, and the message names both runs.
@@ -296,6 +297,18 @@ Here `t` is `feasibility_tolerance`. Equality residuals use absolute values; ine
 These scales are the same coordinate scales that the tableau uses, so a rounding error in `z` is proportional to `s[j]` in caller units.
 Wide intervals make final qualification more permissive. Narrow intervals make it stricter than the previous unit-floor rule.
 A wide interval can therefore accept a physical residual larger than native rounding error.
+The guarded tableau caps this row allowance for its `Optimal` decision.
+A guarded optimum also needs each caller row within the row's own scale, `t * (abs(rhs) + sum(abs(A[j]) * abs(x[j])))`.
+This is the same allowance without the width term, so it is never larger.
+The width term covers the rounding of a correct tableau. It cannot separate that rounding from the violation of a wrong basis.
+A wrong basis occurs when the pivot tolerance hides a true small entry, and a wide `s[j]` then hides the violation of its point.
+For example, in `min y` with `x, y >= 0`, `2 x + 2^-38 y <= 0`, and `5 y = 5`, no point meets both rows.
+After row scaling, the column of `y` is `[2^-39, 1]`, so the floor `1e-11` hides the first row, and the guarded tableau stops at `[0, 1]`.
+That point violates the first row by `2^-38`. This is inside the width-scaled allowance `t * (2 * 1 + 2^-38 * 2)`, about `2e-10`.
+It is far above the own-scale allowance `t * 2^-38`, so the guarded run returns `NumericalError`, and the plain fallback certifies `Infeasible`.
+The plain result keeps the width-scaled allowance, because the plain tableau hides no entry.
+`feasible` and `evidence.primal_residual` keep the width-scaled allowance in both runs, and each finite bound keeps its allowance.
+Tradeoff: a correct guarded optimum whose row rounding exceeds the own-scale allowance costs one plain run.
 The native linear solver and its linear callback check share the same allowance calculation.
 They normalize row coefficients and coordinate terms before multiplying and summing them.
 This keeps the comparison finite when an unnormalized allowance or row value would overflow.
@@ -368,6 +381,24 @@ The algorithm follows these steps:
    These multipliers belong to the corrected point `x + p`.
 7. At a small tangent step, release an inequality with a negative multiplier.
    Otherwise apply the final small correction and check original-model optimality evidence at `x + p`.
+
+`ActiveSetOptions::tangent_basis` selects how step 2 builds the orthonormal tangent basis `Z` with `W Z = 0`.
+The default `TangentBasis::GramSchmidt` projects each coordinate axis against the Gram-Schmidt row basis and the
+accepted tangent columns, twice. This costs about `4 n^3` operations per iteration for `n` coordinates.
+`TangentBasis::Householder` factors `W' = Q R` once by Householder QR. The last `n - k` columns of the orthogonal `Q`
+are orthogonal to the `k` working rows, so they are the tangent basis, and the same factor gives the multipliers of step 6.
+This costs about `4 n^2 k` operations per iteration.
+Both choices keep the Gram-Schmidt independence test of step 1 and step 5, so `rank_tolerance` keeps its meaning.
+Tradeoff: the Householder basis is another orthonormal basis of the same tangent space. The reduced quadratic,
+the steps, and the multipliers then change by rounding, so the history, the iteration count, and the status of a
+near-degenerate model can differ from the default.
+For an active bound row, Gram-Schmidt keeps the other coordinate axes exactly, but the Householder columns have
+rounding-level components across the row. In `min x0^2 + x1^2 - 2 x0 - 2 x1` with `x0 + x1 <= 1` on `[0, 3]^2` from
+`[0, 0]`, a Householder step leaves `x1 >= 0` by `2.2e-16`, so the solve takes 6 iterations instead of 5.
+Both reach the optimum `[0.5, 0.5]` with multiplier one.
+On random convex models with `n` box-bounded coordinates and `n / 2` rows, both choices gave the same statuses and
+iteration counts, and objectives within `1e-15`. The Householder choice took about 0.75 of the time at `n = 10`,
+0.5 at `n = 20`, 0.25 at `n = 50`, and 0.2 at `n = 100` (medians of 9 solves of 5 models per size).
 
 Dependent equalities are allowed: the solver keeps an independent subset. Rank-deficient quadratic curvature is allowed.
 A flat objective direction can leave several optimal solutions.
@@ -586,6 +617,7 @@ Constraint row scaling does not eliminate the need for meaningful variable units
 Focused behavioral tests reside in `tests/programming_behavior.rs` and `tests/least_squares_behavior.rs`.
 They cover analytic optima, multiplier signs, dependent equations, phase-I infeasibility, and recession rays.
 Simplex cases also reject material narrow-interval violations and accept row rounding within a wide coordinate allowance.
+A guarded optimum must also meet each caller row within the row's own scale.
 They retain feasible finite candidates when coordinate allowance sums exceed the floating-point range.
 Callback cases check that native and observed linear residuals use the same coordinate-scale allowance.
 They also cover degeneracy, tiny positive curvature, rank-deficient residuals, hard budgets, and false-success prevention.

@@ -1143,6 +1143,11 @@ Failed validation keeps its diagnostics and returns `solver_result=None`.
 Native solver certificates apply to the recovered coefficient model.
 Recovery and validation callback work remain separate from native simplex/active-set iterations.
 Simplex defaults to Dantzig pivots; Bland remains explicit.
+`ActiveSetOptions.tangent_basis` defaults to `'gram-schmidt'`, which projects each coordinate axis against the working rows.
+`'householder'` takes the tangent basis and the multipliers from one Householder QR of the working rows.
+It costs about `4 n^2 k` instead of about `4 n^3` operations per active-set iteration for `n` coordinates and `k` working rows.
+Tradeoff: another orthonormal basis changes steps and multipliers by rounding, so the history, the iteration count,
+and the status of a near-degenerate model can differ.
 QP feasibility preparation defaults to 100 iterations and retains its scaled displacement program/result.
 Its certificates apply to displacement coordinates. Final callback residual checks retain separate counts.
 

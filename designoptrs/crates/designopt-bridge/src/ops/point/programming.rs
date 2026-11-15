@@ -10,7 +10,8 @@ use ndarray::{Array1, Array2};
 
 option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history });
 option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_iterations,
-    feasibility_tolerance, optimality_tolerance, rank_tolerance, retain_history });
+    feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history });
+named_enum!(TangentBasis { "gram-schmidt" => GramSchmidt, "householder" => Householder });
 value_record!(SimplexOptions {
     max_iterations,
     pivot_rule,
@@ -24,6 +25,7 @@ value_record!(ActiveSetOptions {
     feasibility_tolerance,
     optimality_tolerance,
     rank_tolerance,
+    tangent_basis,
     retain_history
 });
 value_record!(LinearConstraints {

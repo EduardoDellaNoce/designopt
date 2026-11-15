@@ -6,7 +6,7 @@
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, QuadraticProgram,
-    SimplexOptions, solve_linear_program, solve_quadratic_program,
+    SimplexOptions, TangentBasis, solve_linear_program, solve_quadratic_program,
 };
 use ndarray::{Array1, array};
 
@@ -463,6 +463,36 @@ fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
     assert_eq!(result.evidence.dual_lower_bound, Some(-(2.0_f64.powi(40))));
 }
 
+/// Protects against a guarded `Optimal` at a point that violates a caller row by its whole own scale.
+/// Input is `min y` with `x, y >= 0`, `2 x + 2^-38 y <= 0`, and `5 y = 5`. No point meets both rows.
+/// The column of `y` is `[2^-39, 1]` after row scaling, so the pivot floor `1e-11` hides the first row, and the
+/// guarded tableau stops at `[0, 1]`. That point violates the first row by `2^-38`, which is inside the width-scaled
+/// allowance `1e-10 * (2 * 1 + 2^-38 * 2)`, but the guarded result must meet the row's own scale `1e-10 * 2^-38`.
+/// The plain fallback tableau must then certify `Infeasible`.
+#[test]
+fn simplex_guarded_optimum_must_meet_each_row_within_its_own_scale() {
+    let bounds = ProgramBounds::new(Array1::zeros(2), Array1::from_elem(2, f64::INFINITY)).unwrap();
+    let mut program = LinearProgram::new(array![0.0, 1.0], bounds).unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[2.0, 2.0_f64.powi(-38)]],
+        array![0.0],
+        array![[0.0, 5.0]],
+        array![5.0],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert_eq!(result.status, OptimizationStatus::Infeasible, "{result:?}");
+    assert!(!result.success);
+    assert!(result.infeasibility_certificate.is_some());
+    assert!(
+        result
+            .message
+            .contains("The plain tableau gave this result"),
+        "{}",
+        result.message
+    );
+}
+
 /// Protects against a false `NumericalError` from a dual solve that dropped the wrong model row after artificial-basis cleanup.
 /// Input has a third row that is twice the first row. The optimum is `x = [0, 4, 5/3]` with objective -12.
 /// The tableau position of the deleted row does not name the redundant model row, so the solve must keep all model rows.
@@ -739,6 +769,57 @@ fn quadratic_active_constraint_returns_lagrangian_multipliers() {
     );
     assert!((result.inequality_multipliers[0] - 1.0).abs() < 1e-8);
     assert!(result.evidence.stationarity_residual.unwrap() < 1e-9);
+}
+
+/// Protects the `tangent_basis` option against a Householder tangent basis that misses the optimum of the default.
+/// Input is the nearest point to `[2, 1, -1, 3]` in `[-1, 2]^4` with `x0 + x1 + x2 + x3 = 3` and `x0 - x1 <= 0.5`.
+/// The working set holds the equality, the inequality, and bound rows, so both bases have a nontrivial tangent space.
+/// Both choices must reach a qualified optimum with the same tight rows, point, and multipliers within rounding.
+/// The iteration counts can differ by rounding, so the test does not compare them.
+#[test]
+fn quadratic_householder_tangent_basis_reaches_the_default_optimum() {
+    let target = array![2.0, 1.0, -1.0, 3.0];
+    let mut program = QuadraticProgram::new(
+        ndarray::Array2::eye(4),
+        target.mapv(|value| -2.0 * value),
+        ProgramBounds::new(Array1::from_elem(4, -1.0), Array1::from_elem(4, 2.0)).unwrap(),
+    )
+    .unwrap();
+    program.constant = target.dot(&target);
+    program.constraints = LinearConstraints::new(
+        array![[1.0, -1.0, 0.0, 0.0]],
+        array![0.5],
+        array![[1.0, 1.0, 1.0, 1.0]],
+        array![3.0],
+    )
+    .unwrap();
+    let results = [TangentBasis::GramSchmidt, TangentBasis::Householder].map(|tangent_basis| {
+        let options = ActiveSetOptions {
+            tangent_basis,
+            ..ActiveSetOptions::default()
+        };
+        solve_quadratic_program(&program, Array1::zeros(4).view(), &options).unwrap()
+    });
+    for result in &results {
+        assert!(result.success, "{}: {:?}", result.message, result.evidence);
+        assert_eq!(result.status, OptimizationStatus::Optimal);
+    }
+    let [default, householder] = &results;
+    assert_eq!(default.active_inequalities, householder.active_inequalities);
+    assert!(
+        (&default.point - &householder.point)
+            .iter()
+            .all(|value| value.abs() < 1e-12),
+        "{:?} against {:?}",
+        default.point,
+        householder.point
+    );
+    assert!(
+        (&default.inequality_multipliers - &householder.inequality_multipliers)
+            .iter()
+            .chain((&default.equality_multipliers - &householder.equality_multipliers).iter())
+            .all(|value| value.abs() < 1e-10)
+    );
 }
 
 /// Accept rank-deficient curvature and dependent equalities without inventing uniqueness.
