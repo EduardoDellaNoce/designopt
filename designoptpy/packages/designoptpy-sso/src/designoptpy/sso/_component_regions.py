@@ -341,29 +341,27 @@ def sample_component_shapes(
     component_boxes = tuple(
         Box(sampling_box.lower[indices], sampling_box.upper[indices]) for indices in layout.indices
     )
-    groups = tuple(
-        tuple(
-            np.unique(
-                region.definition.samples[
-                    np.asarray(region.definition.is_shape, dtype=bool)
-                    & (region.definition.is_inside if inside else ~region.definition.is_inside)
-                    & box.contains(region.definition.samples)
-                ],
-                axis=0,
-            )
-            if region.definition is not None
-            else np.empty((0, region.bounds.dimension))
-            for region, box in zip(regions, component_boxes, strict=True)
-        )
-        for inside in (True, False)
-    )
-    definitions = tuple(
-        _region_shape_points(region, box)
-        for region, box in zip(regions, component_boxes, strict=True)
-    )
-    if not definitions or not any(points.shape[0] for points in definitions):
-        return SamplingResult(empty, empty.copy(), 0, 0)
     if shape_type is ShapeType.SIMPLE:
+        # SIMPLE fills the inside and the outside shape rows of all components in shared rows.
+        groups = tuple(
+            tuple(
+                np.unique(
+                    region.definition.samples[
+                        np.asarray(region.definition.is_shape, dtype=bool)
+                        & (region.definition.is_inside if inside else ~region.definition.is_inside)
+                        & box.contains(region.definition.samples)
+                    ],
+                    axis=0,
+                )
+                if region.definition is not None
+                else np.empty((0, region.bounds.dimension))
+                for region, box in zip(regions, component_boxes, strict=True)
+            )
+            for inside in (True, False)
+        )
+        # The two groups of a region together hold all its shape rows inside the box.
+        if not any(points.shape[0] for group in groups for points in group):
+            return SamplingResult(empty, empty.copy(), 0, 0)
         rows = []
         for group in groups:
             count = max(points.shape[0] for points in group)
@@ -380,6 +378,13 @@ def sample_component_shapes(
                     work.charge(count - available, 1)
             rows.append(result)
         return SamplingResult(np.vstack(rows), empty, work.proposals, work.batches)
+    # ADVANCED completes the shape rows of each component separately.
+    definitions = tuple(
+        _region_shape_points(region, box)
+        for region, box in zip(regions, component_boxes, strict=True)
+    )
+    if not any(points.shape[0] for points in definitions):
+        return SamplingResult(empty, empty.copy(), 0, 0)
     proposal_limit = controls.candidate_controls.maximum_evaluations
     if controls.candidate_sampler is sample_individual_feasible and proposal_limit is None:
         # Give each shape row its own independent context. Sharing a smaller pool would
