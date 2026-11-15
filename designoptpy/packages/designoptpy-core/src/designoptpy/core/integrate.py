@@ -134,11 +134,12 @@ def integrate_runge_kutta(
     reuse_first_stage_outputs : bool, default=True
         If True (the default), the auxiliary output at each stored time except the last comes
         from the first stage call of the interval that starts there. Only the last time gets a
-        separate output call. This exact reuse assumes a deterministic function of
-        ``(state, input_value, time)``; see the notes. False calls the function once more at
+        separate output call. This exact reuse assumes a deterministic function of the values
+        ``(state, input_value, time)`` that treats ``-0.0`` and ``+0.0`` alike and does not
+        depend on the type of the time; see the notes. False calls the function once more at
         every stored time, after the integration. Set False for a function that can change
-        between calls or that must see every stored state again. The option has no effect when
-        no auxiliary output is evaluated.
+        between calls, distinguishes signed zero, depends on the time type, or must see every
+        stored state again. The option has no effect when no auxiliary output is evaluated.
 
     Returns
     -------
@@ -187,11 +188,16 @@ def integrate_runge_kutta(
     ``(n - 1) * s + 1`` calls. With ``reuse_first_stage_outputs=False``, a separate pass after
     the integration calls the function once per stored time, which costs
     ``(n - 1) * s + n`` calls. Both settings give the same outputs for a deterministic
-    function. Three differences remain for other functions. First, the number and order of the
-    calls differ. Second, the first stage passes the state ``y_i + 0.0``, so a stored ``-0.0``
-    arrives as ``+0.0``, and the time arrives as a NumPy float. Third, with the reuse, a
-    nonreal auxiliary output raises ``ValueError`` during the integration, so it can take
-    precedence over a later divergence error.
+    function of the values ``(state, input_value, time)`` that treats ``-0.0`` and ``+0.0``
+    alike and does not depend on the type of the time. Three differences remain. First, the
+    number and order of the calls differ, so a function that is not deterministic can return
+    other outputs. Second, the first stage passes the state ``y_i + 0.0`` and the time
+    ``t_i + 0.0 * h``. A stored ``-0.0`` in the state or the time therefore arrives as ``+0.0``,
+    and the time arrives as a NumPy float instead of a Python float. A deterministic function
+    that distinguishes signed zero (for example with ``numpy.signbit``) or checks the time type
+    can therefore return other auxiliary outputs. Third, with the reuse, a nonreal auxiliary
+    output raises ``ValueError`` during the integration, so it can take precedence over a later
+    divergence error.
     """
 
     times = as_vector(time_values, name="time_values")

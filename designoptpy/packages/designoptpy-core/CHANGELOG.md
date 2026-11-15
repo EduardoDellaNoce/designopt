@@ -79,15 +79,21 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - `integrate_runge_kutta` has a new keyword `reuse_first_stage_outputs` (default `True`).
   Before, the auxiliary outputs always came from a separate pass that called the ODE function once more at every stored time.
   Now the output at each stored time except the last comes from the first stage call of the interval that starts there.
-  That call already uses the stored state, input row, and time, because every supported tableau has `c[0] = 0` and a zero first row of `A`.
-  The outputs are bit-identical for a deterministic function, which the reuse assumes.
+  That call already uses the values of the stored state, input row, and time, because every supported tableau has `c[0] = 0`
+  and a zero first row of `A`.
+  The reuse assumes a deterministic function that treats `-0.0` and `+0.0` alike and does not depend on the type of the time.
+  For such a function, the outputs are bit-identical.
   Result-signal change: with `n` times and `s` stages, the callback count falls from `(n - 1) * s + n` to `(n - 1) * s + 1`.
   For 1001 times, forward Euler makes 1001 calls instead of 2001, and the fourth-order method makes 4001 instead of 5001.
   The time saved is the time of the calls left out, so a costly model function gains most.
-  For a function that is not deterministic, the outputs can differ. The call order also changes, the first stage passes
-  `y + 0.0` (a stored `-0.0` arrives as `+0.0`) and a NumPy float time, and a nonreal output raises during the integration,
-  before a later divergence error. Set `reuse_first_stage_outputs=False` for a function that can change between calls;
-  it restores the separate pass.
+  For other functions, the outputs can differ. A function that is not deterministic can return other values on another call.
+  The first stage passes `y + 0.0` and `t + 0.0 * h`, so a stored `-0.0` in the state or the time arrives as `+0.0`.
+  The time also arrives as a NumPy float instead of a Python float.
+  A deterministic function that distinguishes signed zero (for example with `numpy.signbit`) or checks the time type
+  can therefore return other auxiliary outputs.
+  The call order also changes, and a nonreal output raises during the integration, before a later divergence error.
+  Set `reuse_first_stage_outputs=False` for a function that can change between calls, distinguishes signed zero,
+  or depends on the time type. It restores the separate pass.
 - `FixedVariableMapping` is frozen. Before, a caller could reassign `mapping`, `n_dimension`, `fixed_indices`, or `fixed_values`
   after construction without a new check, and a later write into the caller's index or value array changed the mapping.
   Now a reassignment raises `dataclasses.FrozenInstanceError`, and the mapping stores read-only copies of the index and value vectors.
