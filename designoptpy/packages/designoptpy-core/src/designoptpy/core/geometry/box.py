@@ -512,17 +512,20 @@ def bounding_boxes(samples: ArrayLike, labels: ArrayLike | None = None) -> tuple
         included = label_array
     if not np.any(included):
         raise ValueError("at least one sample must be included")
-    strict = Box(np.min(points[included], axis=0), np.max(points[included], axis=0))
+    included_points = points[included]
+    strict = Box(np.min(included_points, axis=0), np.max(included_points, axis=0))
     relaxed_lower = np.empty(strict.dimension, dtype=np.float64)
     relaxed_upper = np.empty(strict.dimension, dtype=np.float64)
     data_lower = np.min(points, axis=0)
     data_upper = np.max(points, axis=0)
     # The projection test needs membership only.
-    within = (points >= strict.lower) & (points <= strict.upper)
-    dimensions = np.arange(strict.dimension)
+    outside = (points < strict.lower) | (points > strict.upper)
+    # A row lies in the projection onto a face when no other coordinate leaves the strict
+    # box. Its count of outside coordinates then equals 1 if this coordinate is outside and
+    # 0 if it is not. One count per row replaces a column selection per dimension.
+    outside_counts = np.count_nonzero(outside, axis=1)
     for dimension in range(strict.dimension):
-        other = dimensions[dimensions != dimension]
-        in_projection = np.all(within[:, other], axis=1)
+        in_projection = outside_counts == outside[:, dimension]
         below = in_projection & (points[:, dimension] < strict.lower[dimension])
         above = in_projection & (points[:, dimension] > strict.upper[dimension])
         relaxed_lower[dimension] = (
