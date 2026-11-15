@@ -10,9 +10,16 @@ evidence, counts, and curvature/search history.
 The solver stores at most m displacement pairs s = x_new - x and y = g_new - g. The backward loop
 uses alpha_i = rho_i s_i.T q, where rho_i = 1/(s_i.T y_i). The solver scales its residual by
 gamma = s.T y/(y.T y), then reconstructs the inverse-Hessian product in a forward loop. These two
-loops are the two-loop recursion. Storage and calculation cost O(m*n), where n is the variable
-count, without a dense inverse Hessian. The solver stores a new pair only when its relative
-curvature passes the guard. Armijo sufficient decrease alone does not ensure positive curvature.
+loops are the two-loop recursion. The working storage and calculation cost O(m*n), where n is the
+variable count, without a dense inverse Hessian. The solver stores a new pair only when its
+relative curvature passes the guard. Armijo sufficient decrease alone does not ensure positive
+curvature. Each stored pair keeps its curvature s.T y and its squared norm y.T y, which the guard
+computed, so the recursion does not form them again.
+
+The retained history is separate from the working memory. By default each iteration record keeps
+a copy of the stored pairs, so the history grows with iterations times m times n. The options
+``retain_derivatives``, ``retain_line_search``, and ``retain_evaluations`` drop these parts of the
+records; the records still keep the designs, so the history grows with iterations times n.
 
 The bounds use the shared rules of the line-search methods. Outward direction components at active
 bounds are removed. If the projected direction is not a descent direction, the solver clears its
@@ -149,6 +156,19 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     max_line_search_iterations : int
         Maximum trials per Armijo search, at least one. A failed search with
         stored curvature pairs permits one restarted steepest-descent search.
+    retain_derivatives : bool
+        Whether each iteration record keeps the gradient, the search direction, the discarded
+        direction of a retry, and a copy of the stored curvature pairs; default True. False
+        stores empty arrays (shape ``(0,)`` or ``(0, 0)``) and skips the copy of the pairs, so
+        the history no longer grows with ``memory_size * n_variables`` per iteration. A retry
+        then keeps ``discarded_search_direction`` as an empty array, not None.
+    retain_line_search : bool
+        Whether each iteration record keeps the Armijo search records, including a discarded
+        search; default True. False stores None.
+    retain_evaluations : bool
+        Whether the records keep the objective decomposition of each accepted design; default
+        True. False stores None and skips the record construction, so the penalty and barrier
+        policies run only when the merit needs them (a positive ``penalty_constant``).
     history_stride : int
         The solver retains the first, latest, and each stride-th iteration. A positive integer.
     history_limit : int | None
@@ -171,6 +191,9 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     sufficient_decrease_fraction: float = 1e-4
     step_contraction_factor: float = 0.5
     max_line_search_iterations: int = 40
+    retain_derivatives: bool = True
+    retain_line_search: bool = True
+    retain_evaluations: bool = True
     history_stride: int = 1
     history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
@@ -218,8 +241,14 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        if not isinstance(self.batch_derivative_probes, bool):
-            raise TypeError("batch_derivative_probes must be a boolean.")
+        for name in (
+            "batch_derivative_probes",
+            "retain_derivatives",
+            "retain_line_search",
+            "retain_evaluations",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -230,7 +259,8 @@ class LimitedMemoryBFGSIteration(GradientIteration):
     """Record the curvature memory and searches used by one limited-memory step.
 
     memory_steps and memory_gradient_changes contain direction pairs in oldest-first order, shape
-    (stored_pairs, n_variables). initial_inverse_scale is gamma in the two-loop recursion.
+    (stored_pairs, n_variables), or shape (0, 0) when ``retain_derivatives`` is False.
+    initial_inverse_scale is gamma in the two-loop recursion.
     memory_reset reports a cleared memory: a nonfinite two-loop direction, the descent fallback
     (``descent_fallback``, the projected direction was not a descent direction), or a restart after
     search failure. discarded_search_direction and discarded_line_search retain a failed
@@ -311,8 +341,25 @@ def limited_memory_bfgs(
     initial_point = current.copy()
     initial_value = current_value = float("nan")
     current_record: ObjectiveEvaluation | None = None
+    # Curvature memory: the pairs (s, y), with s.T y and y.T y of each pair, oldest first.
     steps: list[FloatArray] = []
     gradient_changes: list[FloatArray] = []
+    curvatures: list[float] = []
+    change_norms: list[float] = []
+
+    def forget_pairs() -> None:
+        """Clear the curvature memory, so the next direction is the scaled negative gradient.
+
+        Returns
+        -------
+        None
+            The four memory lists are empty afterwards.
+        """
+        steps.clear()
+        gradient_changes.clear()
+        curvatures.clear()
+        change_norms.clear()
+
     history: list[LimitedMemoryBFGSIteration] = []
     gradient_count = 0
     completed_iterations = 0
@@ -328,7 +375,9 @@ def limited_memory_bfgs(
         initial_step=1.0,
     )
     try:
-        current_value, current_record = _evaluate_design(evaluator, current, True)
+        current_value, current_record = _evaluate_design(
+            evaluator, current, options.retain_evaluations
+        )
         initial_value = current_value
         for iteration in range(1, options.max_iterations + 1):
             # Differentiate at the initial design. Later iterations reuse the gradient that
@@ -356,25 +405,23 @@ def limited_memory_bfgs(
                     )
                     break
 
-            # Process stored curvature pairs from newest to oldest.
+            # Process stored curvature pairs from newest to oldest; rho_i = 1 / (s_i.T y_i) uses
+            # the curvature stored with the pair.
             reduced_gradient = gradient.copy()
             coefficients = np.empty(len(steps))
             reciprocal_curvatures = np.empty(len(steps))
             for pair_index in range(len(steps) - 1, -1, -1):
-                reciprocal_curvatures[pair_index] = 1.0 / float(
-                    steps[pair_index] @ gradient_changes[pair_index]
-                )
+                reciprocal_curvatures[pair_index] = 1.0 / curvatures[pair_index]
                 coefficients[pair_index] = reciprocal_curvatures[pair_index] * float(
                     steps[pair_index] @ reduced_gradient
                 )
                 reduced_gradient -= coefficients[pair_index] * gradient_changes[pair_index]
 
-            # Use a scaled identity matrix for curvature outside the stored pairs.
+            # Use a scaled identity matrix gamma = s.T y / (y.T y) of the newest pair for
+            # curvature outside the stored pairs.
             inverse_scale = 1.0
             if steps:
-                inverse_scale = float(steps[-1] @ gradient_changes[-1]) / float(
-                    gradient_changes[-1] @ gradient_changes[-1]
-                )
+                inverse_scale = curvatures[-1] / change_norms[-1]
             inverse_product = inverse_scale * reduced_gradient
             # Process the stored pairs from oldest to newest to reconstruct the direction.
             for pair_index in range(len(steps)):
@@ -386,8 +433,7 @@ def limited_memory_bfgs(
             memory_reset = False
             if not np.all(np.isfinite(direction)):
                 # The stored pairs gave no usable direction: clear them.
-                steps.clear()
-                gradient_changes.clear()
+                forget_pairs()
                 inverse_scale = 1.0
                 direction = -gradient.copy()
                 memory_reset = True
@@ -397,17 +443,27 @@ def limited_memory_bfgs(
                 direction, gradient, current, problem.bounds
             )
             if descent_fallback and steps:
-                steps.clear()
-                gradient_changes.clear()
+                forget_pairs()
                 inverse_scale = 1.0
                 memory_reset = True
-            memory_steps = np.asarray(steps, dtype=np.float64).reshape(-1, current.size)
-            memory_changes = np.asarray(gradient_changes, dtype=np.float64).reshape(
-                -1, current.size
-            )
+            # The record copies the pairs only when it retains derivatives.
+            memory_steps = np.empty((0, 0))
+            memory_changes = np.empty((0, 0))
+            if options.retain_derivatives:
+                memory_steps = np.asarray(steps, dtype=np.float64).reshape(-1, current.size)
+                memory_changes = np.asarray(gradient_changes, dtype=np.float64).reshape(
+                    -1, current.size
+                )
 
             trials, search = _armijo_search(
-                evaluator, current, current_value, gradient, direction, problem, search_options
+                evaluator,
+                current,
+                current_value,
+                gradient,
+                direction,
+                problem,
+                search_options,
+                options.retain_evaluations,
             )
             discarded_direction: FloatArray | None = None
             discarded_search: LineSearchResult | None = None
@@ -415,17 +471,24 @@ def limited_memory_bfgs(
                 # Projection onto bounds can reduce the usefulness of stored curvature.
                 # If that search fails, retry once with the projected negative gradient.
                 discarded_direction, discarded_search = direction, search
-                steps.clear()
-                gradient_changes.clear()
-                memory_steps = np.empty((0, current.size))
-                memory_changes = np.empty((0, current.size))
+                forget_pairs()
+                if options.retain_derivatives:
+                    memory_steps = np.empty((0, current.size))
+                    memory_changes = np.empty((0, current.size))
                 inverse_scale = 1.0
                 memory_reset = True
                 direction, descent_fallback = _project_direction(
                     -gradient, gradient, current, problem.bounds
                 )
                 trials, search = _armijo_search(
-                    evaluator, current, current_value, gradient, direction, problem, search_options
+                    evaluator,
+                    current,
+                    current_value,
+                    gradient,
+                    direction,
+                    problem,
+                    search_options,
+                    options.retain_evaluations,
                 )
             accepted = search.converged
             step_size = search.step_size if accepted else 0.0
@@ -463,6 +526,7 @@ def limited_memory_bfgs(
                     displacement = next_point - current
                     gradient_change = next_gradient - gradient
                     curvature = float(displacement @ gradient_change)
+                    change_norm = float(gradient_change @ gradient_change)
                     pair_scale = float(
                         np.linalg.norm(displacement) * np.linalg.norm(gradient_change)
                     )
@@ -471,31 +535,37 @@ def limited_memory_bfgs(
                         and np.isfinite(pair_scale)
                         and curvature > options.curvature_tolerance * pair_scale
                         and curvature > np.finfo(np.float64).tiny
-                        and float(gradient_change @ gradient_change) > np.finfo(np.float64).tiny
+                        and change_norm > np.finfo(np.float64).tiny
                     )
                     if update_applied:
                         steps.append(displacement)
                         gradient_changes.append(gradient_change)
+                        curvatures.append(curvature)
+                        change_norms.append(change_norm)
                         if len(steps) > options.memory_size:
                             del steps[0]
                             del gradient_changes[0]
+                            del curvatures[0]
+                            del change_norms[0]
             record = LimitedMemoryBFGSIteration(
                 iteration=iteration,
                 point=next_point,
                 objective_value=next_value,
                 evaluation=next_record,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=direction,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=direction if options.retain_derivatives else np.empty(0),
                 step_size=step_size,
-                line_search=search,
+                line_search=search if options.retain_line_search else None,
                 descent_fallback=descent_fallback,
                 memory_steps=memory_steps,
                 memory_gradient_changes=memory_changes,
                 initial_inverse_scale=inverse_scale,
                 memory_reset=memory_reset,
-                discarded_search_direction=discarded_direction,
-                discarded_line_search=discarded_search,
+                discarded_search_direction=discarded_direction
+                if discarded_direction is None or options.retain_derivatives
+                else np.empty(0),
+                discarded_line_search=discarded_search if options.retain_line_search else None,
                 curvature=curvature,
                 update_applied=update_applied,
                 next_memory_size=len(steps),
@@ -562,6 +632,7 @@ def _armijo_search(
     direction: FloatArray,
     problem: OptimizationProblem,
     options: BacktrackingOptions,
+    retain_record: bool,
 ) -> tuple[_TrialRecorder, LineSearchResult]:
     """Run bounded Armijo backtracking along one projected direction.
 
@@ -585,13 +656,15 @@ def _armijo_search(
         Problem whose bounds limit and clip the trials.
     options : BacktrackingOptions
         Armijo fraction, contraction factor, trial limit, and first trial.
+    retain_record : bool
+        True keeps the decomposition record of each trial for the accepted design.
 
     Returns
     -------
     tuple[_TrialRecorder, LineSearchResult]
         The trial recorder and the search result; ``converged`` is the acceptance flag.
     """
-    trials = _TrialRecorder(evaluator, True)
+    trials = _TrialRecorder(evaluator, retain_record)
     maximum_step = float(problem.bounds.maximum_step(point, direction)[0])
     search = backtracking_search(
         trials,

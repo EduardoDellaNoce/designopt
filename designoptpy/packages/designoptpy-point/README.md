@@ -1590,6 +1590,7 @@ pattern, sampling, and Pareto methods. Solver options take `None` or a positive 
 the exception is `BayesianOptions`, which also accepts `0` (see below).
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
+`LimitedMemoryBFGSOptions` has the same three switches. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.

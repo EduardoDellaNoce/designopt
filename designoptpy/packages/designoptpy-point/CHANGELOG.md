@@ -147,3 +147,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `"rank-two"` evaluates the equal expanded formula with one matrix-vector product and outer products of the scaled step `s / (s.T y)`, so no `rho**2` is formed.
   One update of a 200-variable matrix took 0.28 ms instead of 1.6 ms.
   Tradeoff: the rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the finiteness guard and `update_applied` can differ.
+- New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
+  Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
+  With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.
+  Results, counts, and statuses do not change. The working memory stays `O(m * n)`; the records still keep the designs.

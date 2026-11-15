@@ -1090,3 +1090,52 @@ def test_local_methods_accept_outward_infinite_bounds(
     )
     assert result.success
     assert_allclose(result.point, [3.0, -1.0], atol=1e-6)
+
+
+def test_lbfgs_retention_switches_keep_the_run_and_drop_the_record_arrays() -> None:
+    """Retention switches of L-BFGS change the records only.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock function in four variables needs several stored pairs. Retention decides
+    only what the records copy, so the designs, values, counts, and statuses are the same. With
+    the switches off, the records hold empty derivative arrays, no line search, and no
+    decomposition record.
+
+    Regression: Prevent the L-BFGS retention switches from changing the solver arithmetic or
+    from keeping copies of the curvature memory in every record.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: np.sum(
+            100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
+        ),
+        initial_design=np.full(4, -0.5),
+        lower=np.full(4, -2.0),
+        upper=np.full(4, 2.0),
+    )
+    full = limited_memory_bfgs(problem)
+    lean = limited_memory_bfgs(
+        problem,
+        options=LimitedMemoryBFGSOptions(
+            retain_derivatives=False, retain_line_search=False, retain_evaluations=False
+        ),
+    )
+    assert full.status is lean.status is OptimizationStatus.CONVERGED
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    assert len(full.history) == len(lean.history)
+    assert any(record.memory_steps.shape[0] > 1 for record in full.history)
+    for full_record, lean_record in zip(full.history, lean.history, strict=True):
+        assert np.array_equal(full_record.point, lean_record.point)
+        assert full_record.initial_inverse_scale == lean_record.initial_inverse_scale
+        assert lean_record.memory_steps.size == lean_record.memory_gradient_changes.size == 0
+        assert lean_record.gradient.size == lean_record.search_direction.size == 0
+        assert lean_record.line_search is None
+        assert lean_record.evaluation is None
