@@ -304,32 +304,7 @@ class Box(ImmutableArrayRecord):
         points = as_samples(samples)
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match box dimension")
-        fixed = self.upper == self.lower
-        opposite = (self.lower < 0.0) & (self.upper > 0.0)
-        ordinary = ~fixed & ~opposite
-        result = np.empty(points.shape, dtype=np.float64)
-        # In nonfixed dimensions, an overflowing difference or quotient gives infinity; the
-        # check below reports it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            result[:, ordinary] = (points[:, ordinary] - self.lower[ordinary]) / (
-                self.upper[ordinary] - self.lower[ordinary]
-            )
-            # Divide by the largest bound magnitude before subtracting, so the width stays
-            # finite for opposite-sign bounds near the float64 limit.
-            scale = np.maximum(np.abs(self.lower[opposite]), np.abs(self.upper[opposite]))
-            scaled_lower = self.lower[opposite] / scale
-            result[:, opposite] = (points[:, opposite] / scale - scaled_lower) / (
-                self.upper[opposite] / scale - scaled_lower
-            )
-        result[:, fixed] = np.where(points[:, fixed] == self.lower[fixed], 0.0, np.inf)
-        nonfinite = np.argwhere(~np.isfinite(result) & ~fixed)
-        if nonfinite.size:
-            sample, dimension = (int(index) for index in nonfinite[0])
-            raise ValueError(
-                f"unit coordinate {dimension} of sample {sample} is not finite, outside the "
-                "supported domain"
-            )
-        return np.asarray(result, dtype=np.float64)
+        return _unit_coordinates(self, points)
 
     def grown(self, design_space: Box, growth_rate: float) -> Box:
         """Expand both sides by a fraction of the design-space widths, then clip the bounds.
@@ -403,15 +378,82 @@ def points_in_box(samples: ArrayLike, box: Box) -> tuple[BoolArray, FloatArray]:
         raise ValueError("sample width must match box dimension")
     if box.dimension == 0:
         return np.ones(points.shape[0], dtype=np.bool_), np.full(points.shape[0], -np.inf)
-    inside = np.all(points >= box.lower, axis=1) & np.all(points <= box.upper, axis=1)
-    unit = box.unit_coordinates(points)
+    inside = np.all((points >= box.lower) & (points <= box.upper), axis=1)
+    unit = _unit_coordinates(box, points)
     lower_deficit, upper_deficit = -unit, unit - 1.0
     fixed = box.lower == box.upper
-    with np.errstate(over="ignore"):
-        lower_deficit[:, fixed] = box.lower[fixed] - points[:, fixed]
-        upper_deficit[:, fixed] = points[:, fixed] - box.upper[fixed]
+    if np.any(fixed):
+        with np.errstate(over="ignore"):
+            lower_deficit[:, fixed] = box.lower[fixed] - points[:, fixed]
+            upper_deficit[:, fixed] = points[:, fixed] - box.upper[fixed]
+    # One reduction over all deficits of a row keeps the sign of a zero score as before.
     score = np.max(np.concatenate((lower_deficit, upper_deficit), axis=1), axis=1)
     return np.asarray(inside, dtype=np.bool_), np.asarray(score, dtype=np.float64)
+
+
+def _unit_coordinates(box: Box, points: FloatArray) -> FloatArray:
+    """Map validated physical coordinates to normalized box coordinates.
+
+    :meth:`Box.unit_coordinates` and :func:`points_in_box` validate the points once and
+    then call this function.
+
+    Parameters
+    ----------
+    box : Box
+        Reference bounds.
+    points : numpy.ndarray
+        Finite ``float64`` matrix of shape ``(n_samples, box.dimension)``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Newly allocated unit coordinates, as :meth:`Box.unit_coordinates` states.
+
+    Raises
+    ------
+    ValueError
+        If a coordinate of a nonfixed dimension is not finite. The message names the first
+        such sample and dimension in row-major order.
+
+    Notes
+    -----
+    Each dimension uses one of three forms: the ordinary quotient
+    ``(x - lower) / (upper - lower)``, the scaled quotient of opposite-sign bounds, or the
+    zero-or-infinity rule of a fixed dimension. When every dimension is ordinary, one
+    whole-array expression computes the same values as the masked form, without the
+    column selection.
+    """
+    fixed = box.upper == box.lower
+    opposite = (box.lower < 0.0) & (box.upper > 0.0)
+    # In nonfixed dimensions, an overflowing difference or quotient gives infinity; the
+    # check below reports it.
+    with np.errstate(over="ignore", invalid="ignore"):
+        if not np.any(fixed | opposite):
+            result = (points - box.lower) / (box.upper - box.lower)
+        else:
+            ordinary = ~fixed & ~opposite
+            result = np.empty(points.shape, dtype=np.float64)
+            result[:, ordinary] = (points[:, ordinary] - box.lower[ordinary]) / (
+                box.upper[ordinary] - box.lower[ordinary]
+            )
+            if np.any(opposite):
+                # Divide by the largest bound magnitude before subtracting, so the width
+                # stays finite for opposite-sign bounds near the float64 limit.
+                scale = np.maximum(np.abs(box.lower[opposite]), np.abs(box.upper[opposite]))
+                scaled_lower = box.lower[opposite] / scale
+                result[:, opposite] = (points[:, opposite] / scale - scaled_lower) / (
+                    box.upper[opposite] / scale - scaled_lower
+                )
+            if np.any(fixed):
+                result[:, fixed] = np.where(points[:, fixed] == box.lower[fixed], 0.0, np.inf)
+    finite = np.isfinite(result) | fixed
+    if not np.all(finite):
+        sample, dimension = (int(index) for index in np.argwhere(~finite)[0])
+        raise ValueError(
+            f"unit coordinate {dimension} of sample {sample} is not finite, outside the "
+            "supported domain"
+        )
+    return np.asarray(result, dtype=np.float64)
 
 
 def bounding_boxes(samples: ArrayLike, labels: ArrayLike | None = None) -> tuple[Box, Box]:
