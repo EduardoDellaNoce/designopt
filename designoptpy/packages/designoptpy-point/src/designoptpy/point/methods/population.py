@@ -32,8 +32,9 @@ batch first and the objective only at the rows with zero excess. A skipped row h
 positive infinity, which means unavailable, and its positive excess marks it. Two infeasible
 designs with equal excess then no longer compare objectives. The supported convergence criteria
 (the default, ``population_objective_range``, and ``best_objective_change``) can pass only when
-every member is feasible, so they read only evaluated rows. The options records state the
-complete list of changed signals.
+every member is feasible, so they read only evaluated rows. The range of fewer than two evaluated
+rows is unavailable (positive infinity), so ``population_objective_range`` is not met for a
+one-member population. The options records state the complete list of changed signals.
 
 Exact-design reuse. By default every requested design row is evaluated, also a row that the run
 evaluated before. ``reuse_evaluated_designs=True`` keeps one store per run that maps the exact
@@ -186,6 +187,10 @@ def population_objective_range(
     The function compares the largest and smallest current scalar objectives. The difference is
     the objective range of the population. It reads only ``state.objective_value_population``.
     A small range shows agreement between the current candidates, not global optimality.
+    The function itself returns True for one value, whose range is zero. With
+    ``skip_infeasible_objectives`` the population methods instead treat the range of fewer than
+    two evaluated rows as unavailable (positive infinity): they do not call the criterion, and
+    the test is not met.
 
     Parameters
     ----------
@@ -407,8 +412,9 @@ def _validate_skipped_objectives(
     With ``skip_infeasible_objectives`` an infeasible member has no objective value. The
     default criterion, :func:`population_objective_range`, and :func:`best_objective_change`
     are defined on the evaluated rows: they can pass only when every member is feasible, so
-    every member is evaluated. Another criterion could read the unavailable values, so the
-    method rejects it before any evaluation.
+    every member is evaluated. The range of :func:`population_objective_range` also needs two
+    evaluated rows, so a one-member population does not meet it. Another criterion could read
+    the unavailable values, so the method rejects it before any evaluation.
 
     Parameters
     ----------
@@ -722,7 +728,10 @@ def _population_has_converged(
     With ``skip_infeasible_objectives``, an infeasible member has the unavailable value
     positive infinity. The function then returns False without a call while a member has a
     positive excess, so the supported criteria (:func:`_validate_skipped_objectives`) read only
-    evaluated rows. These criteria have no state, so the skipped call changes no later verdict.
+    evaluated rows. It also returns False without a call for :func:`population_objective_range`
+    with fewer than two members: the range of fewer than two evaluated rows is unavailable
+    (positive infinity), so its test is not met. These criteria have no state, so the skipped
+    call changes no later verdict.
 
     The default criterion also receives ``convergence_options``. Both default rules accept only
     ``tolerance``. It replaces ``tolerance`` (the ``population_tolerance`` option) for two or more
@@ -797,6 +806,13 @@ def _population_has_converged(
         return _population_converged(values, selected_tolerance)
     if skip_infeasible_objectives and np.any(constraint_excess > 0.0):
         # The supported criteria are stateless; a skipped member has no objective to read.
+        return False
+    if (
+        skip_infeasible_objectives
+        and convergence_function is population_objective_range
+        and values.size < 2
+    ):
+        # Every member is evaluated here, but one evaluated row has no range: unavailable.
         return False
     state = PopulationState(
         iteration=iteration,

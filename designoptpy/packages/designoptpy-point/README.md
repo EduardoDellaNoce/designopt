@@ -511,6 +511,7 @@ Constraint selection:
   A skipped row has the value positive infinity (unavailable), and its positive excess marks it.
   Two infeasible designs with equal excess then no longer compare objectives, so the result can differ.
   The supported criteria are the default one, `population_objective_range`, and `best_objective_change`. Another `convergence_function` and a custom genetic `fitness_function` raise `ValueError`.
+  `population_objective_range` then needs two evaluated rows, so a one-member population does not meet it.
   Under a finite budget, the final check can need a new constraint query. In the mapped workflows the option adds model rows, so keep it off there.
 
 Differential evolution:

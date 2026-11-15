@@ -416,7 +416,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   callback order becomes constraints first. The genetic NO_FINITE_CANDIDATE test reads only the evaluated rows, so a population without a
   feasible member continues and ranks by excess, and an infeasible incumbent keeps the stop reason of the loop.
   The option requires `constraint_selection="feasible-first"`, the default criterion, `population_objective_range`, or
-  `best_objective_change`, and the default genetic fitness; other combinations raise `ValueError`. Under a finite evaluation budget,
+  `best_objective_change`, and the default genetic fitness; other combinations raise `ValueError`. With the option on,
+  `population_objective_range` reads only evaluated rows, and the range of fewer than two rows is unavailable, so a one-member
+  population does not meet it and runs until another stop reason. Under a finite evaluation budget,
   the final check can need a new constraint query. Contract: a row-independent objective callback. In the mapped workflows the
   option adds model rows; keep it off there. The default keeps the present behavior.
 - `bayesian_optimization`: the direct acquisition constraints (default `use_surrogate_constraints=False`) evaluate only the residual group

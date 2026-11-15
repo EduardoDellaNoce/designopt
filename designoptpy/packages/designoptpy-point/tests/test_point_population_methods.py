@@ -2814,3 +2814,65 @@ def test_skip_infeasible_objectives_continues_without_a_feasible_member() -> Non
         genetic_algorithm(problem, options=options, convergence_function=lambda state: False)
     with pytest.raises(ValueError, match="normalized_fitness"):
         genetic_algorithm(problem, options=options, fitness_function=inverse_fitness)
+
+
+def test_skip_infeasible_objectives_singleton_range_is_not_met() -> None:
+    """With the objective skip, one evaluated row does not meet the population range criterion.
+
+    Regression: with ``skip_infeasible_objectives`` and ``population_objective_range``, a
+    feasible one-member population must not report CONVERGED from the zero range of one value,
+    because the range of fewer than two evaluated rows is unavailable. Without the skip, the
+    criterion keeps its plain singleton verdict.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The only particle is always feasible and moves by -0.1 per generation, because the inertia
+    is one and the attraction terms are zero. The best objective therefore improves in every
+    generation, so a convergence claim after one generation is false.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        [[0.8]],
+        [-2.0],
+        [2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: -np.ones(points.shape[0])),
+    )
+    options = ParticleSwarmOptions(
+        population_size=1, max_iterations=4, rng=7, inertia=1.0, cognitive=0.0, social=0.0
+    )
+
+    def run(skip: bool) -> OptimizationResult:
+        """Run the one-particle swarm with the range criterion.
+
+        Parameters
+        ----------
+        skip : bool
+            Value of ``skip_infeasible_objectives``.
+
+        Returns
+        -------
+        OptimizationResult
+            Result of ``particle_swarm`` with a constant initial velocity of -0.1.
+        """
+        return particle_swarm(
+            problem,
+            options=replace(options, skip_infeasible_objectives=skip),
+            velocity_sampling_function=lambda box, count, rng, payload: np.full((count, 1), -0.1),
+            convergence_function=population_objective_range,
+        )
+
+    plain = run(False)
+    assert plain.status is OptimizationStatus.CONVERGED
+    assert plain.n_iterations == 1
+    skipped = run(True)
+    assert skipped.status is OptimizationStatus.MAX_ITERATIONS
+    assert skipped.n_iterations == 4
+    assert skipped.feasible is True
+    assert_allclose(skipped.point, [0.4])
