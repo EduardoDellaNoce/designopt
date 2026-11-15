@@ -351,6 +351,20 @@ def _create_stage_axes(
     )
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     contour_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    observed: np.ndarray | None = None
+    if not use_design_space_as_axis_limits:
+        # Data limits come from every observed population; the stack is the same for each panel.
+        observed = np.vstack(
+            (
+                result.initial_population,
+                result.final_population,
+                *(
+                    item.population
+                    for item in result.history
+                    if isinstance(item, PopulationIteration)
+                ),
+            )
+        )
     for index, (axis, pair) in enumerate(zip(axes, axis_pairs, strict=True)):
         if pair is None:
             axis.set_axis_off()
@@ -376,17 +390,7 @@ def _create_stage_axes(
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, first, second)
         else:
-            observed = np.vstack(
-                (
-                    result.initial_population,
-                    result.final_population,
-                    *(
-                        item.population
-                        for item in result.history
-                        if isinstance(item, PopulationIteration)
-                    ),
-                )
-            )
+            assert observed is not None
             axis.update_datalim(observed[:, [first, second]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)

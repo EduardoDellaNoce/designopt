@@ -136,3 +136,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   constraint callbacks on the grid, and the boundaries evaluated them again on the same rows. Each constraint callback now runs once
   per grid row: 10,000 instead of 20,000 rows at the default resolution of 100. The figures are identical for deterministic callbacks.
   A noisy or stateful constraint callback now shows the observation that entered the merit. Solver counts do not change.
+- Plots: `plot_population_progress` with the generic panels evaluates the objective contour grid of a two-variable problem once.
+  The second panel swaps the axes and shows the transposed grid. Before, each panel evaluated its own grid:
+  the background now costs 10,000 instead of 20,000 objective rows at the default resolution of 100.
+  The figure is identical for a deterministic objective that evaluates each row independently.

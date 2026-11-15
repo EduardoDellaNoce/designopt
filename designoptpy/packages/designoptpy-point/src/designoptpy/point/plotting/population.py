@@ -366,6 +366,8 @@ def _current_next_panels(
 
     An ``n``-variable problem gets an ``n``-by-``(n - 1)`` grid. Row ``i`` uses coordinate ``i`` as
     its y axis. The returned callback shows one generation's starting and resulting populations.
+    A two-variable problem evaluates its contour grid once: the second panel swaps the axes, so it
+    shows the transposed grid of the first panel.
 
     Parameters
     ----------
@@ -406,15 +408,22 @@ def _current_next_panels(
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     current_artists: list[PathCollection] = []
     next_artists: list[PathCollection] = []
+    contour_grids: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    if show_contour and dimension == 2:
+        # The two panels (row, column) = (0, 1) and (1, 0) show the same grid with swapped axes.
+        # Swapping the axes transposes every grid array, so one evaluation serves both panels.
+        x_grid, y_grid, objective_grid, _ = _objective_grid(
+            result, 1, 0, resolution=contour_resolution, use_design_space_limits=True
+        )
+        contour_grids[(0, 1)] = (x_grid, y_grid, objective_grid)
+        contour_grids[(1, 0)] = (y_grid.T, x_grid.T, objective_grid.T)
+    observed: np.ndarray | None = None
+    if not use_design_space_as_axis_limits:
+        # Data limits come from every observed population; the stack is the same for each panel.
+        observed = np.vstack((result.initial_population, *(item.population for item in frames)))
     for axis, (row, column) in zip(axes, pairs, strict=True):
-        if show_contour and dimension == 2:
-            x_grid, y_grid, objective_grid, _ = _objective_grid(
-                result,
-                column,
-                row,
-                resolution=contour_resolution,
-                use_design_space_limits=True,
-            )
+        if (row, column) in contour_grids:
+            x_grid, y_grid, objective_grid = contour_grids[(row, column)]
             _plot_contour(
                 axis,
                 x_grid,
@@ -447,7 +456,7 @@ def _current_next_panels(
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, column, row)
         else:
-            observed = np.vstack((result.initial_population, *(item.population for item in frames)))
+            assert observed is not None
             axis.update_datalim(observed[:, [column, row]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
