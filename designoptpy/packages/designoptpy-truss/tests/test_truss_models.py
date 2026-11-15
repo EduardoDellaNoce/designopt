@@ -527,6 +527,53 @@ def test_fixed_material_wrapper_forwards_material_feasibility() -> None:
     assert_allclose(fixed.physical_feasibility, expected.physical_feasibility, atol=1e-12)
 
 
+def test_evaluators_forward_and_validate_the_condition_method() -> None:
+    """Verify that the evaluators accept the condition-method option and reject unknown names.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Regression: Prevent an evaluator from dropping the condition-method option, or from
+        accepting a misspelled method when its batch is empty.
+
+    Notes
+    -----
+    The two-bar truss is well conditioned, so the estimate cannot change a rejection decision,
+    and the method does not change the responses.
+    """
+    definition = two_bar_definition()
+    designs = [[0.03, 0.003, 210e9, 0.03, 0.003, 210e9]]
+    exact = evaluate_truss_bar_properties_fixed_material(
+        designs, definition, density=7800.0, yield_strength=250e6
+    )
+    estimate = evaluate_truss_bar_properties_fixed_material(
+        designs,
+        definition,
+        density=7800.0,
+        yield_strength=250e6,
+        condition_method="hager-higham-estimate",
+    )
+    np.testing.assert_array_equal(estimate.performance, exact.performance)
+    with pytest.raises(ValueError, match="condition_method"):
+        evaluate_truss_bar_properties_fixed_material(
+            np.empty((0, 6)),
+            definition,
+            density=7800.0,
+            yield_strength=250e6,
+            condition_method="estimate",  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError, match="condition_method"):
+        evaluate_movable_node_truss(
+            np.empty((0, 0)),
+            definition,
+            cross_section_areas=1.0,
+            young_moduli=1.0,
+            condition_method="estimate",  # type: ignore[arg-type]
+        )
+
+
 def test_restored_definition_evaluates_new_design() -> None:
     """Verify serialization retains usable geometry, loading, and material-feasibility evaluation.
 

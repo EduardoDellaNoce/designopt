@@ -103,7 +103,8 @@ Stable systems with verified equilibrium can remain usable despite ill-condition
   Beyond this limit, rounding can decide the displacements even when force balance has a small residual.
 - The test uses scaled stiffness, so a contrast between orthogonal bar moduli can still pass after equilibration.
 - Unresolved rigidity at floating-point precision raises `TrussDesignRejectedError`.
-- Results include `conditioning_estimate` and `equilibrium_backward_error`.
+- Results include `conditioning_estimate`, `equilibrium_backward_error`, and the `condition_method` that computed the condition numbers.
+  The default method is exact; an estimate is available (see [Condition number computation](#condition-number-computation)).
 
 ## Application models as mappings
 
@@ -255,10 +256,26 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
 
 ### Condition number computation
 
-- The solver computes exact one-norm condition numbers, up to rounding, before and after equilibration.
-- It solves every unit column in blocks of at most 64 columns, using the existing factorization.
+The condition number of a matrix `M` is `norm(M) * norm(inverse(M))`; the one-norm of a matrix is its largest absolute column sum.
+The solver computes it before equilibration (the reported diagnostic) and after equilibration (the rank test).
+The option `condition_method` of `analyze_truss` and of the three application evaluators selects how.
+`TrussResult.condition_method` records the selected method.
+
+- `"exact"` (default): the solver solves every unit column in blocks of at most 64 columns, using the existing factorization.
+  The condition numbers are exact up to rounding.
   This bounds inverse storage by `64 * n_free` entries and uses no random numbers.
-- The calculation costs more than selected probes, but it cannot miss a locally singular joint.
+  The calculation needs one solve per free coordinate, but it cannot miss a locally singular joint.
+- `"hager-higham-estimate"`: Hager's method with Higham's refinements, the method of LAPACK `xLACN2`, estimates each inverse norm.
+  It needs at most 10 solves per condition number, whatever the number of free coordinates, and uses no random numbers.
+  Each candidate value is `norm(inverse(M) x) / norm(x)` for one vector `x`, so the estimate is a lower bound of the exact value.
+  The estimate is often exact. When it is low, a design near the `1 / eps` rank limit can be accepted where the exact method rejects it,
+  and the `1e12` conditioning warning can be omitted.
+  For example, a locally singular joint among 248 independent supported bars (251 free coordinates in three dimensions)
+  is rejected by the exact method and accepted, with a conditioning warning, by the estimate.
+  Use the estimate for large batches of large trusses, where the solves of the exact method dominate the run time.
+  In one measurement on braced lattices with prepared geometry, the estimate made one analysis about 9 times faster
+  at 580 free coordinates and about 23 times faster at 1416 free coordinates.
+  For a few free coordinates the estimate is not faster, because the exact method then needs only one block solve.
 - `conditioning_estimate` reports the unscaled condition number. The field name reflects finite-precision arithmetic.
 - The separate equilibrium backward error checks force balance at the returned displacement.
 

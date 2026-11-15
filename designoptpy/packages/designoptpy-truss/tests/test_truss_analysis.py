@@ -480,6 +480,100 @@ def test_series_bar_condition_number_includes_every_inverse_column(number_bars: 
     assert_allclose(result.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
 
 
+@pytest.mark.parametrize("number_bars", [40, 110])
+def test_estimated_condition_number_is_exact_for_a_nonnegative_inverse(number_bars: int) -> None:
+    """Verify the Hager-Higham estimate on a chain whose inverse stiffness is nonnegative.
+
+    Parameters
+    ----------
+    number_bars : int
+        Number of unit bars in a supported chain; 40 takes the dense path, 110 the sparse path.
+
+    Returns
+    -------
+    None
+        Regression: Prevent the estimate option from changing the response, from missing the
+        exact value of a nonnegative inverse, or from reporting the wrong method.
+
+    Notes
+    -----
+    The free inverse stiffness has entries ``min(i, j)``, so its exact condition number is
+    ``2 n (n + 1)`` (see the exact test above). Every inverse entry is nonnegative. The first
+    gradient of the estimate is then the vector of column sums. The second step therefore
+    selects the largest column, and the estimate equals the exact one-norm. The method changes
+    only the condition numbers, so the displacements are equal.
+    """
+    forces = np.zeros((number_bars + 1, 1))
+    forces[-1] = 1.0
+    supports = np.zeros((number_bars + 1, 1), dtype=np.bool_)
+    supports[0] = True
+    model = TrussModel(
+        np.arange(number_bars + 1).reshape(-1, 1),
+        np.column_stack((np.arange(number_bars), np.arange(1, number_bars + 1))),
+        1.0,
+        1.0,
+        forces,
+        supports,
+    )
+    exact = analyze_truss(model)
+    estimate = analyze_truss(model, condition_method="hager-higham-estimate")
+    assert exact.condition_method == "exact"
+    assert estimate.condition_method == "hager-higham-estimate"
+    assert_allclose(estimate.conditioning_estimate, 2 * number_bars * (number_bars + 1), rtol=1e-11)
+    np.testing.assert_array_equal(estimate.displacements, exact.displacements)
+
+
+@pytest.mark.parametrize(
+    "columns,rows,pin_and_roller",
+    [(3, 3, False), (6, 4, True), (30, 5, False)],
+    ids=["fixed-left-3x3", "pin-roller-6x4", "sparse-fixed-left-30x5"],
+)
+def test_estimated_condition_number_is_a_lower_bound(
+    columns: int, rows: int, pin_and_roller: bool
+) -> None:
+    """Verify that the Hager-Higham estimate never exceeds the exact condition number.
+
+    Parameters
+    ----------
+    columns, rows : int
+        Node columns and rows of a braced lattice (see ``_braced_lattice``). The 30-by-5
+        lattice has 290 free coordinates and takes the sparse path.
+    pin_and_roller : bool
+        Supports of the lattice.
+
+    Returns
+    -------
+    None
+        Regression: Prevent the estimate from reporting a condition number above the exact
+        value, which would reject or warn where the exact method does not.
+
+    Notes
+    -----
+    Each candidate of the estimate is ``norm_1(K^-1 x) / norm_1(x)`` for one vector ``x``, and
+    the exact one-norm is the largest such ratio. The estimate is therefore at most the exact
+    value, up to rounding, for every matrix. A braced lattice has an inverse with entries of
+    both signs, so this case does not reduce to the nonnegative chain above.
+    """
+    model = _braced_lattice(columns, rows, pin_and_roller=pin_and_roller)
+    exact = analyze_truss(model)
+    estimate = analyze_truss(model, condition_method="hager-higham-estimate")
+    assert 1.0 <= estimate.conditioning_estimate <= exact.conditioning_estimate * (1.0 + 1e-12)
+
+
+def test_unknown_condition_method_is_rejected() -> None:
+    """Verify that an unknown condition-method name raises before any solve.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Regression: Prevent a misspelled condition method from silently selecting a method.
+    """
+    with pytest.raises(ValueError, match="condition_method"):
+        analyze_truss(_unit_bar_model(), condition_method="estimate")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("independent_bars", [0, 248])
 def test_locally_singular_joint_is_rejected_among_independent_supported_bars(
     independent_bars: int,

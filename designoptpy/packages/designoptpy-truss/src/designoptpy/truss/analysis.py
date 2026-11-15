@@ -21,6 +21,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -38,6 +39,19 @@ from designoptpy.core.arrays import (
     as_samples,
     as_vector,
 )
+
+type ConditionMethod = Literal["exact", "hager-higham-estimate"]
+"""Method of the one-norm condition numbers of one analysis.
+
+``"exact"`` forms every inverse column, so it needs one solve per free coordinate.
+``"hager-higham-estimate"`` estimates each inverse norm from at most 10 solves with the existing
+factor, whatever the number of free coordinates. The estimate is a lower bound, so the rank
+rejection at ``1 / eps`` and the conditioning warning at ``1e12`` can accept or not warn where the
+exact method rejects or warns. :func:`analyze_truss` describes both methods.
+"""
+
+CONDITION_METHODS: tuple[ConditionMethod, ...] = ("exact", "hager-higham-estimate")
+"""Accepted values of the ``condition_method`` option, the default first."""
 
 
 class TrussDesignRejectedError(ValueError):
@@ -152,13 +166,17 @@ class TrussResult(ImmutableArrayRecord):
         extension at the returned displacement is available separately from
         :func:`truss_strain`.
     conditioning_estimate : float
-        Exact one-norm stiffness condition number, up to rounding. It measures sensitivity to
-        small input changes. The name remains ``conditioning_estimate`` because arithmetic is
-        finite precision. It is one when no coordinates are free. Values above 1e12 emit a
-        conditioning warning.
+        One-norm stiffness condition number. It measures sensitivity to small input changes.
+        With ``condition_method="exact"`` it is exact up to rounding; the name remains
+        ``conditioning_estimate`` because arithmetic is finite precision. With
+        ``"hager-higham-estimate"`` it is a lower bound of the exact value. It is one when no
+        coordinates are free. Values above 1e12 emit a conditioning warning.
     equilibrium_backward_error : float
         Maximum dimensionless error of each free equilibrium equation, for the solved stiffness
         equations and for the recovered axial forces. Accepted responses are at most 1e-8.
+    condition_method : {"exact", "hager-higham-estimate"}
+        Method that computed ``conditioning_estimate`` and the scaled condition number of the
+        rank test (see :data:`ConditionMethod`).
 
     Notes
     -----
@@ -179,6 +197,7 @@ class TrussResult(ImmutableArrayRecord):
     stress: FloatArray
     conditioning_estimate: float = 1.0
     equilibrium_backward_error: float = 0.0
+    condition_method: ConditionMethod = "exact"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -305,7 +324,12 @@ def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
     )
 
 
-def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -> TrussResult:
+def analyze_truss(
+    model: TrussModel,
+    *,
+    geometry: TrussGeometry | None = None,
+    condition_method: ConditionMethod = "exact",
+) -> TrussResult:
     """Solve a pin-jointed truss with direct stiffness and verified equilibrium.
 
     Parameters
@@ -315,6 +339,12 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
     geometry : TrussGeometry, optional
         Precomputed geometry from :func:`prepare_truss_geometry`. Coordinates and connectivity
         must match the model exactly.
+    condition_method : {"exact", "hager-higham-estimate"}, default="exact"
+        Method of the two condition numbers. ``"exact"`` solves one unit column per free
+        coordinate. ``"hager-higham-estimate"`` needs at most 10 solves per condition number
+        and gives lower bounds. This trades accuracy for speed: near the ``1 / eps`` rejection
+        limit and the ``1e12`` warning limit, the estimate can accept a design that the exact
+        method rejects, or omit a warning. The result records the method.
 
     Returns
     -------
@@ -328,7 +358,8 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         If an element is numerically zero length, the structure is a mechanism, or the
         scaled stiffness is numerically singular or cannot satisfy equilibrium.
     ValueError
-        If inputs are invalid or a response is not finite.
+        If inputs are invalid, ``condition_method`` is not a method name, or a response is not
+        finite.
 
     Notes
     -----
@@ -372,14 +403,26 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
          cancel and ``|t|`` is about zero. The rounding error of a correct solve would then
          look like a large error.
 
-    Both storage paths compute exact one-norm condition numbers, up to rounding, by solving
-    blocks of at most 64 unit columns. This needs no random numbers and bounds inverse storage
-    by ``64 * n_free`` entries. A scaled condition number above ``1 / eps`` rejects the design:
-    rounding can then decide its displacements despite a small residual. Here ``eps`` is the
-    gap between one and the next larger double-precision number. Equilibration removes stiffness
-    contrasts caused only by coordinate scales, so orthogonal bars with very different moduli
-    can still pass. The result reports the condition number before equilibration.
+    The condition number of a matrix ``M`` is ``norm(M) * norm(M^-1)`` in the one-norm. The
+    one-norm of a matrix is its largest absolute column sum. The solver computes it twice: for
+    the equilibrated matrix ``A`` (the rank test) and for ``K_ff`` (the reported diagnostic).
+    With the default ``condition_method="exact"``, both storage paths solve blocks of at most
+    64 unit columns with the existing factor. The inverse norms are then exact up to rounding,
+    and inverse storage stays below ``64 * n_free`` entries. This costs one solve per free
+    coordinate, which dominates the analysis of a large truss with prepared geometry. With
+    ``"hager-higham-estimate"``, Hager's method with Higham's refinements (the method of LAPACK
+    ``xLACN2``) estimates each inverse norm from at most 10 solves. Each candidate value is
+    ``norm(M^-1 x) / norm(x)`` for one vector ``x``, so the estimate is a lower bound. It is often
+    exact, but it can be low, so a design near a limit can change its status. Neither method
+    draws random numbers.
+
+    A scaled condition number above ``1 / eps`` rejects the design: rounding can then decide its
+    displacements despite a small residual. Here ``eps`` is the gap between one and the next
+    larger double-precision number. Equilibration removes stiffness contrasts caused only by
+    coordinate scales, so orthogonal bars with very different moduli can still pass. The result
+    reports the condition number before equilibration.
     """
+    _validate_condition_method(condition_method)
     positions = model.node_positions
     connectivity = model.connectivity
     n_node, dimension = positions.shape
@@ -468,7 +511,9 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
                 raise TrussDesignRejectedError(
                     "free-degree stiffness is singular; check supports and mechanisms"
                 ) from error
-            scaled_condition, condition_estimate = _condition_numbers(free_stiffness, scale, solve)
+            scaled_condition, condition_estimate = _condition_numbers(
+                free_stiffness, equilibrated, scale, solve, condition_method
+            )
             if not scaled_condition <= 1.0 / np.finfo(float).eps:
                 raise TrussDesignRejectedError(
                     "scaled free stiffness is numerically singular; rounding decides the response"
@@ -525,6 +570,7 @@ def analyze_truss(model: TrussModel, *, geometry: TrussGeometry | None = None) -
         stress,
         condition_estimate,
         backward_error,
+        condition_method,
     )
 
 
@@ -735,43 +781,65 @@ def _require_rigidity(compatibility: csr_matrix) -> None:
 
 def _condition_numbers(
     free_stiffness: csr_matrix,
+    equilibrated: csr_matrix,
     scale: FloatArray,
     solve: Callable[[FloatArray], FloatArray],
+    method: ConditionMethod,
 ) -> tuple[float, float]:
-    """Return exact one-norm condition numbers before and after equilibration.
+    """Return one-norm condition numbers before and after equilibration.
 
     Parameters
     ----------
     free_stiffness : csr_matrix of shape (n_free, n_free)
         Positive definite free-coordinate stiffness matrix ``K``.
+    equilibrated : csr_matrix of shape (n_free, n_free)
+        Equilibrated matrix ``A = S^-1 K S^-1`` that the caller factored.
     scale : ndarray of shape (n_free,)
         Positive diagonal scale ``S = sqrt(diag(K))``.
     solve : callable
-        Solve ``A X = B`` for vector or matrix right-hand sides, where
-        ``A = S^-1 K S^-1``. The caller supplies its existing factorization.
+        Solve ``A X = B`` for vector or matrix right-hand sides. The caller supplies its
+        existing factorization.
+    method : {"exact", "hager-higham-estimate"}
+        ``"exact"`` solves every unit column. ``"hager-higham-estimate"`` gives lower bounds
+        from at most 10 solves per condition number (see :func:`_estimate_one_norm`).
 
     Returns
     -------
     tuple of float
-        One-norm condition numbers of ``A`` and ``K``, in that order. They are exact
-        up to rounding. A value outside the finite floating-point range gives infinity.
+        One-norm condition numbers of ``A`` and ``K``, in that order. With ``"exact"`` they are
+        exact up to rounding; with the estimate they are lower bounds. A value outside the
+        finite floating-point range gives infinity.
 
     Notes
     -----
-    The one-norm is the largest absolute column sum. Solving every unit column gives
-    that norm for the inverse, rather than a lower-bound estimate from selected probes.
-    Blocks of at most 64 columns bound storage without changing the answer. For the
-    unscaled diagnostic, the function divides ``K`` by its largest entry magnitude first. Uniform
-    scaling preserves condition number and prevents uniform engineering-unit changes
-    from overflowing an inverse that is otherwise well conditioned. The inverse is
-    ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. No random draws occur.
+    The one-norm is the largest absolute column sum. Solving every unit column gives that norm
+    for the inverse exactly. Blocks of at most 64 columns bound storage without changing the
+    answer. For the unscaled diagnostic, the function divides ``K`` by its largest entry
+    magnitude first. Uniform scaling preserves condition number and prevents uniform
+    engineering-unit changes from overflowing an inverse that is otherwise well conditioned.
+    The inverse is ``D^-1 A^-1 D^-1``, where ``D = S / sqrt(max(abs(K)))``. Both inverses are
+    symmetric, as the estimate requires. No random draws occur.
     """
     normalization = float(np.max(np.abs(free_stiffness.data)))
     diagnostic_scale = scale / np.sqrt(normalization)
-    scaled_matrix = free_stiffness.multiply(1.0 / scale[:, None]).multiply(1.0 / scale)
-    scaled_norm = float(abs(scaled_matrix).sum(axis=0).max())
+    scaled_norm = float(abs(equilibrated).sum(axis=0).max())
     matrix_norm = float(abs(free_stiffness).sum(axis=0).max() / normalization)
     dimension = free_stiffness.shape[0]
+    if method == "hager-higham-estimate":
+
+        def apply_inverse(vector: FloatArray) -> FloatArray:
+            """Apply ``D^-1 A^-1 D^-1`` to one vector: divide, solve, and divide again.
+
+            ``vector`` has one finite entry per free coordinate. The function returns the
+            image with the same shape; an out-of-range entry is infinite or NaN.
+            """
+            with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+                return np.asarray(solve(vector / diagnostic_scale) / diagnostic_scale)
+
+        return (
+            scaled_norm * _estimate_one_norm(solve, dimension),
+            matrix_norm * _estimate_one_norm(apply_inverse, dimension),
+        )
     scaled_inverse_norm = 0.0
     inverse_norm = 0.0
     for first in range(0, dimension, 64):
@@ -790,6 +858,101 @@ def _condition_numbers(
             )
             inverse_norm = max(inverse_norm, float(np.max(np.sum(np.abs(inverse_columns), axis=0))))
     return scaled_norm * scaled_inverse_norm, matrix_norm * inverse_norm
+
+
+def _estimate_one_norm(apply: Callable[[FloatArray], FloatArray], dimension: int) -> float:
+    """Estimate the one-norm of a symmetric operator ``B`` from a few products ``B x``.
+
+    Parameters
+    ----------
+    apply : callable
+        Return ``B x`` for one vector ``x`` of shape ``(dimension,)``. ``B`` must be symmetric.
+    dimension : int
+        Positive number of rows and columns of ``B``.
+
+    Returns
+    -------
+    float
+        Lower bound of ``norm_1(B)`` in ``[0, inf]``, up to rounding. A product that is not
+        finite gives infinity. The function calls ``apply`` at most 10 times.
+
+    Notes
+    -----
+    The iteration starts from the uniform vector ``x = (1/n, ..., 1/n)``. In each step it
+    computes ``y = B x``, keeps the largest ``norm_1(y)``, and computes the gradient
+    ``z = B^T sign(y)``. When no entry of ``z`` exceeds ``z^T x`` in magnitude, the iteration
+    stops. Otherwise ``x`` becomes the unit vector of the largest ``|z_j|``. A repeated sign
+    vector, an estimate that does not grow, or the limit of five steps also stops it. A last
+    product with the alternating vector ``x_i = (-1)^i (1 + i / (n - 1))`` gives the candidate
+    ``2 norm_1(B x) / (3 n)``.
+
+    Theory: ``norm_1(B)`` is the largest value of the convex function ``norm_1(B x)`` on the
+    unit ball of the one-norm. The vertices of this ball are the signed unit vectors. The
+    gradient test is the condition of a local maximum, so the iteration climbs from vertex to
+    vertex. This is Hager's method (Hager, 1984). Every candidate equals
+    ``norm_1(B x) / norm_1(x)`` for some ``x``, so each is a lower bound. Higham's safeguards
+    (the sign test, the step limit, and the alternating vector; Higham, 1988) bound the work
+    and catch matrices on which the climb stops early. LAPACK ``xLACN2`` uses the same method.
+    The estimate is often exact. It can be low by a large factor only for special matrices.
+    ``B`` is symmetric, so ``B^T sign(y)`` needs one product with ``B``.
+    """
+    x = np.full(dimension, 1.0 / dimension)
+    estimate = 0.0
+    previous_signs: FloatArray | None = None
+    for iteration in range(5):
+        image = apply(x)
+        if np.any(~np.isfinite(image)):
+            return np.inf
+        value = float(np.sum(np.abs(image)))
+        signs = np.where(image >= 0.0, 1.0, -1.0)
+        # A repeated sign vector gives the same gradient again. A value that does not grow
+        # means that rounding makes the climb cycle. Both end the iteration.
+        stalled = (previous_signs is not None and np.array_equal(signs, previous_signs)) or (
+            iteration > 0 and value <= estimate
+        )
+        estimate = max(estimate, value)
+        if stalled or dimension == 1 or iteration == 4:
+            break
+        gradient = apply(signs)
+        if np.any(~np.isfinite(gradient)):
+            return np.inf
+        column = int(np.argmax(np.abs(gradient)))
+        # Hager's test: no vertex of the unit ball increases norm_1(B x) from here.
+        if abs(gradient[column]) <= float(gradient @ x):
+            break
+        x = np.zeros(dimension)
+        x[column] = 1.0
+        previous_signs = signs
+    if dimension > 1:
+        index = np.arange(dimension)
+        alternating = np.where(index % 2 == 0, 1.0, -1.0) * (1.0 + index / (dimension - 1))
+        image = apply(alternating)
+        if np.any(~np.isfinite(image)):
+            return np.inf
+        estimate = max(estimate, 2.0 * float(np.sum(np.abs(image))) / (3 * dimension))
+    return estimate
+
+
+def _validate_condition_method(condition_method: str) -> None:
+    """Raise ValueError unless ``condition_method`` names a condition method.
+
+    Parameters
+    ----------
+    condition_method : str
+        Requested method; one of :data:`CONDITION_METHODS`.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the value is not ``"exact"`` or ``"hager-higham-estimate"``.
+    """
+    if condition_method not in CONDITION_METHODS:
+        raise ValueError("condition_method must be 'exact' or 'hager-higham-estimate'")
 
 
 def _relative_residual(residual: FloatArray, denominator: FloatArray) -> float:
