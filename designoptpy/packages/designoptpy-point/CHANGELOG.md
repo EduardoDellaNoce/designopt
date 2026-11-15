@@ -367,3 +367,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: runs with another spelling of the default solver now get the same problem as the exact spelling, so their
   evaluation counts and possibly their returned designs change. The exact spelling is unchanged, and the final qualification still
   reports a rejected returned design.
+- `solve` accepts `reuse_history_residuals` (default True). With `return_best_feasible=True`, the best-feasible selection reuses the
+  constraint residuals that the `GradientIteration.evaluation` records of steepest descent, conjugate gradient, quasi-Newton,
+  modified Newton, L-BFGS, and trust region hold for the same design, and the final design reuses the residuals of the last record
+  when it equals that record point. Before, the selection evaluated the constraints again for the start, every retained record,
+  and the final design (H + 2 rows per nonlinear callback for H records). Now only the other candidates, at least the start, enter
+  the batch; stored residuals count only when their columns and tolerances match the problem constraints.
+  Result-signal change: `counts.constraints` and the budget use fall, and a stateful constraint callback sees fewer calls.
+  Under a tight budget, a later final check can run where it was denied before, so `feasible` and the status can change.
+  For deterministic callbacks the feasibility mask, the selected design, and the status stay the same. In a two-variable
+  steepest-descent run with 9 retained records, the constraint rows of the workflow fell from 170 to 160. The reuse assumes a
+  deterministic constraint model; `reuse_history_residuals=False` restores the full evaluation. Records of other solvers hold no
+  residuals and keep the batch evaluation.

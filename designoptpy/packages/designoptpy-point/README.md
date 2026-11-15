@@ -744,6 +744,9 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   It applies when that design improves the result or replaces an infeasible final design, for example a sampling sweep point outside the bounds. It applies to scalar solvers.
   A returned earlier design has status `BEST_FEASIBLE_SELECTED`; `solver_status` keeps the solver termination.
   See [Result signals](#result-signals).
+  With `reuse_history_residuals=True` (default), the selection reuses the residuals that the history records of the gradient methods hold for the same design.
+  It then evaluates the constraints only at the other candidates, at least the start. This assumes a deterministic constraint model.
+  `reuse_history_residuals=False` evaluates every candidate again, for a model that can change between calls.
 - `refinement="scipy-minimize"` runs a second scalar solver from the design that the first solver returns.
   For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds SLSQP with the pattern-search result.
   `refinement_options` sets the options of the second solver, for example `ScipyMinimizeOptions(scipy_options={"maxiter": 50})`. The other workflow options apply to both phases.
