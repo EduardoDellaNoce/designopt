@@ -648,6 +648,24 @@ class CommonDesignOptions(ImmutableArrayRecord):
         ``evaluations`` counts the rows that were actually scored. The membership check of the
         verification still classifies again. The reuse assumes deterministic regions and a
         deterministic ``score_function``. Set False for a model that can change between calls.
+    linear_program_before_score_search : bool, default=False
+        Whether the linear-program test of step 5 runs before the score search, when step 2
+        retains no witness. A checked emptiness certificate then returns
+        ``CERTIFIED_INFEASIBLE`` at once, and the score search does not run. Other decisions
+        continue with the score search, and step 5 reuses the test. The test needs
+        ``check_with_linear_program``, and it does not run early with a ``cancellation``
+        predicate or a ``score_optimizer`` other than the default. Outcomes of the subsets
+        that the certificate proves empty stay the same, but their ``evaluations`` fall,
+        ``evidence`` is ``None``, and errors of the skipped score search do not occur. If
+        ``physical_linear_inequalities`` wrongly exclude a physically feasible design, the
+        early certificate wins where the score search could find a witness. A subset that
+        the score search decides pays one linear program more.
+    accept_linear_program_witness : bool, default=False
+        Whether the early test also returns its verified Chebyshev center, with reason
+        ``"linear-program"``, instead of running the score search. It requires
+        ``linear_program_before_score_search``. This reduces search thoroughness: the
+        returned design is the center of the largest inscribed ball, not the design with the
+        best score, so witness designs, scores, and the starts of later cost solves change.
 
     Raises
     ------
@@ -683,6 +701,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
     check_with_linear_program: bool = True
     physical_linear_inequalities: tuple[FloatArray, FloatArray] | None = None
     reuse_observations: bool = True
+    linear_program_before_score_search: bool = False
+    accept_linear_program_witness: bool = False
 
     def __post_init__(self) -> None:
         """Validate the search controls and store read-only copies of option data.
@@ -715,8 +735,17 @@ class CommonDesignOptions(ImmutableArrayRecord):
                 raise ValueError("initial_design must be a finite vector or None")
         if not isinstance(self.check_with_linear_program, bool):
             raise TypeError("check_with_linear_program must be a boolean")
-        if not isinstance(self.reuse_observations, bool):
-            raise TypeError("reuse_observations must be a boolean")
+        for name in (
+            "reuse_observations",
+            "linear_program_before_score_search",
+            "accept_linear_program_witness",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean")
+        if self.accept_linear_program_witness and not self.linear_program_before_score_search:
+            raise ValueError(
+                "accept_linear_program_witness requires linear_program_before_score_search"
+            )
         if self.physical_linear_inequalities is not None:
             matrix = as_float_array(self.physical_linear_inequalities[0], name="A")
             vector = as_float_array(self.physical_linear_inequalities[1], name="b").reshape(-1)
@@ -771,6 +800,8 @@ def find_common_design(
        certificate returns ``CERTIFIED_INFEASIBLE`` with reason
        ``"linear-program-certificate"``. Otherwise the search miss stands. The test also runs
        after a disabled score search. ``linear_program`` of the result keeps the evidence.
+       With ``linear_program_before_score_search``, the test runs before step 3 instead when
+       step 2 retains no witness; see :class:`CommonDesignOptions`.
 
     Parameters
     ----------
@@ -1196,6 +1227,37 @@ def _find_common_design(
                 reason="score-search-disabled",
             )
         )
+
+    # Optional early step 5: a certificate makes the score search unnecessary, because no row
+    # can pass the witness check in an empty intersection. Step 5 below reuses the test.
+    if (
+        settings.linear_program_before_score_search
+        and retained is None
+        and settings.check_with_linear_program
+        and cancellation is None
+        and settings.score_optimizer is scipy_bounded_optimizer
+    ):
+        if linear_program is None:
+            linear_program = polyhedral_intersection(
+                selected, lower, upper, physical_inequalities=settings.physical_linear_inequalities
+            )
+        if linear_program.decision == "empty" or (
+            settings.accept_linear_program_witness and linear_program.decision == "interior"
+        ):
+            early = linear_program_step(
+                CommonDesignResult(
+                    False,
+                    diagnostic,
+                    diagnostic_score,
+                    evaluations,
+                    lower,
+                    upper,
+                    outcome=SearchOutcome.SEARCH_MISS,
+                    reason="score-search-miss",
+                )
+            )
+            if not early.search_miss:
+                return early
 
     # Step 3: one solve of the score search, then independent verification of start and proposal.
     if supplied_start is not None:

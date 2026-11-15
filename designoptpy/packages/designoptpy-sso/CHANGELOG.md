@@ -268,3 +268,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - The witness check of a subset search classifies the witness once for the membership test and the default score, and reuses the
   common bounds that the built-in search computed. The bounds of a caller-supplied finder are computed again as before.
   When a claimed witness both lies outside a member region and makes another region raise an error, that error now comes first.
+- Add `CommonDesignOptions.linear_program_before_score_search: bool = False`.
+  Before, a subset without a retained witness always ran the complete score search, and only then the linear program that can
+  prove it empty. With the option, the linear program runs first; a certificate returns `CERTIFIED_INFEASIBLE` at once, and other
+  decisions continue with the score search, which reuses the test. It needs the default `score_optimizer` and no `cancellation`.
+  Certified outcomes, reasons, and certificates stay the same; `evaluations` and `design_point_evaluations` fall, and `evidence` is `None`.
+  Tradeoff: caller rows in `physical_linear_inequalities` that wrongly exclude a physically feasible design make the early
+  certificate win where the score search could find a witness, and a subset that the score search decides pays one linear program more.
+- Add `CommonDesignOptions.accept_linear_program_witness: bool = False`, which requires the early test.
+  It returns the verified Chebyshev center of the early test with reason `"linear-program"` instead of running the score search.
+  Tradeoff: the witness is the center of the largest inscribed ball, not the design with the best score, so witnesses, scores,
+  and the starts of later cost solves change.

@@ -1238,6 +1238,12 @@ Certificates of `find_common_design`:
 - `check_with_linear_program` (default `True`) switches the step; another region class makes it not applicable.
   `physical_linear_inequalities` adds caller rows `A @ x <= b` that every physically feasible design satisfies, for example component hull facets.
   `CommonDesignResult.linear_program` keeps the evidence: decision, row count, LP status, the optimal `s`, and the certificate residual.
+- `linear_program_before_score_search` (default `False`) runs the LP before the score search when no retained witness exists.
+  A certificate then ends the search without the score solve; other decisions continue as before, and step 5 reuses the test.
+  It needs the default `score_optimizer` and no `cancellation`. Certified outcomes stay the same, but `evaluations` fall and `evidence` is `None`.
+  Caller rows that wrongly exclude a physically feasible design make the early certificate win where the score search could find a witness.
+- `accept_linear_program_witness` (default `False`, requires the early test) also returns the verified Chebyshev center instead of running the score search.
+  This reduces search thoroughness: the center is not the design with the best score, so witnesses and the starts of later cost solves change.
 
 The score search of `find_common_design` runs one local solve.
 
