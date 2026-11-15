@@ -3416,3 +3416,88 @@ def test_augmented_lagrangian_reuses_the_inner_start_and_endpoint_observations()
     assert all(record.reused_rows == 0 for record in fresh.history)
     assert fresh.counts.objective - reused.counts.objective == saved
     assert fresh.counts.constraints - reused.counts.constraints == saved
+
+
+def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request() -> None:
+    """An inner request without rows gets an empty answer, with or without observation reuse.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A custom inner optimizer first asks the subproblem objective for zero design rows, a valid
+    batch, and then runs one quasi-Newton iteration. The problem has one inequality and one
+    equality, so the empty residual blocks need their known widths. The memo knows the answer
+    without a callback: no row is unknown. Both runs then agree bit for bit, because the empty
+    request changes no evaluated value.
+
+    Regression: Prevent the observation memo from failing on a zero-row request that the run
+    without reuse accepts.
+    """
+    empty_calls: list[str] = []
+
+    def objective(x: FloatArray) -> FloatArray:
+        """Return x0**2 + x1**2 per row and record an empty call.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            One value per row, shape (n_rows,).
+        """
+        if x.shape[0] == 0:
+            empty_calls.append("objective")
+        return x[:, 0] ** 2 + x[:, 1] ** 2
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.2, 0.3]],
+        Bounds([-2.0, -2.0], [2.0, 2.0]),
+        NonlinearConstraints(
+            inequality=lambda x: x[:, :1] - 0.8,
+            equality=lambda x: x[:, :1] + x[:, 1:] - 1.0,
+        ),
+    )
+    answers: list[tuple[int, ...]] = []
+
+    def inner(subproblem: OptimizationProblem) -> OptimizationResult:
+        """Ask for zero rows, then run one quasi-Newton iteration.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Augmented-Lagrangian subproblem of one outer iteration.
+
+        Returns
+        -------
+        OptimizationResult
+            Result of the quasi-Newton iteration.
+        """
+        answers.append(np.asarray(subproblem.objective(np.empty((0, 2)))).shape)
+        return quasi_newton(subproblem, options=LocalOptions(max_iterations=1))
+
+    results = []
+    for reuse in (True, False):
+        empty_calls.clear()
+        results.append(
+            augmented_lagrangian(
+                problem,
+                inner_optimizer=inner,
+                options=AugmentedLagrangianOptions(max_iterations=2, reuse_observations=reuse),
+            )
+        )
+        if reuse:
+            assert not empty_calls
+    reused, fresh = results
+    assert answers and all(shape == (0,) for shape in answers)
+    assert reused.status is fresh.status
+    assert_array_equal(reused.point, fresh.point)
