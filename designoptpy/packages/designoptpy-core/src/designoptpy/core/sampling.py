@@ -286,6 +286,7 @@ def random_sample(
     max_iterations: int = 1000,
     max_proposals: int | None = None,
     backend_options: RandomBackendOptions | Mapping[str, object] | None = None,
+    adaptive_batch_size: bool = False,
 ) -> FloatArray:
     """Draw uniform samples from a box and optionally reject samples outside the requested region.
 
@@ -316,6 +317,20 @@ def random_sample(
         batch. ``None`` sets no proposal limit.
     backend_options : RandomBackendOptions or mapping, optional
         Draw precision. A mapping accepts the NumPy data type key ``dtype``.
+    adaptive_batch_size : bool, default=False
+        If false, every batch holds ``n_sample`` candidates, within ``max_proposals``. If
+        true, the first batch keeps that size, and a later batch holds the candidates expected
+        to fill the remaining need at the acceptance fraction observed so far, at most
+        ``n_sample`` (see :func:`_adaptive_batch_rows`). At high acceptance this evaluates
+        fewer candidates that are not used, which matters for an expensive
+        ``region_criterion``. The returned rows equal those of the default for a criterion
+        that labels each row on its own: the draws form one sequence in both cases, and both
+        return its first ``n_sample`` accepted rows. Tradeoff: fewer candidates are drawn, so
+        a passed Generator ends in another state and its later draws change. More batches can
+        be needed, so ``max_iterations`` can stop a request that the default fills. A
+        criterion whose labels depend on the other rows of its call can accept other rows.
+        ``sample_individual_feasible`` and ``sample_all_feasible`` of ``designoptpy.sso`` use
+        the same option name and rule.
 
     Returns
     -------
@@ -327,7 +342,7 @@ def random_sample(
     TypeError
         If ``design_box`` is not a :class:`Box`, or ``n_sample``, ``max_iterations``, or
         ``max_proposals`` is not an integer. Also if ``backend_options`` has an unsupported
-        type.
+        type, or ``adaptive_batch_size`` is not a Boolean.
     ValueError
         If the box has no dimension, or ``n_sample`` or ``max_proposals`` is negative. Also if
         ``max_iterations`` is below one or a backend option is unknown or invalid. Also if the
@@ -345,7 +360,8 @@ def random_sample(
     and so also region-criterion evaluations. ``max_proposals`` states this bound exactly,
     which matters for an expensive criterion; ``max_iterations`` bounds it only in multiples
     of ``n_sample``. When the region covers a fraction ``p`` of the box, one batch accepts
-    about ``p`` times its row count on average.
+    about ``p`` times its row count on average. ``adaptive_batch_size`` can only make a later
+    batch smaller, so the same work bound holds.
     """
 
     _validate_box_dimension(design_box)
@@ -357,14 +373,21 @@ def random_sample(
         else validate_integer(max_proposals, "max_proposals", minimum=0)
     )
     backend = _random_backend_options(backend_options)
+    if not isinstance(adaptive_batch_size, (bool, np.bool_)):
+        raise TypeError("adaptive_batch_size must be bool")
     generator = np.random.default_rng(rng)
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
     generated = 0
     proposed = 0
-    for _ in range(max_iterations):
+    for iteration in range(max_iterations):
         if generated == n_sample:
             return result
         batch_size = _proposal_batch_size(n_sample, proposal_limit, proposed, generated)
+        if adaptive_batch_size and iteration:
+            batch_size = min(
+                batch_size,
+                _adaptive_batch_rows(n_sample - generated, n_sample, proposed, generated),
+            )
         proposed += batch_size
         normalized = generator.random(
             (batch_size, design_box.dimension),
@@ -1248,6 +1271,40 @@ def _is_feasible(
         raise ValueError("region_criterion must return one boolean per sample")
     inside[inside] = region.reshape(-1)
     return inside
+
+
+def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
+    """Return the need-sized rows of a later rejection batch for ``adaptive_batch_size``.
+
+    Parameters
+    ----------
+    need : int
+        Positive number of accepted rows still missing.
+    full : int
+        Positive size of the first batch, the largest batch of the rule.
+    tested : int
+        Candidates that this sampler tested so far for the same request.
+    accepted : int
+        Candidates among ``tested`` that were accepted and used.
+
+    Returns
+    -------
+    int
+        ``ceil(need * tested / accepted)``, the candidates that fill the need at the observed
+        acceptance fraction, clipped to ``[1, full]``. ``full`` when no candidate was accepted
+        yet, so a sampler without acceptance evidence keeps its first batch size.
+
+    Notes
+    -----
+    The expected acceptance of a batch of this size equals the need. A batch therefore fills
+    the need in about half of the cases, and the rows after the last needed accepted row stay
+    few. A low acceptance fraction gives the full batch, so the rule never makes a batch larger
+    than the first one. The integer form avoids rounding of the fraction. The rejection
+    samplers of ``designoptpy.sso.regions`` apply the same rule.
+    """
+    if accepted == 0:
+        return full
+    return max(1, min(full, -(-need * tested // accepted)))
 
 
 def _proposal_batch_size(

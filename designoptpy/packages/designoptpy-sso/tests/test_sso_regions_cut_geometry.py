@@ -814,6 +814,69 @@ def test_projection_outside_the_float_range_is_unavailable() -> None:
     assert unavailable.value.status == "arithmetic-unavailable"
 
 
+def test_planar_label_query_returns_classify_labels_without_unused_arithmetic() -> None:
+    """The label-only planar query gives the labels of ``classify`` and skips unused projections.
+
+    No call-time inputs.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``PlanarRegion.contains`` from returning other labels than
+    ``classify``, or from raising an arithmetic error of a row that the selected box already
+    excludes.
+
+    Forty tangent cuts of the circle of radius 0.3 around ``(0.5, 0.5)`` bound a polygon in the
+    unit square. The 41 by 41 grid of the unit square holds rows on and off the cut planes and
+    on the envelope faces. More than 32 cuts and many rows make the query test the cuts in
+    several chunks. The comparison covers both box choices, a query tolerance, and the
+    variant score. The corner ``(0, 0)`` lies outside the envelope, and the center
+    ``(0.5, 0.5)`` lies inside every cut. In the second region,
+    the row ``-1e308`` lies in the domain but outside the envelope ``[0, 1e308]``. Its
+    projection on the cut at ``1e308`` overflows, so ``classify`` raises, while its label from
+    the box alone is outside.
+    """
+    angles = np.linspace(0.0, 2.0 * np.pi, 40, endpoint=False)
+    normals = np.column_stack((np.cos(angles), np.sin(angles)))
+    cuts = tuple(PlanarCut(0.5 + 0.3 * normal, -normal, np.ones(2)) for normal in normals)
+    bounds = Box(np.zeros(2), np.ones(2))
+    envelope = Box([0.1, 0.1], [0.9, 0.9])
+    region = PlanarRegion(bounds, cuts=cuts, sampling_bounds=envelope)
+    axis = np.linspace(0.0, 1.0, 41)
+    queries = np.column_stack([np.repeat(axis, axis.size), np.tile(axis, axis.size)])
+    for candidate in (region, replace(region, compute_variant_score=True)):
+        for include_bounding_box in (True, False):
+            for tolerance in (None, 0.05):
+                np.testing.assert_array_equal(
+                    candidate.contains(
+                        queries, include_bounding_box, distance_to_plane_tolerance=tolerance
+                    ),
+                    candidate.classify(
+                        queries, include_bounding_box, distance_to_plane_tolerance=tolerance
+                    ).is_inside,
+                )
+    np.testing.assert_array_equal(region.contains(queries[:1]), [False])
+    np.testing.assert_array_equal(region.contains([[0.5, 0.5]]), [True])
+
+    overflowing = PlanarRegion(
+        Box([-1e308], [1e308]),
+        cuts=(PlanarCut([1e308], [1.0], [1.0]),),
+        sampling_bounds=Box([0.0], [1e308]),
+    )
+    with pytest.raises(GeometryUnavailableError):
+        overflowing.classify([[-1e308]])
+    np.testing.assert_array_equal(overflowing.contains([[-1e308]]), [False])
+    with pytest.raises(GeometryUnavailableError) as unavailable:
+        overflowing.contains([[-1e308]], include_bounding_box=False)
+    assert unavailable.value.status == "arithmetic-unavailable"
+
+
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0])
 def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
     """A plane behind the lower bound cannot inflate or empty the interval.

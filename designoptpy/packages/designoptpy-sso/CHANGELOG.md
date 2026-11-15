@@ -244,10 +244,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, each access divided `inward_normal` by `normalization` and returned a new writable array.
   The values are the same. Membership queries, trimming proposals, and growth read the direction of every cut in every call,
   so they no longer divide and allocate again. A caller that needs a writable array copies it.
-- Add `PlanarRegion.extended_proof_reuse`, default false. With true, the region reuses stored proof points beyond the reference policy
-  instead of solving linear programs again:
-  - `expanded` moves each non-redundancy witness by the unit-domain displacement of its anchor instead of discarding it.
-    Under plane-direction growth the moved point keeps its distance to its own plane and gains slack to the other planes, so it usually still holds.
+- `PlanarRegion.expanded` moves each non-redundancy witness by the unit-domain displacement of its anchor instead of
+  discarding it. Add `PlanarRegion.move_witnesses_on_growth`, default true, to select this; false restores the earlier
+  growth, whose first detailed check proves every cut again. Under plane-direction growth the moved point keeps its distance
+  to its own plane and gains slack to the other planes, so it usually still holds. DesignOptRs makes the same default.
+  Measured (median): growth plus one detailed check, 62 cuts in 4 coordinates, 67 to 29 ms, with the same retained cuts.
+  Result-signal change: every moved point is tested again before use, so the retained cuts are the same in exact arithmetic,
+  but a cut within rounding of redundancy can stay where a linear program would remove it. Cut counts, evidence, measure
+  samples, and seeded later iterations can then differ at rounding level.
+- Add `PlanarRegion.extended_update_proof_reuse`, default false. With true, an update reuses stored proof points beyond the
+  reference policy instead of solving linear programs again:
   - `updated` offers the anchor of each new cut as its witness. The anchor lies on its own plane, and a trimming anchor lies between two current members.
   - A chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`, also through updates whose box nobody read,
     and tests them against every cut added since their solve.
@@ -256,9 +262,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the retained cuts and the sampling box are the same in exact arithmetic, but a cut within rounding of redundancy can stay where a linear program
   would remove it, and a reused coordinate bound keeps the value of its earlier solve. Cut counts, evidence, proposal boxes, measure samples,
   and seeded later iterations can then differ at rounding level.
-  Measured (median, same results in each case): growth plus one detailed check, 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms;
-  three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
-  four rounds of growth, detailed update, and sampling box with 40 tangent and 8 farther cuts in 4 coordinates, 102 to 41 ms;
+  Measured (median, same results in each case): growth plus one detailed check, 62 cuts in 4 coordinates, 29 ms with moved witnesses alone and 12 ms
+  with both options; three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
   the first sampling box after four unread updates in 5 coordinates, 10 to 8 solver calls.
 - The screened planar redundancy proof (`redundancy_proof="screened"`, the default) recomputes the weak-duality bound of each later test
   of a joint program after a removal, from the solver multipliers of the cuts that remain. Before, each later test that its point did not keep
@@ -280,7 +285,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (the corner query also takes `include_bounding_box`). It returns the labels of `classify(samples).is_inside` without
   any score. The rejection samplers, the hit-and-run sampler, the Monte Carlo measure, the evidence labels of cut
   regions, the hull evidence merge, and the geometry descriptions now read labels through it for these three exact
-  classes. Planar regions, subclasses, and custom regions keep `classify`. Labels do not change. A one-row corner query
+  classes, and for planar regions (see the `PlanarRegion.contains` entry below). Subclasses and custom regions keep
+  `classify`. Labels do not change. A one-row corner query
   takes about one sixth of the time of `classify`.
   Result-signal change: on this label path, errors that only the score arithmetic raises no longer occur. A row far
   outside a box no longer raises the score-range error of `Box.classify` (a normalized violation that is not finite);
@@ -300,8 +306,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   In examples, the individual sampler at 90 percent acceptance tested 1134 instead of 2000 proposals, and the joint
   sampler at 0.8 percent joint acceptance needed 115 instead of 694 batches. Tradeoff: seeded draws,
   `attempted_count`, `batches`, and the point of a sampling limit change; the individual sampler can need more
-  batches. The default keeps the present batches. The `random_sample` function of `designoptpy.core` has no such
-  option yet.
+  batches. The default keeps the present batches. The `random_sample` function of `designoptpy.core` has the same
+  option and rule.
 - The evidence merge of a built-in box or hull region tests only the earlier rows that are still labeled inside
   against the new mixed-label fit. Before, it tested every earlier row, although a row labeled outside stays outside.
   Merged rows and labels do not change. In a hull example with 1540 evidence rows and 77 inside rows, one trial
@@ -517,3 +523,38 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
   and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
   keeps the compressed archive.
+- `geometry_change` returns exactly zero for two equal convex vertex descriptions, after the `maximum_linear_programs` test,
+  and solves no linear program. Before, it solved one program per vertex in both directions and returned the largest
+  optimum, which is zero only up to the solver tolerance. Both `geometry_change` and `geometry_is_subset` also skip the
+  program of a source vertex that equals a target vertex, because its distance is exactly zero. The budget still counts
+  every planned vertex, so work-limit statuses do not change. The final geometry evidence of a component run compares
+  each returned region with itself and now takes this path. Measured: a hull with 54 vertices in 3 coordinates compared
+  with itself, 314 ms to 1.9 ms; compared with a hull that shares most of its vertices, 343 ms to 19 ms, with the same value.
+  Result-signal change: the change of equal descriptions is exactly 0.0 instead of a solver-noise value, and a solver
+  failure on a skipped program can no longer make the comparison report `arithmetic-unavailable`.
+- Add the label-only query `PlanarRegion.contains(samples, include_bounding_box=True, *, distance_to_plane_tolerance=None)`.
+  It returns the labels of `classify(...).is_inside` without any score, and the label readers of the regions package now
+  use it for planar regions too. It tests the cuts only on the rows inside the selected box. It then tests the cuts in
+  stored order, in chunks, and drops each row at the first chunk that removes it (an early stop). The first chunk holds
+  32 cuts, each later chunk twice as many, and every chunk at least 8,192 row-cut pairs. Labels do not change, because
+  each deficit has the same bits in any chunk. Measured (median, uniform rows in the unit cube, tangent cuts of a ball):
+  one row with 20 cuts in 3 coordinates, 218 to 22 microseconds; 200 rows with 100 cuts in 4 coordinates, 834 to
+  300 microseconds; 4,000 rows with 100 cuts in 4 coordinates, 16.4 to 4.1 ms.
+  Result-signal change: on this label path, errors that only the score arithmetic or skipped projections raise no longer
+  occur. A row far outside the envelope no longer raises the score-range error of `Box.classify`, the errors of a
+  `variant_score_policy` no longer occur, and a cut projection that is not finite no longer raises
+  `GeometryUnavailableError` for a row outside the selected box or for a cut after the first removing chunk of a row.
+  Such a row is labeled outside.
+- Add `batch_chains: bool = False` to `sample_set_hit_and_run`. Before, the chains of a component advanced one after
+  the other, and every attempt made its own one-row direction draw, box-ray search, membership calls, and proposal box.
+  With the option, all chains of a component advance together in rounds: one direction call, one chord search with one
+  membership call per bisection round, and one proposal test serve every chain that still needs its current transition.
+  Each chain keeps its transition and retry rule, so the sampling distribution is the same; `attempted_count` still
+  counts drawn directions, and `batches` counts chains. It requires the default chord locator, because a
+  `boundary_locator` takes one point per call; the combination raises `ValueError`. Measured (median, 200 chains of
+  three steps): planar region with 20 cuts in 3 coordinates, 2,077 to 23 ms; planar region with 60 cuts in
+  5 coordinates, 2,315 to 59 ms; corner region, 894 to 16 ms; fitted hull in 3 coordinates, 2,660 to 79 ms.
+  Tradeoff: the generator is read in another order (all directions of a round, then all chord positions), so the same
+  seed gives other samples. A custom direction `sampler` receives one call with one row per pending chain instead of
+  one call per row, which can change a sampler with correlated rows. Cancellation is checked once per round.
+  The default keeps the chain-by-chain walk and its samples.

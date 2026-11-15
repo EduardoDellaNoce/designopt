@@ -372,10 +372,13 @@ This set is an open orthant: one direction from the anchor on every axis.
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
 
-`BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion` also have `contains`, which returns the mask of `classify` without any score.
-The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these three classes.
-Planar regions, subclasses, and custom regions keep `classify`, because a subclass can change it.
+`BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, and `PlanarRegion` also have `contains`, which returns the mask of `classify` without any score.
+The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these four classes.
+Subclasses and custom regions keep `classify`, because a subclass can change it.
 The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
+The cut and facet tests run only on the rows inside the selected box.
+A planar query tests its cuts in chunks, in stored order, and stops testing a row after the first chunk that removes it.
+So a cut projection that is not finite raises `GeometryUnavailableError` only for a row and a cut that the query tests.
 
 Planar and corner scores:
 
@@ -466,12 +469,15 @@ Planar pruning:
 - Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
 - A bounded linear program finds such a witness or shows that none exists.
 - `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness no longer holds.
-- Growth discards the witnesses by default, so the first detailed check after growth tests every cut. New cuts start without a witness.
-- `extended_proof_reuse=True` reuses more stored proof points, and every point is tested again before use:
-  growth moves each witness with the anchor of its cut, an update offers the anchor of each new cut as its witness,
-  and a chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`.
-  Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others, so the check solves programs mainly for the cuts whose point fails.
-  The retained cuts and the sampling box are the same in exact arithmetic. Rounding can keep a cut that lies within rounding of redundancy, and a reused bound keeps the value of its earlier solve, so seeded runs can differ; the default keeps the reference path.
+- Growth moves each witness with the anchor of its cut (`move_witnesses_on_growth=True`, the default).
+  Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others,
+  so the first detailed check after growth solves programs mainly for the new cuts and the cuts whose moved point fails.
+  `move_witnesses_on_growth=False` discards the witnesses, so that check proves every cut again. New cuts start without a witness.
+- `extended_update_proof_reuse=True` reuses more stored proof points at updates:
+  an update offers the anchor of each new cut as its witness,
+  and a chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`. The default keeps the reference path at updates.
+- Every reused point is tested again before use, so the retained cuts and the sampling box are the same in exact arithmetic.
+  Rounding can keep a cut that lies within rounding of redundancy, and a reused bound keeps the value of its earlier solve, so seeded runs can differ.
 - `redundancy_proof="screened"` (default) decides most of these tests with two block-diagonal programs.
   A screen first bounds every untested cut over the domain and the cuts that a witness keeps; a bound of at least the threshold plus twice the margin removes the cut in any test order.
   Without a witnessed cut the screen bounds are the closed-form box minima, so the screen calls no solver.
@@ -546,6 +552,13 @@ A chord is the segment of a random line that lies inside the region. This walk i
 - Finite walks and greedy selection do not produce independent uniform samples.
   More chains or transitions add work and can change coverage. They do not certify it.
 - The sampler rejects a `controls.maximum_evaluations` cap, because its walk budgets limit its work.
+- By default, the chains of a component advance one after the other, and each attempt makes its own one-row calls.
+  `batch_chains=True` advances all chains of a component together in rounds.
+  One round draws a direction for every pending chain, locates all chords with one membership call per bisection round, and tests all proposals in one call.
+  Each chain keeps its transition and retry rule, so the sampling distribution is the same.
+  The generator is read in another order, so the same seed gives other samples, and a custom direction sampler receives one call with many rows.
+  The option requires the default chord locator. In a measurement with 200 chains of three steps, a planar region with 20 cuts in three coordinates took 23 ms instead of 2.1 s.
+  The default is `False`.
 
 ## Trimming and candidate selection
 
@@ -848,6 +861,10 @@ Work limits and unavailable comparisons:
   - `maximum_cells`, default 100000, caps corner partition points and the box corners of a box-to-convex comparison.
   - `maximum_combinations`, default 1000000, caps planar intersection candidates. `PlanarRegion.convex_hull` and `convex_hull_evidence` have the same default `maximum_candidates`.
   - `maximum_linear_programs` limits convex comparisons. It defaults to `None`, which preserves the full comparison.
+    It counts one planned program per vertex of each compared description.
+- A convex comparison solves no program for a vertex that both descriptions share, because its distance is exactly zero.
+  Two equal descriptions, for example a region compared with itself, therefore change by exactly zero without a program.
+  The budget test runs first and counts these vertices, so the `work-limit` status does not depend on the skip.
 - Stored fitted-hull vertices require no enumeration under these caps.
 - Custom component regions supply the `GeometryComparable` methods `geometry_change(other, *, policy)` and `is_geometry_subset_of(other, *, policy)`.
 - An explicit positive configured membership tolerance on fitted hulls or cut planar regions makes nominal-boundary comparison unavailable. Its status is `membership-tolerance`.

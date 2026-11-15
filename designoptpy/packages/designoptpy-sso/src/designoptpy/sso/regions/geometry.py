@@ -491,10 +491,19 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
     L-infinity distance is the largest absolute coordinate difference.
     Nonnegative vertex weights that sum to one describe the target's convex combinations.
     One linear program minimizes the coordinate residual for each source vertex.
-    The caller checks the optional solve budget before this helper starts.
+    A source vertex that equals a target vertex has distance exactly zero: the weight one on
+    that target vertex gives a zero residual. Such a vertex therefore gets no program. Both
+    matrices come from :func:`_sorted_rows`, so equal vertices have equal rounded values.
+    A solver failure on a skipped vertex cannot occur, so it cannot report unavailable
+    arithmetic.
+    The caller checks the optional solve budget before this helper starts. That budget counts
+    every planned vertex, also the skipped ones, so work-limit statuses do not depend on the
+    skip.
     """
     if not source.size or not target.size:
         return 0.0 if source.shape == target.shape else 1.0
+    target_rows = set(map(tuple, target.tolist()))
+    source = source[[tuple(row) not in target_rows for row in source.tolist()]]
     n, dimension = target.shape
     matrix = np.vstack(
         (np.c_[target.T, -np.ones(dimension)], np.c_[-target.T, -np.ones(dimension)])
@@ -552,8 +561,10 @@ def _preflight_convex_distance(
     GeometryUnavailableError
         The planned solves exceed ``maximum_linear_programs``.
 
-    Each source vertex needs one linear program. A symmetric comparison also
-    needs one linear program for each target vertex.
+    Each source vertex plans one linear program. A symmetric comparison also
+    plans one linear program for each target vertex. The count includes the vertices that
+    :func:`_directed_convex_distance` skips because they equal a target vertex, so the
+    work-limit status does not depend on that skip.
     """
     if not source.shape[0] or not target.shape[0]:
         return
@@ -597,7 +608,14 @@ def geometry_change(
 
     Positive configured membership tolerance on cut or fitted-hull geometry is
     unavailable. The nominal boundary does not represent that accepted set.
-    The optional linear-program budget applies to the whole comparison.
+    The optional linear-program budget applies to the whole comparison. It counts one program
+    per vertex of both descriptions.
+
+    Two equal convex descriptions return exactly zero without a linear program, for example
+    a region compared with itself. A vertex that both descriptions share also needs no
+    program, because its distance is exactly zero. The budget test runs before these skips,
+    so work-limit statuses stay the same. A skipped program cannot fail, so it cannot make
+    the comparison report unavailable arithmetic.
 
     Parameters
     ----------
@@ -659,6 +677,9 @@ def geometry_change(
     # description once; the description is a pure function of the region and the policy.
     second = first if current is prior else _convex_vertices(current, policy)
     _preflight_convex_distance(first, second, policy, symmetric=True)
+    if first.shape == second.shape and np.array_equal(first, second):
+        # Equal vertex sets describe one convex set, so the Hausdorff distance is exactly zero.
+        return 0.0
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
 
@@ -719,7 +740,8 @@ def geometry_is_subset(
     raises GeometryUnavailableError. Default and explicit zero tolerance use
     nominal geometry. Empty proposed convex geometry is contained in any
     matching-domain convex container. The same region object as the container is contained
-    without a proof, because it describes the same set.
+    without a proof, because it describes the same set. A proposed vertex that is also a
+    container vertex needs no linear program; the budget still counts it.
 
     Parameters
     ----------

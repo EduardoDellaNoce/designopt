@@ -192,6 +192,65 @@ def test_proposal_limit_bounds_region_criterion_evaluations_exactly(
     assert evaluated_rows == [4, 3]
 
 
+def test_adaptive_batch_size_sizes_later_random_batches_by_the_remaining_need() -> None:
+    """Check that ``adaptive_batch_size`` sizes later batches and keeps the returned rows.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The criterion ``x <= 0.9`` accepts about 90 percent of the unit square. Both calls draw
+    the first batch of 50 rows from the same seed, so the test recomputes its accepted count
+    ``a``. The second adaptive batch then holds ``ceil((50 - a) * 50 / a)`` rows instead of 50.
+    The draws form one sequence in both calls, and both return its first 50 accepted rows, so
+    the returned rows are equal.
+
+    Regression: ``adaptive_batch_size`` draws full later batches, sizes them by another rule,
+    or changes the returned rows of a criterion that labels each row on its own.
+    """
+    evaluated_rows: dict[bool, list[int]] = {False: [], True: []}
+    results: dict[bool, np.ndarray] = {}
+    for adaptive in (False, True):
+
+        def accept_most_rows(points: np.ndarray, adaptive: bool = adaptive) -> np.ndarray:
+            """Accept the rows with a first coordinate of at most 0.9 and record the batch.
+
+            Parameters
+            ----------
+            points : numpy.ndarray
+                Finite proposal matrix with one design per row in the unit square.
+            adaptive : bool
+                Option value of the call that owns this record.
+
+            Returns
+            -------
+            numpy.ndarray
+                One Boolean label per proposal.
+            """
+            evaluated_rows[adaptive].append(points.shape[0])
+            return points[:, 0] <= 0.9
+
+        results[adaptive] = random_sample(
+            _UNIT_BOX,
+            50,
+            rng=np.random.default_rng(8),
+            region_criterion=accept_most_rows,
+            adaptive_batch_size=adaptive,
+        )
+    first_accepted = int(np.count_nonzero(np.random.default_rng(8).random((50, 2))[:, 0] <= 0.9))
+    expected_second = -(-(50 - first_accepted) * 50 // first_accepted)
+    assert evaluated_rows[False] == [50, 50]
+    assert evaluated_rows[True][:2] == [50, expected_second]
+    assert expected_second < 50
+    assert sum(evaluated_rows[True]) < sum(evaluated_rows[False])
+    assert_array_equal(results[True], results[False])
+
+
 def test_hit_and_run_step_budget_is_checked_before_the_chain_starts() -> None:
     """Check hit and run step budget is checked before the chain starts.
 
