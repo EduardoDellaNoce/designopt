@@ -113,18 +113,53 @@ def planar_deficits(
     updates every row and cut of a block at once (vectorization). The function processes rows
     in blocks of about 65,536 row-cut pairs, so the temporary memory stays bounded.
     """
-    count, dimension = points.shape
-    result = np.empty((count, len(cuts)), dtype=float)
-    if not cuts or not count:
-        return result
+    if not cuts:
+        return np.empty((points.shape[0], 0), dtype=float)
     anchors = np.stack([cut.anchor for cut in cuts])
     directions = np.stack([cut.direction for cut in cuts])
+    return stacked_planar_deficits(anchors, directions, points, tolerance)
+
+
+def stacked_planar_deficits(
+    anchors: FloatArray, directions: FloatArray, points: FloatArray, tolerance: float | None
+) -> FloatArray:
+    """Return the deficits of :func:`planar_deficits` for cuts given as stacked rows.
+
+    A caller that holds the cut matrices, such as a region that stacks its cuts once, passes
+    them directly, so a query does no per-cut work before the coordinate loop. The arithmetic
+    and the summation order are those of :func:`planar_deficits`, so each deficit has the same
+    bits.
+
+    Parameters
+    ----------
+    anchors, directions : FloatArray, shape (n_cuts, dimension)
+        Anchor and scaled inward direction of each cut, one cut per row.
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+    tolerance : float or None
+        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+
+    Returns
+    -------
+    FloatArray
+        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
+    """
+    count, dimension = points.shape
+    cut_count = anchors.shape[0]
+    result = np.empty((count, cut_count), dtype=float)
+    if not cut_count or not count:
+        return result
     factor = planar_rounding_factor(dimension) * np.finfo(float).eps
-    block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // len(cuts))
+    block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // cut_count)
     with np.errstate(over="ignore", invalid="ignore"):
         for start in range(0, count, block_rows):
             rows = points[start : start + block_rows]
-            projection = np.zeros((rows.shape[0], len(cuts)))
+            projection = np.zeros((rows.shape[0], cut_count))
             magnitude = None if tolerance is not None else np.zeros_like(projection)
             # One work array holds the term of the current coordinate for every row and cut.
             term = np.empty_like(projection)

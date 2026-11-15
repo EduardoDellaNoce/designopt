@@ -47,6 +47,7 @@ from ._planar_geometry import (
     normalized_halfspaces,
     planar_deficits,
     planar_rounding_factor,
+    stacked_planar_deficits,
     unit_directions,
 )
 from .base import (
@@ -950,7 +951,9 @@ class PlanarRegion(ImmutableArrayRecord):
     can keep bounds with feasible optima. An update passes them on only when its source has
     computed its sampling box, unless ``extended_proof_reuse`` is true.
     ``dataclasses.replace`` and the other construction routes start without witnesses or
-    coordinate-bound optima.
+    coordinate-bound optima. At first use, the region also keeps its stacked cut matrices for
+    membership queries, its evidence envelope, and its last :meth:`convex_hull` result. The
+    fields determine these values, so they change only the work, and they are not compared.
     """
 
     bounds: Box
@@ -987,6 +990,10 @@ class PlanarRegion(ImmutableArrayRecord):
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
     # The tight box of the in-domain inside evidence, when it is the envelope.
     _envelope_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # Read-only stacked anchors and directions of the cuts, for membership queries.
+    _cut_arrays: tuple[FloatArray, FloatArray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     # Optimal points certify unchanged coordinate bounds after a cut-adding update.
     _sampling_points: FloatArray | None = field(default=None, init=False, repr=False, compare=False)
     _sampling_previous_box: Box | None = field(default=None, init=False, repr=False, compare=False)
@@ -1494,7 +1501,17 @@ class PlanarRegion(ImmutableArrayRecord):
         bounding_box = self._envelope_box() if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
-        distances = planar_deficits(self.cuts, points, tolerance)
+        # The region is immutable, so its cut matrices are stacked once, at the first query.
+        stacked = self._cut_arrays
+        if stacked is None:
+            stacked = (
+                np.stack([cut.anchor for cut in self.cuts]),
+                np.stack([cut.direction for cut in self.cuts]),
+            )
+            stacked[0].setflags(write=False)
+            stacked[1].setflags(write=False)
+            object.__setattr__(self, "_cut_arrays", stacked)
+        distances = stacked_planar_deficits(*stacked, points, tolerance)
         if self.compute_variant_score:
             policy = (
                 DeficitScoringPolicy()
@@ -2750,7 +2767,7 @@ def _planar_trimming_candidates(
     # the installed membership test, so the shortcut cannot change a removal label.
     try:
         removal = _shifted_plane_masks(
-            raw, remove, anchors, cut_directions, cuts, points, membership_tolerance
+            raw, remove, anchors, cut_directions, points, membership_tolerance
         )
     except GeometryUnavailableError as error:
         raise TrimmingGeometryUnavailableError(
@@ -2764,7 +2781,6 @@ def _shifted_plane_masks(
     first_anchor: FloatArray,
     anchors: FloatArray,
     coefficients: FloatArray,
-    cuts: Sequence[PlanarCut],
     points: FloatArray,
     tolerance: float | None,
 ) -> BoolArray:
@@ -2777,10 +2793,9 @@ def _shifted_plane_masks(
     first_anchor : FloatArray, shape (dimension,)
         Common anchor of the first projection pass.
     anchors, coefficients : FloatArray, shape (n_cuts, dimension)
-        Anchor and direction of each shifted plane: the rows of ``cut.anchor`` and
-        ``cut.direction`` for ``cuts``. The directions are the coefficients of the first pass.
-    cuts : sequence of PlanarCut
-        The shifted planes as cuts, for the direct membership test of uncertain rows.
+        Anchor and direction of each shifted plane, the rows of ``cut.anchor`` and
+        ``cut.direction`` of the proposed cuts. The directions are the coefficients of the
+        first pass.
     points : FloatArray, shape (n_samples, dimension)
         Finite query rows in double precision.
     tolerance : float or None
@@ -2789,7 +2804,8 @@ def _shifted_plane_masks(
     Returns
     -------
     BoolArray, shape (n_samples, n_cuts)
-        Exactly the removal labels of ``planar_deficits(cuts, points, tolerance) > 0``.
+        Exactly the removal labels of ``planar_deficits(cuts, points, tolerance) > 0`` for the
+        cuts with these anchors and directions.
 
     Notes
     -----
@@ -2802,7 +2818,7 @@ def _shifted_plane_masks(
     ``K*eps*L``, with ``K = max(10, dimension + 2)`` and the term magnitude ``L <= E``, lies
     between zero and ``(K+1)*eps*E`` after rounding. A value beyond this band has the same
     sign as direct evaluation. A row with any uncertain plane is recomputed for every plane
-    with :func:`planar_deficits`, whose coordinate-order sums do not depend on the batch.
+    with :func:`stacked_planar_deficits`, whose coordinate-order sums do not depend on the batch.
     Nonfinite bounds use a full pass. The shortcut changes work only; it cannot declare an
     uncertain label.
     """
@@ -2811,11 +2827,15 @@ def _shifted_plane_masks(
         reach = np.max(np.abs(first_anchor - points), axis=0) + np.abs(shift)
         magnitude = np.sum(reach * np.abs(coefficients), axis=1)
         if np.any(~np.isfinite(2.0 * reach)) or np.any(~np.isfinite(2.0 * magnitude)):
-            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+            return np.asarray(
+                stacked_planar_deficits(anchors, coefficients, points, tolerance) > 0, dtype=bool
+            )
         if tolerance is not None and np.any(~np.isfinite(tolerance + 2.0 * magnitude)):
             # A direct distance-minus-tolerance may overflow on the retained side.
             # Preserve that arithmetic-unavailable result instead of returning a shortcut label.
-            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+            return np.asarray(
+                stacked_planar_deficits(anchors, coefficients, points, tolerance) > 0, dtype=bool
+            )
         estimate = first_distance + np.sum(shift * coefficients, axis=1)
         epsilon = np.finfo(float).eps
         band = (2 * points.shape[1] + 10) * epsilon * magnitude + np.finfo(float).tiny
@@ -2829,5 +2849,7 @@ def _shifted_plane_masks(
         retained = estimate <= lower - band
         uncertain_rows = np.any(~removal & ~retained, axis=1)
     if np.any(uncertain_rows):
-        removal[uncertain_rows] = planar_deficits(cuts, points[uncertain_rows], tolerance) > 0
+        removal[uncertain_rows] = (
+            stacked_planar_deficits(anchors, coefficients, points[uncertain_rows], tolerance) > 0
+        )
     return np.asarray(removal, dtype=bool)
