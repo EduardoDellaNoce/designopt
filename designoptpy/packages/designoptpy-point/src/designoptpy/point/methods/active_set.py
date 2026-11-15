@@ -140,9 +140,10 @@ class ActiveSetOptions(ImmutableArrayRecord):
         a second, least-squares factorization (``numpy.linalg.lstsq``) of the same rows. True
         computes the multipliers from the factors of the first SVD, with the same rank cutoff.
         Both give the minimum-norm least-squares multipliers in exact arithmetic. True saves one
-        factorization per iteration, about 10 percent of the solve time; the multipliers and
-        steps then differ in the last digits, so iteration counts and a borderline stationarity,
-        multiplier-sign, or OPTIMAL versus NUMERICAL_ERROR decision can change.
+        factorization per iteration, 8 to 18 percent of the solve time in measured random QPs
+        with 10 to 60 variables. Tradeoff: the multipliers and steps differ in the last digits,
+        so iteration counts and a borderline stationarity, multiplier-sign, or OPTIMAL versus
+        NUMERICAL_ERROR decision can change.
     cholesky_tangent_step : bool
         Default False, which always uses the symmetric eigendecomposition of the reduced Hessian.
         True first tries a Cholesky factorization of the reduced Hessian and accepts it only when
