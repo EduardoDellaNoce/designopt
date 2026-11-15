@@ -1614,31 +1614,136 @@ def _vectors_for_assignment_scheme_single(
         has no matching pattern row.
     """
     binary = _pattern_matrix(patterns)
+    _check_pattern_width(binary, assignment)
+    return _pack_pattern_values(
+        _pattern_rows(binary), _pattern_value_arrays(pattern_values, binary), assignment
+    )
+
+
+def _check_pattern_width(binary: BoolArray, assignment: AssignmentScheme) -> None:
+    """Require one pattern column per variant of ``assignment``.
+
+    Parameters
+    ----------
+    binary : BoolArray, shape (n_patterns, n_variants)
+        Pattern matrix.
+    assignment : AssignmentScheme
+        Assignment to pack.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Raises
+    ------
+    ValueError
+        If the pattern width differs from the assignment width.
+    """
     if binary.shape[1] != len(assignment.groups):
         raise ValueError("patterns must be a binary matrix matching assignment width")
-    row_by_pattern: dict[tuple[bool, ...], int] = {}
-    for row, pattern in enumerate(binary):
-        key = tuple(bool(value) for value in pattern)
+
+
+def _pattern_rows(binary: BoolArray) -> dict[bytes, int]:
+    """Return the row index of every pattern, keyed by the bytes of its Boolean row.
+
+    Parameters
+    ----------
+    binary : BoolArray, shape (n_patterns, n_variants)
+        Pattern matrix.
+
+    Returns
+    -------
+    dict[bytes, int]
+        Row index of each pattern. The key of a row is ``row.tobytes()``: one byte, 0 or 1,
+        per variant.
+
+    Raises
+    ------
+    ValueError
+        If a pattern row repeats.
+    """
+    row_by_pattern: dict[bytes, int] = {}
+    for row, pattern in enumerate(np.ascontiguousarray(binary)):
+        key = pattern.tobytes()
         if key in row_by_pattern:
             raise ValueError("patterns must be unique")
         row_by_pattern[key] = row
-    outputs: list[np.ndarray] = []
-    selected_rows: list[int] | None = None
-    for value in pattern_values:
-        array = np.asarray(value)
+    return row_by_pattern
+
+
+def _pattern_value_arrays(
+    pattern_values: tuple[object, ...], binary: BoolArray
+) -> tuple[np.ndarray, ...]:
+    """Return the value inputs as arrays after checking one value row per pattern row.
+
+    Parameters
+    ----------
+    pattern_values : tuple[object, ...]
+        Value matrices with one row per pattern row.
+    binary : BoolArray, shape (n_patterns, n_variants)
+        Pattern matrix.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, ...]
+        One two-dimensional array per value input.
+
+    Raises
+    ------
+    ValueError
+        If a value input is not a matrix with one row per pattern.
+    """
+    arrays = tuple(np.asarray(value) for value in pattern_values)
+    for array in arrays:
         if array.ndim != 2 or array.shape[0] != binary.shape[0]:
             raise ValueError("pattern values must have one matrix row per pattern")
-        if selected_rows is None:
-            # Resolve memberships after the first value matrix validates, then reuse the row order.
-            selected_rows = []
-            for membership in assignment.memberships:
-                key = tuple(index in membership for index in range(len(assignment.groups)))
-                if key not in row_by_pattern:
-                    raise ValueError("assignment membership is absent from the supplied patterns")
-                selected_rows.append(row_by_pattern[key])
-        blocks = [array[row] for row in selected_rows]
-        outputs.append(np.concatenate(blocks) if blocks else np.empty(0, dtype=array.dtype))
-    return tuple(outputs)
+    return arrays
+
+
+def _pack_pattern_values(
+    row_by_pattern: dict[bytes, int],
+    arrays: tuple[np.ndarray, ...],
+    assignment: AssignmentScheme,
+) -> tuple[np.ndarray, ...]:
+    """Pack the value rows of the assignment groups in group order.
+
+    Parameters
+    ----------
+    row_by_pattern : dict[bytes, int]
+        Pattern row of each Boolean pattern (see :func:`_pattern_rows`).
+    arrays : tuple[numpy.ndarray, ...]
+        Checked value arrays with one row per pattern row.
+    assignment : AssignmentScheme
+        Assignment whose width equals the pattern width.
+
+    Returns
+    -------
+    tuple[numpy.ndarray, ...]
+        One vector per value array: the rows of the groups concatenated in group order. Without
+        value arrays, the result is empty and the memberships are not looked up.
+
+    Raises
+    ------
+    ValueError
+        If a group of the assignment matches no pattern row.
+    """
+    if not arrays:
+        return ()
+    selected_rows: list[int] = []
+    for membership in assignment.memberships:
+        pattern = np.zeros(len(assignment.groups), dtype=np.bool_)
+        pattern[list(membership)] = True
+        row = row_by_pattern.get(pattern.tobytes())
+        if row is None:
+            raise ValueError("assignment membership is absent from the supplied patterns")
+        selected_rows.append(row)
+    return tuple(
+        np.concatenate([array[row] for row in selected_rows])
+        if selected_rows
+        else np.empty(0, dtype=array.dtype)
+        for array in arrays
+    )
 
 
 def _pattern_values_by_component(
@@ -1840,8 +1945,16 @@ def _vectors_for_assignment_schemes_single(
         if assignments is None or len(assignments) == 0
         else tuple(assignments)
     )
-    packed = tuple(
-        _vectors_for_assignment_scheme_single(normalized, assignment, *pattern_values)
-        for assignment in selected
-    )
-    return AssignmentVectorization(selected, packed)
+    # The pattern lookup and the checked value arrays are the same for every scheme. They are
+    # built at the first scheme, so that a call without schemes still checks nothing more.
+    prepared: tuple[dict[bytes, int], tuple[np.ndarray, ...]] | None = None
+    packed: list[tuple[np.ndarray, ...]] = []
+    for assignment in selected:
+        _check_pattern_width(normalized, assignment)
+        if prepared is None:
+            prepared = (
+                _pattern_rows(normalized),
+                _pattern_value_arrays(pattern_values, normalized),
+            )
+        packed.append(_pack_pattern_values(*prepared, assignment))
+    return AssignmentVectorization(selected, tuple(packed))
