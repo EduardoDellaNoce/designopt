@@ -10,6 +10,7 @@ and the cuts and solver work of the redundancy proofs with a reference proof.
 
 from __future__ import annotations
 
+import pickle
 from dataclasses import replace
 
 import numpy as np
@@ -688,3 +689,33 @@ def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> N
     actual = planar_deficits(cuts, rows, None)
     assert np.any(np.abs(actual) < np.finfo(float).tiny)
     np.testing.assert_array_equal(actual.view(np.int64), expected.view(np.int64))
+
+
+def test_cut_direction_is_the_checked_quotient_as_one_read_only_array() -> None:
+    """Return the scaled direction as one read-only array, also after pickling.
+
+    Returns
+    -------
+    None
+        Assertions check the values, the read-only flag, and the equality rules of the cut.
+
+    Notes
+    -----
+    The direction of a cut is ``inward_normal / normalization``. Construction checks this
+    quotient and keeps it, so every access returns the same array, and no caller can change the
+    half-space through it. Equality reads the three constructor fields only.
+
+    Regression: Prevents a direction that differs from the quotient after construction or
+    pickling, and a writable direction that a caller could change in place.
+    """
+    cut = PlanarCut([0.5, 0.5], [1.0, 2.0], [2.0, 8.0])
+    np.testing.assert_array_equal(cut.direction, np.array([0.5, 0.25]))
+    assert cut.direction is cut.direction
+    assert not cut.direction.flags.writeable
+    restored = pickle.loads(pickle.dumps(cut))
+    assert restored == cut
+    np.testing.assert_array_equal(restored.direction, cut.direction)
+    assert not restored.direction.flags.writeable
+    moved = replace(cut, anchor=np.array([0.1, 0.2]))
+    np.testing.assert_array_equal(moved.direction, cut.direction)
+    assert moved != cut
