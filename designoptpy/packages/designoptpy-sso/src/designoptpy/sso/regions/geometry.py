@@ -500,17 +500,21 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
         (np.c_[target.T, -np.ones(dimension)], np.c_[-target.T, -np.ones(dimension)])
     )
     objective = np.r_[np.zeros(n), 1.0]
+    # Only the right-hand side of the inequalities depends on the source vertex.
+    weights_sum = np.r_[np.ones(n), 0.0][None, :]
+    variable_bounds = [(0.0, None)] * (n + 1)
+    solver_options = {"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9}
     distance = 0.0
     for point in source:
         result = linprog(
             objective,
             A_ub=matrix,
             b_ub=np.r_[point, -point],
-            A_eq=np.r_[np.ones(n), 0.0][None, :],
+            A_eq=weights_sum,
             b_eq=[1.0],
-            bounds=[(0.0, None)] * (n + 1),
+            bounds=variable_bounds,
             method="highs",
-            options={"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9},
+            options=solver_options,
         )
         if not result.success:
             raise GeometryUnavailableError(
@@ -643,13 +647,17 @@ def geometry_change(
             )
         )
     if isinstance(prior, CornerRemovalRegion) and isinstance(current, CornerRemovalRegion):
-        first, second = _corner_faces(prior, policy), _corner_faces(current, policy)
+        first = _corner_faces(prior, policy)
+        second = first if current is prior else _corner_faces(current, policy)
         if first.shape != second.shape or not np.array_equal(first[:, 0], second[:, 0]):
             return 1.0
         return float(np.max(np.abs(first[:, 1:] - second[:, 1:]))) if first.size else 0.0
     if isinstance(prior, CornerRemovalRegion) or isinstance(current, CornerRemovalRegion):
         raise ValueError("unsupported mixed candidate geometry comparison")
-    first, second = _convex_vertices(prior, policy), _convex_vertices(current, policy)
+    first = _convex_vertices(prior, policy)
+    # A region compared with itself, as for the final geometry evidence of a run, needs its
+    # description once; the description is a pure function of the region and the policy.
+    second = first if current is prior else _convex_vertices(current, policy)
     _preflight_convex_distance(first, second, policy, symmetric=True)
     return max(_directed_convex_distance(first, second), _directed_convex_distance(second, first))
 
