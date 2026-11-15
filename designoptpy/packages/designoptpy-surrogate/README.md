@@ -343,7 +343,13 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   The best pair is refitted on all rows.
   A pooled score gives each row the same weight, so it is steadier than a mean of fold scores when the folds are small, as early in active learning.
 - With `sample_weight`, the balanced accuracy weights each row.
-- Each fold repeats the class weighting and the standardization on its own training rows.
+- Each fold has its own class weighting and standardization of its own training rows.
+  They do not depend on the trial, so each fold is prepared once and the trials vary only `C` and `s`.
+- `search_workers` (default 1) sets the number of threads that fit the trials. The selected pair and score do not change,
+  because all random draws occur before the trials and the first maximum by trial index wins.
+  A value above 1 requires an integer `random_state` in `two_class_options`, so that no fit draws its seed from a
+  shared random state in schedule order. libsvm releases the interpreter lock: one search on 600 rows took 1.4 s with
+  4 workers instead of 4.7 s, and on 40 rows the threads gave no gain.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.

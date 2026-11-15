@@ -288,6 +288,38 @@ def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -
         train_svm_classifier(designs, labels, two_class_options={"C": 2.0})
 
 
+def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
+    """Three search threads select the pair and the score of the serial search.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Parallel trials changed the selected pair through their schedule, or
+    accepted a shared random state whose draws would depend on that schedule.
+
+    The two overlapping label groups make the trial scores differ, so the first maximum
+    decides the selection. Every random draw of the search occurs before the trials.
+    """
+    designs = np.linspace(0.0, 1.0, 24)[:, None]
+    labels = (designs[:, 0] > 0.4) ^ (np.arange(24) % 7 == 0)
+    options = {"random_state": 3}
+    serial = train_svm_classifier(designs, labels, two_class_options=options)
+    threaded = train_svm_classifier(designs, labels, two_class_options=options, search_workers=3)
+    assert (threaded.box_constraint, threaded.kernel_scale, threaded.search_score) == (
+        serial.box_constraint,
+        serial.kernel_scale,
+        serial.search_score,
+    )
+    with pytest.raises(ValueError, match="integer random_state"):
+        train_svm_classifier(designs, labels, search_workers=2)
+
+
 def test_svm_search_score_ignores_a_zero_weight_row() -> None:
     """A zero observation weight removes a row from the fits and from the search score.
 

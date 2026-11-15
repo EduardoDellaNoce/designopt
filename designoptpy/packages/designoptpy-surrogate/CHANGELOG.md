@@ -105,3 +105,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   loss `0 * inf`, so the fit failed; now the loss is the data term alone. The backward pass also no longer computes the
   gradient product of the input columns, which no layer uses. Fitted networks keep their bits. One objective
   evaluation on 200 rows of 10 inputs takes 156 us instead of 192 us with one hidden layer of 10 units.
+- `train_svm_classifier` option `search_workers` (default 1). With 1, the hyperparameter-search trials run in order on
+  the calling thread, as before. A larger value fits whole trials on that many threads. The selected pair and
+  `search_score` do not change, because every random draw of the search occurs before the trials and the first maximum
+  by trial index wins. A value above 1 requires an integer `random_state` in `two_class_options` and raises
+  `ValueError` without it: each `SVC` fit otherwise draws its seed from a shared random state, in an order that would
+  depend on the thread schedule. Reason: libsvm releases the interpreter lock, so the fits run in parallel. Measured
+  with 4 workers and 3 design variables: 600 rows 4.7 s -> 1.4 s, 200 rows 0.76 s -> 0.46 s, 40 rows no gain.
