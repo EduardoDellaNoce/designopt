@@ -2581,13 +2581,19 @@ class _CountingBowlEvaluator:
         return performance, physical, None
 
 
-def test_default_solver_omits_the_constant_rejection_inequality() -> None:
+@pytest.mark.parametrize("solver", ["scipy-minimize", "SciPy_Minimize"])
+def test_default_solver_omits_the_constant_rejection_inequality(solver: str) -> None:
     """The default solver gets no constraint when the rejection column is constant near the start.
 
     Regression: Prevent finite differences of a constant rejection column from costing model rows,
-    and the omission from skipping the final qualification.
+    also for another accepted spelling of the solver name, and the omission from skipping the
+    final qualification.
 
-    No explicit inputs.
+    Parameters
+    ----------
+    solver : str
+        Spelling of the default solver name. Cases: ``"scipy-minimize"`` and
+        ``"SciPy_Minimize"``, which :func:`solve` selects as the same solver.
 
     Returns
     -------
@@ -2602,7 +2608,9 @@ def test_default_solver_omits_the_constant_rejection_inequality() -> None:
     reuses it, so the model rows do not exceed the objective rows of the solver.
     """
     evaluator = _CountingBowlEvaluator(physical_width=0)
-    result = optimize_performance_score(evaluator, [0.9, 0.9], [-2.0, -2.0], [2.0, 2.0])
+    result = optimize_performance_score(
+        evaluator, [0.9, 0.9], [-2.0, -2.0], [2.0, 2.0], solver=solver
+    )
     assert result.optimization.counts.constraints == 0
     assert evaluator.rows == result.number_of_evaluations <= result.optimization.counts.objective
     assert result.optimization.feasible

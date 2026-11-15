@@ -361,3 +361,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   means do not change. Acquisition scores and SLSQP paths can differ in low-order digits, so seeded runs can differ.
   Reason: the variance needs only the forward solve. With 200 training rows the variance solve took 43 instead of 136 microseconds
   for one query and 665 instead of 984 microseconds for 400 queries.
+- `optimize_performance_score` applies the solver-name rule of `solve` (case and underscores do not matter) before it decides to omit
+  the constant rejection inequality. Before, only the exact spelling `"scipy-minimize"` took the omission path, so `"scipy_minimize"`
+  or `"SciPy-Minimize"` ran the same SLSQP adapter but kept the constant column, whose finite differences cost model rows at every iterate.
+  Result-signal change: runs with another spelling of the default solver now get the same problem as the exact spelling, so their
+  evaluation counts and possibly their returned designs change. The exact spelling is unchanged, and the final qualification still
+  reports a rejected returned design.
