@@ -20,7 +20,7 @@ metadata of every batch in batch order, so the batch size never removes evidence
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, NamedTuple
 
@@ -612,6 +612,52 @@ def projection_row_indices(
         design_space.upper[list(pair)],
     )
     return np.flatnonzero(np.all((samples >= lower) & (samples <= upper), axis=1))
+
+
+def projection_row_indices_by_pair(
+    samples: FloatArray, solution_box: Box, design_space: Box, pairs: Sequence[tuple[int, int]]
+) -> tuple[IntArray, ...]:
+    """Return the input row indices inside the bounds of each selective projection.
+
+    The rows of each pair equal :func:`projection_row_indices`, but the coordinate tests run
+    once for all pairs. A row lies inside the bounds of pair ``(i, j)`` when coordinates
+    ``i`` and ``j`` lie inside the design space and every other coordinate lies inside the
+    solution box.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite full-dimensional input rows.
+    solution_box, design_space : Box
+        Bounds for coordinates outside and inside each pair, respectively.
+    pairs : sequence of tuple[int, int]
+        Pairs of two distinct displayed coordinate indices.
+
+    Returns
+    -------
+    tuple of IntArray
+        Increasing zero-based input row indices of each pair, in pair order.
+
+    Notes
+    -----
+    The function counts, for each row, the coordinates outside the solution box. A row
+    belongs to pair ``(i, j)`` when this count, less the outside tests of ``i`` and ``j``, is
+    zero, so no other coordinate is outside, and ``i`` and ``j`` lie inside the design space.
+    The comparisons are the same as in :func:`projection_row_indices` and the count is an
+    integer, so the selected rows are identical. The work is one pass over the matrix plus one
+    pass over the rows per pair, instead of one pass over the matrix per pair.
+    """
+    outside_box = ~((samples >= solution_box.lower) & (samples <= solution_box.upper))
+    inside_space = (samples >= design_space.lower) & (samples <= design_space.upper)
+    outside_count = np.count_nonzero(outside_box, axis=1)
+    return tuple(
+        np.flatnonzero(
+            (outside_count - outside_box[:, first] - outside_box[:, second] == 0)
+            & inside_space[:, first]
+            & inside_space[:, second]
+        )
+        for first, second in pairs
+    )
 
 
 def select_projection_evidence(

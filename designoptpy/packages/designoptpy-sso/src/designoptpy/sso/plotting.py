@@ -1649,7 +1649,7 @@ def evaluate_selective_projection(
         classify_projection_evaluation,
         evaluate_projection_batches,
         evaluate_projection_pair,
-        projection_row_indices,
+        projection_row_indices_by_pair,
         projection_samples,
         select_projection_evidence,
     )
@@ -1696,9 +1696,7 @@ def evaluate_selective_projection(
         supplied = as_float_array(design_samples, name="design_samples", ndim=2)
         if supplied.shape[1] != design_space.dimension or np.any(~np.isfinite(supplied)):
             raise ValueError("design_samples must contain finite full-dimensional input rows")
-        source_indices = tuple(
-            projection_row_indices(supplied, solution_box, design_space, pair) for pair in pairs
-        )
+        source_indices = projection_row_indices_by_pair(supplied, solution_box, design_space, pairs)
         if len(supplied) == 0:
             raise ValueError("design_samples must contain at least one input row")
         source_evaluation = evaluate_projection_batches(
