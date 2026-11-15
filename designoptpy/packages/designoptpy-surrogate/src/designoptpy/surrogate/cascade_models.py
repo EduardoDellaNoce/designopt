@@ -181,10 +181,10 @@ class CascadeForwardSurrogate:
         The method reads the optimizer options, nonconvergence policy, hidden-layer
         sizes, activation, iteration cap, regularization, tolerance, initial weight
         scale, random source, and prediction block size. Layer sizes, the iteration cap,
-        and a prediction block size are positive integers. Regularization is nonnegative finite; tolerance and initial scale are
-        positive finite. A random source is a Generator, a nonnegative integer seed, or
-        None. These checks preserve the configured training policy without claiming the
-        later optimizer will converge.
+        and a prediction block size are positive integers. Regularization is nonnegative
+        finite; tolerance and initial scale are positive finite. A random source is a
+        Generator, a nonnegative integer seed, or None. These checks preserve the
+        configured training policy without claiming the later optimizer will converge.
 
         Returns
         -------
