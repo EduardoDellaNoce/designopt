@@ -268,9 +268,12 @@ Cost searches:
 - The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
   Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
   In a small run, step 5 took 0.02 s instead of 5.6 s.
-- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder.
-  Their assignments and costs do not change, but the run times of the later runs then no longer describe independent runs.
+- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder and their solved assignments
+  (`optimize_component_product_family_metaheuristic_runs` with `share_solved_assignments=True`).
+  Their assignments and costs do not change, but the run times and work counters of the later runs then no longer describe independent runs.
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
+  With five runs per component (population 5, 20 generations, 50 evaluations per cost search) on regions of 10 iterations with 100 samples,
+  step 6 with the shared finder alone made 631 assignment evaluations in about 37 s; with the shared solved assignments too, 226 in about 14 s.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 

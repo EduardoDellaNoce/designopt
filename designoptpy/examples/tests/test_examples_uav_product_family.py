@@ -36,10 +36,12 @@ from examples.application_examples.uav_product_family import (
     UavFamilyOptions,
     UavFamilyResult,
     assignment_cost,
+    candidate_regions,
     component_hull_rows,
     grow_solution_spaces,
     hybrid_family_optimizer,
     memoized_common_design,
+    metaheuristic_study,
     run,
     unit_stream,
 )
@@ -405,6 +407,61 @@ def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamily
         np.testing.assert_array_equal(
             np.asarray(pooled.component.final_component_measure),
             np.asarray(serial.component.final_component_measure),
+        )
+
+
+def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """Step 6 with shared answers selects the same assignments at the same costs.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study; its regions and component family feed step 6.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The commonality and cost searches of step 6 are deterministic, and each run draws from
+    its own stream. A run that reads the answers of an earlier run therefore makes the
+    genetic decisions of an independent run. Both genetic runs of a component start with
+    the all-shared and the all-unshared assignment, so the second run reuses at least these
+    answers and makes fewer assignment evaluations.
+
+    Regression: a study flag that changes a selected assignment or cost of step 6, or that
+    does not reach the shared store of solved assignments.
+    """
+    assert tiny_study.solution_spaces is not None and tiny_study.component_family is not None
+    regions = [
+        tuple(candidate_regions(space.component)[index] for space in tiny_study.solution_spaces)
+        for index in range(len(QUADROTOR_COMPONENTS))
+    ]
+    studies = [
+        metaheuristic_study(
+            tiny_study.problem,
+            regions,
+            tiny_study.component_family,
+            replace(_TINY_STUDY, number_metaheuristic_runs=2, share_metaheuristic_answers=share),
+            4,
+        )
+        for share in (False, True)
+    ]
+    independent, shared = studies
+    for alone, together in zip(independent, shared, strict=True):
+        for first, reused in zip(alone.runs, together.runs, strict=True):
+            assert reused.candidate.assignment == first.candidate.assignment
+            assert reused.candidate.optimization.cost == first.candidate.optimization.cost
+        np.testing.assert_array_equal(
+            together.finite_cost_assignments, alone.finite_cost_assignments
+        )
+        assert (
+            together.runs[1].diagnostics.assignment_evaluations
+            < alone.runs[1].diagnostics.assignment_evaluations
         )
 
 

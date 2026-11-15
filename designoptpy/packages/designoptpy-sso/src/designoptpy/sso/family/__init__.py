@@ -96,6 +96,7 @@ from designoptpy.sso.family.component_optimization import (
     component_product_family_constraints,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
+    optimize_component_product_family_metaheuristic_runs,
 )
 from designoptpy.sso.family.grouping import (
     CliqueSearchOptions,
@@ -187,6 +188,7 @@ __all__: list[str] = [
     "optimize_box_product_family_exhaustive",
     "optimize_component_product_family_exhaustive",
     "optimize_component_product_family_metaheuristic",
+    "optimize_component_product_family_metaheuristic_runs",
     "polyhedral_intersection",
     "random_compatible_groups",
     "restricted_assignment_schemes",

@@ -166,3 +166,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
   now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
   per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.
+- `UavFamilyOptions.share_metaheuristic_answers=True` now also shares the solved assignments between the genetic runs of one component in step 6
+  (`optimize_component_product_family_metaheuristic_runs` with `share_solved_assignments=True`). Before, the flag shared only the commonality
+  searches, and every run solved each assignment again. Assignments, designs, and costs do not change. Tradeoff, as before: the run times and the
+  work counters of the later runs no longer describe independent runs, so the default stays off. Step 6 now runs the runs of each component in one
+  library call with either setting, and the run time of each run is the time that the library records (`diagnostics.elapsed_seconds`).
+  With five runs per component on regions of 10 iterations with 100 samples and 50 evaluations per cost search, step 6 with the flag made
+  226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.

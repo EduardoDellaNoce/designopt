@@ -114,7 +114,7 @@ from designoptpy.sso.family import (
     find_common_design,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
-    optimize_component_product_family_metaheuristic,
+    optimize_component_product_family_metaheuristic_runs,
     validate_component_commonality,
     vectors_for_assignment_schemes,
 )
@@ -301,10 +301,11 @@ class UavFamilyOptions:
         Largest number of genetic algorithm generations.
     share_metaheuristic_answers : bool, default=False
         Let the genetic algorithm runs of one component (step 6) share the answers of their
-        commonality searches. The search is deterministic, so the assignments, designs, and
-        costs do not change. The run times of the later runs then no longer describe
-        independent runs, which the run-time summary of step 6 reports; this is why the
-        default is off.
+        commonality searches and their solved assignments, so a later run repeats no search
+        and no cost solve of an earlier run. Both searches are deterministic, so the
+        assignments, designs, and costs do not change. The run times of the later runs then
+        no longer describe independent runs, which the run-time summary of step 6 reports;
+        this is why the default is off. The work counters of the later runs fall too.
     workers : int, default=1
         Worker processes of step 2. ``1`` grows the solution spaces of the products one after
         another in this process. A larger value grows them in a process pool, at most one
@@ -2619,26 +2620,28 @@ def metaheuristic_study(
     the assignments without enumerating them. Each proposed assignment gets a commonality
     check and the cost search of step 3 (:func:`hybrid_family_optimizer`). Repeated runs show
     how reproducible the random search is; they prove no global optimum. Each run has its own
-    stream, so no run depends on the draws of another run. The runs still run one after
-    another: a run result holds local functions of the cost search, so a worker process
-    could not return it. The family check of
+    stream, so no run depends on the draws of another run. One call of
+    :func:`~designoptpy.sso.family.optimize_component_product_family_metaheuristic_runs` runs
+    the runs of one component one after another and records the time of each run. The runs
+    still run in this process: a run result holds local functions of the cost search, so a
+    worker process could not return it. The family check of
     these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
     default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
     hull rows to the linear-program test. With ``share_metaheuristic_answers``, the runs of one
-    component share one memoizing finder (:func:`memoized_common_design`), so a later run does
-    not repeat a commonality search of an earlier run; its run time then counts only its new
-    searches.
+    component share one memoizing finder (:func:`memoized_common_design`) and the solved
+    assignments of their call (``share_solved_assignments``). A later run then repeats no
+    commonality search and no cost solve of an earlier run; its run time counts only its new
+    work.
     """
     studies: list[ComponentMetaheuristic] = []
     genetic = AssignmentGeneticOptions(
         population_size=settings.metaheuristic_population_size,
         generations=settings.metaheuristic_generations,
     )
+    number_runs = settings.number_metaheuristic_runs
     for component, (name, regions, family) in enumerate(
         zip(COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True)
     ):
-        runs: list[MetaheuristicFamilyResult] = []
-        elapsed = np.zeros(settings.number_metaheuristic_runs)
         common_design: CommonDesignOptions | CommonDesignFinder = common_design_options(
             problem, name, settings, with_constraint=False
         )
@@ -2651,34 +2654,28 @@ def metaheuristic_study(
                     feasibility_tolerance=settings.constraint_tolerance,
                 )
             )
-        for index in range(settings.number_metaheuristic_runs):
-            print(
-                f"Metaheuristic: component {name}, run {index + 1} of "
-                f"{settings.number_metaheuristic_runs}.",
-                flush=True,
-            )
-            started = time.perf_counter()
-            runs.append(
-                optimize_component_product_family_metaheuristic(
-                    _cost_function(problem, name),
-                    regions,
-                    metaheuristic_options=genetic,
-                    optimizer=hybrid_family_optimizer,
-                    optimizer_options={
-                        "max_evaluations": settings.family_max_evaluations,
-                        "constraint_tolerance": settings.constraint_tolerance,
-                        "constraint_backoff": settings.constraint_backoff,
-                        "refinement_iterations": settings.refinement_iterations,
-                    },
-                    constraint_function=hull_constraint(
-                        name, data_folder=settings.feasibility_data_folder
-                    ),
-                    common_design=common_design,
-                    rng=unit_stream(entropy, METAHEURISTIC_STREAM, component, index),
-                    feasibility_tolerance=settings.constraint_tolerance,
-                )
-            )
-            elapsed[index] = time.perf_counter() - started
+        runs = optimize_component_product_family_metaheuristic_runs(
+            _cost_function(problem, name),
+            regions,
+            rngs=[
+                unit_stream(entropy, METAHEURISTIC_STREAM, component, index)
+                for index in range(number_runs)
+            ],
+            share_solved_assignments=settings.share_metaheuristic_answers,
+            metaheuristic_options=genetic,
+            optimizer=hybrid_family_optimizer,
+            optimizer_options={
+                "max_evaluations": settings.family_max_evaluations,
+                "constraint_tolerance": settings.constraint_tolerance,
+                "constraint_backoff": settings.constraint_backoff,
+                "refinement_iterations": settings.refinement_iterations,
+            },
+            constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
+            common_design=common_design,
+            feasibility_tolerance=settings.constraint_tolerance,
+            run_started=functools.partial(_print_run_start, name, number_runs),
+        )
+        elapsed = np.array([run.diagnostics.elapsed_seconds for run in runs], dtype=np.float64)
         counts = np.array(
             [
                 sum(1 for answer in run.assignment_results if np.isfinite(answer.cost))
@@ -2693,8 +2690,28 @@ def metaheuristic_study(
             counts,
             None if best_exhaustive is None else float(best_exhaustive.optimization.cost),
         )
-        studies.append(ComponentMetaheuristic(name, tuple(runs), elapsed, counts, statistics))
+        studies.append(ComponentMetaheuristic(name, runs, elapsed, counts, statistics))
     return tuple(studies)
+
+
+def _print_run_start(name: ComponentName, number_runs: int, index: int) -> None:
+    """Print the progress line of one genetic algorithm run of step 6 when it starts.
+
+    Parameters
+    ----------
+    name : ComponentName
+        Component type of the run.
+    number_runs : int
+        Runs per component.
+    index : int
+        Zero-based run index.
+
+    Returns
+    -------
+    None
+        No return value; the line goes to standard output at once.
+    """
+    print(f"Metaheuristic: component {name}, run {index + 1} of {number_runs}.", flush=True)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
