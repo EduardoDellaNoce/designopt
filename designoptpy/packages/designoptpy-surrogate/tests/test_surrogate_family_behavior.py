@@ -1003,6 +1003,60 @@ def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
     assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-12)
 
 
+def test_default_nonlinear_seeds_and_fallbacks_use_each_outputs_linear_fit() -> None:
+    """Each output's inferred seed and linear fallback come from that output's own data.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The outputs ``1 + 2x`` and ``3 - x`` are exactly linear, so their intercept-plus-linear
+    least-squares fits are ``[1, 2]`` and ``[3, -1]``. The inferred seed starts with these
+    coefficients. The optimizer never converges, so both outputs use the linear fallback, which
+    is the same fit.
+
+    Regression: Prevent the shared multi-output seed solve from giving an output the seed or the
+    fallback of another output.
+    """
+    x = np.linspace(-1.0, 2.0, 6)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0], 3.0 - x[:, 0]))
+    seeds: list[np.ndarray] = []
+
+    def failing_optimizer(
+        residual: Callable[[np.ndarray], np.ndarray], initial: np.ndarray, **options: object
+    ) -> SimpleNamespace:
+        """Record the seed and report nonconvergence.
+
+        Parameters
+        ----------
+        residual : Callable[[np.ndarray], np.ndarray]
+            Residual callback of one output; not evaluated.
+        initial : np.ndarray
+            Inferred seed of the output, recorded in ``seeds``.
+        **options : object
+            Least-squares options; unused.
+
+        Returns
+        -------
+        SimpleNamespace
+            ``SimpleNamespace(success=False, x=initial.copy(), message='controlled stop')``.
+        """
+        del residual, options
+        seeds.append(initial.copy())
+        return SimpleNamespace(success=False, x=initial.copy(), message="controlled stop")
+
+    model = NonlinearSurrogate(optimizer=failing_optimizer).fit(x, y)
+    assert_allclose([seed[:2] for seed in seeds], [[1.0, 2.0], [3.0, -1.0]], atol=1e-12)
+    assert model.used_fallback == (True, True)
+    assert model.fit_failure_kinds == ("convergence", "convergence")
+    assert_allclose(model.parameters, [[1.0, 2.0], [3.0, -1.0]], atol=1e-12)
+
+
 def test_custom_nonlinear_model_requires_initial_parameters_at_construction() -> None:
     """The automatic seed describes only the default quadratic model, so construction fails.
 

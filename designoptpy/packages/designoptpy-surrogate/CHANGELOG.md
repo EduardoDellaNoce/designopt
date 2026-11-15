@@ -240,3 +240,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   fallback. Reason: the covariance-plus-gradient step of 150 rows in 6 variables takes 2.1 ms instead of 2.6 ms
   (exponential), 2.4 ms instead of 3.1 ms (Matern 3/2), 2.5 ms instead of 2.8 ms (Matern 5/2), and 5.2 ms instead
   of 5.5 ms (rational quadratic). A whole default family-selection fit of 40 rows changed within the timing noise.
+- Result-signal change: the inferred seed of the default `NonlinearSurrogate` model solves the intercept-plus-linear
+  least-squares problem once, with every output as a right-hand side, and the linear fallback of an output reuses its
+  column. Before, the fit solved one least-squares problem per output. The multi-column solve rounds differently, so the
+  seeds change in the last bits (at most 1.7e-16 in the measurement) and the fitted parameters at rounding level (at
+  most 1.1e-15); near an evaluation limit the convergence result and `used_fallback` can change. The rank decision
+  depends only on the design matrix, so it does not change. Explicit `initial_parameters` keep one solve per fallback
+  output. Reason: the seed solves of 20 outputs take 0.12 ms instead of 1.5 ms with 200 rows in 5 variables, and
+  1.4 ms instead of 11 ms with 2,000 rows in 10 variables.
