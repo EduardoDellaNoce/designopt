@@ -9,17 +9,19 @@ Pareto entry point returns a MappedParetoResult with the reconstructed archive i
 matrices hold performance and physical feasibility measures. The mapping and evaluator interfaces
 are the core protocols ``designoptpy.core.BottomUpMapping`` and
 ``designoptpy.core.DesignEvaluator``.
-The workflow restores fixed design coordinates before it calls the mapping and reuses its latest
-response. The shared response cache avoids duplicate model work across objective and constraint
-requests. Only a request with exactly the latest free-coordinate matrix reuses that response.
-This reuse assumes a deterministic mapping. ``noisy_repeat_evaluations=True`` disables it and
-qualifies the returned design with one fresh final observation.
+The workflow restores fixed design coordinates before it calls the mapping and reuses stored
+responses. The shared response cache avoids duplicate model work across objective and constraint
+requests. It stores the latest ``response_cache_size`` distinct free-coordinate request matrices
+(by default only the latest one). Only a request with exactly a stored matrix reuses its
+response. This reuse assumes a deterministic mapping. ``noisy_repeat_evaluations=True`` disables
+it and qualifies the returned design with one fresh final observation.
 
 Here, feasible means that the configured optimization constraints are satisfied.
 """
 
 from __future__ import annotations
 
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -225,13 +227,15 @@ def optimize_quantities_of_interest(
     evaluation_budget: EvaluationBudget | None = None,
     noisy_repeat_evaluations: bool = False,
     constraint_tolerance: float | None = None,
+    response_cache_size: int = 1,
 ) -> MappedOptimizationResult:
     """Optimize arbitrary quantities derived from one cached bottom-up response.
 
     The function returns a full reconstructed candidate from a solver that varies only free
     design coordinates. It maps objective and constraint values from performance and physical
-    response arrays. It reuses the last response only for an identical free-coordinate matrix.
-    It retains records independently of that cache.
+    response arrays. It reuses a stored response only for an identical free-coordinate matrix.
+    By default it stores only the latest response. It retains records independently of that
+    cache.
 
     The function retains raw infinite requirement signals. A positive-infinity response rejects
     its row. Mappers receive only nonrejected rows. Multiple objective columns retain solver
@@ -244,9 +248,10 @@ def optimize_quantities_of_interest(
     Ordinary mapper outputs remain finite; NaN always raises an error.
 
     Bottom-up mapping calculates model responses from design coordinates.
-    The cache stores the last input and response so identical requests can reuse model work.
+    The cache stores the latest ``response_cache_size`` distinct inputs and their responses, so
+    identical requests can reuse model work.
     Saving the response for identical requests is caching. It assumes a deterministic mapping.
-    A row subset of the latest batch is a new request, so it evaluates the mapping again. This
+    A row subset of a stored batch is a new request, so it evaluates the mapping again. This
     rule never pairs a row with the metadata of another batch.
 
     With ``noisy_repeat_evaluations=True``, every solver request evaluates the mapping again.
@@ -301,7 +306,7 @@ def optimize_quantities_of_interest(
     response_retention : {"none", "metrics", "all"}, default="metrics"
         The value selects whether the workflow retains no responses, first/final responses, or
         every uncached response.
-        This control is independent of solver history and latest-response caching.
+        This control is independent of solver history and response caching.
     maximum_response_records : int or None
         Optional hard cap on retained records in ``all`` mode; the workflow keeps the newest
         records when full. Actual evaluated rows are always counted.
@@ -324,6 +329,17 @@ def optimize_quantities_of_interest(
         alike. That tolerance is the ``constraint_tolerance`` that the result records (a Bayesian
         override). Otherwise it is the tolerance of the workflow's constraint source, 1e-6. An
         explicit value applies to the final observation only. Deterministic mode does not use it.
+    response_cache_size : int, default=1
+        Positive number of distinct solver request matrices whose responses the cache stores.
+        The default 1 reuses only the latest request. A larger store also serves a request that
+        repeats an older one. For example, a gradient solver estimates the objective gradient
+        and then the constraint Jacobian by finite differences over the same probe designs. A
+        size of ``2 * n_free + 1``, with ``n_free`` free coordinates, lets the constraint sweep
+        reuse the objective sweep of one central difference. The reuse assumes a deterministic
+        mapping. Noisy mode never reuses a response. For a deterministic mapping, the design,
+        objective, and status stay the same. ``number_of_evaluations`` falls, ``evaluations``
+        holds fewer records, and ``final_evaluation`` can be an earlier record of the same
+        design. The store keeps up to this many records in memory.
 
     Returns
     -------
@@ -337,7 +353,7 @@ def optimize_quantities_of_interest(
     ValueError
         The inputs are invalid, or ``solver`` is ``"pareto-search"``. A mapper returns a value
         that its callback kind does not allow, or ``constraint_tolerance`` is negative or not
-        finite.
+        finite. ``response_cache_size`` is not a positive integer.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean or ``fixed_variables`` is not a boolean
         mask.
@@ -345,7 +361,7 @@ def optimize_quantities_of_interest(
     Notes
     -----
     Final qualification checks the selected observation, independently of solver completion
-    flags. In deterministic mode, the selected observation is the latest response when it
+    flags. In deterministic mode, the selected observation is a stored response when one
     describes exactly the returned design; otherwise the workflow observes that design once
     more. ``final_evaluation`` keeps that record. A Bayesian result supplies its selected
     observation by index instead and needs no model row. A raw ``+inf`` rejection then sets
@@ -387,6 +403,7 @@ def optimize_quantities_of_interest(
         evaluation_budget=evaluation_budget,
         noisy_repeat_evaluations=noisy_repeat_evaluations,
         constraint_tolerance=constraint_tolerance,
+        response_cache_size=response_cache_size,
     )
 
 
@@ -406,19 +423,20 @@ def optimize_quantities_of_interest_pareto(
     evaluation_budget: EvaluationBudget | None = None,
     noisy_repeat_evaluations: bool = False,
     constraint_tolerance: float | None = None,
+    response_cache_size: int = 1,
 ) -> MappedParetoResult:
     """Approximate the Pareto front of quantities derived from one cached bottom-up response.
 
     The function runs ``pareto-search`` on the mapped objective columns and returns the
     reconstructed archive. The objective mapper returns two or more columns, one per minimized
     quantity, so the search keeps the objectives separate instead of scalarizing them. Constraint
-    mappers, raw rejection, the latest-response cache, and response retention follow
+    mappers, raw rejection, the response cache, and response retention follow
     :func:`optimize_quantities_of_interest`. The cache assumes a deterministic mapping, unless
     ``noisy_repeat_evaluations`` is True.
 
     After the search, the workflow observes the archive designs once and qualifies each row:
 
-    1. The workflow observes the archive. Deterministic mode reuses the latest response when it
+    1. The workflow observes the archive. Deterministic mode reuses a stored response when it
        holds exactly these rows. Noisy mode observes every archive design once more.
     2. It rejects each row with a raw ``+inf`` response: ``rejected`` is True and its objective
        row is positive infinity.
@@ -478,6 +496,10 @@ def optimize_quantities_of_interest_pareto(
         the mapped inequality residuals and to the absolute mapped equality residuals of each
         archive row. None uses the tolerance of the Pareto search's own feasibility verdict,
         the workflow's constraint-source tolerance 1e-6. Deterministic mode does not use it.
+    response_cache_size : int, default=1
+        Positive number of distinct solver request matrices whose responses the cache stores,
+        as for :func:`optimize_quantities_of_interest`. The default 1 reuses only the latest
+        request.
 
     Returns
     -------
@@ -491,7 +513,7 @@ def optimize_quantities_of_interest_pareto(
     ValueError
         The inputs are invalid, or the objective mapper returns fewer than two columns. A mapper
         returns a value that its callback kind does not allow, or ``constraint_tolerance`` is
-        negative or not finite.
+        negative or not finite. ``response_cache_size`` is not a positive integer.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean.
 
@@ -512,6 +534,7 @@ def optimize_quantities_of_interest_pareto(
         response_retention,
         maximum_response_records,
         noisy=noisy_repeat_evaluations,
+        cache_size=response_cache_size,
     )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray:
@@ -664,6 +687,7 @@ def _optimize_mapped_quantities(
     constraint_tolerance: float | None = None,
     physical_feasibility_check: bool = False,
     omit_constant_rejection: bool = False,
+    response_cache_size: int = 1,
 ) -> MappedOptimizationResult:
     """Run the shared mapped workflow with an optionally known objective width.
 
@@ -714,7 +738,7 @@ def _optimize_mapped_quantities(
     response_retention : {'none', 'metrics', 'all'}
         The value selects no response history, mapped metrics only, or all observed measures and
         metadata.
-        The default retains metrics. Deterministic latest-response reuse works under every policy.
+        The default retains metrics. Deterministic stored-response reuse works under every policy.
     maximum_response_records : int | None
         Optional positive cap on retained response records. None retains every selected record.
     evaluation_budget : EvaluationBudget | None
@@ -735,6 +759,9 @@ def _optimize_mapped_quantities(
         inequality is the only constraint and is constant near the start; see
         :func:`_rejection_inequality_is_uninformative`. Only the performance-score entry point
         passes True, for the default gradient solver.
+    response_cache_size : int
+        Positive number of distinct request matrices whose responses the cache stores. The
+        default 1 stores only the latest request.
 
     Returns
     -------
@@ -745,8 +772,8 @@ def _optimize_mapped_quantities(
     Raises
     ------
     ValueError
-        The solver returns a Pareto result, or ``constraint_tolerance`` is negative or not
-        finite.
+        The solver returns a Pareto result, ``constraint_tolerance`` is negative or not finite,
+        or ``response_cache_size`` is not a positive integer.
     TypeError
         ``noisy_repeat_evaluations`` is not a boolean.
     """
@@ -762,6 +789,7 @@ def _optimize_mapped_quantities(
         maximum_response_records,
         objective_width=objective_width,
         noisy=noisy_repeat_evaluations,
+        cache_size=response_cache_size,
     )
 
     def mapped_objective(free_points: FloatArray) -> FloatArray | float:
@@ -769,7 +797,7 @@ def _optimize_mapped_quantities(
 
         The function restores fixed coordinates through the response cache. It passes
         performance and physical feasibility measures to ``objective``. The cache avoids
-        reevaluating repeated identical free-coordinate matrices, except in noisy mode.
+        reevaluating a stored identical free-coordinate matrix, except in noisy mode.
 
         Parameters
         ----------
@@ -884,6 +912,7 @@ def optimize_performance_score(
     maximum_response_records: int | None = None,
     evaluation_budget: EvaluationBudget | None = None,
     noisy_repeat_evaluations: bool = False,
+    response_cache_size: int = 1,
 ) -> MappedOptimizationResult:
     """Minimize performance-deficit score subject to physical feasibility.
 
@@ -961,6 +990,11 @@ def optimize_performance_score(
         Request independent evaluator observations, as for
         :func:`optimize_quantities_of_interest`. The final check of the fresh observation is
         no raw ``+inf`` rejection and every raw physical deficit at most zero.
+    response_cache_size : int, default=1
+        Positive number of distinct solver request matrices whose responses the cache stores,
+        as for :func:`optimize_quantities_of_interest`. The default 1 reuses only the latest
+        request. A size of ``2 * n_free + 1`` lets the finite-difference sweep of the physical
+        residuals reuse the objective sweep over the same probe designs.
 
     Returns
     -------
@@ -1108,20 +1142,22 @@ def optimize_performance_score(
         noisy_repeat_evaluations=noisy_repeat_evaluations,
         physical_feasibility_check=True,
         omit_constant_rejection=default_gradient_solver,
+        response_cache_size=response_cache_size,
     )
 
 
 class _ResponseCache:
-    """Latest-response cache shared by mapped objectives and constraints.
+    """Bounded exact-request response cache shared by mapped objectives and constraints.
 
-    The cache retains the latest exact free-coordinate matrix and its reconstructed mapping
-    response.
-    Only an identical request reuses the cached response. Any other request, including a row
-    subset or a reordering of the latest batch, evaluates the mapping and increases the model
-    row count. Exact-matrix reuse is correct under the deterministic-mapping assumption, and a
-    reused record always pairs its rows with the metadata of their own batch. In noisy mode the
-    cache never reuses a response. Retention policy controls saved records separately from the
-    live cache.
+    The cache stores the responses of the most recent distinct free-coordinate request
+    matrices, up to ``cache_size`` of them. The default size 1 stores only the latest request.
+    Only an identical request matrix reuses a stored response. Any other request, including a
+    row subset or a reordering of a stored batch, evaluates the mapping and increases the model
+    row count. When the store is full, a new request evicts the stored request that was used
+    least recently. This rule is least-recently-used (LRU) eviction. Exact-matrix reuse is
+    correct under the deterministic-mapping assumption, and a reused record always pairs its
+    rows with the metadata of their own batch. In noisy mode the cache never reuses a response.
+    Retention policy controls saved records separately from the live cache.
     """
 
     def __init__(
@@ -1134,14 +1170,15 @@ class _ResponseCache:
         *,
         objective_width: int | None = None,
         noisy: bool = False,
+        cache_size: int = 1,
     ) -> None:
-        """Validate response retention and initialize the latest-response state.
+        """Validate response retention and the cache size, and initialize the empty store.
 
         The constructor copies the fixed-coordinate reference design and stores an optional known
         objective width.
         An empty start (zero initial rows) has no fixed coordinate, so its reference row is a
         placeholder that :meth:`expand` always overwrites. Retained records and callback row
-        totals remain separate from the reusable latest response. ``noisy`` True disables reuse.
+        totals remain separate from the stored responses. ``noisy`` True disables reuse.
 
         Parameters
         ----------
@@ -1153,7 +1190,7 @@ class _ResponseCache:
         fixed : np.ndarray
             Boolean mask with shape (n_variables,). True identifies fixed coordinates.
         retention : {'none', 'metrics', 'all'}
-            Response-history policy. Latest-response reuse remains available for deterministic
+            Response-history policy. Stored-response reuse remains available for deterministic
             callbacks under every policy.
         maximum_records : int | None
             Positive retained-record cap, or None for no cap.
@@ -1162,12 +1199,20 @@ class _ResponseCache:
         noisy : bool
             When true, the cache disables identical-request reuse, because repeated observations
             can differ.
+        cache_size : int, default=1
+            Positive number of distinct request matrices whose responses the cache stores.
 
         Returns
         -------
         None
             The constructor initializes the reference design, optional objective width, empty
-            history, and zero evaluated-row count.
+            store, empty history, and zero evaluated-row count.
+
+        Raises
+        ------
+        ValueError
+            ``retention`` is not a known policy, or ``maximum_records`` or ``cache_size`` is not
+            a positive integer.
         """
         if retention not in ("none", "metrics", "all"):
             raise ValueError("response_retention must be none, metrics, or all")
@@ -1177,15 +1222,21 @@ class _ResponseCache:
             or maximum_records < 1
         ):
             raise ValueError("maximum_response_records must be a positive integer or None")
+        if isinstance(cache_size, bool) or not isinstance(cache_size, int) or cache_size < 1:
+            raise ValueError("response_cache_size must be a positive integer")
         self.response = response
         self.initial = initial[0].copy() if initial.shape[0] else np.zeros(fixed.shape[0])
         self.fixed = fixed
         self.noisy = noisy
-        self.last_free: FloatArray | None = None
-        self.last_record: ResponseRecord | None = None
-        self.history: list[ResponseRecord] = []
+        self.cache_size = cache_size
+        # Stored responses keyed by the exact request matrix, least recently used first.
+        self.store: OrderedDict[tuple[tuple[int, ...], bytes], ResponseRecord] = OrderedDict()
+        # In all mode, a bounded queue keeps the newest maximum_records records; an append to a
+        # full queue drops the oldest record in constant time. Metrics mode keeps two records.
+        self.history: deque[ResponseRecord] = deque(
+            maxlen=maximum_records if retention == "all" else None
+        )
         self.retention = retention
-        self.maximum_records = maximum_records
         self.number_of_evaluations = 0
         self.responses_truncated = False
         self.mapper_widths: dict[str, int] = (
@@ -1214,14 +1265,15 @@ class _ResponseCache:
         return full
 
     def evaluate(self, free_points: object, *, fresh: bool = False) -> ResponseRecord:
-        """Evaluate a full mapped response, reusing the latest response for an identical request.
+        """Evaluate a full mapped response, reusing a stored response for an identical request.
 
-        The method returns the cached response when the free-coordinate matrix equals the latest
-        evaluated matrix exactly; equal values match, including positive and negative zero.
-        Otherwise it evaluates and normalizes a new full response. Noisy mode and ``fresh=True``
-        always evaluate a new response. The method counts only uncached model rows and retains
-        records under the none, metrics, or all policy. Metrics keeps the first and most recent
-        records; a finite all-mode cap discards older records.
+        The method returns the stored response when the free-coordinate matrix equals a stored
+        request matrix exactly; equal values match, including positive and negative zero.
+        Otherwise it evaluates and normalizes a new full response and stores it. When the store
+        then holds more than ``cache_size`` requests, the least recently used request leaves it.
+        Noisy mode and ``fresh=True`` always evaluate a new response. The method counts only
+        uncached model rows and retains records under the none, metrics, or all policy. Metrics
+        keeps the first and most recent records; a finite all-mode cap discards older records.
 
         Parameters
         ----------
@@ -1234,24 +1286,36 @@ class _ResponseCache:
         -------
         ResponseRecord
             Expanded full designs, normalized performance and physical arrays,
-            and optional metadata; a reused request returns the cached record itself.
+            and optional metadata; a reused request returns the stored record itself.
+
+        Notes
+        -----
+        The key of a request is its shape and the bytes of its values. ``as_points`` admits
+        only finite float64 values. Two finite floats are equal exactly when their bits are
+        equal, except for the two signed zeros, and adding 0.0 turns -0.0 into +0.0. Two
+        requests therefore have the same key exactly when ``np.array_equal`` holds for them.
         """
         free = as_points(free_points, dimension=int(np.count_nonzero(~self.fixed)))
+        key = (free.shape, (free + 0.0).tobytes())
         reusable = not (fresh or self.noisy)
-        if reusable and self.last_free is not None and np.array_equal(free, self.last_free):
-            assert self.last_record is not None
-            return self.last_record
+        if reusable and key in self.store:
+            self.store.move_to_end(key)
+            return self.store[key]
         designs = self.expand(free)
         performance, physical, metadata = self.response(designs)
         record = ResponseRecord(designs, performance, physical, metadata)
-        self.last_free = free.copy()
-        self.last_record = record
+        if not self.noisy:
+            # A fresh observation replaces the stored response of the same request.
+            self.store[key] = record
+            self.store.move_to_end(key)
+            if len(self.store) > self.cache_size:
+                self.store.popitem(last=False)
         self.number_of_evaluations += designs.shape[0]
         if self.retention == "all":
-            self.history.append(record)
-            if self.maximum_records is not None and len(self.history) > self.maximum_records:
-                del self.history[0]
+            if len(self.history) == self.history.maxlen:
+                # The append below drops the oldest retained record.
                 self.responses_truncated = True
+            self.history.append(record)
         elif self.retention == "metrics":
             if len(self.history) < 2:
                 self.history.append(record)
@@ -1312,8 +1376,8 @@ def _rejection_inequality_is_uninformative(
     -----
     The rejection column is +1 for a rejected row and -1 otherwise. Near an accepted interior
     start it is the constant -1, so it carries no information. A gradient solver still estimates
-    its derivatives by finite differences at every iterate, and the latest-response cache reuses
-    only an identical request, so those probes cost model rows. Without the column, a row that
+    its derivatives by finite differences at every iterate, and the response cache reuses only
+    an identical stored request, so those probes cost model rows. Without the column, a row that
     the model rejects during the solve is seen only through the objective placeholder 1. The
     final qualification of the returned design still reads its raw response and reports
     REJECTED_DESIGN with the objective ``+inf``. A start on a bound is excluded, because a
@@ -1562,7 +1626,7 @@ def _qualify_rejection_evidence(
     - A Bayesian result identifies its selected observation by index. The function reads its
       residuals in ``selected_constraints`` and does not evaluate the model again.
     - Another result uses the response of the returned design. The cache reuses that response
-      when the latest request was exactly that design. Otherwise the deterministic mapping is
+      when a stored request is exactly that design. Otherwise the deterministic mapping is
       observed once more.
 
     The function inspects the unweighted rejection column independently of a Bayesian tolerance

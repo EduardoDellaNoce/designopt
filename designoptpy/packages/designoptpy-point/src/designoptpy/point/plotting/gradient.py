@@ -387,7 +387,7 @@ def plot_point_gradient_progress(
     progress_axis = figure.add_subplot(122, projection="3d" if dimension == 3 else None)
     axes = (iteration_axis, progress_axis)
     if show_contour and dimension == 2:
-        x_grid, y_grid, objective_grid = _objective_grid(
+        x_grid, y_grid, objective_grid, _ = _objective_grid(
             result,
             0,
             1,
@@ -612,8 +612,9 @@ def plot_point_line_search_progress(
     objective_value_along_line_discretization : int
         Number of curve samples; must be at least two.
     pause_between_frames : bool
-        Pause after each interactively displayed frame. This value replaces the
-        ``pause_between_frames`` field of ``animation_options``.
+        Pause ``1 / frames_per_second`` seconds after each interactive step, that is a slider
+        change or an explicit ``set_frame`` call. Timer playback and exports do not pause. This
+        value replaces the ``pause_between_frames`` field of ``animation_options``.
     style_options : ProgressStyleOptions | None
         Overrides for objective curve, evaluation categories, and accepted point.
     animate : bool

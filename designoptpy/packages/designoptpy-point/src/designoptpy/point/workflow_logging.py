@@ -11,6 +11,7 @@ state across nested solver calls.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass
 from typing import Literal
 
@@ -138,8 +139,10 @@ class ObjectiveLogger:
         self.history_limit = history_limit
         self._number_of_evaluations = 0
         self._truncated = False
-        self._inputs: list[FloatArray] = []
-        self._values: list[FloatArray] = []
+        # Bounded queues keep the newest history_limit calls; an append to a full queue drops
+        # the oldest call in constant time. None keeps every call.
+        self._inputs: deque[FloatArray] = deque(maxlen=history_limit)
+        self._values: deque[FloatArray] = deque(maxlen=history_limit)
 
     def __call__(self, points: FloatArray) -> FloatArray | float:
         """Evaluate and retain one exact call without changing its layout.
@@ -161,16 +164,17 @@ class ObjectiveLogger:
             scalar. The logger retains independent copies for history.
         """
 
-        sample_count = as_points(points).shape[0]
-        samples = as_float_array(points, name="points")
+        # as_points validates the input once and counts its samples; a vector is one sample.
+        # The log keeps the original layout of the call.
+        validated = as_points(points)
+        samples = validated.reshape(np.shape(points))
         values = as_float_array(self.objective(points), name="objective")
+        if len(self._inputs) == self._inputs.maxlen:
+            # The append below drops the oldest retained call.
+            self._truncated = True
         self._inputs.append(samples.copy())
         self._values.append(values.copy())
-        self._number_of_evaluations += sample_count
-        if self.history_limit is not None and len(self._inputs) > self.history_limit:
-            del self._inputs[0]
-            del self._values[0]
-            self._truncated = True
+        self._number_of_evaluations += validated.shape[0]
         return float(values) if values.ndim == 0 else values
 
     @property
@@ -402,8 +406,10 @@ class ConstraintLogger:
         )
         self._number_of_evaluations = 0
         self._truncated = False
-        self._inputs: list[FloatArray] = []
-        self._values: list[ConstraintCallValues] = []
+        # Bounded queues keep the newest history_limit calls; an append to a full queue drops
+        # the oldest call in constant time. None keeps every call.
+        self._inputs: deque[FloatArray] = deque(maxlen=history_limit)
+        self._values: deque[ConstraintCallValues] = deque(maxlen=history_limit)
 
     def __call__(self, points: FloatArray) -> tuple[FloatArray, FloatArray]:
         """Evaluate both residual groups through the recorders and return them.
@@ -504,13 +510,12 @@ class ConstraintLogger:
         """
 
         samples = as_points(points)
+        if len(self._inputs) == self._inputs.maxlen:
+            # The append below drops the oldest retained call.
+            self._truncated = True
         self._inputs.append(samples.copy())
         self._values.append(values)
         self._number_of_evaluations += samples.shape[0]
-        if self.history_limit is not None and len(self._inputs) > self.history_limit:
-            del self._inputs[0]
-            del self._values[0]
-            self._truncated = True
 
     @property
     def history(self) -> ConstraintLog:

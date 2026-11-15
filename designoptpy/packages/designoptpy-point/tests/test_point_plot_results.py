@@ -41,6 +41,7 @@ from point_plot_fixtures import (
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
     BayesianOptions,
+    EvaluationOptions,
     GeneticAlgorithmOptions,
     LinearProgram,
     LocalOptions,
@@ -1249,6 +1250,63 @@ def test_contour_grid_spans_finite_bounds_or_the_recorded_history(
         assert_allclose(
             [np.min(grid[:, coordinate]), np.max(grid[:, coordinate])], expected, atol=1e-12
         )
+
+
+def test_constraint_boundaries_reuse_the_constraint_values_of_the_merit_grid() -> None:
+    """A merit background and its constraint boundaries call the constraint once per grid row.
+
+    Regression: Prevent the boundaries from evaluating the constraint callback a second time
+    on the grid that the merit already evaluated.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The result records ``evaluation_options``, so the background is the merit, and the merit
+    evaluates the constraint on each of the 5 x 5 grid rows. The boundaries take the values of
+    that batch, so the callback sees 25 rows. A zero arrow scale requests no gradient rows.
+    The inequality ``x + y - 1`` changes sign on the grid of [-2, 2] x [-2, 2], so a boundary
+    is drawn.
+    """
+    rows: list[int] = []
+
+    def inequality(samples: FloatArray) -> FloatArray:
+        """Record the batch size and return the residual ``x + y - 1``.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            One residual per row, shape (n_rows,).
+        """
+        rows.append(samples.shape[0])
+        return samples[:, 0] + samples[:, 1] - 1.0
+
+    recorded = _recorded_result([[1.0, 1.0], [0.5, 0.5]], [-2.0, -2.0], [2.0, 2.0])
+    result = replace(
+        recorded,
+        problem=replace(recorded.problem, constraints=NonlinearConstraints(inequality=inequality)),
+        evaluation_options=EvaluationOptions(),
+    )
+    plot = plot_point_optimization_results(
+        result, show_surface=False, contour_resolution=5, gradient_arrow_scale=0.0
+    )
+    assert sum(rows) == 25
+    assert any(
+        item.get_label() == "Inequality Constraint 1"
+        for axis in plot.axes
+        for item in axis.collections
+        if isinstance(item, QuadContourSet)
+    )
 
 
 @pytest.mark.parametrize("use_bounds", [True, False])

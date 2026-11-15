@@ -285,3 +285,34 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   children as arrays. The offspring distribution is the same. Measured for 100 children of six variables: 4.9 ms -> 0.14 ms per
   generation; a 25-generation run fell from 200 ms to 86 ms with a similar archive hypervolume.
   Tradeoff: the random stream changes, so seeded runs and `initial_rng_state` replays differ from the default.
+
+- Mapped workflows: `optimize_quantities_of_interest`, `optimize_quantities_of_interest_pareto`, and `optimize_performance_score`
+  accept `response_cache_size` (default 1). Before, the response cache kept only the latest free-coordinate request matrix.
+  Now it keeps the latest `response_cache_size` distinct request matrices and evicts the least recently used one. Only an identical matrix reuses a response.
+  Reason: a gradient solver differentiates the objective and then the constraints over the same probe designs, so each constraint probe missed the latest-only cache.
+  In a four-variable run with one constraint, size 9 (`2 * n_free + 1`) lowered the model rows from 53 to 28 (`scipy-minimize`),
+  from 134 to 106 (`sqp`), and from 279 to 150 (`slp`). The designs, objectives, and statuses stayed the same.
+  The default keeps the present behavior. A larger size assumes a deterministic mapping. It lowers `number_of_evaluations`,
+  keeps fewer records in `evaluations`, and can make `final_evaluation` an earlier record of the same design.
+- Animations: `AnimationOptions.pause_between_frames` now pauses only the interactive step, `AnimationController.set_frame`,
+  which slider changes and explicit calls use. Before, every frame update paused, also in still-image export, animation export,
+  and timer playback. An export with the option on (the default of `plot_point_line_search_progress`) then waited
+  `1 / frames_per_second` seconds per frame, and timer playback ran at about half the requested rate. Playback now runs at the requested rate.
+  Playback and exports also no longer request an extra canvas redraw per frame, and the slider synchronization no longer requests its own redraw.
+  On the Agg canvas, an eight-frame six-panel animation rendered 11 instead of 27 times for the still images and 19 instead of 36 times for the GIF.
+  The exported files were byte-identical. With the pause on, the GIF export took 2.9 s instead of 8.1 s.
+- Plots: `plot_results`, `plot_point_optimization_results` (without `constraint_function`), and `plot_constraint_optimization_progress`
+  draw the constraint boundaries from the constraint values of the merit batch of the contour grid. Before, the merit evaluated the
+  constraint callbacks on the grid, and the boundaries evaluated them again on the same rows. Each constraint callback now runs once
+  per grid row: 10,000 instead of 20,000 rows at the default resolution of 100. The figures are identical for deterministic callbacks.
+  A noisy or stateful constraint callback now shows the observation that entered the merit. Solver counts do not change.
+- Plots: `plot_population_progress` with the generic panels evaluates the objective contour grid of a two-variable problem once.
+  The second panel swaps the axes and shows the transposed grid. Before, each panel evaluated its own grid:
+  the background now costs 10,000 instead of 20,000 objective rows at the default resolution of 100.
+  The figure is identical for a deterministic objective that evaluates each row independently.
+- `FeasibleStartOptions.stationarity` (default `StationarityOptions()`, the present check) sets the first-order check
+  of the continuous SLSQP recovery. Before, the recovery always ran the default check of `scipy_minimize`.
+  Its verdict only labels `feasibility_result`; the recovered design and the main solve do not depend on it.
+  `StationarityOptions(verify=False)` skips two gradient estimates of the recovery objective: in a three-variable run,
+  the constraint rows of the workflow fell from 47 to 35. Tradeoff: every SLSQP success then reports CONVERGED in `feasibility_result`,
+  so a stall can pass as convergence in that record, and a budget stop can occur later.

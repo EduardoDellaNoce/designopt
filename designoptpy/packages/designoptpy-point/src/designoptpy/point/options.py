@@ -27,6 +27,7 @@ from designoptpy.point.differentiation import (
 )
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.line_search import GoldenSectionOptions
+from designoptpy.point.methods.constrained import StationarityOptions
 from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
 from designoptpy.point.results import StopCallback
 
@@ -197,6 +198,17 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         also applies to the entire workflow, including recovery and final checks. When a cap
         denies a recovery batch, recovery stops with MAX_EVALUATIONS in ``feasibility_result``,
         and the solver starts from the design that recovery kept.
+    stationarity : StationarityOptions
+        First-order check after a SciPy success of the continuous (SLSQP) recovery, passed to
+        ``ScipyMinimizeOptions.stationarity``. The default verifies, as ``scipy_minimize`` does.
+        Its verdict only labels ``feasibility_result``: a failed check reports STALLED instead
+        of CONVERGED. The recovered design and the main solve do not depend on it.
+        ``StationarityOptions(verify=False)`` skips the check and saves its work: two gradient
+        estimates of the recovery objective, about ``4 * n_free`` rows of each nonlinear
+        constraint callback for ``n_free`` free coordinates. Then every SLSQP success reports
+        CONVERGED in ``feasibility_result``, so a stall can pass as convergence in that record.
+        Under a recovery or workflow budget, the saved rows stay available, so a budget stop can
+        occur later. Integer recovery does not use this field.
     """
 
     continuous_max_iterations: int = 200
@@ -205,6 +217,7 @@ class FeasibleStartOptions(ImmutableArrayRecord):
     integer_polish: bool = False
     rng: Generator | int | None = None
     evaluation_budget: EvaluationBudget | None = None
+    stationarity: StationarityOptions = field(default_factory=StationarityOptions)
 
     def __post_init__(self) -> None:
         """Validate recovery counts, random generator, and independent callback budget.
@@ -239,6 +252,8 @@ class FeasibleStartOptions(ImmutableArrayRecord):
             self.evaluation_budget, EvaluationBudget
         ):
             raise TypeError("evaluation_budget must be EvaluationBudget or None.")
+        if not isinstance(self.stationarity, StationarityOptions):
+            raise TypeError("stationarity must be StationarityOptions.")
         ImmutableArrayRecord.__post_init__(self)
 
 

@@ -351,6 +351,20 @@ def _create_stage_axes(
     )
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     contour_cache: dict[tuple[int, int], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+    observed: np.ndarray | None = None
+    if not use_design_space_as_axis_limits:
+        # Data limits come from every observed population; the stack is the same for each panel.
+        observed = np.vstack(
+            (
+                result.initial_population,
+                result.final_population,
+                *(
+                    item.population
+                    for item in result.history
+                    if isinstance(item, PopulationIteration)
+                ),
+            )
+        )
     for index, (axis, pair) in enumerate(zip(axes, axis_pairs, strict=True)):
         if pair is None:
             axis.set_axis_off()
@@ -366,7 +380,7 @@ def _create_stage_axes(
                     second,
                     resolution=contour_resolution,
                     use_design_space_limits=True,
-                )
+                )[:3]
             x_grid, y_grid, objective_grid = contour_cache[pair]
             _plot_contour(
                 axis, x_grid, y_grid, objective_grid, **_artist_options({}, styles.contour)
@@ -376,17 +390,7 @@ def _create_stage_axes(
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, first, second)
         else:
-            observed = np.vstack(
-                (
-                    result.initial_population,
-                    result.final_population,
-                    *(
-                        item.population
-                        for item in result.history
-                        if isinstance(item, PopulationIteration)
-                    ),
-                )
-            )
+            assert observed is not None
             axis.update_datalim(observed[:, [first, second]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
@@ -689,6 +693,8 @@ def _differential_evolution_stage_update(
         Donor indices identify source designs. The recorded trial vectors carry the
         per-coordinate recombination decisions. The acceptance mask separates retained targets
         from successful trials.
+        The callback builds every connector set once per frame in all ``n`` coordinates. Each
+        panel then selects its two coordinate columns.
         This callback stays nested because it shares the panel artists and styles created
         above.
         """
@@ -700,29 +706,30 @@ def _differential_evolution_stage_update(
         accepted = np.asarray(record.accepted, dtype=bool).reshape(-1)
         is_donor = np.zeros(current.shape[0], dtype=bool)
         is_donor[np.unique(donor_indices)] = True
+        # Connectors of all panels, with P targets, k donor indices per target, and n coordinates:
+        # - selection: a closed polygon through the k members that build the donor of each
+        #   target, shape (P, k + 1, n);
+        # - donor: a line from each of those members to the donor vector of its target, in
+        #   target order and then index order, shape (P * k, 2, n);
+        # - recombination: a line from each target to its trial vector, shape (P, 2, n).
+        selection_segments = current[np.column_stack((donor_indices, donor_indices[:, :1]))]
+        donor_members = current[donor_indices]
+        donor_segments = np.stack(
+            (donor_members, np.broadcast_to(donors[:, None, :], donor_members.shape)), axis=2
+        ).reshape(-1, 2, current.shape[1])
+        recombination_segments = np.stack((current, trials), axis=1)
+        selected_members = current[is_donor]
         updated: list[Artist] = []
         for panel, (first, second) in zip(panels, pairs, strict=True):
-            panel["selection_lines"].set_segments(
-                [current[np.append(row, row[0])][:, [first, second]] for row in donor_indices]
-            )
-            panel["donor_lines"].set_segments(
-                [
-                    np.vstack((current[index][[first, second]], donors[row_index][[first, second]]))
-                    for row_index, row in enumerate(donor_indices)
-                    for index in row
-                ]
-            )
+            columns = [first, second]
+            panel["selection_lines"].set_segments(selection_segments[:, :, columns])
+            panel["donor_lines"].set_segments(donor_segments[:, :, columns])
             _set_stage_offsets(panel["selection_population"], current, first, second)
-            _set_stage_offsets(panel["selection_donors"], current[is_donor], first, second)
+            _set_stage_offsets(panel["selection_donors"], selected_members, first, second)
             _set_stage_offsets(panel["donor_population"], current, first, second)
-            _set_stage_offsets(panel["donor_selected"], current[is_donor], first, second)
+            _set_stage_offsets(panel["donor_selected"], selected_members, first, second)
             _set_stage_offsets(panel["donor_vectors"], donors, first, second)
-            panel["recombination_lines"].set_segments(
-                [
-                    np.vstack((current[row][[first, second]], trials[row][[first, second]]))
-                    for row in range(current.shape[0])
-                ]
-            )
+            panel["recombination_lines"].set_segments(recombination_segments[:, :, columns])
             _set_stage_offsets(panel["recombination_targets"], current, first, second)
             _set_stage_offsets(panel["recombination_donors"], donors, first, second)
             _set_stage_offsets(panel["recombination_trials"], trials, first, second)
@@ -873,6 +880,8 @@ def _genetic_algorithm_stage_update(
         artists.
         Parent indices explain crossover. Mutation and survivor masks explain later selections.
         These saved decisions show how candidates moved without rerunning random operators.
+        The callback builds every connector set once per frame in all ``n`` coordinates. Each
+        panel then selects its two coordinate columns.
         This callback stays nested because it shares the panel artists and styles created
         above.
         """
@@ -886,38 +895,41 @@ def _genetic_algorithm_stage_update(
         use_new = np.asarray(record.survivor_is_new, dtype=bool).reshape(-1)
         is_parent = np.zeros(current.shape[0], dtype=bool)
         is_parent[np.unique(parent_indices)] = True
+        # Connectors of all panels, with C couples and n coordinates. Couple c holds the parents
+        # of offspring rows 2c and 2c + 1; only couples with both offspring rows are drawn.
+        # - selection: a line between the two parents of each couple, shape (C, 2, n);
+        # - crossover: for a couple that crossed over, a path parent 0 -> child -> parent 1 for
+        #   each of its two children, in couple order and then child order, shape (2 * C', 3, n);
+        # - skipped crossover: a line between the parents of a couple that did not cross over;
+        # - mutation: a line from each mutated offspring to its mutated design, shape (M, 2, n).
+        selection_segments = current[parent_indices]
+        couples = min(parent_indices.shape[0], offspring.shape[0] // 2)
+        couple_parents = selection_segments[:couples]
+        children = offspring[: 2 * couples].reshape(couples, 2, -1)
+        crossed = is_offspring[: 2 * couples : 2]
+        crossover_segments = np.stack(
+            (
+                np.broadcast_to(couple_parents[:, :1, :], children.shape),
+                children,
+                np.broadcast_to(couple_parents[:, 1:, :], children.shape),
+            ),
+            axis=2,
+        )[crossed].reshape(-1, 3, current.shape[1])
+        skipped_segments = couple_parents[~crossed]
+        mutation_segments = np.stack((offspring[is_mutated], mutated[is_mutated]), axis=1)
+        parents = current[is_parent]
         updated: list[Artist] = []
         for panel, (first, second) in zip(panels, pairs, strict=True):
-            panel["selection_lines"].set_segments(
-                [current[row][:, [first, second]] for row in parent_indices]
-            )
-            crossover_segments: list[np.ndarray] = []
-            skipped_segments: list[np.ndarray] = []
-            for row in range(0, offspring.shape[0] - 1, 2):
-                pair_index = row // 2
-                if pair_index >= parent_indices.shape[0]:
-                    break
-                parents = current[parent_indices[pair_index]][:, [first, second]]
-                if is_offspring[row]:
-                    crossover_segments.extend(
-                        np.vstack((parents[0], offspring[child][[first, second]], parents[1]))
-                        for child in (row, row + 1)
-                    )
-                else:
-                    skipped_segments.append(parents)
-            panel["crossover_lines"].set_segments(crossover_segments)
-            panel["crossover_skipped_lines"].set_segments(skipped_segments)
-            panel["mutation_lines"].set_segments(
-                [
-                    np.vstack((offspring[row][[first, second]], mutated[row][[first, second]]))
-                    for row in np.flatnonzero(is_mutated)
-                ]
-            )
+            columns = [first, second]
+            panel["selection_lines"].set_segments(selection_segments[:, :, columns])
+            panel["crossover_lines"].set_segments(crossover_segments[:, :, columns])
+            panel["crossover_skipped_lines"].set_segments(skipped_segments[:, :, columns])
+            panel["mutation_lines"].set_segments(mutation_segments[:, :, columns])
             _set_stage_offsets(panel["selection_population"], current, first, second)
-            _set_stage_offsets(panel["selection_parents"], current[is_parent], first, second)
+            _set_stage_offsets(panel["selection_parents"], parents, first, second)
             _set_stage_offsets(panel["crossover_population"], current, first, second)
             _set_stage_offsets(panel["crossover_offspring"], offspring[is_offspring], first, second)
-            _set_stage_offsets(panel["crossover_parents"], current[is_parent], first, second)
+            _set_stage_offsets(panel["crossover_parents"], parents, first, second)
             _set_stage_offsets(
                 panel["mutation_population_excluded"], current[is_offspring], first, second
             )
