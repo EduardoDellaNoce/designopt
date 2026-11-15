@@ -586,8 +586,63 @@ def test_batch_material_estimator_gives_the_per_design_scores_in_one_call() -> N
         )
 
 
+def _singular_joint_definition(*, movable: bool = False) -> TrussApplicationDefinition:
+    """Return a truss whose rank decision differs between the exact and estimated methods.
+
+    Parameters
+    ----------
+    movable : bool, default=False
+        True replaces the first coordinate of node 1 with NaN, so a movable-node design of
+        one value supplies it. The value ``0.5773502708090863`` restores the fixed geometry.
+
+    Returns
+    -------
+    TrussApplicationDefinition
+        A three-dimensional truss with 251 bars and 251 free coordinates, and zero loads.
+
+    Notes
+    -----
+    Three almost parallel bars restrain a free joint at the origin, so the scaled stiffness
+    condition exceeds ``1 / eps``. 248 independent supported bars surround the joint. The exact
+    condition number rejects the design. The Hager-Higham estimate is a lower bound, and on
+    this truss it stays below the rank limit, so the design is accepted with a conditioning
+    warning (see the README of this package).
+    """
+    far_end = np.array(
+        [
+            [0.5773502708090863, 0.57735027817002471, 0.57735025858976619],
+            [0.57735025416166819, 0.57735028003905997, 0.57735027336814893],
+            [0.57735026817129842, 0.5773502593204648, 0.57735028007711386],
+        ]
+    )
+    independent_bars = 248
+    position = np.arange(independent_bars, dtype=np.float64) + 11.0
+    nodes = np.concatenate(
+        (
+            np.zeros((1, 3)),
+            far_end,
+            np.column_stack((position, np.zeros((independent_bars, 2)))),
+            np.column_stack((position, np.ones(independent_bars), np.zeros(independent_bars))),
+        )
+    )
+    supports = np.ones_like(nodes, dtype=np.bool_)
+    supports[0] = False
+    supports[4 + independent_bars :, 1] = False
+    connectivity = np.concatenate(
+        (
+            np.column_stack((np.zeros(3, dtype=np.int64), np.arange(1, 4))),
+            np.column_stack(
+                (np.arange(4, 4 + independent_bars), np.arange(4 + independent_bars, len(nodes)))
+            ),
+        )
+    )
+    if movable:
+        nodes[1, 0] = np.nan
+    return TrussApplicationDefinition(nodes, supports, np.zeros_like(nodes), connectivity)
+
+
 def test_evaluators_forward_and_validate_the_condition_method() -> None:
-    """Verify that the evaluators accept the condition-method option and reject unknown names.
+    """Verify that each evaluator applies the condition-method option and rejects unknown names.
 
     No inputs.
 
@@ -599,26 +654,48 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
 
     Notes
     -----
-    The two-bar truss is well conditioned, so the estimate cannot change a rejection decision,
-    and the method does not change the responses.
+    On the singular-joint truss the exact method rejects the design, so its row holds ``+inf``
+    in every performance column and in the structural-rejection column. The estimate accepts
+    the design with a conditioning warning, so its row is finite and the rejection column is
+    ``-inf``. An evaluator that drops the option gives the exact result for both calls. Unit
+    tubes (radius, thickness, and modulus one) keep every response finite under zero loads.
     """
-    definition = two_bar_definition()
-    designs = [[0.03, 0.003, 210e9, 0.03, 0.003, 210e9]]
-    exact = evaluate_truss_bar_properties_fixed_material(
-        designs, definition, density=7800.0, yield_strength=250e6
-    )
-    estimate = evaluate_truss_bar_properties_fixed_material(
-        designs,
-        definition,
-        density=7800.0,
-        yield_strength=250e6,
-        condition_method="hager-higham-estimate",
-    )
-    np.testing.assert_array_equal(estimate.performance, exact.performance)
+    definition = _singular_joint_definition()
+    bars = len(definition.connectivity)
+    evaluators = {
+        "fixed material": lambda method: evaluate_truss_bar_properties_fixed_material(
+            np.ones((1, 3 * bars)),
+            definition,
+            density=1.0,
+            yield_strength=1.0,
+            condition_method=method,
+        ),
+        "bar properties": lambda method: evaluate_truss_bar_properties(
+            np.ones((1, 5 * bars)), definition, condition_method=method
+        ),
+        "movable node": lambda method: evaluate_movable_node_truss(
+            [[0.5773502708090863]],
+            _singular_joint_definition(movable=True),
+            cross_section_areas=1.0,
+            young_moduli=1.0,
+            condition_method=method,
+        ),
+    }
+    for name, evaluate in evaluators.items():
+        exact = evaluate("exact")
+        with pytest.warns(RuntimeWarning, match="truss conditioning"):
+            estimate = evaluate("hager-higham-estimate")
+        assert exact.physical_feasibility is not None, name
+        assert estimate.physical_feasibility is not None, name
+        assert exact.physical_feasibility[0, -1] == np.inf, name
+        assert np.all(exact.performance == np.inf), name
+        assert estimate.physical_feasibility[0, -1] == -np.inf, name
+        assert np.all(np.isfinite(estimate.performance)), name
+    two_bar = two_bar_definition()
     with pytest.raises(ValueError, match="condition_method"):
         evaluate_truss_bar_properties_fixed_material(
             np.empty((0, 6)),
-            definition,
+            two_bar,
             density=7800.0,
             yield_strength=250e6,
             condition_method="estimate",  # type: ignore[arg-type]
@@ -626,7 +703,7 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
     with pytest.raises(ValueError, match="condition_method"):
         evaluate_movable_node_truss(
             np.empty((0, 0)),
-            definition,
+            two_bar,
             cross_section_areas=1.0,
             young_moduli=1.0,
             condition_method="estimate",  # type: ignore[arg-type]
