@@ -1,21 +1,32 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect planar shape policies, coordinate bounds, and exact removal labels.
+"""Protect planar shape policies, coordinate bounds, exact removal labels, and redundancy proofs.
 
 The tests use finite double-precision geometry and compare public membership with proposed
-removal labels. They also compare reused coordinate bounds with independently rebuilt regions.
+removal labels. They also compare reused coordinate bounds with independently rebuilt regions,
+and the cuts and solver work of the redundancy proofs with a reference proof.
 """
 
 from __future__ import annotations
 
+import pickle
 from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import linprog
 
 from designoptpy.core.geometry import Box
-from designoptpy.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
+from designoptpy.sso import (
+    PlanarCut,
+    PlanarRegion,
+    RegionDefinition,
+    planar_trimming_candidates,
+    prune_planar_cuts,
+)
+from designoptpy.sso.geometry_policy import GeometryUnavailableError
+from designoptpy.sso.regions._planar_geometry import planar_deficits, planar_rounding_factor
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
@@ -304,3 +315,407 @@ def test_shifted_masks_preserve_unavailable_tolerance_arithmetic() -> None:
             trimming_slack=1.0,
             membership_tolerance=1.5e308,
         )
+
+
+def _octagon_cuts(radius: float) -> tuple[PlanarCut, ...]:
+    """Return eight cuts tangent to a circle around the center of the unit square.
+
+    Parameters
+    ----------
+    radius : float
+        Distance of each plane from the point ``(0.5, 0.5)``, in ``(0, 0.5)``.
+
+    Returns
+    -------
+    tuple of PlanarCut
+        Cuts with outward directions at the angles ``k * pi / 4``; each keeps the center.
+    """
+    angles = np.arange(8) * np.pi / 4
+    outward = np.column_stack((np.cos(angles), np.sin(angles)))
+    return tuple(PlanarCut(0.5 + radius * row, -row, np.ones(2)) for row in outward)
+
+
+def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solver_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Witnesses moved with growth keep the same cuts and shrink the next detailed check.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its constraint rows, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the retained cuts and the solver rows of both settings of
+        ``extended_proof_reuse``.
+
+    Notes
+    -----
+    The octagon needs every cut. Plane-direction growth moves each plane outward by the same
+    step, so a witness moved with its anchor keeps its own projection and gains slack to the
+    other planes. The added cut lies beyond every octagon vertex and every moved witness, so it
+    is redundant and excludes no witness. With moved witnesses only the added cut enters a
+    linear program: one program with the eight other cuts as rows. Without them, every cut
+    enters the joint programs, each with the other cuts as rows.
+
+    Regression: Prevents growth from discarding the witnesses under the option, and prevents
+    the moved witnesses from changing the cuts that the check keeps.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    angle = np.pi / 8
+    outward = np.array([np.cos(angle), np.sin(angle)])
+    added = PlanarCut(0.5 + 0.42 * outward, -outward, np.ones(2))
+    rows: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Record the constraint rows of one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        constraints = kwargs.get("A_ub")
+        rows.append(0 if constraints is None else int(constraints.shape[0]))
+        return solver(*args, **kwargs)
+
+    retained: dict[bool, np.ndarray] = {}
+    solver_rows: dict[bool, int] = {}
+    for move in (False, True):
+        region = PlanarRegion(
+            domain, check_redundancy_cadence=1, extended_proof_reuse=move
+        ).generated(domain.as_array(), envelope=domain)
+        grown = region.updated(_octagon_cuts(0.3)).expanded(0.02)
+        rows.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            checked = grown.updated((added,))
+        retained[move] = np.stack([cut.anchor for cut in checked.cuts])
+        solver_rows[move] = sum(rows)
+        np.testing.assert_array_equal(retained[move], np.stack([cut.anchor for cut in grown.cuts]))
+    np.testing.assert_array_equal(retained[True], retained[False])
+    assert solver_rows[True] == 8
+    assert solver_rows[False] > solver_rows[True]
+
+
+def test_screened_proof_removes_implied_candidates_without_one_program_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove many candidates that other candidates imply with one joint program.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its calls, and restores it after the test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Sixty cuts tangent to a sphere of radius 0.4 around the center of the unit cube need every
+    cut. Twenty farther cuts, at distance 0.47, lie beyond the polytope, so the near cuts imply
+    them. No cut has a witness. The screen then has no constraint row, so its bounds are the
+    closed-form box minima and it calls no solver. One joint program bounds every test. After
+    the first removal, the bound of each later far cut, recomputed from its multipliers of the
+    remaining cuts, still proves it redundant. So one solver call decides all twenty removals,
+    and the per-cut proof keeps the same cuts.
+
+    Regression: Prevents a return to one linear program per implied candidate after the first
+    removal of a block, and to a solver call for a screen without witnessed cuts.
+    """
+    rng = np.random.default_rng(63)
+    directions = rng.normal(size=(80, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    radii = np.r_[np.full(60, 0.4), np.full(20, 0.47)]
+    cuts = [
+        PlanarCut(0.5 + radius * row, -row, np.ones(3))
+        for radius, row in zip(radii, directions, strict=True)
+    ]
+    cuts = [cuts[index] for index in rng.permutation(len(cuts))]
+    bounds = Box(np.zeros(3), np.ones(3))
+    per_cut, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="per-cut")
+    calls: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Count one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        calls.append(1)
+        return solver(*args, **kwargs)
+
+    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+    screened, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
+    assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
+    assert len(screened) == 60
+    assert len(calls) == 1
+
+
+def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only_arrays() -> None:
+    """A repeated reconstruction returns the same geometry and still reports the work limit.
+
+    Returns
+    -------
+    None
+        Assertions compare a repeated reconstruction with the first one and check the limit.
+
+    Notes
+    -----
+    The octagon in the unit square has 8 cut planes and 4 box faces, so the enumeration
+    compares ``comb(12, 2) = 66`` plane choices with the cap. A first call without a cap
+    completes. A second call with a cap of 65 must report ``work-limit``, as a new
+    enumeration would, although the region kept the first result.
+
+    Regression: Prevents a kept reconstruction from hiding the work-limit signal of a smaller
+    cap, and prevents callers from changing the kept arrays.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    region = PlanarRegion(domain, cuts=_octagon_cuts(0.3), sampling_bounds=domain)
+    vertices, facets, area = region.convex_hull(maximum_candidates=None)
+    assert vertices.shape == (8, 2)
+    assert not vertices.flags.writeable
+    assert not facets.flags.writeable
+    again, again_facets, again_area = region.convex_hull(maximum_candidates=66)
+    np.testing.assert_array_equal(again, vertices)
+    np.testing.assert_array_equal(again_facets, facets)
+    assert again_area == area
+    assert region.convex_hull_evidence(maximum_candidates=65).status == "work-limit"
+    with pytest.raises(GeometryUnavailableError, match="maximum_candidates"):
+        region.convex_hull(maximum_candidates=65)
+
+
+def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The anchor of a new cut can prove it needed, so the check solves smaller programs.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its constraint rows, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the retained cuts and the solver rows of both settings of
+        ``extended_proof_reuse``.
+
+    Notes
+    -----
+    The added cut cuts off one octagon vertex. Its anchor lies on its own plane and inside
+    every octagon cut, so the anchor is a witness of the added cut. The cut excludes the
+    witnesses of its two neighbor cuts, so those two cuts still enter a program. Without the
+    option, the added cut enters the programs too.
+
+    Regression: Prevents the anchor witnesses from changing the retained cuts, and prevents the
+    option from losing the anchor candidates.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    angle = np.pi / 8
+    outward = np.array([np.cos(angle), np.sin(angle)])
+    added = PlanarCut(0.5 + 0.31 * outward, -outward, np.ones(2))
+    rows: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Record the constraint rows of one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        constraints = kwargs.get("A_ub")
+        rows.append(0 if constraints is None else int(constraints.shape[0]))
+        return solver(*args, **kwargs)
+
+    retained: dict[bool, np.ndarray] = {}
+    solver_rows: dict[bool, int] = {}
+    for reuse in (False, True):
+        region = PlanarRegion(
+            domain, check_redundancy_cadence=1, extended_proof_reuse=reuse
+        ).generated(domain.as_array(), envelope=domain)
+        region = region.updated(_octagon_cuts(0.3))
+        rows.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            checked = region.updated((added,))
+        retained[reuse] = np.stack([cut.anchor for cut in checked.cuts])
+        solver_rows[reuse] = sum(rows)
+    np.testing.assert_array_equal(retained[True], retained[False])
+    assert retained[True].shape == (9, 2)
+    assert solver_rows[True] < solver_rows[False]
+
+
+def test_coordinate_optima_survive_a_chain_of_unread_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the stored coordinate optima through updates whose sampling box nobody read.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the solver with a function that fails, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the box after the chain with the box of the reference policy.
+
+    Notes
+    -----
+    Two updates add cuts that keep the whole domain, so they exclude no stored optimum. With
+    ``extended_proof_reuse``, the second update keeps the optima of the first box although the
+    first update never computed its own box, so the box after the chain needs no linear
+    program. The reference policy solves the box again and gets the same bounds.
+
+    Regression: Prevents a chain of unread updates from losing the stored optima under the
+    option, and prevents the reused optima from changing the box.
+    """
+    domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    cuts = (
+        PlanarCut([0.6, 0.6, 0.3], [0.1, -0.1, 0.6], np.ones(3)),
+        PlanarCut([0.6, 0.3, 0.6], [0.1, -0.5, 0.4], np.ones(3)),
+        PlanarCut([0.4, 0.6, 0.5], [1.3, 0.9, -0.7], np.ones(3)),
+    )
+    harmless = (
+        PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),
+        PlanarCut([-1.0, -1.0, -1.0], [1.0, 2.0, 1.0], np.ones(3)),
+    )
+    boxes: dict[bool, np.ndarray] = {}
+    for reuse in (False, True):
+        region = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain, extended_proof_reuse=reuse)
+        _ = region.sampling_box
+        chained = region.updated((harmless[0],)).updated((harmless[1],))
+        if reuse:
+
+            def no_solve(*args: object, **kwargs: object) -> None:
+                """Fail if the box after the chain solves a linear program.
+
+                Parameters
+                ----------
+                *args, **kwargs : object
+                    Solver inputs; unused.
+
+                Returns
+                -------
+                None
+                    This function always raises.
+                """
+                raise AssertionError("optima that satisfy the chain cuts need no solve")
+
+            monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
+        boxes[reuse] = chained.sampling_box.as_array()
+    np.testing.assert_allclose(boxes[True], boxes[False], rtol=0.0, atol=1e-12)
+
+
+def test_deficits_equal_the_per_pair_sums_in_coordinate_order_bit_for_bit() -> None:
+    """Each deficit equals its own pair formula, evaluated term by term in coordinate order.
+
+    Returns
+    -------
+    None
+        Assertions compare the vectorized deficits with a scalar reference, bit for bit.
+
+    Notes
+    -----
+    The documented deficit of a row ``x`` and a cut with anchor ``a`` and direction ``w`` is
+    ``sum((a - x) * w) - K * eps * sum(|a - x| * |w|)``, with both sums added in coordinate
+    order from zero. Python floats use the same double-precision operations, so a scalar loop
+    gives the exact bits. The rows include equal coordinates (zero differences), signed zeros,
+    products that underflow to subnormal numbers, and large finite products.
+
+    Regression: Prevents a change of the deficit arithmetic, such as a reused work array or a
+    matrix product with another summation order, from changing a deficit bit and with it a
+    membership label or an exact proposal mask.
+    """
+    rng = np.random.default_rng(29)
+    dimension = 5
+    # Anchor scale s and direction scale 1 / s: tiny differences meet tiny directions, so their
+    # products are subnormal, and large differences meet large directions.
+    cuts = tuple(
+        PlanarCut(
+            rng.uniform(-1.0, 1.0, dimension) * scale,
+            rng.normal(size=dimension),
+            np.full(dimension, 1.0 / scale),
+        )
+        for scale in (1.0, 1e-160, 1e140)
+    )
+    rows = np.vstack(
+        (
+            rng.uniform(-1.0, 1.0, (6, dimension)),
+            rng.uniform(-1.0, 1.0, (3, dimension)) * 1e-160,
+            rng.uniform(-1.0, 1.0, (3, dimension)) * 1e140,
+            cuts[0].anchor,
+            -0.0 * np.ones(dimension),
+        )
+    )
+    factor = planar_rounding_factor(dimension) * np.finfo(float).eps
+    expected = np.empty((rows.shape[0], len(cuts)))
+    for row_index, row in enumerate(rows):
+        for cut_index, cut in enumerate(cuts):
+            projection = 0.0
+            magnitude = 0.0
+            for anchor, value, direction in zip(cut.anchor, row, cut.direction, strict=True):
+                difference = float(anchor) - float(value)
+                projection += difference * float(direction)
+                magnitude += abs(difference) * abs(float(direction))
+            expected[row_index, cut_index] = projection - factor * magnitude
+    actual = planar_deficits(cuts, rows, None)
+    assert np.any(np.abs(actual) < np.finfo(float).tiny)
+    np.testing.assert_array_equal(actual.view(np.int64), expected.view(np.int64))
+
+
+def test_cut_direction_is_the_checked_quotient_as_one_read_only_array() -> None:
+    """Return the scaled direction as one read-only array, also after pickling.
+
+    Returns
+    -------
+    None
+        Assertions check the values, the read-only flag, and the equality rules of the cut.
+
+    Notes
+    -----
+    The direction of a cut is ``inward_normal / normalization``. Construction checks this
+    quotient and keeps it, so every access returns the same array, and no caller can change the
+    half-space through it. Equality reads the three constructor fields only.
+
+    Regression: Prevents a direction that differs from the quotient after construction or
+    pickling, and a writable direction that a caller could change in place.
+    """
+    cut = PlanarCut([0.5, 0.5], [1.0, 2.0], [2.0, 8.0])
+    np.testing.assert_array_equal(cut.direction, np.array([0.5, 0.25]))
+    assert cut.direction is cut.direction
+    assert not cut.direction.flags.writeable
+    restored = pickle.loads(pickle.dumps(cut))
+    assert restored == cut
+    np.testing.assert_array_equal(restored.direction, cut.direction)
+    assert not restored.direction.flags.writeable
+    moved = replace(cut, anchor=np.array([0.1, 0.2]))
+    np.testing.assert_array_equal(moved.direction, cut.direction)
+    assert moved != cut

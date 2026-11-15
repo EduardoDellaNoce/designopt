@@ -239,3 +239,40 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `PlanarCut.direction` returns one read-only array that construction computes once.
+  Before, each access divided `inward_normal` by `normalization` and returned a new writable array.
+  The values are the same. Membership queries, trimming proposals, and growth read the direction of every cut in every call,
+  so they no longer divide and allocate again. A caller that needs a writable array copies it.
+- Add `PlanarRegion.extended_proof_reuse`, default false. With true, the region reuses stored proof points beyond the reference policy
+  instead of solving linear programs again:
+  - `expanded` moves each non-redundancy witness by the unit-domain displacement of its anchor instead of discarding it.
+    Under plane-direction growth the moved point keeps its distance to its own plane and gains slack to the other planes, so it usually still holds.
+  - `updated` offers the anchor of each new cut as its witness. The anchor lies on its own plane, and a trimming anchor lies between two current members.
+  - A chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`, also through updates whose box nobody read,
+    and tests them against every cut added since their solve.
+
+  Every point is tested again before use. The default keeps the earlier results.
+  Tradeoff: the retained cuts and the sampling box are the same in exact arithmetic, but a cut within rounding of redundancy can stay where a linear program
+  would remove it, and a reused coordinate bound keeps the value of its earlier solve. Cut counts, evidence, proposal boxes, measure samples,
+  and seeded later iterations can then differ at rounding level.
+  Measured (median, same results in each case): growth plus one detailed check, 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms;
+  three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
+  four rounds of growth, detailed update, and sampling box with 40 tangent and 8 farther cuts in 4 coordinates, 102 to 41 ms;
+  the first sampling box after four unread updates in 5 coordinates, 10 to 8 solver calls.
+- The screened planar redundancy proof (`redundancy_proof="screened"`, the default) recomputes the weak-duality bound of each later test
+  of a joint program after a removal, from the solver multipliers of the cuts that remain. Before, each later test that its point did not keep
+  solved its own linear program. The recomputed bound is again a proven lower bound, and it removes a cut only at the threshold plus twice the margin,
+  so the retained cuts stay the same unless a solver misses a minimum by more than the margin, the agreement condition of the screened proof.
+  Result-signal change: a cut whose own program fails is now removed when its recomputed bound proves it redundant; before, the failed program kept it,
+  so later growth can differ in that case.
+  Measured: 60 needed and 20 implied cuts in 3 coordinates without witnesses, 21 to 1 solver calls and 87 to 42 ms per proof.
+- The screen of the screened proof uses the closed-form box minima when no cut has a witness, for example in the first detailed check after growth,
+  and calls no solver. The bounds are the same values.
+  Result-signal change: a solver failure on this program, which made every screen bound unavailable, can no longer occur.
+  Such a failure is not expected for a program with only box bounds.
+- `PlanarRegion.convex_hull` keeps its last completed reconstruction, keyed by `tolerance` and the fixed values, and returns it on a repeated call.
+  The region that is current in one geometry comparison is the prior region of the next, so consecutive comparisons reconstruct it once.
+  Every call still validates its arguments, and a cap below the stored plane-choice count still reports `work-limit`.
+  The returned vertex and facet arrays are now read-only and can be shared between calls; before, each call returned new writable arrays.
+  The values are the same. Measured: a repeated reconstruction of 15 cuts in 5 coordinates, 110 ms to 0.04 ms.

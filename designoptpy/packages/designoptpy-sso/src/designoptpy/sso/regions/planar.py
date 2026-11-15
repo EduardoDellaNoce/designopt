@@ -16,8 +16,8 @@ formulas. The package README section "Supported numeric domain" lists the errors
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, replace
-from itertools import combinations, islice
+from dataclasses import dataclass, field, replace
+from itertools import chain, combinations, islice
 from math import comb
 from typing import Literal
 
@@ -42,11 +42,12 @@ from designoptpy.core.validation import validate_integer
 
 from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
-    cut_restricts_box,
+    cuts_restrict_box,
     face_limited_steps,
     normalized_halfspaces,
     planar_deficits,
     planar_rounding_factor,
+    stacked_planar_deficits,
     unit_directions,
 )
 from .base import (
@@ -129,6 +130,10 @@ class PlanarCut(ImmutableArrayRecord):
     anchor: FloatArray
     inward_normal: FloatArray
     normalization: FloatArray
+    # The checked quotient inward_normal / normalization. Construction computes it once, so
+    # each half-space test reads it instead of dividing again. Equality ignores it, because
+    # the three fields above determine it.
+    _direction: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -138,7 +143,8 @@ class PlanarCut(ImmutableArrayRecord):
         The method reads ``anchor``, ``inward_normal``, and ``normalization`` from the cut.
         All are equal-width nonempty finite vectors, the normal is nonzero, and every
         normalization entry is positive. The scaled normal must remain finite and nonzero, so
-        the half-space direction remains representable in double precision.
+        the half-space direction remains representable in double precision. The method keeps
+        this checked quotient as the read-only :attr:`direction`.
 
         Returns
         -------
@@ -164,17 +170,23 @@ class PlanarCut(ImmutableArrayRecord):
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", normalization)
+        object.__setattr__(self, "_direction", direction)
         ImmutableArrayRecord.__post_init__(self)
 
     @classmethod
     def _from_checked(
-        cls, anchor: FloatArray, inward_normal: FloatArray, normalization: FloatArray
+        cls,
+        anchor: FloatArray,
+        inward_normal: FloatArray,
+        normalization: FloatArray,
+        direction: FloatArray,
     ) -> PlanarCut:
         """Return a cut from read-only vectors that already passed the checks of the constructor.
 
-        Proposal generation builds many cuts at once and checks them together (see
-        :func:`planar_trimming_candidates`). This path skips the per-cut checks and copies; each
-        field holds the numbers that the constructor would store.
+        Proposal generation and growth build many cuts at once and check them together (see
+        :func:`planar_trimming_candidates` and :meth:`PlanarRegion.expanded`). This path skips
+        the per-cut checks and copies; each field holds the numbers that the constructor would
+        store.
 
         Parameters
         ----------
@@ -183,6 +195,8 @@ class PlanarCut(ImmutableArrayRecord):
         normalization : FloatArray
             Read-only finite vector of positive entries, such that
             ``inward_normal / normalization`` is finite and nonzero.
+        direction : FloatArray
+            Read-only vector equal, bit for bit, to ``inward_normal / normalization``.
 
         Returns
         -------
@@ -193,6 +207,7 @@ class PlanarCut(ImmutableArrayRecord):
         object.__setattr__(cut, "anchor", anchor)
         object.__setattr__(cut, "inward_normal", inward_normal)
         object.__setattr__(cut, "normalization", normalization)
+        object.__setattr__(cut, "_direction", direction)
         return cut
 
     @property
@@ -205,10 +220,11 @@ class PlanarCut(ImmutableArrayRecord):
         -------
         FloatArray
             Finite, nonzero ``inward_normal / normalization`` pointing toward the
-            retained half-space. Construction checks this ratio.
+            retained half-space. Construction checks this ratio and computes it once, so
+            every call returns the same read-only array.
         """
 
-        return self.inward_normal / self.normalization
+        return self._direction
 
     @property
     def threshold(self) -> float:
@@ -270,8 +286,9 @@ def prune_planar_cuts(
         linear program for each cut without a witness, in input order. ``"screened"`` decides
         most cuts with block-diagonal programs and weak-duality bounds and solves only the
         remaining tests one by one (see :func:`_screened_proof`). Both give the same cuts
-        unless a solver misses a minimum by more than ``redundancy_margin``; ``"screened"``
-        needs far fewer solver calls when many cuts lack a witness.
+        unless a solver misses a minimum by more than ``redundancy_margin`` or fails on a
+        test that a proven bound decides; ``"screened"`` needs far fewer solver calls when
+        many cuts lack a witness.
 
     Returns
     -------
@@ -536,12 +553,57 @@ def _per_cut_proof(
     return keep, proofs
 
 
+def _weak_duality_bound(
+    objective: FloatArray,
+    block_rows: FloatArray,
+    block_thresholds: FloatArray,
+    multipliers: FloatArray,
+) -> float:
+    """Return a guaranteed lower bound of ``objective @ u`` over the unit box and some cuts.
+
+    Parameters
+    ----------
+    objective : ndarray of shape (d,)
+        Unit row ``g`` of the objective cut.
+    block_rows, block_thresholds : ndarray
+        Rows ``G`` and thresholds ``h`` of the constraint cuts ``G @ u >= h``, with shapes
+        ``(n_rows, d)`` and ``(n_rows,)``. ``n_rows`` can be zero.
+    multipliers : ndarray of shape (n_rows,)
+        Nonnegative multipliers ``y``, one per constraint row.
+
+    Returns
+    -------
+    float
+        A value that is at most the minimum of ``g @ u`` over ``0 <= u <= 1`` and
+        ``G @ u >= h``, also in floating-point arithmetic. Without rows it is the box minimum
+        ``sum(min(g, 0))`` less its rounding allowance.
+
+    Notes
+    -----
+    For multipliers ``y >= 0`` and every feasible ``u``,
+    ``g @ u = (g - y @ G) @ u + y @ G @ u >= sum(min(g - y @ G, 0)) + y @ h``, because
+    ``0 <= u <= 1``. The right side is a lower bound for any ``y >= 0`` (weak duality); at
+    exact optimal multipliers it equals the minimum (strong duality). Solver multipliers
+    therefore give a bound that solver error can weaken but not make wrong. The function
+    subtracts a rounding allowance of ``(n_rows + d + 2) * eps`` times the sum of the
+    magnitudes of the terms, so the bound also holds in floating-point arithmetic.
+    """
+    reduced = objective - multipliers @ block_rows
+    magnitude = (
+        multipliers @ np.abs(block_thresholds)
+        + np.sum(np.abs(objective))
+        + np.sum(multipliers @ np.abs(block_rows))
+    )
+    allowance = (block_rows.shape[0] + objective.size + 2) * np.finfo(float).eps * magnitude
+    return float(multipliers @ block_thresholds + np.sum(np.minimum(reduced, 0.0)) - allowance)
+
+
 def _block_program_bounds(
     rows: FloatArray,
     thresholds: FloatArray,
     objectives: Sequence[int],
     masks: Sequence[BoolArray],
-) -> tuple[FloatArray, FloatArray, FloatArray | None]:
+) -> tuple[FloatArray, FloatArray, FloatArray | None, list[FloatArray] | None]:
     """Bound several cut projections with one block-diagonal linear program.
 
     Block ``b`` minimizes ``rows[objectives[b]] @ u`` over the unit box and the cuts selected by
@@ -560,59 +622,56 @@ def _block_program_bounds(
     Returns
     -------
     bounds : ndarray
-        Guaranteed lower bound of each block minimum; ``-inf`` when the solver fails.
+        Guaranteed lower bound of each block minimum (:func:`_weak_duality_bound`); ``-inf``
+        when the solver fails.
     values : ndarray
-        Objective of each block at the solver point; ``inf`` when the solver fails.
+        Objective of each block at its point; ``inf`` when the solver fails.
     points : ndarray of shape (n_blocks, d) or None
-        Solver point of each block; ``None`` when the solver fails.
+        Minimizing point of each block; ``None`` when the solver fails.
+    multipliers : list of ndarray or None
+        Nonnegative multipliers of each block, one per row of ``rows[masks[b]]`` in that
+        order; ``None`` when the solver fails.
 
     Notes
     -----
-    For multipliers ``y >= 0`` of the rows ``G @ u >= h`` of one block and every feasible ``u``
-    of that block, ``g @ u = (g - y @ G) @ u + y @ G @ u >= sum(min(g - y @ G, 0)) + y @ h``,
-    because ``0 <= u <= 1``. The right side is a lower bound for any ``y >= 0`` (weak duality);
-    at exact optimal multipliers it equals the minimum (strong duality). The solver
-    multipliers therefore give a bound that solver error can weaken but not make wrong. The
-    function subtracts a rounding allowance of ``(n_rows + d + 2) * eps`` times the sum of the
-    magnitudes of the terms, so the bound also holds in floating-point arithmetic.
+    Each block extracts its rows once, for the program and for its bound. When no block has a
+    constraint row, every block minimum is the box minimum: ``u_j = 1`` where the objective
+    entry is negative and ``u_j = 0`` otherwise. The function then uses this closed form and
+    calls no solver, so this case cannot fail. The bounds are the same values that the
+    solver multipliers give, because without rows a bound does not read the solver result.
     """
     count, dimension = len(objectives), rows.shape[1]
     objective_rows = rows[list(objectives)]
-    blocks = [-rows[mask] for mask in masks]
-    total_rows = sum(block.shape[0] for block in blocks)
-    result = linprog(
-        objective_rows.reshape(-1),
-        A_ub=block_diag([coo_array(block) for block in blocks], format="csr")
-        if total_rows
-        else None,
-        b_ub=np.concatenate([-thresholds[mask] for mask in masks]) if total_rows else None,
-        bounds=(0.0, 1.0),
-        method="highs",
-    )
-    if not result.success:
-        return np.full(count, -np.inf), np.full(count, np.inf), None
-    points = np.asarray(result.x, dtype=float).reshape(count, dimension)
-    values = np.sum(objective_rows * points, axis=1)
-    multipliers = (
-        np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
-        if total_rows
-        else np.empty(0)
-    )
-    bounds = np.empty(count)
-    first = 0
-    for block, (objective, mask) in enumerate(zip(objective_rows, masks, strict=True)):
-        block_rows, block_thresholds = rows[mask], thresholds[mask]
-        y = multipliers[first : first + block_rows.shape[0]]
-        first += block_rows.shape[0]
-        reduced = objective - y @ block_rows
-        magnitude = (
-            y @ np.abs(block_thresholds)
-            + np.sum(np.abs(objective))
-            + np.sum(y @ np.abs(block_rows))
+    block_rows = [rows[mask] for mask in masks]
+    block_thresholds = [thresholds[mask] for mask in masks]
+    if not any(block.shape[0] for block in block_rows):
+        points = np.asarray(objective_rows < 0.0, dtype=float)
+        multipliers = [np.empty(0) for _ in range(count)]
+    else:
+        result = linprog(
+            objective_rows.reshape(-1),
+            A_ub=block_diag([coo_array(-block) for block in block_rows], format="csr"),
+            b_ub=np.concatenate([-block for block in block_thresholds]),
+            bounds=(0.0, 1.0),
+            method="highs",
         )
-        allowance = (block_rows.shape[0] + dimension + 2) * np.finfo(float).eps * magnitude
-        bounds[block] = y @ block_thresholds + np.sum(np.minimum(reduced, 0.0)) - allowance
-    return bounds, values, points
+        if not result.success:
+            return np.full(count, -np.inf), np.full(count, np.inf), None, None
+        points = np.asarray(result.x, dtype=float).reshape(count, dimension)
+        solver_multipliers = np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
+        ends = np.cumsum([block.shape[0] for block in block_rows])
+        multipliers = np.split(solver_multipliers, ends[:-1])
+    values = np.sum(objective_rows * points, axis=1)
+    bounds = np.array(
+        [
+            _weak_duality_bound(objective, block, block_threshold, y)
+            for objective, block, block_threshold, y in zip(
+                objective_rows, block_rows, block_thresholds, multipliers, strict=True
+            )
+        ],
+        dtype=float,
+    )
+    return bounds, values, points, multipliers
 
 
 def _screened_proof(
@@ -650,27 +709,31 @@ def _screened_proof(
        and ``K`` (:func:`_block_program_bounds`). The region of each test lies inside that
        region, because ``K`` is never removed. A bound of at least the threshold plus
        ``2 * margin`` therefore proves the candidate redundant for every test order. Such a cut
-       never bounds the region of another test, so these cuts leave at once.
+       never bounds the region of another test, so these cuts leave at once. When ``K`` is
+       empty, the bounds are the closed-form box minima and no solver runs.
     3. Joint bounds. For the remaining candidates, in input order and in blocks of at most
        :data:`_MAXIMUM_BLOCK_ROWS` constraint rows, one block program solves the test of each
-       candidate with the cuts kept at the start of the block. It gives a point and a lower
-       bound per test.
+       candidate with the cuts kept at the start of the block. It gives a point, a lower
+       bound, and multipliers per test.
     4. Tests, in input order. A point strictly beyond its cut keeps the cut, because a later
-       removal only enlarges the region of the test; the point becomes the witness. Before the
-       first removal in a block, a lower bound of at least the threshold plus ``2 * margin``
-       removes the cut. A removal makes the later bounds of the block out of date, because they
-       used the removed cut. Every other test solves its own program, as the per-cut proof
-       does.
+       removal only enlarges the region of the test; the point becomes the witness. A lower
+       bound of at least the threshold plus ``2 * margin`` removes the cut. A removal makes the
+       stored bounds of the later tests of the block out of date, because their multipliers
+       can weight the removed cut. After a removal, each later bound is therefore recomputed
+       from its multipliers of the cuts that remain (:func:`_weak_duality_bound`). That is
+       again a lower bound of its test, now over the enlarged region. Every test that its
+       bound does not decide solves its own program, as the per-cut proof does.
 
     Agreement with the per-cut proof: a removal here needs a proven minimum of at least the
     threshold plus ``2 * margin``, and the per-cut proof removes at a computed minimum of at
     least the threshold plus ``margin``. A keep by a point needs a minimum below the threshold,
     and the per-cut proof keeps below the threshold plus ``margin``. The decisions
     can therefore differ only when a program misses its minimum by more than ``margin``, the
-    error that the margin is chosen to exceed. The witnesses can differ, but a witness only
-    keeps a cut that its program also keeps. As in the per-cut proof, a cut that has no other
-    kept cut at its turn stays: only the last cut can meet this case, when every earlier cut
-    left.
+    error that the margin is chosen to exceed, or when a program of the per-cut proof fails:
+    the per-cut proof then keeps the cut, and a proven bound here can remove it. The
+    witnesses can differ, but a witness only keeps a cut that its program also keeps. As in
+    the per-cut proof, a cut that has no other kept cut at its turn stays: only the last cut
+    can meet this case, when every earlier cut left.
     """
     count = rows.shape[0]
     keep = np.ones(count, dtype=bool)
@@ -691,7 +754,9 @@ def _screened_proof(
         per_block = max(1, _MAXIMUM_BLOCK_ROWS // max(1, int(np.count_nonzero(decided))))
         for start in range(0, len(candidates), per_block):
             block = candidates[start : start + per_block]
-            lower_bounds, _, _ = _block_program_bounds(
+            # Without a witnessed cut the screen has no rows, and its bounds are the closed-form
+            # box minima: the screen then calls no solver.
+            lower_bounds, _, _, _ = _block_program_bounds(
                 rows, thresholds, block, [decided] * len(block)
             )
             screened.extend(
@@ -713,8 +778,11 @@ def _screened_proof(
             mask = keep.copy()
             mask[index] = False
             masks.append(mask)
+        multipliers: list[FloatArray] | None = None
         if len(block) >= 2:
-            lower_bounds, values, points = _block_program_bounds(rows, thresholds, block, masks)
+            lower_bounds, values, points, multipliers = _block_program_bounds(
+                rows, thresholds, block, masks
+            )
         else:
             lower_bounds, values, points = np.full(1, -np.inf), np.full(1, np.inf), None
         removed_in_block = False
@@ -729,7 +797,15 @@ def _screened_proof(
                 # proof removes a cut whose minimum equals its threshold.
                 proofs[index] = points[offset]
                 continue
-            if not removed_in_block and lower_bounds[offset] - thresholds[index] >= 2.0 * margin:
+            bound = float(lower_bounds[offset])
+            if removed_in_block and multipliers is not None:
+                # A removal made the stored bound out of date: it can weight a removed cut.
+                # The multipliers of the cuts that remain still bound the enlarged test.
+                remaining = keep[masks[offset]]
+                bound = _weak_duality_bound(
+                    rows[index], rows[others], thresholds[others], multipliers[offset][remaining]
+                )
+            if bound - thresholds[index] >= 2.0 * margin:
                 keep[index] = False
                 removed_in_block = True
                 continue
@@ -845,6 +921,21 @@ class PlanarRegion(ImmutableArrayRecord):
         favor shape rows.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+    extended_proof_reuse : bool
+        If true, reuse stored proof points beyond the reference policy instead of solving
+        linear programs again. Three points are reused: :meth:`expanded` moves each
+        non-redundancy witness with the anchor of its cut instead of discarding it,
+        :meth:`updated` offers the anchor of each new cut as its witness, and a chain of updates
+        keeps the coordinate-bound optima of the last solved :attr:`sampling_box`, also through
+        updates whose box nobody read. The default false keeps the reference policy. A detailed
+        check then solves programs mainly for the cuts whose stored point fails, and the first
+        sampling box after a chain solves programs only for the optima that a cut of the chain
+        excludes. Every point is tested again before use, so in exact arithmetic the retained
+        cuts and the sampling box are the same. Tradeoff: in floating-point arithmetic a cut
+        within rounding of redundancy can stay where a linear program would remove it, and a
+        reused coordinate bound keeps the value of its earlier solve instead of a new solve.
+        Cut counts, evidence, proposal boxes, measure samples, and seeded later iterations can
+        then differ at rounding level.
 
     Notes
     -----
@@ -854,10 +945,15 @@ class PlanarRegion(ImmutableArrayRecord):
     and is not compared. The next update passes the witnesses back, so a detailed check
     solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
     Each witness is checked again before use, so in exact arithmetic the state changes only
-    the run time, not the results.
+    the run time, not the results. Growth discards the witnesses, and new cuts start without
+    one, unless ``extended_proof_reuse`` is true.
     Coordinate-bound optima are also retained after a sampling-box solve, so later updates
-    can keep bounds with feasible optima. ``dataclasses.replace`` and the other construction
-    routes start without witnesses or coordinate-bound optima.
+    can keep bounds with feasible optima. An update passes them on only when its source has
+    computed its sampling box, unless ``extended_proof_reuse`` is true.
+    ``dataclasses.replace`` and the other construction routes start without witnesses or
+    coordinate-bound optima. At first use, the region also keeps its stacked cut matrices for
+    membership queries, its evidence envelope, and its last :meth:`convex_hull` result. The
+    fields determine these values, so they change only the work, and they are not compared.
     """
 
     bounds: Box
@@ -880,6 +976,7 @@ class PlanarRegion(ImmutableArrayRecord):
     redundancy_check_count: int = 0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     shape_definition: str = "none"
+    extended_proof_reuse: bool = False
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
@@ -891,6 +988,12 @@ class PlanarRegion(ImmutableArrayRecord):
         metadata={"immutable": "opaque"},
     )
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # The tight box of the in-domain inside evidence, when it is the envelope.
+    _envelope_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # Read-only stacked anchors and directions of the cuts, for membership queries.
+    _cut_arrays: tuple[FloatArray, FloatArray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     # Optimal points certify unchanged coordinate bounds after a cut-adding update.
     _sampling_points: FloatArray | None = field(default=None, init=False, repr=False, compare=False)
     _sampling_previous_box: Box | None = field(default=None, init=False, repr=False, compare=False)
@@ -901,6 +1004,11 @@ class PlanarRegion(ImmutableArrayRecord):
     _redundancy_witnesses: tuple[FloatArray | None, ...] = field(
         default=(), init=False, repr=False, compare=False
     )
+    # The last convex_hull reconstruction: its tolerance and fixed-value bytes, its plane-choice
+    # count, and its read-only result.
+    _hull_cache: (
+        tuple[tuple[float, bytes], int, tuple[FloatArray, IntArray, float | None]] | None
+    ) = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -946,6 +1054,7 @@ class PlanarRegion(ImmutableArrayRecord):
             "check_duplicate_points_update",
             "perform_detailed_redundancy_check",
             "compute_variant_score",
+            "extended_proof_reuse",
         ):
             object.__setattr__(self, name, _binary_logical(getattr(self, name), name))
         normalized_growth = self.growth_direction_type.casefold().replace("_", "-")
@@ -988,7 +1097,13 @@ class PlanarRegion(ImmutableArrayRecord):
             return self.sampling_bounds
         if self.definition is None:
             return self.bounds
-        return _inside_evidence_box(self.definition, self.bounds)
+        # The region is immutable, so its evidence box is computed once. A region without an
+        # envelope raises here on every call, because the error stores nothing.
+        envelope = self._envelope_cache
+        if envelope is None:
+            envelope = _inside_evidence_box(self.definition, self.bounds)
+            object.__setattr__(self, "_envelope_cache", envelope)
+        return envelope
 
     @property
     def sampling_box(self) -> Box:
@@ -1386,7 +1501,17 @@ class PlanarRegion(ImmutableArrayRecord):
         bounding_box = self._envelope_box() if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
-        distances = planar_deficits(self.cuts, points, tolerance)
+        # The region is immutable, so its cut matrices are stacked once, at the first query.
+        stacked = self._cut_arrays
+        if stacked is None:
+            stacked = (
+                np.stack([cut.anchor for cut in self.cuts]),
+                np.stack([cut.direction for cut in self.cuts]),
+            )
+            stacked[0].setflags(write=False)
+            stacked[1].setflags(write=False)
+            object.__setattr__(self, "_cut_arrays", stacked)
+        distances = stacked_planar_deficits(*stacked, points, tolerance)
         if self.compute_variant_score:
             policy = (
                 DeficitScoringPolicy()
@@ -1543,10 +1668,18 @@ class PlanarRegion(ImmutableArrayRecord):
         outside the kept envelope is labeled outside. The labels read only the envelope and the
         cuts. The tightened :attr:`sampling_box` costs up to ``2 * dimension`` bounded
         linear programs at its first use when the cuts are not axis-aligned. Stored optima
-        that remain feasible keep their exact prior bounds and need no new solve.
+        that remain feasible keep their exact prior bounds and need no new solve. With
+        ``extended_proof_reuse``, the anchor of each new cut is its witness candidate, and
+        stored optima also pass through an update whose source never computed its box.
         """
         combined = self.cuts + tuple(cuts)
-        witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + (None,) * len(cuts)
+        # An anchor lies on its own plane, and a trimming anchor lies between two current
+        # members, so it often satisfies every other cut. With extended_proof_reuse it is the
+        # witness candidate of its new cut; the detailed check tests it before it keeps the cut.
+        new_witnesses: tuple[FloatArray | None, ...] = (
+            tuple(cut.anchor for cut in cuts) if self.extended_proof_reuse else (None,) * len(cuts)
+        )
+        witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + new_witnesses
         new_points = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if definition is None
@@ -1567,25 +1700,24 @@ class PlanarRegion(ImmutableArrayRecord):
             prune_redundant and self.check_redundant_trimming_update and len(combined) > 1
         )
         if should_prune:
-            combined, witnesses = prune_planar_cuts(
-                combined, self.bounds, detailed=False, witnesses=witnesses
-            )
             # Only new cuts can make earlier cuts redundant at an update.
             check_count += int(bool(cuts))
-            if bool(cuts) and check_count >= self.check_redundancy_cadence:
+            opportunity = bool(cuts) and check_count >= self.check_redundancy_cadence
+            if opportunity:
                 check_count = 0
-                if (
-                    len(combined) > 1
-                    and detailed_redundancy
-                    and self.perform_detailed_redundancy_check
-                ):
-                    combined, witnesses = prune_planar_cuts(
-                        combined,
-                        self.bounds,
-                        redundancy_margin=redundancy_margin,
-                        detailed=True,
-                        witnesses=witnesses,
-                    )
+            detailed = (
+                opportunity and detailed_redundancy and self.perform_detailed_redundancy_check
+            )
+            # One call applies the equal-normal rule and, when the check runs, the detailed
+            # proof. The proof needs at least two cuts after the equal-normal rule. The margin
+            # matters only for the proof; zero is a valid placeholder otherwise.
+            combined, witnesses = prune_planar_cuts(
+                combined,
+                self.bounds,
+                redundancy_margin=redundancy_margin if detailed else 0.0,
+                detailed=detailed,
+                witnesses=witnesses,
+            )
         # The evidence holds the anchors of the retained cuts only.
         evidence = np.vstack((earlier, new_points, *(cut.anchor[None, :] for cut in combined)))
         if self.check_duplicate_points_update:
@@ -1612,6 +1744,18 @@ class PlanarRegion(ImmutableArrayRecord):
             else:
                 object.__setattr__(region, "_sampling_previous_box", self._sampling_cache)
                 object.__setattr__(region, "_sampling_new_cuts", tuple(cuts))
+            object.__setattr__(region, "_sampling_points", self._sampling_points)
+        elif (
+            can_reuse_bounds
+            and self.extended_proof_reuse
+            and self._sampling_previous_box is not None
+            and self._sampling_points is not None
+        ):
+            # This region never computed its box, but it still holds the optima of an earlier
+            # box. They stay valid for the smaller region when they satisfy every cut added
+            # since their solve, so the result tests them against all those cuts.
+            object.__setattr__(region, "_sampling_previous_box", self._sampling_previous_box)
+            object.__setattr__(region, "_sampling_new_cuts", self._sampling_new_cuts + tuple(cuts))
             object.__setattr__(region, "_sampling_points", self._sampling_points)
         return region
 
@@ -1682,13 +1826,11 @@ class PlanarRegion(ImmutableArrayRecord):
             Removal-mask columns and corresponding geometry description. Each mask replays the
             region's membership test of its cut with this region's ``tolerance``.
         """
-        # The option fields are the keyword settings of planar_trimming_candidates.
-        return planar_trimming_candidates(
-            samples,
-            remove_index,
-            is_keep,
-            membership_tolerance=self.tolerance,
-            **asdict(self.trimming_options),
+        # The region validated its options record at construction, so the proposal uses it
+        # directly. The rows come from the caller and are checked on every call.
+        points, keep = _proposal_inputs(samples, remove_index, is_keep)
+        return _planar_trimming_candidates(
+            points, remove_index, keep, self.trimming_options, self.tolerance
         )
 
     def apply_trimming(
@@ -1779,7 +1921,10 @@ class PlanarRegion(ImmutableArrayRecord):
 
         A moved cut that retains the whole domain is dropped. With
         ``check_redundant_trimming_growth``, cuts with exactly equal unit normals then keep only
-        the strictest one. Growth runs no detailed linear-program check.
+        the strictest one. Growth runs no detailed linear-program check. The grown region keeps
+        no non-redundancy witness by default. With ``extended_proof_reuse``, each witness
+        moves by the unit-domain displacement of its anchor and stays aligned with the
+        retained cuts (see :meth:`_moved_witnesses`).
 
         With ``plane-direction``, retained anchors that need no domain clipping move every
         plane outward by the full step. Moving each old coordinate-bound optimum along its
@@ -1828,13 +1973,14 @@ class PlanarRegion(ImmutableArrayRecord):
             raise GeometryUnavailableError(
                 "planar growth coordinates are unavailable", status="arithmetic-unavailable"
             )
+        directions = (
+            np.vstack([cut.direction for cut in retained])
+            if retained
+            else np.empty((0, self.bounds.dimension))
+        )
         if self.growth_direction_type == "plane-direction":
             # The plane normal in unit-domain coordinates is direction * widths.
-            anchor_direction = unit_directions(
-                np.vstack([-(cut.direction * self.bounds.lengths) for cut in retained])
-                if retained
-                else np.empty((0, self.bounds.dimension))
-            )
+            anchor_direction = unit_directions(-(directions * self.bounds.lengths))
         elif self.normalize_growth_direction:
             anchor_direction = unit_directions(anchor_unit - center_unit)
         else:
@@ -1842,23 +1988,39 @@ class PlanarRegion(ImmutableArrayRecord):
         moved_anchor_unit = anchor_unit + growth_rate * anchor_direction
         clipped_anchor_unit = np.clip(moved_anchor_unit, 0.0, 1.0)
         clipped_anchor = np.any(moved_anchor_unit != clipped_anchor_unit, axis=1)
-        moved_anchors = self.bounds.interpolate(clipped_anchor_unit)
-        moved_cuts = tuple(
-            PlanarCut(anchor, cut.inward_normal, cut.normalization)
-            for anchor, cut in zip(moved_anchors, retained, strict=True)
+        moved_anchors = read_only_array(
+            self.bounds.interpolate(clipped_anchor_unit), dtype=np.float64
         )
-        keep_cut = [cut_restricts_box(cut, self.bounds) for cut in moved_cuts]
-        grown = tuple(cut for cut, keep in zip(moved_cuts, keep_cut, strict=True) if keep)
+        keep_cut = cuts_restrict_box(moved_anchors, directions, self.bounds)
+        # Only the anchor moves. Each moved cut keeps the checked normal, normalization, and
+        # direction of its source cut, and interpolation gives a finite anchor in the domain.
+        grown = tuple(
+            PlanarCut._from_checked(anchor, cut.inward_normal, cut.normalization, cut.direction)
+            for anchor, cut, keep in zip(moved_anchors, retained, keep_cut, strict=True)
+            if keep
+        )
         full_plane_growth = self.growth_direction_type == "plane-direction" and not np.any(
-            clipped_anchor[np.asarray(keep_cut, dtype=bool)]
+            clipped_anchor[keep_cut]
         )
-        # Moved cuts are new half-spaces, so earlier witnesses do not apply to them.
+        # By default the moved cuts start without witnesses. With extended_proof_reuse,
+        # each witness moves by the displacement of its anchor; the next detailed check tests
+        # every moved point again before it keeps a cut.
         witnesses: tuple[FloatArray | None, ...] = ()
+        if self.extended_proof_reuse and self._redundancy_witnesses:
+            witnesses = tuple(
+                witness
+                for witness, keep in zip(
+                    self._moved_witnesses(clipped_anchor_unit - anchor_unit), keep_cut, strict=True
+                )
+                if keep
+            )
         check_count = self.redundancy_check_count
         if self.check_redundant_trimming_growth and len(grown) > 1:
             # Growth applies only the exact equal-normal rule. The detailed proof and its
             # cadence wait for an update that adds cuts.
-            grown, witnesses = prune_planar_cuts(grown, self.bounds, detailed=False)
+            grown, witnesses = prune_planar_cuts(
+                grown, self.bounds, detailed=False, witnesses=witnesses or None
+            )
         earlier = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if self.definition is None
@@ -1913,6 +2075,46 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         return region
 
+    def _moved_witnesses(self, displacement: FloatArray) -> tuple[FloatArray | None, ...]:
+        """Return the stored non-redundancy witnesses moved with the anchors of their cuts.
+
+        Parameters
+        ----------
+        displacement : FloatArray, shape (n_cuts, dimension)
+            Unit-domain displacement of each anchor of this region during growth, after the
+            anchor was clipped to the domain.
+
+        Returns
+        -------
+        tuple of FloatArray or None
+            One entry per cut of this region. A witness moves by the displacement of its
+            anchor in unit-domain coordinates and is clipped to the domain; the result is a
+            read-only design point. None stays None.
+
+        Notes
+        -----
+        Plane-direction growth moves each plane outward by ``growth_rate`` along its unit
+        normal ``n_i`` in unit-domain coordinates. A witness that moves with its anchor keeps
+        its projection relative to its own plane. Its slack to another plane ``j`` grows by
+        ``growth_rate * (1 - n_j @ n_i)``, which is not negative for unit normals. So a moved
+        witness stays a witness when no anchor is clipped. A clipped anchor, a clipped
+        witness, or away-from-center growth can break this property. The next detailed check
+        tests every point again (see :func:`prune_planar_cuts`), so a point that fails costs
+        only the linear program that the cut would need without it.
+        """
+        present = [witness is not None for witness in self._redundancy_witnesses]
+        if not any(present):
+            return tuple(None for _ in present)
+        stacked = np.vstack(
+            [witness for witness in self._redundancy_witnesses if witness is not None]
+        )
+        shift = displacement[np.asarray(present, dtype=bool)]
+        unit = np.clip(self.bounds.unit_coordinates(stacked) + shift, 0.0, 1.0)
+        points = self.bounds.interpolate(unit)
+        points.setflags(write=False)
+        moved = iter(points)
+        return tuple(next(moved) if has_witness else None for has_witness in present)
+
     def convex_hull(
         self,
         tolerance: float = 1e-9,
@@ -1945,7 +2147,7 @@ class PlanarRegion(ImmutableArrayRecord):
             uninitialized region, without ``sampling_bounds``, has ``None`` measure.
             Candidate-budget or arithmetic limits raise :class:`GeometryUnavailableError`;
             :meth:`convex_hull_evidence` reports limits without discarding the
-            candidate.
+            candidate. The arrays are read-only and can be shared with later calls.
 
         Notes
         -----
@@ -1964,12 +2166,19 @@ class PlanarRegion(ImmutableArrayRecord):
         A feasible fully fixed slice returns one point with zero coordinates
         and measure one, the zero-dimensional counting convention. An infeasible
         fixed slice remains empty with measure zero.
+
+        The region is immutable, so it keeps its last completed reconstruction, keyed by
+        ``tolerance`` and the bytes of the fixed values. A repeated call, such as the next
+        geometry comparison of the same region, returns it without a new enumeration. Every
+        call still validates its arguments, and a cap below the stored plane-choice count
+        still raises the ``work-limit`` error. A limit that stopped a reconstruction is not
+        kept, so the next call tries again.
         """
 
         # A pending region is its envelope box; only an uninitialized region has none.
         envelope = self.sampling_bounds
         if envelope is None and self.definition is not None:
-            envelope = _inside_evidence_box(self.definition, self.bounds)
+            envelope = self._envelope_box()
         if envelope is None:
             return (
                 np.empty((0, self.bounds.dimension), dtype=float),
@@ -1994,6 +2203,61 @@ class PlanarRegion(ImmutableArrayRecord):
             fixed[fixed_mask] > self.bounds.upper[fixed_mask]
         ):
             raise ValueError("fixed variables must lie inside candidate-region bounds")
+        # Validation runs on every call; only the reconstruction is reused. A smaller cap than
+        # the stored plane-choice count still reports the work limit.
+        key = (float(tolerance), fixed.tobytes())
+        cached = self._hull_cache
+        if cached is None or cached[0] != key:
+            candidates, (vertices, facets, measure) = self._reconstructed_hull(
+                envelope, float(tolerance), fixed, maximum_candidates
+            )
+            vertices.setflags(write=False)
+            facets.setflags(write=False)
+            cached = (key, candidates, (vertices, facets, measure))
+            object.__setattr__(self, "_hull_cache", cached)
+        _, candidates, result = cached
+        if maximum_candidates is not None and candidates > maximum_candidates:
+            raise GeometryUnavailableError(
+                "convex hull exceeds maximum_candidates", status="work-limit"
+            )
+        return result
+
+    def _reconstructed_hull(
+        self,
+        envelope: Box,
+        tolerance: float,
+        fixed: FloatArray,
+        maximum_candidates: int | None,
+    ) -> tuple[int, tuple[FloatArray, IntArray, float]]:
+        """Enumerate the vertices of :meth:`convex_hull` for checked inputs.
+
+        Parameters
+        ----------
+        envelope : Box
+            Envelope of this region; it defines the unit coordinates.
+        tolerance : float
+            Checked nonnegative plane tolerance after unit-box normalization.
+        fixed : FloatArray, shape (dimension,)
+            Checked fixed values inside the bounds; NaN marks a free coordinate.
+        maximum_candidates : int or None
+            Checked cap on the plane choices; ``None`` sets no cap.
+
+        Returns
+        -------
+        candidates : int
+            Number of plane choices that the cap is compared with; zero when the result needs
+            no enumeration.
+        result : tuple of FloatArray, IntArray, and float
+            Free-coordinate vertices, facet indices, and measure, as :meth:`convex_hull`
+            describes them.
+
+        Raises
+        ------
+        GeometryUnavailableError
+            The plane choices exceed ``maximum_candidates`` (status ``work-limit``), or the
+            intersection or hull arithmetic is unavailable (status ``arithmetic-unavailable``).
+        """
+        fixed_mask = ~np.isnan(fixed)
         free = np.flatnonzero(~fixed_mask)
         effective_bounds = envelope
         empty_points = np.empty((0, free.size), dtype=float)
@@ -2001,7 +2265,7 @@ class PlanarRegion(ImmutableArrayRecord):
         if np.any(fixed[fixed_mask] < effective_bounds.lower[fixed_mask]) or np.any(
             fixed[fixed_mask] > effective_bounds.upper[fixed_mask]
         ):
-            return empty_points, empty_facets, 0.0
+            return 0, (empty_points, empty_facets, 0.0)
         origin = effective_bounds.lower.copy()
         origin[fixed_mask] = fixed[fixed_mask]
         active = np.flatnonzero(~fixed_mask & (effective_bounds.lower < effective_bounds.upper))
@@ -2009,29 +2273,35 @@ class PlanarRegion(ImmutableArrayRecord):
             self.cuts, effective_bounds, origin, active, tolerance, self.bounds
         )
         if empty:
-            return empty_points, empty_facets, 0.0
+            return 0, (empty_points, empty_facets, 0.0)
         if active.size == 0:
-            return origin[free][None, :], empty_facets, 1.0 if free.size == 0 else 0.0
+            return 0, (origin[free][None, :], empty_facets, 1.0 if free.size == 0 else 0.0)
         number_planes = reduced.shape[0]
         matrix = np.vstack((reduced, np.eye(active.size), -np.eye(active.size)))
         rhs = np.r_[values, np.zeros(active.size), -np.ones(active.size)]
         vertices: list[FloatArray] = []
-        if (
-            maximum_candidates is not None
-            and comb(matrix.shape[0], active.size) > maximum_candidates
-        ):
+        candidates = comb(matrix.shape[0], active.size)
+        if maximum_candidates is not None and candidates > maximum_candidates:
             raise GeometryUnavailableError(
                 "convex hull exceeds maximum_candidates", status="work-limit"
             )
         # A vertex on a box face can round just outside [0, 1]; this allowance keeps it.
         bound_tolerance = 10.0 * np.finfo(float).eps
+        # Rows that are exactly equal or exactly opposite share a group, for example the two
+        # faces of one coordinate. A choice with two rows of one group is exactly singular and
+        # fixes no vertex, so it is dropped before the gather and the factorizations.
+        groups = _exact_dependence_groups(matrix)
         selections = combinations(range(matrix.shape[0]), active.size)
-        # Process plane choices in bounded batches. A determinant sign excludes exactly
-        # singular systems before the stacked solve. Only feasible intersections need the
-        # more expensive numerical-rank check; infeasible ones cannot become vertices.
+        # Process plane choices in bounded batches. A determinant sign excludes the other
+        # exactly singular systems before the stacked solve. Only feasible intersections need
+        # the more expensive numerical-rank check; infeasible ones cannot become vertices.
         # The batch length bounds the temporary memory to 4096 * d * d values.
-        for _ in range(0, comb(matrix.shape[0], active.size), 4096):
-            selected = np.asarray(list(islice(selections, 4096)), dtype=np.intp)
+        for _ in range(0, candidates, 4096):
+            selected = np.fromiter(
+                chain.from_iterable(islice(selections, 4096)), dtype=np.intp
+            ).reshape(-1, active.size)
+            chosen_groups = np.sort(groups[selected], axis=1)
+            selected = selected[np.all(chosen_groups[:, 1:] != chosen_groups[:, :-1], axis=1)]
             equality = matrix[selected]
             # A zero LU determinant has no unique solution. Near dependence is tested below.
             independent = np.linalg.slogdet(equality)[0] != 0.0
@@ -2062,7 +2332,7 @@ class PlanarRegion(ImmutableArrayRecord):
             vertices.append(np.clip(point[feasible_indices[stable]], 0.0, 1.0))
         unit = np.unique(np.vstack(vertices), axis=0)
         if not unit.shape[0]:
-            return empty_points, empty_facets, 0.0
+            return candidates, (empty_points, empty_facets, 0.0)
         full_unit = np.zeros((unit.shape[0], self.bounds.dimension))
         full_unit[:, active] = unit
         physical = effective_bounds.interpolate(full_unit)
@@ -2073,9 +2343,9 @@ class PlanarRegion(ImmutableArrayRecord):
             points, unit = points[order], unit[order]
             index = np.arange(points.shape[0], dtype=int).reshape(-1, 1)
             length = Box(points[0], points[-1]).measure if free.size == 1 else 0.0
-            return points, index, length
+            return candidates, (points, index, length)
         if unit.shape[0] <= active.size or np.linalg.matrix_rank(unit - unit[0]) < active.size:
-            return points, empty_facets, 0.0
+            return candidates, (points, empty_facets, 0.0)
         try:
             hull = ConvexHull(unit)
         except QhullError as error:
@@ -2089,7 +2359,7 @@ class PlanarRegion(ImmutableArrayRecord):
         measure = float(
             hull.volume * Box(effective_bounds.lower[free], effective_bounds.upper[free]).measure
         )
-        return hull_points, remap[hull.simplices], measure
+        return candidates, (hull_points, remap[hull.simplices], measure)
 
     def convex_hull_evidence(
         self,
@@ -2133,6 +2403,37 @@ class PlanarRegion(ImmutableArrayRecord):
         except GeometryUnavailableError as error:
             return PlanarHullEvidence(None, None, None, False, error.status)
         return PlanarHullEvidence(vertices, simplices, measure, True, "complete")
+
+
+def _exact_dependence_groups(matrix: FloatArray) -> IntArray:
+    """Group the rows of a plane matrix that are exactly equal or exactly opposite.
+
+    Parameters
+    ----------
+    matrix : FloatArray, shape (n_rows, d)
+        Finite plane rows, such as the reduced cut rows and the unit-box faces of
+        :meth:`PlanarRegion.convex_hull`.
+
+    Returns
+    -------
+    IntArray, shape (n_rows,)
+        Group number of each row. Two rows share a number exactly when one equals the other
+        or its negation, bit for bit; signed zeros count as equal.
+
+    Notes
+    -----
+    Each row is scaled by the sign of its first nonzero entry, and the bytes of the result
+    are the key of its group. Two rows of one group are linearly dependent in exact
+    arithmetic, so a plane choice that holds both has no unique intersection point.
+    """
+    groups = np.empty(matrix.shape[0], dtype=np.intp)
+    keys: dict[bytes, int] = {}
+    for index, row in enumerate(matrix):
+        nonzero = np.flatnonzero(row)
+        canonical = -row if nonzero.size and row[nonzero[0]] < 0.0 else row
+        # Adding zero turns -0.0 into 0.0, so the bytes are equal exactly when the values are.
+        groups[index] = keys.setdefault((canonical + 0.0).tobytes(), len(keys))
+    return groups
 
 
 def planar_cut_candidates(
@@ -2312,13 +2613,60 @@ def planar_trimming_candidates(
 
     points, keep = _proposal_inputs(samples, remove_index, is_keep)
     # The options record validates every keyword setting and normalizes the reference mode.
-    mode = PlanarTrimmingOptions(
+    options = PlanarTrimmingOptions(
         reference_designs,
         trimming_slack,
         consider_only_keep_in_slack,
         normalize_variables,
         tolerance,
-    ).reference_designs
+    )
+    return _planar_trimming_candidates(points, remove_index, keep, options, membership_tolerance)
+
+
+def _planar_trimming_candidates(
+    points: FloatArray,
+    remove_index: int,
+    keep: BoolArray,
+    options: PlanarTrimmingOptions,
+    membership_tolerance: float | None,
+) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
+    """Construct planar removal masks and cuts from checked rows and a validated record.
+
+    :func:`planar_trimming_candidates` checks its rows and builds the options record from its
+    keywords; :meth:`PlanarRegion.propose_trimming` checks its rows and passes the record that
+    the region validated at construction. Both then run this function, so the record is not
+    unpacked and built again for every proposal.
+
+    Parameters
+    ----------
+    points : FloatArray, shape (n_samples, dimension)
+        Nonempty finite sample rows.
+    remove_index : int
+        Checked zero-based index of the target row.
+    keep : BoolArray, shape (n_samples,)
+        Preferred keep rows.
+    options : PlanarTrimmingOptions
+        Validated proposal settings; see :func:`planar_trimming_candidates`.
+    membership_tolerance : float or None
+        Membership tolerance that replays the removal masks.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[PlanarCut, ...]]
+        Removal matrix and aligned cuts, as :func:`planar_trimming_candidates` returns them.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Proposal arithmetic is outside the floating-point range.
+    ValueError
+        ``membership_tolerance`` is a Boolean, negative, or not finite.
+    """
+    mode = options.reference_designs
+    trimming_slack = options.trimming_slack
+    consider_only_keep_in_slack = options.consider_only_keep_in_slack
+    normalize_variables = options.normalize_variables
+    tolerance = options.tolerance
     if membership_tolerance is not None and (
         isinstance(membership_tolerance, bool)
         or not np.isfinite(membership_tolerance)
@@ -2367,20 +2715,25 @@ def planar_trimming_candidates(
         coefficients = normals / scale
         # Raw projection beyond the target plane: positive on the side to be removed.
         raw = distance @ coefficients.T
-        allowance = (
-            planar_rounding_factor(points.shape[1])
-            * np.finfo(float).eps
-            * (np.abs(distance) @ np.abs(coefficients).T)
-            if tolerance is None
-            else float(tolerance)
-        )
     anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
     if trimming_slack < 1:
+        # Only limiting rows can set the gap: the keep rows with consider_only_keep_in_slack,
+        # otherwise every row. The mask replay below still reads raw for all rows.
+        limiting: BoolArray | slice = keep if consider_only_keep_in_slack else slice(None)
+        limiting_raw = raw[limiting]
+        if tolerance is None:
+            # The product runs over all rows and is then sliced. A product of the row subset
+            # could round differently in the last bit and change an eligibility decision.
+            with np.errstate(over="ignore", invalid="ignore"):
+                magnitude = np.abs(distance) @ np.abs(coefficients).T
+            allowance: FloatArray | float = (
+                planar_rounding_factor(points.shape[1]) * np.finfo(float).eps * magnitude[limiting]
+            )
+        else:
+            allowance = float(tolerance)
         # The tolerance only selects the eligible references; the raw gap sets the anchor.
-        eligible = raw - allowance <= 0
-        if consider_only_keep_in_slack:
-            eligible &= keep[:, None]
-        gap = np.min(np.where(eligible, -raw, np.inf), axis=0)
+        eligible = limiting_raw - allowance <= 0
+        gap = np.min(np.where(eligible, -limiting_raw, np.inf), axis=0)
         slack_per_plane = np.where(np.isfinite(gap), np.maximum(gap, 0.0), 0.0)
         displacement = (1 - trimming_slack) * slack_per_plane
         # A normalized displacement moves each physical coordinate by its span.
@@ -2388,32 +2741,34 @@ def planar_trimming_candidates(
     if not (
         np.all(np.isfinite(raw))
         and np.all(np.isfinite(anchors))
-        and np.all(np.isfinite(normals / scale))
+        and np.all(np.isfinite(coefficients))
     ):
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
         )
     # Check all cuts at once with the rules of the PlanarCut constructor, then store read-only
-    # rows of the checked arrays instead of validating and copying every cut again.
+    # rows of the checked arrays instead of validating and copying every cut again. The cut
+    # directions are the coefficients of the projection pass: the same quotient, computed once.
     if not np.all(np.any(normals != 0.0, axis=1)):
         raise ValueError("inward_normal must be nonzero")
-    with np.errstate(over="ignore", under="ignore"):
-        cut_directions = normals / scale
-    if not np.all(np.isfinite(cut_directions)) or not np.all(np.any(cut_directions != 0.0, axis=1)):
+    if not np.all(np.any(coefficients != 0.0, axis=1)):
         raise ValueError(
             "planar cut direction inward_normal / normalization is outside the floating-point range"
         )
     anchors = read_only_array(anchors, dtype=np.float64)
     normals = read_only_array(normals, dtype=np.float64)
     normalization = read_only_array(scale, dtype=np.float64)
+    cut_directions = read_only_array(coefficients, dtype=np.float64)
     cuts = tuple(
-        PlanarCut._from_checked(anchor, normal, normalization)
-        for anchor, normal in zip(anchors, normals, strict=True)
+        PlanarCut._from_checked(anchor, normal, normalization, direction)
+        for anchor, normal, direction in zip(anchors, normals, cut_directions, strict=True)
     )
     # Most shifted distances follow from the first pass. Rows near a decision boundary use
     # the installed membership test, so the shortcut cannot change a removal label.
     try:
-        removal = _shifted_plane_masks(raw, remove, cuts, points, membership_tolerance)
+        removal = _shifted_plane_masks(
+            raw, remove, anchors, cut_directions, points, membership_tolerance
+        )
     except GeometryUnavailableError as error:
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
@@ -2424,7 +2779,8 @@ def planar_trimming_candidates(
 def _shifted_plane_masks(
     first_distance: FloatArray,
     first_anchor: FloatArray,
-    cuts: Sequence[PlanarCut],
+    anchors: FloatArray,
+    coefficients: FloatArray,
     points: FloatArray,
     tolerance: float | None,
 ) -> BoolArray:
@@ -2436,8 +2792,10 @@ def _shifted_plane_masks(
         Raw projections of ``points`` onto planes through ``first_anchor``.
     first_anchor : FloatArray, shape (dimension,)
         Common anchor of the first projection pass.
-    cuts : sequence of PlanarCut
-        Shifted planes with the same coefficients as the first pass.
+    anchors, coefficients : FloatArray, shape (n_cuts, dimension)
+        Anchor and direction of each shifted plane, the rows of ``cut.anchor`` and
+        ``cut.direction`` of the proposed cuts. The directions are the coefficients of the
+        first pass.
     points : FloatArray, shape (n_samples, dimension)
         Finite query rows in double precision.
     tolerance : float or None
@@ -2446,7 +2804,8 @@ def _shifted_plane_masks(
     Returns
     -------
     BoolArray, shape (n_samples, n_cuts)
-        Exactly the removal labels of ``planar_deficits(cuts, points, tolerance) > 0``.
+        Exactly the removal labels of ``planar_deficits(cuts, points, tolerance) > 0`` for the
+        cuts with these anchors and directions.
 
     Notes
     -----
@@ -2459,22 +2818,24 @@ def _shifted_plane_masks(
     ``K*eps*L``, with ``K = max(10, dimension + 2)`` and the term magnitude ``L <= E``, lies
     between zero and ``(K+1)*eps*E`` after rounding. A value beyond this band has the same
     sign as direct evaluation. A row with any uncertain plane is recomputed for every plane
-    with :func:`planar_deficits`, whose coordinate-order sums do not depend on the batch.
+    with :func:`stacked_planar_deficits`, whose coordinate-order sums do not depend on the batch.
     Nonfinite bounds use a full pass. The shortcut changes work only; it cannot declare an
     uncertain label.
     """
-    coefficients = np.stack([cut.direction for cut in cuts])
-    anchors = np.stack([cut.anchor for cut in cuts])
     with np.errstate(over="ignore", invalid="ignore"):
         shift = anchors - first_anchor
         reach = np.max(np.abs(first_anchor - points), axis=0) + np.abs(shift)
         magnitude = np.sum(reach * np.abs(coefficients), axis=1)
         if np.any(~np.isfinite(2.0 * reach)) or np.any(~np.isfinite(2.0 * magnitude)):
-            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+            return np.asarray(
+                stacked_planar_deficits(anchors, coefficients, points, tolerance) > 0, dtype=bool
+            )
         if tolerance is not None and np.any(~np.isfinite(tolerance + 2.0 * magnitude)):
             # A direct distance-minus-tolerance may overflow on the retained side.
             # Preserve that arithmetic-unavailable result instead of returning a shortcut label.
-            return np.asarray(planar_deficits(cuts, points, tolerance) > 0, dtype=bool)
+            return np.asarray(
+                stacked_planar_deficits(anchors, coefficients, points, tolerance) > 0, dtype=bool
+            )
         estimate = first_distance + np.sum(shift * coefficients, axis=1)
         epsilon = np.finfo(float).eps
         band = (2 * points.shape[1] + 10) * epsilon * magnitude + np.finfo(float).tiny
@@ -2488,5 +2849,7 @@ def _shifted_plane_masks(
         retained = estimate <= lower - band
         uncertain_rows = np.any(~removal & ~retained, axis=1)
     if np.any(uncertain_rows):
-        removal[uncertain_rows] = planar_deficits(cuts, points[uncertain_rows], tolerance) > 0
+        removal[uncertain_rows] = (
+            stacked_planar_deficits(anchors, coefficients, points[uncertain_rows], tolerance) > 0
+        )
     return np.asarray(removal, dtype=bool)

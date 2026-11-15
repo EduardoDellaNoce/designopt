@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.core.geometry import Box
 
 from ..geometry_policy import GeometryUnavailableError
@@ -113,26 +113,67 @@ def planar_deficits(
     updates every row and cut of a block at once (vectorization). The function processes rows
     in blocks of about 65,536 row-cut pairs, so the temporary memory stays bounded.
     """
-    count, dimension = points.shape
-    result = np.empty((count, len(cuts)), dtype=float)
-    if not cuts or not count:
-        return result
+    if not cuts:
+        return np.empty((points.shape[0], 0), dtype=float)
     anchors = np.stack([cut.anchor for cut in cuts])
     directions = np.stack([cut.direction for cut in cuts])
-    absolute_directions = np.abs(directions)
+    return stacked_planar_deficits(anchors, directions, points, tolerance)
+
+
+def stacked_planar_deficits(
+    anchors: FloatArray, directions: FloatArray, points: FloatArray, tolerance: float | None
+) -> FloatArray:
+    """Return the deficits of :func:`planar_deficits` for cuts given as stacked rows.
+
+    A caller that holds the cut matrices, such as a region that stacks its cuts once, passes
+    them directly, so a query does no per-cut work before the coordinate loop. The arithmetic
+    and the summation order are those of :func:`planar_deficits`, so each deficit has the same
+    bits.
+
+    Parameters
+    ----------
+    anchors, directions : FloatArray, shape (n_cuts, dimension)
+        Anchor and scaled inward direction of each cut, one cut per row.
+    points : FloatArray
+        Finite matrix with shape ``(n_samples, dimension)``.
+    tolerance : float or None
+        Nonnegative additive projection tolerance. ``None`` selects pairwise rounding allowances.
+
+    Returns
+    -------
+    FloatArray
+        Finite matrix with shape ``(n_samples, n_cuts)``. Positive entries indicate exclusion.
+
+    Raises
+    ------
+    GeometryUnavailableError
+        A projection or allowance is not finite. Its status is ``arithmetic-unavailable``.
+    """
+    count, dimension = points.shape
+    cut_count = anchors.shape[0]
+    result = np.empty((count, cut_count), dtype=float)
+    if not cut_count or not count:
+        return result
     factor = planar_rounding_factor(dimension) * np.finfo(float).eps
-    block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // len(cuts))
+    block_rows = max(1, _DEFICIT_BLOCK_ENTRIES // cut_count)
     with np.errstate(over="ignore", invalid="ignore"):
         for start in range(0, count, block_rows):
             rows = points[start : start + block_rows]
-            projection = np.zeros((rows.shape[0], len(cuts)))
+            projection = np.zeros((rows.shape[0], cut_count))
             magnitude = None if tolerance is not None else np.zeros_like(projection)
+            # One work array holds the term of the current coordinate for every row and cut.
+            term = np.empty_like(projection)
             # Add the coordinate terms in coordinate order, one coordinate at a time.
             for coordinate in range(dimension):
-                difference = anchors[None, :, coordinate] - rows[:, coordinate, None]
-                projection += difference * directions[:, coordinate]
+                # term = (a - x) * w for this coordinate.
+                np.subtract(anchors[None, :, coordinate], rows[:, coordinate, None], out=term)
+                term *= directions[:, coordinate]
+                projection += term
                 if magnitude is not None:
-                    magnitude += np.abs(difference) * absolute_directions[:, coordinate]
+                    # |(a - x) * w| has the bits of |a - x| * |w|, because rounding to nearest
+                    # is symmetric in the sign. So the magnitude reuses the rounded term.
+                    np.abs(term, out=term)
+                    magnitude += term
             if magnitude is None:
                 assert tolerance is not None
                 result[start : start + rows.shape[0]] = projection - tolerance
@@ -297,30 +338,55 @@ def normalized_halfspaces(
     )
 
 
-def cut_restricts_box(cut: PlanarCut, box: Box) -> bool:
-    """Return whether a cut can exclude a point from the closed box.
+def cuts_restrict_box(anchors: FloatArray, directions: FloatArray, box: Box) -> BoolArray:
+    """Return which cuts can exclude a point from the closed box.
 
-    Both partial exclusion and complete exclusion retain the cut. A cut proved
-    satisfied throughout the box is redundant and returns false.
+    Both partial exclusion and complete exclusion retain the cut. A cut proved satisfied
+    throughout the box is redundant and gets false.
 
     Parameters
     ----------
-    cut : PlanarCut
-        Physical half-space to test.
+    anchors, directions : FloatArray, shape (n_cuts, dimension)
+        Anchor and scaled inward direction of each physical half-space
+        ``x @ direction >= anchor @ direction``, in the box coordinate order.
     box : Box
-        Closed box in the cut's coordinate order.
+        Closed box in the same coordinate order.
 
     Returns
     -------
-    bool
-        Whether the cut excludes any box point.
+    BoolArray, shape (n_cuts,)
+        Whether each cut excludes any box point.
 
     Raises
     ------
     GeometryUnavailableError
         Bounded half-space arithmetic is outside the floating-point range.
+
+    Notes
+    -----
+    Each row repeats the arithmetic of :func:`normalized_halfspaces` for one cut with origin
+    ``box.lower`` and zero tolerance. With ``x = lower + width * u``, the cut reads
+    ``(width * w) @ u >= (anchor - lower) @ w`` on the unit box. A cut constant on the box
+    excludes every point when its threshold is positive and no point otherwise. Any other cut
+    excludes no point exactly when its smallest box projection, the sum of its negative
+    coefficients, reaches its threshold. The row sums use the same reduction as one-row sums,
+    so each answer is the one-cut answer.
     """
-    matrix, _, empty = normalized_halfspaces(
-        (cut,), box, box.lower, np.flatnonzero(box.lower < box.upper), 0.0, box
-    )
-    return empty or bool(matrix.shape[0])
+    active = np.flatnonzero(box.lower < box.upper)
+    widths = box.upper - box.lower
+    with np.errstate(over="ignore", invalid="ignore"):
+        coefficients = (widths * directions)[:, active]
+        thresholds = np.sum((anchors - box.lower) * directions, axis=1)
+        reference = np.sum(np.abs(widths * directions), axis=1)
+    if not (
+        np.all(np.isfinite(coefficients))
+        and np.all(np.isfinite(thresholds))
+        and np.all(np.isfinite(reference))
+    ):
+        raise GeometryUnavailableError(
+            "planar normalization is outside the floating-point range",
+            status="arithmetic-unavailable",
+        )
+    constant = ~np.any(coefficients, axis=1)
+    smallest = np.sum(np.minimum(coefficients, 0.0), axis=1)
+    return np.asarray(np.where(constant, thresholds > 0.0, smallest < thresholds), dtype=bool)
