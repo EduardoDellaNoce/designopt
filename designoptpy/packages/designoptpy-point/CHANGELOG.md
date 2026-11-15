@@ -115,3 +115,13 @@ The [README](README.md) states the problem, the solver choices, the result signa
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `MmaOptions.newton_system` (default `'full'`, the present system) selects the linear system of each interior-point Newton step of the MMA subproblem.
+  Before, every step assembled and LU-solved the dense (n + m)-square reduced system.
+  `'schur'` eliminates the larger diagonal block and solves the positive definite `min(n, m)`-square Schur complement with a Cholesky factorization, as Svanberg's `subsolv` does.
+  The work per step falls from `O((n + m)**3)` to `O(min(n, m)**2 * max(n, m))`, for n free variables and m subproblem rows.
+  With one BLAS thread, one `mma_subproblem` solve with 300 variables and 20 rows took 0.021 s instead of 0.093 s, and one with 20 variables and 300 rows took 0.047 s instead of 0.248 s.
+  Systems with only a few variables and rows gain nothing.
+  Tradeoff: the Newton direction is the same in exact arithmetic, but the rounding differs.
+  Subproblem iterates, Newton step counts, `residual_norm`, and the outer designs can change in the last digits, and a subproblem `success` can change in a borderline case.
+  The default path now writes the two diagonal blocks by index instead of through `np.diag` temporaries; its results are bit-identical. 

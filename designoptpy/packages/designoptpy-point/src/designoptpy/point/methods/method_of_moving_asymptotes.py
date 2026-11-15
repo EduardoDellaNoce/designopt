@@ -81,9 +81,10 @@ epsilon at most ``subproblem_tolerance``.
 Each Newton step keeps every positive variable positive:
 it moves at most 99 percent of the distance to zero. The solver halves the step, at most 50 times,
 until the residual norm decreases. The reduced Newton system has one row per design variable and
-one per constraint. This is Svanberg's primal-dual subsolver ``subsolv``, extended by the linear
-terms of the linearized equalities. The intermediate barrier parameters only guide the path, so
-convergence tests the last one.
+one per constraint. ``newton_system='schur'`` solves the smaller positive definite Schur complement
+of that system instead (see :func:`_interior_point_subproblem`). This is Svanberg's primal-dual
+subsolver ``subsolv``, extended by the linear terms of the linearized equalities. The intermediate
+barrier parameters only guide the path, so convergence tests the last one.
 
 Theory and limitations
 ----------------------
@@ -174,9 +175,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy.linalg import cho_factor, cho_solve
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
@@ -295,6 +298,17 @@ class MmaOptions(ImmutableArrayRecord):
     subproblem_max_iterations : int
         Maximum number of Newton steps per barrier parameter of the interior-point subproblem
         solver, default 200. A positive integer.
+    newton_system : {'full', 'schur'}
+        Linear system of each interior-point Newton step, default ``'full'``. ``'full'`` solves
+        the (n + m)-square reduced system with an LU factorization, ``O((n + m)**3)`` work per
+        step for n free variables and m subproblem rows. ``'schur'`` eliminates the larger
+        diagonal block and solves the positive definite ``min(n, m)``-square Schur complement
+        with a Cholesky factorization, ``O(min(n, m)**2 * max(n, m))`` work per step (Svanberg's
+        ``subsolv`` form). Tradeoff: both give the same Newton direction in exact arithmetic, but
+        the rounding differs. Subproblem iterates, Newton step counts, ``residual_norm``, and
+        the outer designs can change in the last digits, and a subproblem ``success`` can change
+        in a borderline case. The gain grows with ``max(n, m)``; few variables and rows gain
+        little.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. A true return value requests termination.
     """
@@ -315,6 +329,7 @@ class MmaOptions(ImmutableArrayRecord):
     artificial_quadratic_cost: float = 1.0
     subproblem_tolerance: float = 1e-7
     subproblem_max_iterations: int = 200
+    newton_system: Literal["full", "schur"] = "full"
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -341,9 +356,11 @@ class MmaOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If integer controls, policy objects, or stop_callback have incompatible types.
+            If integer controls, policy objects, newton_system, or stop_callback have
+            incompatible types.
         ValueError
-            If counts, tolerances, or asymptote controls violate their declared limits.
+            If counts, tolerances, asymptote controls, or newton_system violate their declared
+            limits.
         """
         _normalize_real_fields(self)
         if not isinstance(self.derivative_policy, DerivativePolicy):
@@ -388,6 +405,10 @@ class MmaOptions(ImmutableArrayRecord):
             value = getattr(self, name)
             if value <= 0.0 or not np.isfinite(value):
                 raise ValueError(f"{name} must be finite and positive.")
+        if not isinstance(self.newton_system, str):
+            raise TypeError("newton_system must be 'full' or 'schur'.")
+        if self.newton_system not in ("full", "schur"):
+            raise ValueError("newton_system must be 'full' or 'schur'.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -1076,6 +1097,7 @@ def _interior_point_subproblem(
     beta: FloatArray,
     tolerance: float,
     max_iterations: int,
+    newton_system: Literal["full", "schur"] = "full",
 ) -> MmaSubproblemResult:
     """Solve the MMA subproblem with a primal-dual interior-point method.
 
@@ -1096,6 +1118,10 @@ def _interior_point_subproblem(
         Positive final barrier parameter.
     max_iterations : int
         Positive number of Newton steps per barrier parameter.
+    newton_system : {'full', 'schur'}
+        How each Newton step solves the reduced system (see Notes). ``'full'`` (default) solves
+        the (n + m)-square system with an LU factorization. ``'schur'`` solves the smaller
+        positive definite Schur-complement system with a Cholesky factorization.
 
     Returns
     -------
@@ -1121,6 +1147,21 @@ def _interior_point_subproblem(
     xi / (x - alpha) + eta / (beta - x)``, ``Dy = d + mu / y``, and ``Dlam = s / lam + 1 / Dy``.
     All diagonal entries are positive, so the matrix is symmetric quasi-definite and the system
     has a unique solution. The subproblem is convex, so its KKT point is its global minimizer.
+
+    Both diagonal blocks are diagonal, so either block can be eliminated. Write the right side as
+    ``[b_x; b_lam]``. For ``m <= n``, the first row gives ``dx = (b_x - J.T @ dlam) / Dx``, and the
+    second row then gives ``(diag(Dlam) + J @ diag(1 / Dx) @ J.T) @ dlam = J @ (b_x / Dx) - b_lam``.
+    For ``m > n``, the second row gives ``dlam = (J @ dx - b_lam) / Dlam``, and the first row then
+    gives ``(diag(Dx) + J.T @ diag(1 / Dlam) @ J) @ dx = b_x + J.T @ (b_lam / Dlam)``. Each
+    reduced matrix is a Schur complement, and it is symmetric positive definite, because its
+    diagonal part is positive and the added product is positive semidefinite. Svanberg's
+    ``subsolv`` uses the same elimination. With ``newton_system='schur'``, the function solves
+    the Schur system by a Cholesky factorization. This lowers the work per Newton step from
+    ``O((n + m)**3)`` to ``O(min(n, m)**2 * max(n, m))``, and the memory from ``O((n + m)**2)``
+    to ``O(n * m + min(n, m)**2)``. Tradeoff: the direction is the same in exact arithmetic, but
+    the rounding differs. Iterates, iteration counts, and ``residual_norm`` can change in the last
+    digits, and ``success`` can change in a borderline case. A Cholesky factorization that fails
+    reports the system as singular.
     """
     dimension = alpha.size
     rows = model.constant.size
@@ -1177,22 +1218,48 @@ def _interior_point_subproblem(
             )
             multiplier_residual = _approximation(model, x) - y + epsilon / lam
             multiplier_diagonal = s / lam + 1.0 / artificial_diagonal
-            matrix = np.zeros((dimension + rows, dimension + rows))
-            matrix[:dimension, :dimension] = np.diag(design_diagonal)
-            matrix[:dimension, dimension:] = jacobian.T
-            matrix[dimension:, :dimension] = jacobian
-            matrix[dimension:, dimension:] = -np.diag(multiplier_diagonal)
-            right_side = np.concatenate(
-                (-design_residual, -multiplier_residual - artificial_residual / artificial_diagonal)
-            )
+            design_right_side = -design_residual
+            multiplier_right_side = -multiplier_residual - artificial_residual / artificial_diagonal
             try:
-                newton = np.linalg.solve(matrix, right_side)
+                if newton_system == "schur" and rows <= dimension:
+                    # Eliminate dx (Schur complement of the design block): the system
+                    # (diag(Dlam) + J diag(1/Dx) J.T) dlam = J (b_x / Dx) - b_lam has m rows.
+                    schur = (jacobian / design_diagonal) @ jacobian.T
+                    schur[np.diag_indices(rows)] += multiplier_diagonal
+                    reduced_right_side = (
+                        jacobian @ (design_right_side / design_diagonal) - multiplier_right_side
+                    )
+                    factor = cho_factor(schur, check_finite=False)
+                    dlam = cho_solve(factor, reduced_right_side, check_finite=False)
+                    dx = (design_right_side - jacobian.T @ dlam) / design_diagonal
+                elif newton_system == "schur":
+                    # Eliminate dlam (Schur complement of the multiplier block): the system
+                    # (diag(Dx) + J.T diag(1/Dlam) J) dx = b_x + J.T (b_lam / Dlam) has n rows.
+                    schur = (jacobian.T / multiplier_diagonal) @ jacobian
+                    schur[np.diag_indices(dimension)] += design_diagonal
+                    reduced_right_side = design_right_side + jacobian.T @ (
+                        multiplier_right_side / multiplier_diagonal
+                    )
+                    factor = cho_factor(schur, check_finite=False)
+                    dx = cho_solve(factor, reduced_right_side, check_finite=False)
+                    dlam = (jacobian @ dx - multiplier_right_side) / multiplier_diagonal
+                else:
+                    matrix = np.zeros((dimension + rows, dimension + rows))
+                    # Write both diagonal blocks by index; the other block entries stay zero.
+                    matrix[np.diag_indices(dimension + rows)] = np.concatenate(
+                        (design_diagonal, -multiplier_diagonal)
+                    )
+                    matrix[:dimension, dimension:] = jacobian.T
+                    matrix[dimension:, :dimension] = jacobian
+                    newton = np.linalg.solve(
+                        matrix, np.concatenate((design_right_side, multiplier_right_side))
+                    )
+                    dx = newton[:dimension]
+                    dlam = newton[dimension:]
             except np.linalg.LinAlgError:
                 message = "the reduced Newton system is singular"
                 residual = np.full_like(residual, np.inf)
                 break
-            dx = newton[:dimension]
-            dlam = newton[dimension:]
             dy = (dlam - artificial_residual) / artificial_diagonal
             dxi = -xi + epsilon / (x - alpha) - xi * dx / (x - alpha)
             deta = -eta + epsilon / (beta - x) + eta * dx / (beta - x)
@@ -1386,7 +1453,8 @@ def _solve_mma_subproblem(
     alpha, beta : FloatArray
         Move bounds with ``alpha < beta``, shape (n,).
     options : MmaOptions
-        Source of ``subproblem_tolerance`` and ``subproblem_max_iterations``.
+        Source of ``subproblem_tolerance``, ``subproblem_max_iterations``, and
+        ``newton_system``.
     solver : MmaSubproblemSolver | None
         Custom solver, or None for the native interior-point method.
 
@@ -1397,7 +1465,12 @@ def _solve_mma_subproblem(
     """
     if solver is None:
         return _interior_point_subproblem(
-            model, alpha, beta, options.subproblem_tolerance, options.subproblem_max_iterations
+            model,
+            alpha,
+            beta,
+            options.subproblem_tolerance,
+            options.subproblem_max_iterations,
+            options.newton_system,
         )
     return _callback_subproblem(model, design, alpha, beta, solver)
 
@@ -1458,9 +1531,9 @@ def mma_subproblem(
         Matrix with one first-order equality gradient per residual.
     options : MmaOptions | None
         Source of ``artificial_linear_cost``, ``artificial_quadratic_cost``,
-        ``subproblem_tolerance``, and ``subproblem_max_iterations``. ``None`` uses the
-        :class:`MmaOptions` defaults, 1000, 1, 1e-7, and 200. ``raa0`` is not used, because the
-        caller supplies the coefficients.
+        ``subproblem_tolerance``, ``subproblem_max_iterations``, and ``newton_system``. ``None``
+        uses the :class:`MmaOptions` defaults, 1000, 1, 1e-7, 200, and ``'full'``. ``raa0`` is
+        not used, because the caller supplies the coefficients.
     subproblem_solver : MmaSubproblemSolver | None
         Optional replacement solver with the call of the ``subproblem_solver`` argument of
         :func:`method_of_moving_asymptotes`, in the variables ``w = [x, y]``.

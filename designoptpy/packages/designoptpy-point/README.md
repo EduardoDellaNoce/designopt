@@ -449,6 +449,10 @@ Subproblem solver:
 
 - The native primal-dual interior-point solver follows the barrier parameters 1, 0.1, ... down to `subproblem_tolerance=1e-7`.
 - It takes at most `subproblem_max_iterations=200` Newton steps per parameter.
+- Each Newton step solves the reduced (n + m)-square system by default (`newton_system='full'`).
+  `newton_system='schur'` solves the smaller positive definite Schur complement by a Cholesky factorization, as Svanberg's `subsolv` does.
+  The work per step falls from `O((n + m)**3)` to `O(min(n, m)**2 * max(n, m))`. The direction is the same in exact arithmetic; the rounding differs,
+  so iterates and Newton step counts can change in the last digits, and a borderline subproblem `success` can change.
 - A nonconverged subproblem stops the run with `NUMERICAL_ERROR`.
 - Equalities enter as two linear rows.
 - A custom `subproblem_solver(objective, start, bounds, constraint)` works in `w = [x, y]` and returns `(w, success)` with `success` True, False, or None.
@@ -752,7 +756,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
 | Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
 | Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`) |
+| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
 | Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |

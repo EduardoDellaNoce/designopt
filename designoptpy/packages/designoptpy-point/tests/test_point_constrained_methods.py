@@ -2826,6 +2826,55 @@ def test_mma_subproblem_reaches_the_analytic_constrained_minimum() -> None:
     assert subproblem.objective_value == pytest.approx(16.0 / 15.0, abs=1e-9)
 
 
+@pytest.mark.parametrize(("dimension", "rows"), [(3, 1), (2, 4)], ids=["m_below_n", "m_above_n"])
+def test_mma_schur_newton_system_solves_the_same_subproblem(dimension: int, rows: int) -> None:
+    """The Schur-complement Newton system reaches the subproblem solution of the full system.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables n.
+    rows : int
+        Number of inequality rows m. The two cases select the two eliminations: dx for
+        ``m <= n`` and dlam for ``m > n``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both systems give the same Newton direction in exact arithmetic, so the subproblem minimizer
+    agrees up to rounding. The coefficients make every row active-capable, so the multipliers
+    enter the solution.
+
+    Regression: Prevent a wrong sign or block in the Schur elimination of the MMA Newton step.
+    """
+
+    generator = np.random.default_rng(5)
+    positive = generator.uniform(0.0, 1.0, size=(rows + 1, dimension))
+    negative = generator.uniform(0.0, 1.0, size=(rows + 1, dimension))
+    constants = np.concatenate(([0.0], -generator.uniform(0.6, 1.0, size=rows) * dimension))
+    arguments = (
+        np.full(dimension, 0.5),
+        positive,
+        negative,
+        constants,
+        np.full(dimension, -1.0),
+        np.full(dimension, 2.0),
+        np.zeros(dimension),
+        np.ones(dimension),
+    )
+    full = mma_subproblem(*arguments, options=MmaOptions(newton_system="full"))
+    schur = mma_subproblem(*arguments, options=MmaOptions(newton_system="schur"))
+    assert full.success and schur.success
+    np.testing.assert_allclose(schur.point, full.point, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(schur.multipliers, full.multipliers, rtol=1e-7, atol=1e-9)
+    with pytest.raises(ValueError, match="newton_system"):
+        MmaOptions(newton_system="lu")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("positive", "negative", "candidate", "error"),
     [
