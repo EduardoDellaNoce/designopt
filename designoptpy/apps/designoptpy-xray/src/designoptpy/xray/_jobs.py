@@ -1,22 +1,25 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Run X-Ray model jobs on one background worker thread.
+"""Run X-Ray model jobs and export writes on one background worker thread.
 
 A thread runs code independently inside the same Python process. The worker computes
 projections or an optimization while the controller keeps the window responsive. The worker
 evaluates a copy of the domain in its own session, so the live session stays unchanged. The
-worker sends read-only progress and completion messages through a queue. The controller reads
-them and commits a completed result into the live session after validation.
+worker also writes the files of a save from inputs that the controller prepared. The worker
+sends read-only progress and completion messages through a queue. The controller reads them
+and commits a completed result into the live session after validation.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import Enum
+from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Lock
 
@@ -33,10 +36,11 @@ from designoptpy.sso.xray import (
 
 
 class XRayJobKind(Enum):
-    """Identify the operation of a job: projection evaluation or box optimization."""
+    """Identify the operation of a job: projection evaluation, box optimization, or export."""
 
     PROJECTION_EVALUATION = "projection-evaluation"
     OPTIMIZATION = "optimization"
+    EXPORT = "export"
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +59,8 @@ class XRayJobHandle:
     kind: XRayJobKind
 
 
-type XRayJobResult = XRayProjectionResult | XRayOptimizationResult
+# An export job returns the folder that it published.
+type XRayJobResult = XRayProjectionResult | XRayOptimizationResult | Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,7 +77,8 @@ class XRayJobProgress:
     Notes
     -----
     A projection job counts completed variable pairs. An optimization has one unit: zero
-    before the optimizer runs and one after it returns. It reports no iterations.
+    before the optimizer runs and one after it returns. It reports no iterations. An export
+    job counts written files.
     """
 
     handle: XRayJobHandle
@@ -89,7 +95,8 @@ class XRayJobCompleted:
     handle : XRayJobHandle
         Job that completed.
     result : XRayJobResult
-        Result that the controller commits on its own thread.
+        Result that the controller commits on its own thread. An export job gives the
+        published folder.
     """
 
     handle: XRayJobHandle
@@ -169,7 +176,7 @@ class _Job:
 
 
 class XRayJobService:
-    """Run at most one X-Ray model job at a time on one worker thread.
+    """Run at most one X-Ray job, model work or an export, at a time on one worker thread.
 
     The service never changes the submitted session. The caller reads the queued events
     with ``poll_events`` and decides whether to commit a completed result.
@@ -183,6 +190,10 @@ class XRayJobService:
     a cancellation does. No check can interrupt evaluator code that is already running, or
     the trimming and final steps of one optimization iteration. A late result is then
     discarded.
+
+    An export job has no deadline and ignores cancellation. It publishes its folder in its
+    last step, and a later request could not undo the written files. Its final event
+    therefore always states what happened: the published folder or the write error.
     """
 
     # Finished jobs whose handles stay valid for wait() and cancel().
@@ -374,6 +385,61 @@ class XRayJobService:
             domain.resource_limits.maximum_wall_time_seconds,
         )
 
+    def submit_export(
+        self,
+        write: Callable[[Callable[[int, int], None]], Path],
+        total_files: int,
+    ) -> XRayJobHandle:
+        """Queue the file writes of a prepared export.
+
+        Parameters
+        ----------
+        write : Callable[[Callable[[int, int], None]], Path]
+            Function that the worker calls as ``write(progress)``. It writes every file of
+            one export and returns the published folder. ``progress`` receives the written
+            and total file counts. The function must read only inputs that no other thread
+            changes, such as rendered pixels and a copy of the session.
+        total_files : int
+            Nonnegative number of files, reported in the first progress event.
+
+        Returns
+        -------
+        XRayJobHandle
+            Handle for waiting. :meth:`cancel` does not stop an export.
+
+        Raises
+        ------
+        RuntimeError
+            If the service is shut down or another job is running.
+
+        Notes
+        -----
+        The job has no deadline and ignores cancellation; see the class notes. A write error
+        arrives as :class:`XRayJobFailed`.
+        """
+
+        def operation(
+            stop_requested: Callable[[], bool],
+            progress: Callable[[int, int], None],
+        ) -> XRayJobResult:
+            """Write the export files and return the published folder.
+
+            Parameters
+            ----------
+            stop_requested : Callable[[], bool]
+                Cancellation predicate of the worker. An export does not read it.
+            progress : Callable[[int, int], None]
+                Callback receiving written and total file counts.
+
+            Returns
+            -------
+            XRayJobResult
+                Published export folder.
+            """
+            return write(progress)
+
+        return self._submit(XRayJobKind.EXPORT, operation, total_files, math.inf)
+
     def cancel(self, handle: XRayJobHandle) -> bool:
         """Request cancellation of a job; return True when the job had not finished.
 
@@ -385,17 +451,22 @@ class XRayJobService:
         Returns
         -------
         bool
-            True when the request reached an unfinished job. False when the job has finished
-            or the handle is unknown or no longer retained.
+            True when the request reached an unfinished job. False when the job has finished,
+            is an export, or the handle is unknown or no longer retained.
 
         Notes
         -----
         Cancellation is cooperative: the worker observes the request at its next check (see
-        the class notes).
+        the class notes). An export ignores cancellation, so no request is recorded for it.
         """
         with self._lock:
             job = self._jobs.get(handle.identifier)
-            if job is None or job.handle != handle or job.finished.is_set():
+            if (
+                job is None
+                or job.handle != handle
+                or job.finished.is_set()
+                or handle.kind is XRayJobKind.EXPORT
+            ):
                 return False
             job.cancel_requested.set()
             return True
@@ -473,6 +544,26 @@ class XRayJobService:
                 and not job.finished.is_set()
             )
 
+    def runs_model(self) -> bool:
+        """Return whether the active job can still call the model of its session.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        bool
+            True while a projection or optimization job has not finished. An export job
+            writes files from rendered pixels and a copy of the session and calls no model,
+            so it gives False.
+        """
+        with self._lock:
+            job = self._active
+            return (
+                job is not None
+                and job.handle.kind is not XRayJobKind.EXPORT
+                and not job.finished.is_set()
+            )
+
     def poll_events(self) -> tuple[XRayJobEvent, ...]:
         """Return all queued events in queue order without waiting for running work.
 
@@ -498,7 +589,8 @@ class XRayJobService:
         ----------
         wait : bool | None
             True waits until the worker returns. False returns at once. ``None`` waits
-            until the worker returns or the job deadline passes, whichever comes first.
+            until the worker returns or the job deadline passes, whichever comes first. An
+            export has no deadline, so ``None`` waits until its files are written.
 
         Returns
         -------
@@ -519,7 +611,8 @@ class XRayJobService:
             active.cancel_requested.set()
         if wait is None:
             if active is not None:
-                active.finished.wait(max(0.0, active.deadline - self._clock()))
+                remaining = active.deadline - self._clock()
+                active.finished.wait(None if math.isinf(remaining) else max(0.0, remaining))
             wait = False
         self._executor.shutdown(wait=wait, cancel_futures=True)
 
@@ -561,8 +654,8 @@ class XRayJobService:
         total_work : int
             Nonnegative number of work units reported in the first progress event.
         timeout_seconds : float
-            Positive finite time from submission to the job deadline, in seconds of the
-            service clock.
+            Positive time from submission to the job deadline, in seconds of the service
+            clock. Infinity sets no deadline.
 
         Returns
         -------
@@ -625,7 +718,8 @@ class XRayJobService:
         has passed; projection evaluation then raises XRayEvaluationCancelledError. The final
         event follows this precedence: a cancellation request, then a passed deadline, then
         an exception, then the completed result. A cancellation or a deadline therefore
-        discards a result or an error that arrives afterwards.
+        discards a result or an error that arrives afterwards. An export skips the first two
+        steps, because its files exist once it returns; see the class notes.
         """
 
         def stop_requested() -> bool:
@@ -669,9 +763,10 @@ class XRayJobService:
             outcome = error
         finally:
             final: XRayJobEvent
-            if job.cancel_requested.is_set():
+            stoppable = job.handle.kind is not XRayJobKind.EXPORT
+            if stoppable and job.cancel_requested.is_set():
                 final = XRayJobCancelled(job.handle)
-            elif self._clock() >= job.deadline:
+            elif stoppable and self._clock() >= job.deadline:
                 final = XRayJobTimedOut(job.handle, job.timeout_seconds)
             elif outcome is None:
                 final = XRayJobCancelled(job.handle)

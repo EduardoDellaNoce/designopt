@@ -121,3 +121,25 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add the Update Options choice "Evaluate all projections in shared batches", which sets
   `XRayDomain.batch_across_pairs` (default off): Update Plot then evaluates the samples of all projections in batches that
   span projections, so a model with a notable cost per call gets fewer calls.
+- The **Save** button and the S key now write the files on the background worker. Before, the window wrote every file
+  before it processed the next event. Now the window renders the figure, and an export job encodes the PNG images and
+  writes `results.csv` and `data.npz` from the rendered pixels and a copy of the session. The controls stay locked and
+  the progress row counts the written files. `Saved to ...` and a write error in `last_error` now appear when the job
+  ends, not when the click returns. Cancel cannot stop a save, and `close()` waits until its files are written.
+  `XRayController.save()` stays synchronous and writes the same files. For the car-crash example (10 projections of
+  1,000 samples at 300 dpi), the window is blocked for 2.2 s instead of 4.7 s; with 10,000 samples per projection,
+  for 2.5 s instead of 7.6 s. The total work does not change.
+- The single-projection view now sizes its canvas for one tile and shows only the chosen projection. Before, the canvas
+  stacked every projection at the panel size in one column, and the view scrolled to the chosen one, so the pixel
+  buffer, the kept background, and each full draw grew with the number of projections. The shown projection, its size,
+  the Save state, and the saved files do not change. Tradeoff: ◀, ▶, and the mouse wheel now draw the next projection
+  instead of scrolling to it. For the car-crash example (10 projections, a 919 by 591 pixel panel), the canvas holds
+  0.54 instead of 5.6 megapixels, a full draw takes 0.07 s instead of 0.69 s, and a step takes 0.1 s instead of 5 ms.
+  In its matrix view (20 projections), the canvas holds 0.54 instead of 11.1 megapixels, and a full draw takes 0.08 s
+  instead of 1.3 s.
+- New option `initial_evaluation` of `create_xray_gui` and `XRayController` (default True, the present behavior). False
+  builds the window without the initial projections and submits no job, so a script that optimizes next skips one
+  projection evaluation and one figure draw whose result the optimization replaces. The skipped evaluation still draws
+  its child seed from `rng`, so seeded results do not change. The two X-Ray examples use it when `optimize` is true:
+  the car-crash run with export calls the model on 14,000 instead of 24,000 rows, and its controller construction takes
+  1.5 s instead of 2.0 s. Their seeded boxes and projections stay the same.

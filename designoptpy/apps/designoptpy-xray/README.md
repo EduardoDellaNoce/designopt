@@ -118,6 +118,11 @@ Without it, the application creates an unseeded random generator, as the library
 - By default, `create_xray_gui(..., show=True)` submits the initial work to a background worker.
 - With `show=False`, it computes the initial projections synchronously. They are complete before the function returns.
 - The argument `synchronous_initial` overrides this choice.
+- `initial_evaluation=False` skips the initial projections: the window starts without samples, and no job starts.
+  Use it when the next call replaces them, for example `controller.optimize()` in a script.
+  The skipped evaluation still draws its child seed (see [Random numbers](#random-numbers)),
+  so a seeded optimization and the projections after it are the same with and without the skip.
+  `ready` stays False until a later evaluation.
 - `controller.ready`, `active_job`, and `last_error` report completion and failure.
 - A running Qt event loop polls jobs automatically.
 - Asynchronous calculations continue after the function returns.
@@ -126,6 +131,7 @@ Without it, the application creates an unseeded random generator, as the library
 - Projection progress counts completed design-variable pairs.
   An optimization is one work unit and completes only when the computation returns.
   Its progress fraction does not report intermediate iterations or evaluated rows.
+  A save from the window counts written files; see [Saving from the window](#saving-from-the-window).
 
 ### Random numbers
 
@@ -152,10 +158,11 @@ Both paths derive their generator in the same way, so one seed gives the same sa
   A result that arrives after the deadline is discarded.
 - No check can interrupt model code that is running, so a model call that never returns keeps the job active.
 - `controller.close()` waits for the worker at most until the job deadline.
+  A save job has no deadline, so `close()` waits until its files are written.
   A window close event does not wait.
 - A model call that is still running can delay Python process exit, because Python cannot stop a thread from outside.
-- A session accepts a new controller only after the worker of its earlier controller has returned.
-  This also holds after the window closed.
+- A session accepts a new controller only after the worker of its earlier controller has returned from its model work.
+  This also holds after the window closed. A save job of the earlier controller does not block, because it calls no model.
   Until then, `create_xray_gui` with the same session raises `RuntimeError` and changes nothing.
   The model therefore never runs in two threads at once.
 
@@ -205,6 +212,25 @@ A second evaluation would call that model from two threads.
   It also raises `ValueError` when the figure does not show the retained projection result, for example after a rendering failure.
   The saved images and the numeric files therefore always describe the same samples.
 
+### Saving from the window
+
+`save()` does all its work before it returns, so a script without an event loop can use it.
+The **Save** button and the S key run the same steps in two parts:
+
+1. On the window's thread, the controller checks the evidence and renders the figure at the export resolution.
+   Matplotlib must draw on this thread.
+2. A background job then encodes the Portable Network Graphics (PNG) images and writes the CSV table and the NPZ archive.
+   The window stays responsive. The controls stay locked as during other jobs, and the progress row counts the written files.
+
+The job reads only the rendered pixels, the image names and crop boxes, and a copy of the session with a snapshot of the domain.
+An edit during the write therefore cannot change the saved evidence.
+The staged folder is renamed into the destination only after every file is written.
+The status then reports `Saved to ...`.
+A write error reaches `last_error` and the status, as `save_safely()` reports it.
+**Cancel** cannot stop a save: the job publishes its folder in its last step, and a later request could not undo the files.
+The total work is the same as for `save()`. For the car-crash example (10 projections of 1,000 samples at 300 dpi),
+the window thread is busy for about half of the save.
+
 The `--evaluator` target imports and executes Python with the permissions of the current process.
 Use only a trusted workbook and evaluator module.
 
@@ -236,6 +262,8 @@ The projection panel holds, from top to bottom:
   **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **1 per row** to **N per row**, and **Matrix view**), the marker size (**Auto**, **Small**, **Normal**, **Large**),
   and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
   Choosing one pair opens a single-projection view with one large plot that fills the panel width. **Show All Projections** returns to the grid.
+  The canvas of this view holds one tile, so its pixels and each full draw cover one projection, whatever the number of projections.
+  ◀, ▶, and the mouse wheel therefore draw the next projection instead of scrolling to it. A save still writes every projection.
   On a narrow panel, the choices from **Layout** to ▶ move to a second header line.
 - A guidance line that states what the plots show and what a click does on the current tab.
   Every tab states that samples are evidence and not a proof that every design in the box is good.
@@ -273,7 +301,7 @@ The lower row holds these controls:
 - **Relabel** (model sources only) labels the shown samples again after a limit edit or an Apply limits toggle, without a model run.
   The samples and the model evaluation counts stay those of the last update. A limit edit needs a model that returns raw measures. Any other edit needs Update Plot.
 - **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.
-- **Save (S)** writes the exports. It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
+- **Save (S)** writes the exports in a background job; see [Saving from the window](#saving-from-the-window). It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
   The S key then writes the reason to the status as a warning.
 
 After a plot update, the status states how many shown samples inside the solution box are valid, summed over all projections.

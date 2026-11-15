@@ -4,16 +4,26 @@
 """Check X-Ray rendering options, violation colors, render plans, and status-text wrapping.
 
 Domain plotting options reach the drawn artists. A bad design takes the color of its worst
-violated requirement. The render plan records the bytes of the canvas pixel buffer.
+violated requirement. The render plan records the bytes of the canvas pixel buffer. The
+single-projection view draws one tile.
 """
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, cast
+
 import numpy as np
 import pytest
 from matplotlib.colors import to_rgba
+from PySide6.QtCore import QThread
+from PySide6.QtWidgets import QApplication, QWidget
 from xray_domains import (
     constant_measure_domain,
+    mixed_unit_domain,
     zero_measure_domain,
 )
 
@@ -211,6 +221,85 @@ def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
         assert plan is not None
         pixels = np.asarray(controller.figure.canvas.buffer_rgba())
         assert pixels.nbytes <= plan.raster_bytes
+    finally:
+        controller.close()
+
+
+def _process_events_until(condition: Callable[[], bool], seconds: float = 5.0) -> bool:
+    """Process Qt events until a condition holds or the time limit passes.
+
+    Parameters
+    ----------
+    condition : Callable[[], bool]
+        No-argument check of the window state.
+    seconds : float, default=5.0
+        Positive longest wait in seconds.
+
+    Returns
+    -------
+    bool
+        The last result of ``condition``.
+
+    Notes
+    -----
+    A shown canvas resizes and draws only while Qt processes events. The wait has a limit, so a
+    missing event fails the test instead of blocking it.
+    """
+    deadline = time.monotonic() + seconds
+    while not condition() and time.monotonic() < deadline:
+        QApplication.processEvents()
+        QThread.msleep(10)
+    return condition()
+
+
+def test_single_projection_view_draws_one_tile_and_saves_every_projection(
+    tmp_path: Path,
+) -> None:
+    """The single-projection view holds one tile on its canvas, and a save keeps every pair.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The window shows three projections. In the single-projection view, the canvas has the
+    size of one tile, so it is not taller than its panel, and only the chosen projection is
+    visible. Next Projection shows the second projection on the same tile. Every projection
+    keeps its axes, so the figure still shows the retained result, ``ready`` holds, and a save
+    writes one image per projection.
+
+    Regression: a single-projection canvas that stacks every projection, or a save from this
+    view that loses projections.
+    """
+    domain = replace(mixed_unit_domain(), desired_pairs=((0, 1), (0, 2), (1, 2)))
+    controller = create_xray_gui(
+        domain, show=False, render_policy=XRayRenderPolicy(render_dpi=40, export_dpi=20)
+    )
+    try:
+        controller.show(block=False)
+        window, canvas = controller.window, controller.figure.canvas
+        axes = list(controller.axes.values())
+        assert _process_events_until(lambda: controller.ready)
+        window.buttons["next_projection"].click()
+        assert _process_events_until(
+            lambda: controller.ready and [item.get_visible() for item in axes] == [1, 0, 0]
+        )
+        panel = cast(QWidget, cast(Any, canvas).parentWidget())
+        assert cast(Any, canvas).height() <= panel.height()
+        window.buttons["next_projection"].click()
+        assert _process_events_until(
+            lambda: controller.ready and [item.get_visible() for item in axes] == [0, 1, 0]
+        )
+        folder = controller.save(tmp_path)
+        assert len(list(folder.glob("plot_axis_*.png"))) == 3
+        assert [item.get_visible() for item in axes] == [0, 1, 0]
     finally:
         controller.close()
 
