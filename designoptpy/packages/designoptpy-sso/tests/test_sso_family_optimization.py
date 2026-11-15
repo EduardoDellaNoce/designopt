@@ -3014,6 +3014,100 @@ def test_cancellation_before_a_later_run_leaves_that_run_without_a_design(share:
     assert runs[1].assignment_results == ()
 
 
+def _unused_metaheuristic(*args: object, **kwargs: object) -> AssignmentMetaheuristicResult:
+    """Fail when called: the empty-run validation must not start an outer search.
+
+    Parameters
+    ----------
+    *args : object
+        Objective and label bounds of the outer search.
+    **kwargs : object
+        Keyword options of the outer search.
+
+    Returns
+    -------
+    AssignmentMetaheuristicResult
+        Never returns.
+
+    Raises
+    ------
+    AssertionError
+        Always.
+    """
+    raise AssertionError("the outer search must not start")
+
+
+@pytest.mark.parametrize(
+    ("metaheuristic", "metaheuristic_options", "error", "message"),
+    [
+        (None, {"population_size": 0}, ValueError, "population_size"),
+        (_unused_metaheuristic, AssignmentGeneticOptions(), TypeError, "typed"),
+    ],
+)
+def test_empty_run_sequence_validates_the_outer_search_options(
+    metaheuristic: Callable[..., AssignmentMetaheuristicResult] | None,
+    metaheuristic_options: AssignmentGeneticOptions | dict[str, int],
+    error: type[Exception],
+    message: str,
+) -> None:
+    """An empty run sequence rejects the outer-search options that one run rejects.
+
+    Parameters
+    ----------
+    metaheuristic : Callable[..., AssignmentMetaheuristicResult] | None
+        Outer search, or ``None`` for the built-in genetic algorithm.
+    metaheuristic_options : AssignmentGeneticOptions | dict[str, int]
+        Invalid options for ``metaheuristic``.
+    error : type[Exception]
+        Error that a run with these options raises.
+    message : str
+        Text that the error message contains.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``rngs=[]`` from returning an empty tuple for a population size
+    below two, or for typed genetic options with a supplied metaheuristic, which a run rejects.
+    The cost function fails when called, so the validation calls no numerical callback.
+    """
+
+    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+        """Fail when called: validation must not evaluate the family cost.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Packed design.
+        assignment : AssignmentScheme
+            Assignment of the design.
+
+        Returns
+        -------
+        float
+            Never returns.
+
+        Raises
+        ------
+        AssertionError
+            Always.
+        """
+        raise AssertionError("validation must not evaluate the cost")
+
+    regions = (BoundingBoxRegion(Box([0.0], [1.0])),)
+    with pytest.raises(error, match=message):
+        optimize_component_product_family_metaheuristic_runs(
+            cost,
+            regions,
+            rngs=[],
+            metaheuristic=metaheuristic,
+            metaheuristic_options=metaheuristic_options,
+        )
+
+
 def test_metaheuristic_forwards_all_solver_options_and_reports_assignment_answers() -> None:
     """Outer, commonality, cost, and constraint options remain independent.
 
