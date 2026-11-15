@@ -257,12 +257,18 @@ class _PreparedExport:
         a crop of ``pixels``, or the Portable Network Graphics (PNG) bytes of a separate render.
     session : XRaySession
         Session whose current results the table and the archive store.
+    current : ConfigurationCapture
+        Capture of the declared inputs of ``session.domain``, taken on the controller thread
+        when the save was prepared. The writers check freshness and write the session record
+        against it, so they never read the configuration of a shared evaluator or sampler
+        again.
     """
 
     pixels: np.ndarray
     dpi: float
     images: tuple[tuple[str, tuple[int, int, int, int] | bytes], ...]
     session: XRaySession
+    current: ConfigurationCapture
 
     @property
     def file_count(self) -> int:
@@ -288,14 +294,16 @@ def _write_export_files(
     The function encodes each image as Portable Network Graphics (PNG). It writes the
     comma-separated values (CSV) table when the session holds projections, and then the NumPy
     archive (NPZ). It reads only ``export`` and uses no figure, so the background worker can
-    run it while the window stays responsive.
+    run it while the window stays responsive. The freshness checks and the session record use
+    the capture ``export.current``, so the writers read no live evaluator or sampler
+    configuration.
 
     Parameters
     ----------
     staging : pathlib.Path
         Existing staging folder of the save.
     export : _PreparedExport
-        Rendered pixels, image sources, and session of the save.
+        Rendered pixels, image sources, session, and input capture of the save.
     progress : Callable[[int, int], None] or None, default=None
         Callback that receives the written and the total file counts after each file. None
         reports nothing.
@@ -338,11 +346,11 @@ def _write_export_files(
         if progress is not None:
             progress(written, total)
     if export.session.projections:
-        export.session.export_results_table(staging / "results.csv")
+        export.session.export_results_table(staging / "results.csv", current=export.current)
         written += 1
         if progress is not None:
             progress(written, total)
-    export.session.export_npz(staging / "data.npz")
+    export.session.export_npz(staging / "data.npz", current=export.current)
     if progress is not None:
         progress(total, total)
 
@@ -2011,8 +2019,12 @@ class XRayController:
         Notes
         -----
         The worker reads only inputs that no other thread changes: the rendered pixels, the
-        image file names and crop boxes, and a copy of the session with a snapshot of the
-        domain. A domain edit during the write therefore cannot change the saved evidence. As
+        image file names and crop boxes, a copy of the session with a snapshot of the domain,
+        and one capture of the declared inputs, taken on the controller thread at the click.
+        The writers check freshness and write the session record against this capture. An
+        evaluator or sampler without ``clone_configuration`` stays shared with the snapshot,
+        but the worker does not read its configuration again. A domain or model edit during
+        the write therefore cannot change or reject the saved evidence. As
         in :meth:`save`, the staged folder is renamed into the destination only after every
         file is written. An export job cannot be cancelled; see
         :class:`~designoptpy.xray._jobs.XRayJobService`. The total work equals that of
@@ -2253,7 +2265,8 @@ class XRayController:
         Returns
         -------
         _PreparedExport
-            Whole-figure pixels, the source of each image file, and ``session``.
+            Whole-figure pixels, the source of each image file, ``session``, and one capture
+            of the declared inputs of ``session.domain``, taken now on this thread.
 
         Raises
         ------
@@ -2341,7 +2354,10 @@ class XRayController:
         finally:
             for ring, visible in zip(markers, shown, strict=True):
                 ring.set_visible(visible)
-        return _PreparedExport(pixels, dpi, tuple(images), session)
+        # The writers compare this capture, so a worker never reads shared collaborators again.
+        return _PreparedExport(
+            pixels, dpi, tuple(images), session, capture_configuration(session.domain)
+        )
 
     def show(self, *, block: bool | None = None) -> None:
         """Maximize the window on the configured monitor and optionally run the Qt event loop.

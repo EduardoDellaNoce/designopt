@@ -2074,7 +2074,13 @@ class XRaySession:
         """
         _validate_export_freshness(self, include_optimization=include_optimization)
 
-    def export_npz(self, filename: str | Path, *, compressed: bool = True) -> Path:
+    def export_npz(
+        self,
+        filename: str | Path,
+        *,
+        compressed: bool = True,
+        current: ConfigurationCapture | None = None,
+    ) -> Path:
         """Write the bounds, the current results, and the session record to an archive.
 
         The archive is a NumPy (NPZ) file, compressed by default. Destination and freshness
@@ -2092,6 +2098,14 @@ class XRaySession:
             continuous responses compress little: for 200,000 rows of 5 variables and 3
             quantities, the file grows from 18.3 MB to 26.3 MB, and the write takes 0.05 s
             instead of 1.0 s.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness check and the session
+            record compare it. None captures the inputs now. A writer on another thread passes
+            the capture that the owner thread took when it checked the export. The writer then
+            reads no evaluator or sampler configuration, which a domain snapshot can share
+            with the live domain.
 
         Returns
         -------
@@ -2107,9 +2121,11 @@ class XRaySession:
         ValueError
             If a retained result is stale.
         """
-        return _export_npz(self, filename, compressed=compressed)
+        return _export_npz(self, filename, compressed=compressed, current=current)
 
-    def export_results_table(self, filename: str | Path) -> Path:
+    def export_results_table(
+        self, filename: str | Path, *, current: ConfigurationCapture | None = None
+    ) -> Path:
         """Write one comma-separated values (CSV) row per sample of the current projections.
 
         Columns are the design values, the raw measures, the deficits, and the labels.
@@ -2121,6 +2137,14 @@ class XRaySession:
         ----------
         filename : str | Path
             Destination of the new table. It must not exist.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness check compares it.
+            None captures the inputs now. A writer on another thread passes the capture that
+            the owner thread took when it checked the export. The writer then reads no
+            evaluator or sampler configuration, which a domain snapshot can share with the
+            live domain.
 
         Returns
         -------
@@ -2136,16 +2160,25 @@ class XRaySession:
         ValueError
             If the projections are stale.
         """
-        return _export_results_table(self, filename)
+        return _export_results_table(self, filename, current=current)
 
-    def session_record(self) -> dict[str, object]:
+    def session_record(self, *, current: ConfigurationCapture | None = None) -> dict[str, object]:
         """Return a portable record of the inputs, results, and their freshness.
-
-        No call-time inputs.
 
         The record is compatible with strict JavaScript Object Notation (JSON). Tags
         distinguish unavailable values from NaN and infinity. Callable references are
         names only; they cannot reproduce hidden state.
+
+        Parameters
+        ----------
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness entries compare it.
+            None captures the inputs now. A writer on another thread passes the capture that
+            the owner thread took when it checked the export. The writer then reads no
+            evaluator or sampler configuration, which a domain snapshot can share with the
+            live domain.
 
         Returns
         -------
@@ -2153,4 +2186,4 @@ class XRaySession:
             JSON-compatible record of the domain inputs, the retained results, and their
             freshness status.
         """
-        return _session_record(self)
+        return _session_record(self, current=current)

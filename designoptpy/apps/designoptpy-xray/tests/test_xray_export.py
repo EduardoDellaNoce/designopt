@@ -12,7 +12,11 @@ on the background worker.
 
 from __future__ import annotations
 
+import json
+import threading
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
@@ -30,7 +34,7 @@ from xray_domains import (
 from designoptpy.core import DesignEvaluation
 from designoptpy.sso import BoxSsoOptions
 from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
-from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui
+from designoptpy.xray import XRayController, XRayRenderPolicy, create_xray_gui, gui
 from designoptpy.xray._export import _staged_export
 from designoptpy.xray._jobs import XRayJobKind
 
@@ -522,6 +526,120 @@ def test_save_button_writes_unchanged_evidence_in_the_background(tmp_path: Path)
                 if key != "session_record_json":
                     np.testing.assert_array_equal(archive[key], direct[key])
     finally:
+        controller.close()
+
+
+class _DeclaredCoefficient(RadialDeficits):
+    """Scale the radial deficits by a declared coefficient, without ``clone_configuration``.
+
+    A domain snapshot therefore shares this model object, and an edit of ``coefficient`` is a
+    declared input change.
+    """
+
+    def __init__(self) -> None:
+        """Start with the coefficient 1.0.
+
+        No inputs.
+
+        Returns
+        -------
+        None
+            No value is returned.
+        """
+        self.coefficient = 1.0
+
+    def configuration_snapshot(self) -> tuple[Mapping[str, float], bool]:
+        """Declare the coefficient as the only model input.
+
+        No inputs.
+
+        Returns
+        -------
+        tuple[Mapping[str, float], bool]
+            The coefficient, and a completeness flag that is True only for this exact class.
+        """
+        return {"coefficient": self.coefficient}, type(self) is _DeclaredCoefficient
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Return the radial deficits times the coefficient.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column and zero physical feasibility columns.
+        """
+        radial = super().evaluate(samples)
+        return DesignEvaluation(
+            self.coefficient * radial.performance_deficit, radial.physical_feasibility_deficit
+        )
+
+
+def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared model input edit during a background write does not reject the save.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for this test's controlled files.
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that holds the file writer until the test releases it, and restores it.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The model has no ``clone_configuration``, so the session copy of the save shares it. The
+    writer waits on the worker until the test has changed the declared coefficient from 1 to 2.
+    The save needs no model evaluation, so the published files hold the evidence of the click,
+    and the saved session record states that this evidence was current.
+
+    Regression: a background save that captures the shared model configuration again on the
+    worker, so that an edit after the click rejects the save as stale and publishes nothing.
+    """
+    started, released = threading.Event(), threading.Event()
+    write_files = gui._write_export_files
+
+    def held_write(*arguments: Any) -> None:
+        """Wait until the test releases the write, then write the files."""
+        started.set()
+        assert released.wait(5)
+        write_files(*arguments)
+
+    monkeypatch.setattr(gui, "_write_export_files", held_write)
+    model = _DeclaredCoefficient()
+    domain = XRayDomain(
+        model,
+        metadata_variables(),
+        (QuantityOfInterest("q", lower=-1.0, upper=0.5),),
+        number_samples_per_plot=12,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(4))
+    try:
+        controller.window.buttons["save"].click()
+        assert started.wait(5)
+        model.coefficient = 2.0
+        released.set()
+        _finish(controller)
+        assert controller.last_error is None
+        (folder,) = tmp_path.iterdir()
+        assert f"Saved to {folder}" in displayed_text(controller)
+        with np.load(folder / "data.npz") as archive:
+            record = json.loads(str(archive["session_record_json"]))
+        assert record["projection_status"] == "current"
+        assert not runtime.is_current()
+    finally:
+        released.set()
         controller.close()
 
 

@@ -664,6 +664,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `batch_across_pairs` keyword of `evaluate_selective_projection`, and its `design_samples` mode raised `IndexError`
   when they selected the rows of a pair. Now the factor takes the column count of its deficit matrix and repeats on
   each row, as in the per-pair loop.
+- Add the keyword `current: ConfigurationCapture | None = None` to `XRaySession.export_results_table`, `export_npz`, and
+  `session_record`. Before, each writer captured the domain inputs again when it ran. A domain snapshot shares an
+  evaluator or sampler without `clone_configuration`, so a writer on another thread read the live configuration, and
+  an edit after the check rejected the export as stale. Now a writer compares the capture that it receives, as
+  `is_current(current=...)` does. `None` keeps the capture at the call.
 - Add `optimize_component_product_family_metaheuristic_runs`. It repeats the metaheuristic search of one component family in one call,
   one run per generator of `rngs`, in order, and returns one `MetaheuristicFamilyResult` per run. `diagnostics.elapsed_seconds` of each run
   holds its run time, and the optional `run_started` callback reports each run as it starts.

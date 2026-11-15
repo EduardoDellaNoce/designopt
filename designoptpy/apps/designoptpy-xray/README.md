@@ -222,8 +222,11 @@ The **Save** button and the S key run the same steps in two parts:
 2. A background job then encodes the Portable Network Graphics (PNG) images and writes the CSV table and the NPZ archive.
    The window stays responsive. The controls stay locked as during other jobs, and the progress row counts the written files.
 
-The job reads only the rendered pixels, the image names and crop boxes, and a copy of the session with a snapshot of the domain.
-An edit during the write therefore cannot change the saved evidence.
+The job reads only the rendered pixels, the image names and crop boxes, a copy of the session with a snapshot of the domain,
+and one capture of the declared inputs, taken at the click.
+It checks freshness and writes the session record against this capture.
+A model or sampler without `clone_configuration` stays shared with the snapshot, but the job does not read its configuration again.
+An edit during the write therefore cannot change or reject the saved evidence.
 The staged folder is renamed into the destination only after every file is written.
 The status then reports `Saved to ...`.
 A write error reaches `last_error` and the status, as `save_safely()` reports it.
