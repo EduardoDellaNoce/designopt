@@ -565,6 +565,10 @@ Replaying a Latin-hypercube design:
   Each batch draws `min(n_sample, max_proposals - proposed)` rows.
   A spent budget raises `RuntimeError` with the message `proposal limit reached`.
   The default `None` sets no limit.
+- `random_sample(..., adaptive_batch_size=True)` keeps the first batch and sizes each later batch by the remaining need:
+  `ceil(need * proposed / accepted)` rows at most `n_sample`, or `n_sample` before the first acceptance.
+  The criterion then evaluates fewer unused rows at high acceptance. The returned rows stay the same for a criterion that labels each row on its own.
+  A passed Generator ends in another state, and more batches can be needed, so `max_iterations` can stop earlier. The default is `False`.
 - `HitAndRunOptions.max_steps` is a hard chain-step budget.
   `point_hit_and_run_sample` raises `ValueError` before the chain starts when `burn_in_steps + n_sample * thinning_steps` exceeds it.
 

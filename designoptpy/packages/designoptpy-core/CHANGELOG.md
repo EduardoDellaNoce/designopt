@@ -134,3 +134,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   checked them at construction. `deficit_to_label_score` still checks them on every call. Both compute the
   violations only for the violating rows. Labels, scores, and errors are unchanged. Measured: one-row
   `DeficitScoringPolicy.score` 88 us -> 70 us; 2,000 rows x 6 requirements 601 us -> 510 us.
+- Add `adaptive_batch_size: bool = False` to `random_sample`. Before, every batch held `n_sample` candidates, also when
+  few rows were missing, and the region criterion evaluated every candidate. With the option, the first batch keeps that
+  size, and each later batch holds the candidates expected to fill the remaining need at the acceptance fraction observed
+  so far, at most `n_sample`. It is the rule of the `adaptive_batch_size` option of the SSO rejection samplers.
+  The returned rows stay the same for a criterion that labels each row on its own, because both paths return the first
+  `n_sample` accepted rows of one sequence of draws. In an example with 500 rows at 95 percent acceptance, the criterion
+  evaluated 528 instead of 1,000 rows. Tradeoff: a passed Generator ends in another state, so its later draws change,
+  and more batches can be needed (2 to 5 batches at 60 percent acceptance), so `max_iterations` can stop a request that
+  the default fills. `latin_hypercube_sample` keeps full batches, because each batch is its own Latin hypercube.
+  The default keeps the present batches.
