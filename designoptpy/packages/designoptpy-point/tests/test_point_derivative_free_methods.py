@@ -333,6 +333,43 @@ def test_nelder_mead_reports_expansion_and_shrink_geometry() -> None:
         record.simplex[0, 0] = 0.0
 
 
+def test_nelder_mead_sparse_rank_checks_keep_a_nondegenerate_run() -> None:
+    """A rank check every ten updates keeps a run whose simplex never loses rank.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The weighted quadratic keeps a full-rank simplex, so the rank test never triggers a
+    rebuild. Fewer tests then change no update. The interval must be a positive integer.
+
+    Regression: Prevent the rank-check interval from changing updates when the simplex keeps its
+    rank, or from accepting a zero interval.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: np.sum((points - 0.3) ** 2 * [1.0, 2.0, 3.0], axis=1),
+        initial_design=[0.9, 0.9, 0.9],
+        lower=[-1.0] * 3,
+        upper=[1.0] * 3,
+    )
+    every = nelder_mead(problem, options=NelderMeadOptions(max_iterations=80))
+    sparse = nelder_mead(
+        problem, options=NelderMeadOptions(max_iterations=80, rank_check_interval=10)
+    )
+    assert [record.operation for record in sparse.history] == [
+        record.operation for record in every.history
+    ]
+    assert "rebuild" not in {record.operation for record in every.history}
+    np.testing.assert_array_equal(sparse.point, every.point)
+    with pytest.raises(ValueError, match="rank_check_interval"):
+        NelderMeadOptions(rank_check_interval=0)
+
+
 def test_nelder_mead_boundary_initialization_does_not_collapse() -> None:
     """A corner start explores both free dimensions rather than clipping them away.
 

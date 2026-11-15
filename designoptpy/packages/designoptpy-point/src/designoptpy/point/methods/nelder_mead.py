@@ -101,6 +101,15 @@ class NelderMeadOptions(ImmutableArrayRecord):
     scalarization and the constraint merit terms; its default ``penalty_constant=0`` leaves the
     search unconstrained. These controls change geometric exploration and stopping without
     requiring derivatives.
+
+    rank_check_interval (a positive integer, default 1) sets how often the solver tests the
+    simplex for rank loss before an update. The test is one singular value decomposition of the
+    d-by-d vertex differences, ``O(d**3)`` work for d free coordinates, while an ordinary update
+    costs ``O(d**2)``. With k > 1, the test runs at the first update, every k updates, and after
+    every shrink or rebuild. Tradeoff: a degenerate simplex can then be detected up to k - 1
+    updates later, so the trajectory and the operation history can differ. The convergence tests
+    do not use the rank, so the statuses keep their meaning. No cheaper test makes the same
+    decision, so the default keeps the test at every update.
     """
 
     max_iterations: int = 500
@@ -114,6 +123,7 @@ class NelderMeadOptions(ImmutableArrayRecord):
     shrink: float = 0.5
     history_stride: int = 1
     history_limit: int | None = None
+    rank_check_interval: int = 1
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
 
@@ -144,6 +154,7 @@ class NelderMeadOptions(ImmutableArrayRecord):
         validate_integer(self.history_stride, "history_stride", minimum=1)
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
+        validate_integer(self.rank_check_interval, "rank_check_interval", minimum=1)
         for name in ("point_tolerance", "objective_tolerance"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0.0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
@@ -389,6 +400,7 @@ def _bounded_nelder_mead(
     else:
         # A problem evaluation_budget can deny a trial before max_evaluations is reached.
         # The denied update is incomplete; the retained vertices stay valid evaluated designs.
+        previous_operation: str | None = None
         try:
             for iteration in range(1, options.max_iterations + 1):
                 ordering = np.argsort(values, kind="stable")
@@ -415,7 +427,13 @@ def _bounded_nelder_mead(
                 trial_points.clear()
                 trial_values.clear()
 
-                if np.linalg.matrix_rank(simplex[1:] - simplex[0]) < dimension:
+                # The rank test (one singular value decomposition) runs every
+                # rank_check_interval updates and after every shrink or rebuild, which move
+                # several vertices at once.
+                check_rank = (iteration - 1) % options.rank_check_interval == 0 or (
+                    previous_operation in ("shrink", "partial_shrink", "rebuild")
+                )
+                if check_rank and np.linalg.matrix_rank(simplex[1:] - simplex[0]) < dimension:
                     if remaining_designs() < dimension:
                         status, message = (
                             OptimizationStatus.MAX_EVALUATIONS,
@@ -480,6 +498,7 @@ def _bounded_nelder_mead(
                                 simplex[vertex], values[vertex], witnesses[vertex] = evaluate_trial(
                                     simplex[0] + options.shrink * (simplex[vertex] - simplex[0])
                                 )
+                previous_operation = operation
                 best = int(np.argmin(values))
                 physical = np.tile(initial_point, (dimension + 1, 1))
                 physical[:, free] = lower[free] + simplex * width[free]
