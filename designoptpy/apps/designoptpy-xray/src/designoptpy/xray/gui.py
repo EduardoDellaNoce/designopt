@@ -2589,6 +2589,8 @@ class XRayController:
         window.save_path_edited.connect(self._on_save_path_edited)
         window.closing.connect(self._on_window_closing)
         window.buttons["update"].clicked.connect(self._on_update)
+        if "relabel" in window.buttons:
+            window.buttons["relabel"].clicked.connect(self._on_relabel)
         window.buttons["optimize"].clicked.connect(self._on_optimize)
         window.buttons["cancel"].clicked.connect(self._on_cancel)
         window.buttons["save"].clicked.connect(self._on_save)
@@ -4339,6 +4341,44 @@ class XRayController:
             No return value.
         """
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
+
+    def _on_relabel(self) -> None:
+        """Handle Relabel: label the shown samples again without a model run.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The command runs on the controller thread, because a relabel is array arithmetic on
+        the retained rows (:meth:`designoptpy.sso.xray.XRaySession.compute_relabeled_projections`).
+        It keeps the samples of the last update and labels them for the current limits and
+        activation. An edit that a relabel cannot cover, such as a bound or a parameter, leaves
+        the plot unchanged and the status says that Update Plot draws new samples.
+        """
+        if self._active_job is not None or self._closed:
+            return
+        self.last_error = None
+        started = time.perf_counter()
+        try:
+            self._require_source_mode()
+            result = self.runtime.compute_relabeled_projections(rng=self._child_rng())
+            self.runtime.commit_result(result)
+        except ValueError as error:
+            self.last_error = error
+            self._set_status(f"No relabel: {error}. Update Plot draws new samples.", warning=True)
+            return
+        self.refresh(evaluate=False)
+        self._set_status(
+            f"Plot relabeled in {_duration(time.perf_counter() - started)}: "
+            f"{len(result.projections)} projections of the shown samples. No model ran; the "
+            "samples and the model evaluation counts are those of the last update. "
+            f"{self._inside_box_summary()}"
+        )
 
     def _on_optimize(self) -> None:
         """Handle Optimize by starting an optimization job.

@@ -1545,3 +1545,39 @@ def test_update_option_reuses_the_unchanged_pairs_after_a_box_edit(tmp_path: Pat
         assert "keep the samples of the last update" in displayed_text(controller)
     finally:
         controller.close()
+
+
+def test_relabel_command_labels_the_shown_samples_for_a_new_limit_without_a_job() -> None:
+    """Relabel makes the shown samples current after a limit edit, with no model run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Every raw measure is 0.25. The upper limit 0.2 makes every shown sample bad, so the
+    relabeled projection must have no good row and the same samples as before.
+
+    Regression: a Relabel command that starts a model job, keeps the old labels, or leaves
+    the plot marked historical.
+    """
+    controller = create_xray_gui(constant_measure_domain(), show=False)
+    try:
+        first = controller.runtime.projection_result
+        assert first is not None
+        quantity = controller.domain.quantities_of_interest[0]
+        controller.domain.set_quantities_of_interest([replace(quantity, upper=0.2)])
+        controller.window.buttons["relabel"].click()
+        assert controller.active_job is None
+        second = controller.runtime.projection_result
+        assert second is not None and second.relabel is not None
+        np.testing.assert_array_equal(second.projections[0].samples, first.projections[0].samples)
+        assert not np.any(second.projections[0].is_good)
+        assert controller.runtime.is_current("projection")
+        assert "Plot relabeled" in displayed_text(controller)
+    finally:
+        controller.close()

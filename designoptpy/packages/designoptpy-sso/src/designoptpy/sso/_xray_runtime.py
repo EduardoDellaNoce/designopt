@@ -15,7 +15,7 @@ model. Their optimization trims only the stored evidence and never grows the box
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -48,18 +48,20 @@ from ._xray_domain import (
 from ._xray_export import (
     _export_npz,
     _export_results_table,
+    _metadata_value,
     _session_record,
     _validate_export_freshness,
 )
 from ._xray_stored import XRayStoredBoxResult, stored_evaluation, trim_stored_box
 from ._xray_types import (
     Evaluator,
+    QuantityOfInterest,
     XRayEvaluationCancelledError,
     XRayOptimizationWorkPlan,
     XRayWorkPlan,
 )
 from .box import optimize_box
-from .evaluation import evaluate
+from .evaluation import _deficit_conversion, evaluate
 from .models import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -244,6 +246,35 @@ class XRayReuseSource(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class XRayRelabelRecord(ImmutableArrayRecord):
+    """State that a projection result labels the samples of an earlier model run again.
+
+    :meth:`XRaySession.compute_relabeled_projections` writes this record. The samples, the
+    raw measures, and the physical feasibility deficits of the result come from the model run;
+    the labels, scores, markers, and, for ``"labels_and_limits"``, the performance deficits come
+    from the relabel.
+
+    Attributes
+    ----------
+    scope : {"labels", "labels_and_limits"}
+        ``"labels"``: the performance deficits of the model run are labeled again with the
+        current activation, requirement space, and marker criterion. ``"labels_and_limits"``:
+        the retained raw performance measures are first converted again with the current
+        quantity limits.
+    initial_rng_state : Mapping[str, object]
+        State of the relabel generator before its first draw. Only the ``"random"`` marker
+        criterion draws from it.
+    model_configuration : ConfigurationCapture
+        Declared inputs of the model run that drew and evaluated the samples. It differs from
+        the producing inputs of the result only in the quantity limits and activation.
+    """
+
+    scope: Literal["labels", "labels_and_limits"]
+    initial_rng_state: Mapping[str, object]
+    model_configuration: ConfigurationCapture
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class XRayProjectionResult(ImmutableArrayRecord):
     """Store complete projection results and the inputs that produced them.
 
@@ -270,12 +301,17 @@ class XRayProjectionResult(ImmutableArrayRecord):
         Identity and revision of the producing domain.
     initial_rng_state : Mapping[str, object]
         State of the generator before its first draw. Stored sessions use it only when
-        random marker selection is enabled.
+        random marker selection is enabled. A relabeled result keeps the state of its model
+        run; ``relabel`` holds the state of the relabel generator.
     evaluation_options : Mapping[str, object]
         Resolved sample count, batch size, requirement space, and marker color criterion
-        (``"worst"`` or ``"random"``) of this computation.
+        (``"worst"`` or ``"random"``) of this computation. A relabeled result keeps the
+        sample count and batch size of its model run and states the requirement space and
+        criterion of its labels.
     producing_configuration : ConfigurationCapture
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
+    producing_quantities : tuple[QuantityOfInterest, ...]
+        Quantity records of the producing inputs: the limits and the activation of the labels.
     reused : tuple[XRayReuseSource, ...], default=()
         Empty when this computation drew every pair, directly or through its transposed pair.
         Otherwise one entry per earlier model run whose draws the result copies, in the order
@@ -283,6 +319,11 @@ class XRayProjectionResult(ImmutableArrayRecord):
         the evaluation counts of ``work_plan``, and the sampler calls then describe only the
         pairs that this computation drew. A seeded result with copied pairs differs from a
         full recomputation with the same seed.
+    relabel : XRayRelabelRecord or None, default=None
+        None for a computation that drew or selected its rows. A record when
+        :meth:`XRaySession.compute_relabeled_projections` labeled the samples of an earlier
+        model run again. ``initial_rng_state``, ``work_plan``, and the sample count and batch
+        size of ``evaluation_options`` then describe that model run, not the relabel.
     """
 
     projections: tuple[ProjectionPanel, ...]
@@ -292,7 +333,9 @@ class XRayProjectionResult(ImmutableArrayRecord):
     initial_rng_state: Mapping[str, object]
     evaluation_options: Mapping[str, object]
     producing_configuration: ConfigurationCapture
+    producing_quantities: tuple[QuantityOfInterest, ...]
     reused: tuple[XRayReuseSource, ...] = ()
+    relabel: XRayRelabelRecord | None = None
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -385,9 +428,10 @@ def _unchanged_projections(
     -------
     dict[tuple[int, int], ProjectionEvaluation]
         The retained projection of each pair whose sampling box equals the current sampling
-        box of that pair. Empty when no retained model result of this domain exists, when an
-        evaluation option differs, when no bound changed, or when another declared input
-        changed.
+        box of that pair. Empty when no retained model result of this domain exists, when it
+        is relabeled, when an evaluation option differs, when no bound changed, or when
+        another declared input changed. A relabeled result describes two runs, so it is not
+        copied, and a copied pair always names the one run that drew and labeled it.
 
     Notes
     -----
@@ -403,6 +447,7 @@ def _unchanged_projections(
         or retained.domain_identity != domain.identity
         or retained.work_plan.source_mode != "model"
         or not retained.projections
+        or retained.relabel is not None
         or any(
             retained.evaluation_options.get(key) != value
             for key, value in evaluation_options.items()
@@ -982,6 +1027,7 @@ class XRaySession:
             initial_rng_state,
             cast(Mapping[str, object], snapshot_value(evaluation_options)),
             producing_configuration,
+            domain.quantities_of_interest,
             ()
             if retained is None or not copied
             else _reuse_sources(
@@ -1115,6 +1161,180 @@ class XRaySession:
                 "marker_colors_criterion": criterion,
             },
             producing_configuration,
+            domain.quantities_of_interest,
+        )
+
+    def compute_relabeled_projections(
+        self,
+        *,
+        requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
+        rng: np.random.Generator | int | None = None,
+    ) -> XRayProjectionResult:
+        """Label the retained model samples again for the current limits and activation.
+
+        The method calls neither the sampler nor the model, and it does not change the
+        session; :meth:`commit_result` accepts the result. It keeps the samples, the raw
+        measures, and the physical feasibility deficits of the retained projections. After an
+        activation edit only, it labels the retained performance deficits again with the current
+        activation mask. After a quantity-limit edit, it first converts the retained raw
+        performance measures with the current limits, as a new evaluation of the same rows
+        does. The labels, scores, and markers then follow the current activation, the
+        requirement space, and the marker criterion of the domain.
+
+        Parameters
+        ----------
+        requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
+            Rule that combines performance and physical feasibility labels.
+        rng : numpy.random.Generator | int | None
+            Generator of the ``"random"`` marker criterion only, an integer seed for
+            ``numpy.random.default_rng``, or ``None`` for an unseeded generator.
+
+        Returns
+        -------
+        XRayProjectionResult
+            The retained samples with new labels, bound to the current inputs. ``relabel``
+            names the scope, the relabel generator state, and the inputs of the model run.
+            ``initial_rng_state``, ``work_plan``, and the sample count and batch size of
+            ``evaluation_options`` describe that model run.
+
+        Raises
+        ------
+        ValueError
+            If the session has a stored source or no retained projections of this domain, if
+            the retained projections copy pairs of earlier runs, or if a declared input other
+            than the quantity limits and activation changed since the model run. Also after a
+            limit edit when the evaluator converts its own limits (it has an ``evaluate``
+            method) or when a retained projection holds no raw performance measures.
+
+        Notes
+        -----
+        A model response is a function of the design and the declared model inputs. The
+        quantity limits and the activation enter only the conversion from measures to deficits
+        and the labels, so the relabeled result equals the labels of a new evaluation of the
+        same rows. The conversion uses no other row (``normalize_with_measure=False``), so a
+        row gets the same deficit in any batch. A positive-infinity measure stays a rejection.
+        A callable that reads the limits or the activation through hidden state is undeclared
+        and stays unverifiable, as in every freshness check. Update Plot draws new samples; a
+        relabel keeps the earlier samples and their generator state. The ``"random"`` marker
+        criterion draws new markers from ``rng``.
+        """
+        self._require_source_mode(self.domain)
+        domain = self.domain.snapshot()
+        if domain.sample_data is not None:
+            raise ValueError("stored projections are labeled again at every plot update")
+        retained = self.projection_result
+        if (
+            retained is None
+            or not retained.projections
+            or retained.domain_identity != domain.identity
+        ):
+            raise ValueError("a relabel needs retained projections of this domain")
+        if retained.reused:
+            raise ValueError("projections with copied pairs are not relabeled")
+        current = domain.quantities_of_interest
+        producing = retained.producing_quantities
+        changed = ValueError(
+            "inputs other than the quantity limits and activation changed since the model run"
+        )
+        if len(current) != len(producing):
+            raise changed
+        # Install the producing limits and activation on a copy, then compare every input.
+        shown = domain.snapshot()
+        shown.set_quantities_of_interest(
+            [
+                replace(item, lower=old.lower, upper=old.upper, active=old.active)
+                for item, old in zip(current, producing, strict=True)
+            ]
+        )
+        status = configuration_status(
+            capture_configuration(shown), retained.producing_configuration
+        )
+        if not status["inputs_match"]:
+            raise changed
+        limits_changed = any(
+            (item.lower, item.upper) != (old.lower, old.upper)
+            for item, old in zip(current, producing, strict=True)
+        )
+        conversion = None
+        if limits_changed:
+            if hasattr(domain.evaluator, "evaluate"):
+                raise ValueError("a limit edit needs a plot update: the evaluator owns its limits")
+            if any(
+                _metadata_value(item, "performance_measure") is None
+                for item in retained.projections
+            ):
+                raise ValueError("a limit edit needs the raw performance measures of every pair")
+            conversion = _deficit_conversion(
+                np.asarray([item.lower for item in current], dtype=float),
+                np.asarray([item.upper for item in current], dtype=float),
+                domain.performance_deficit_options,
+            )
+        requirement_space = RequirementSpace.parse(requirement_space)
+        criterion = cast(Literal["worst", "random"], domain.marker_colors_criterion or "worst")
+        generator = np.random.default_rng(rng)
+        relabel_state = cast(Mapping[str, object], snapshot_value(generator.bit_generator.state))
+        active = domain._active_mask()
+        projections: list[ProjectionPanel] = []
+        for item in retained.projections:
+            if not isinstance(item, ProjectionEvaluation) or item.performance_deficit is None:
+                raise ValueError("a relabel needs the raw deficits of every model projection")
+            performance = item.performance_deficit
+            metadata = item.evaluation_metadata
+            if conversion is not None:
+                measures = np.asarray(_metadata_value(item, "performance_measure"), dtype=float)
+                performance, factor = conversion.convert(measures)
+                factors = np.broadcast_to(factor, performance.shape)
+                # The factor of the new deficits replaces the factor of the model run.
+                if isinstance(metadata, Mapping):
+                    metadata = {**metadata, "performance_normalization_factor": factors}
+                elif is_dataclass(metadata) and not isinstance(metadata, type):
+                    metadata = replace(metadata, performance_normalization_factor=factors)
+            physical = np.asarray(item.physical_feasibility_deficit)
+            labels = classify_projection_evaluation(
+                item.samples,
+                DesignEvaluation(performance, physical, metadata),
+                generator,
+                requirement_space=requirement_space,
+                performance_active=active if active.size else None,
+                marker_colors_criterion=criterion,
+            )
+            projections.append(
+                replace(
+                    item,
+                    score=labels.score,
+                    is_good=labels.is_good,
+                    is_feasible=labels.is_feasible,
+                    requirement_violated=labels.requirement_violated,
+                    performance_deficit=performance,
+                    evaluation_metadata=metadata,
+                    performance_active=labels.performance_active,
+                    model_rejected=labels.model_rejected,
+                )
+            )
+        producing_configuration = capture_configuration(domain)
+        return replace(
+            retained,
+            projections=tuple(projections),
+            domain_revision=domain.revision,
+            evaluation_options=cast(
+                Mapping[str, object],
+                snapshot_value(
+                    {
+                        **retained.evaluation_options,
+                        "requirement_space": str(requirement_space),
+                        "marker_colors_criterion": criterion,
+                    }
+                ),
+            ),
+            producing_configuration=producing_configuration,
+            producing_quantities=current,
+            relabel=XRayRelabelRecord(
+                "labels_and_limits" if conversion is not None else "labels",
+                relabel_state,
+                retained.producing_configuration
+                if retained.relabel is None
+                else retained.relabel.model_configuration,
+            ),
         )
 
     def optimize(

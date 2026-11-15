@@ -2939,12 +2939,27 @@ class XRayWindow(QMainWindow):
             options.setMenu(menu)
             layout.addWidget(options)
             self.buttons["update_options"] = options
+        relabel = (
+            ()
+            if domain.sample_data is not None
+            else (
+                (
+                    "relabel",
+                    "Relabel",
+                    "Label the shown samples again for the current limits and Apply limits "
+                    "boxes, without a model run. The samples stay those of the last update. "
+                    "A limit edit needs a model that returns raw measures. Any other edit needs "
+                    "Update Plot.",
+                ),
+            )
+        )
         for name, text, tooltip in (
             (
                 "update",
                 "Update Plot (U)",
                 "Evaluate the current inputs and redraw the projections.",
             ),
+            *relabel,
             ("optimize", "Optimize (O)", "Optimize the solution box, then update the plot."),
             ("cancel", "Cancel (Esc)", "Request that the running background job stops."),
             (

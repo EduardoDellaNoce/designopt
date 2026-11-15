@@ -1728,6 +1728,10 @@ It copies nothing without a bound edit, after any other declared input edit, or 
 Turning the option on declares that the model responses do not depend on the bounds; the evaluator receives the whole configuration, so the computation cannot check this.
 A copied pair draws nothing from the generator, so a seeded result differs from a full recomputation, and a stateful custom sampler gets fewer calls.
 `XRayProjectionResult.reused` names the copied pairs and the generator state and producing inputs of the runs that drew them, `XRayWorkPlan.copied_pair_count` counts them, and `session_record()` writes them as `projection_reused`.
+`compute_relabeled_projections()` labels the retained model samples again after a quantity-limit or activation edit, without a sampler or model call.
+After an activation edit it labels the retained deficits again. After a limit edit it converts the retained raw measures with the new limits, as a new evaluation of the same rows does; this needs a model that returns raw measures, not one with its own `evaluate` method.
+Any other declared input edit needs `compute_projections`.
+The result keeps the samples and the generator state of the model run, and `XRayProjectionResult.relabel` records the scope, the relabel generator state, and the inputs of that run.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 

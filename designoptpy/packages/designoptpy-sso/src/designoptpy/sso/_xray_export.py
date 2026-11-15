@@ -79,7 +79,12 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     A result is current when ``session.is_current`` accepts it, stale otherwise, and
     unavailable when absent. ``projection_reused`` lists the pairs that the retained
     projections copy from earlier model runs, with the generator state and the producing
-    inputs of each such run; it is empty when the computation drew every pair. The producing configuration records how the results arose
+    inputs of each such run; it is empty when the computation drew every pair.
+    ``projection_relabel`` is unavailable for a computation that drew or selected its rows. For
+    a relabeled result it holds the scope, the relabel generator state, and the inputs of the
+    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count
+    and batch size of ``projection_effective_options`` then describe that model run.
+    The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
     All four freshness entries compare one capture of the current inputs, because the record
@@ -140,6 +145,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
             None if projection is None else projection.work_plan
         ),
         "projection_reused": _portable_value(() if projection is None else projection.reused),
+        "projection_relabel": _portable_value(None if projection is None else projection.relabel),
         "optimization_work_plan": _portable_value(
             None if optimization is None else optimization.work_plan
         ),

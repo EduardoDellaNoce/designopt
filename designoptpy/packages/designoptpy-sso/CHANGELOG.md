@@ -535,3 +535,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   leaves every result current. The new `projection_box` function states the sampling box of one pair. With 3,000 samples
   per pair and an edit of one box bound, one update evaluates 9,000 instead of 18,000 model rows for 4 variables (0.070 s
   instead of 0.110 s), and 63,000 instead of 84,000 for 8 variables (0.433 s instead of 0.702 s).
+- Add `XRaySession.compute_relabeled_projections(requirement_space=..., rng=...)`. Before, a quantity-limit or
+  activation edit needed a full plot update, which draws new samples and calls the model for every pair. The new method
+  keeps the retained model samples and calls neither the sampler nor the model. After an activation edit it labels the
+  retained deficits again; after a limit edit it first converts the retained raw measures with the new limits, as a new
+  evaluation of the same rows does. It refuses a stored source, copied pairs, any other declared input edit, and a limit
+  edit when the evaluator owns its limits or a projection holds no raw measures. `compute_projections` does not change.
+  Result-signal change for a relabeled result: the new `XRayProjectionResult.relabel` record holds the scope (`"labels"`
+  or `"labels_and_limits"`), the relabel generator state, and the inputs of the model run; `initial_rng_state`,
+  `work_plan`, and the sample count and batch size of `evaluation_options` then describe that model run; the
+  performance normalization factor of the metadata is the factor of the new deficits. `session_record()` gains
+  `projection_relabel`. Every result now records `producing_quantities`, the quantity records of its labels. A relabeled
+  result is never copied by `reuse_unchanged_projections`. With the `"random"` marker criterion, a relabel draws new
+  markers from `rng`. For 8 variables, 28 pairs, and 84,000 samples, a relabel after a limit edit takes 0.084 s and no
+  model rows, and a full update 0.743 s and 84,000 model rows with a cheap model.
