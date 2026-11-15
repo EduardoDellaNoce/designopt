@@ -248,8 +248,13 @@ def snapshot_value(value: object) -> object:
     An array with a structured data type stores named fields in each element, and one element
     is a ``numpy.void`` record. Such a record is not a supported container. Each field array
     is therefore copied with this function, so objects stored in a field are copied too.
+
+    ``None`` and exact built-in scalars (``bool``, ``int``, ``float``, and ``str``) return at
+    once, before the container tests. They are immutable and are never copied.
     """
 
+    if value is None or type(value) in _IMMUTABLE_SCALAR_TYPES:
+        return value
     if isinstance(value, np.ndarray):
         if value.dtype.hasobject:
             result = np.array(value, copy=True)
@@ -271,6 +276,47 @@ def snapshot_value(value: object) -> object:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return tuple(snapshot_value(item) for item in value)
     return value
+
+
+# Exact built-in scalar types that snapshot_value returns unchanged without container tests.
+_IMMUTABLE_SCALAR_TYPES: frozenset[type] = frozenset((bool, int, float, str))
+# Field names of each record class, in declaration order: (all fields, copied fields).
+_RECORD_FIELD_NAMES: dict[type, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+
+
+def _record_field_names(record_type: type) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the declared field names of a record class, read once per class.
+
+    Parameters
+    ----------
+    record_type : type
+        Concrete dataclass that inherits from :class:`ImmutableArrayRecord`.
+
+    Returns
+    -------
+    all_names, copied_names : tuple of str
+        Names of all declared fields, and of the fields without the metadata
+        ``{"immutable": "opaque"}``, both in declaration order.
+
+    Notes
+    -----
+    The fields of a dataclass do not change after the class is created. Reading them once per
+    class removes the :func:`dataclasses.fields` scan and the metadata tests from each record
+    construction.
+    """
+    names = _RECORD_FIELD_NAMES.get(record_type)
+    if names is None:
+        declared = fields(cast(Any, record_type))
+        names = (
+            tuple(record_field.name for record_field in declared),
+            tuple(
+                record_field.name
+                for record_field in declared
+                if record_field.metadata.get("immutable") != "opaque"
+            ),
+        )
+        _RECORD_FIELD_NAMES[record_type] = names
+    return names
 
 
 def _restore_immutable_array_record(
@@ -351,14 +397,8 @@ class ImmutableArrayRecord:
         values remain borrowed, and cyclic containers are unsupported.
         """
 
-        for record_field in fields(cast(Any, self)):
-            if record_field.metadata.get("immutable") == "opaque":
-                continue
-            object.__setattr__(
-                self,
-                record_field.name,
-                snapshot_value(getattr(self, record_field.name)),
-            )
+        for name in _record_field_names(type(self))[1]:
+            object.__setattr__(self, name, snapshot_value(getattr(self, name)))
 
     def __eq__(self, other: object) -> bool | NotImplementedType:
         """Compare records of the same concrete type using exact field values.
@@ -419,10 +459,7 @@ class ImmutableArrayRecord:
         """
 
         del protocol
-        values = tuple(
-            (record_field.name, getattr(self, record_field.name))
-            for record_field in fields(cast(Any, self))
-        )
+        values = tuple((name, getattr(self, name)) for name in _record_field_names(type(self))[0])
         return _restore_immutable_array_record, (type(self), values)
 
 
