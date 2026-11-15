@@ -692,3 +692,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The `cancellation` predicate of `CommonDesignOptions` is checked before each read of a stored answer. After a cancellation request, a run
   reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
   In the drone family study (five runs per component), step 6 made 226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.
+- Projection evaluation in several evaluator batches keeps a read-only snapshot of the metadata of each batch before the next
+  evaluator call. Before, an evaluator that reused one output buffer, for example for `response_metadata`, overwrote the metadata
+  of the earlier batches, so the retained and exported evidence of every batch showed the last batch. This affects selective
+  projections and X-Ray sessions with more rows than `maximum_evaluation_batch_size`, with and without `batch_across_pairs`.

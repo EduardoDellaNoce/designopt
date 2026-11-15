@@ -40,6 +40,7 @@ from designoptpy.core.arrays import (
     IntArray,
     as_float_array,
     read_only_array,
+    snapshot_value,
 )
 from designoptpy.core.geometry import Box
 
@@ -173,7 +174,9 @@ def evaluate_projection_batches(
         (new arrays), ``chunk_lengths``, and ``batch_metadata``. ``batch_metadata`` is a tuple
         with the normalized metadata of each batch, in batch order. Each entry holds every
         evaluator field of its batch, for example ``response_metadata`` or an uncertainty
-        array.
+        array. Every batch before the last one is a read-only snapshot (see
+        :func:`designoptpy.core.arrays.snapshot_value`), taken before the next evaluator call, so
+        an evaluator that reuses one output buffer cannot change the metadata of an earlier batch.
 
     Raises
     ------
@@ -205,10 +208,14 @@ def evaluate_projection_batches(
         chunk = samples[start : start + batch_size]
         result = evaluate(evaluator, chunk)
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
+        metadata = result.metadata
+        if start + batch_size < len(samples):
+            # A later evaluator call can reuse a buffer of this result, so the metadata of
+            # every batch but the last becomes an owned snapshot before that call.
+            metadata = _owned_batch_metadata(metadata)
         if expected_widths is not None and widths != expected_widths:
             raise ValueError("projection batch deficit schema must remain consistent")
         expected_widths = widths
-        metadata = result.metadata
         schema = {
             "performance_deficit": (widths[0], result.performance_deficit.dtype),
             "physical_feasibility_deficit": (
@@ -296,6 +303,33 @@ def evaluate_projection_batches(
         np.concatenate([piece.physical_feasibility_deficit for piece in pieces]),
         metadata_result,
     )
+
+
+def _owned_batch_metadata(metadata: object) -> object:
+    """Return a read-only snapshot of the metadata of one evaluator batch.
+
+    Parameters
+    ----------
+    metadata : object
+        Evaluator metadata of one batch: a mapping, a data class, another object, or None.
+
+    Returns
+    -------
+    object
+        A data class gets a copy whose initialized fields are snapshots. Other metadata is
+        passed to :func:`designoptpy.core.arrays.snapshot_value`: mappings become read-only
+        mappings, arrays become read-only copies, and unsupported objects keep their identity.
+    """
+    if is_dataclass(metadata) and not isinstance(metadata, type):
+        return replace(
+            metadata,
+            **{
+                item.name: snapshot_value(getattr(metadata, item.name))
+                for item in fields(metadata)
+                if item.init
+            },
+        )
+    return snapshot_value(metadata)
 
 
 class ProjectionPairEvaluation(NamedTuple):

@@ -215,6 +215,53 @@ def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> N
     assert session.session_record()["mapping_auxiliary_output"] == [[[7.0]]] * 3
 
 
+def test_batches_across_pairs_keep_the_metadata_of_each_batch_of_one_reused_buffer() -> None:
+    """Keep the metadata of every evaluator batch when the evaluator reuses one buffer.
+
+    Returns
+    -------
+    None
+        Assertions protect the exported auxiliary output of each of the three batches.
+
+    Regression: cross-pair results whose earlier batch metadata still refers to the evaluator
+    buffer, so that the next batch overwrites it and every batch exports the last values.
+
+    Notes
+    -----
+    Three pairs of four rows with ``maximum_evaluation_batch_size=4`` give three evaluator
+    batches, one per pair. The evaluator writes the first sample column of each batch into
+    the same ``(4, 1)`` buffer and returns it as ``response_metadata``. The exported output
+    must therefore hold three different columns, each equal to the first column of the
+    samples of its pair.
+    """
+    buffer = np.empty((4, 1))
+
+    class ReusedBuffer:
+        """Return the deficit ``x - 0.45`` and the first sample column in one buffer."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Write the first sample column into the buffer and return it as metadata."""
+            buffer[:] = samples[:, :1]
+            return DesignEvaluation(
+                samples[:, :1] - 0.45,
+                np.empty((len(samples), 0)),
+                {"response_metadata": buffer},
+            )
+
+    domain = XRayDomain(
+        ReusedBuffer(),
+        tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=4,
+        batch_across_pairs=True,
+    )
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=1, maximum_evaluation_batch_size=4)
+    exported = np.asarray(session.session_record()["mapping_auxiliary_output"][0])
+    for batch, projection in enumerate(session.projections):
+        assert_array_equal(exported[batch], np.asarray(projection.samples)[:, :1])
+
+
 def test_batches_across_pairs_accept_a_scalar_normalization_factor_in_attribute_metadata() -> None:
     """Accept one scalar performance normalization factor held as a metadata attribute.
 
