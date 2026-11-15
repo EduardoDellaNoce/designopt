@@ -18,6 +18,7 @@ These changes implement findings of the read-only performance audit of DesignOpt
   Complete condition evidence requires more solves than the former selected probes on large structures.
 - Prepare the fixed Euler buckling numerator once per movable-node batch.
   Preserve multiplication order and check each Euler load only after an accepted structural solve.
+- Add `TrussEvaluationOptions::workers` (default `WorkerCount::ONE`, the serial loop). The tube and movable-node batches solve their design rows on up to `workers` threads. Every measure, rejection, response, and the first error in row order are the same for any worker count. Batches below 1024 element rows (design rows times elements) stay serial. The material estimator runs on the calling thread after the row solves. Struct literals of `TrussEvaluationOptions` need the new field or `..Default::default()`.
 
 ### Parametric rejection and stable response reduction
 

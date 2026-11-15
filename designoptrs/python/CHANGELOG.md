@@ -80,6 +80,8 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - `NativeEvaluator.compensation` accepts `distance_batch(query, candidates)` (default None), a one-to-many custom distance called once per native distance request. It returns one real per candidate row and gives the same results as `distance` with far fewer Python calls. Supplying both raises ValueError.
 - result signal: `integrate_ode_runge_kutta_with_outputs` reports `output_evaluations` 1 instead of n for the built-in methods, for the same reason.
 - the same `material_feasibility_estimator_batch` keyword on both tube evaluators. Supplying both forms raises ValueError.
+- Add `workers=1` to `pairwise_distances` and `PreparedDistanceMetric.pairwise`. Zero raises ValueError.
+- Add `workers=1` to the same three truss batch functions. Zero raises ValueError; material callbacks stay on the calling thread.
 
 ### Shared guide migration
 

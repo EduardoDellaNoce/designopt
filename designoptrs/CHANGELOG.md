@@ -1,5 +1,13 @@
 # Changelog
 
+## Performance audit, wave 2B
+
+- 25 changes from the performance audit: `designopt-core` 2, `designopt-bridge` 3, Python package 2, `designopt-truss` 1, `designopt-point` 1, `designopt-regions` 2, `designopt-sso` 4, `designopt-surrogate` 9, `designopt-python` 1, `designopt-examples` 3, `designopt-xray` 3. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
+- 2 changes keep every output bit-identical. 20 add an option or interface whose default keeps the present behavior. 3 change a result signal by default:
+  - `designopt-examples`: UAV product family: one random stream per product in step 2 (result signal, breaking).
+  - `designopt-examples`: UAV step 6: one random stream per GA run (result signal, breaking).
+  - `designopt-xray`: Changed the plot meshes of the window: good dots, the white disks of opaque outlined dots, and the white disks under an emphasized class are now drawn as egui prerasterized-disc quads (4 vertices) instead of feathered polygons (16 or 32 vertices).
+
 ## Performance audit, wave 2A
 
 - 32 changes from the performance audit: `designopt-point` 5, `designopt-bridge` 16, Python package 11, `designopt-regions` 3, `designopt-sso` 6, `designopt-core` 4, `designopt-surrogate` 10, `designopt-python` 9, `designopt-examples` 3, `designopt-xray` 9, `designopt-plotting` 1, `designopt-io` 1, `designopt-applications` 1. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".

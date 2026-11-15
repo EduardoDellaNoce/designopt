@@ -59,3 +59,6 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - `NativeEvaluator.compensation` options accept `batch_start_evaluation` (default false).
 - `NativeEvaluator.compensation` accepts `distance_batch` (default None): a host callback `(query, candidates) -> one real per candidate row`, called once per native distance request. It gives the same paths and starts as `distance`. Supplying both is an input error.
 - `evaluate_truss_bar_properties` and `evaluate_truss_bar_properties_fixed_material` accept `material_feasibility_estimator_batch` (default None). It is a host callback `(modulus_matrix, density_matrix) -> deficit_matrix` with shape (samples, elements), called once per nonempty batch. Supplying both material forms is an input error.
+- Add the keyword `workers` (default 1) to the `pairwise_distances` operation and to `PreparedDistanceMetric.pairwise`. Zero is an input error.
+- Add the keyword `workers` (default 1) to `evaluate_truss_bar_properties`, `evaluate_truss_bar_properties_fixed_material`, and `evaluate_movable_node_truss`. Zero is an input error; callbacks stay on the calling thread.
+- Gaussian-process option `workers` (positive integer, default 1).

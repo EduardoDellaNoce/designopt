@@ -33,6 +33,8 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Add `XRaySession.relabel_projections(*, scope='labels'|'labels-and-limits', seed=0, control=None, maximum_seconds=None)`, the `relabel` key of projection evidence (`XRayRelabelRecord`), and worker kind 'relabel'.
 - `candidate_slice` gains the keyword `coarse_grid_stride=None`.
 - The X-Ray projection dictionaries are unchanged; the binding copies from the shared arrays.
+- Gaussian-process option `workers` (positive integer, default 1).
+Python package (designoptrs/python): `GaussianProcessOptions` has the key `workers: int` (default 1).
 
 ### Numerical interfaces and evidence
 
