@@ -575,9 +575,7 @@ def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
         ),
         None,
     )
-    return tuple(
-        title for sheet in sheets if (title := sheet.attrib.get("name", "")) != kept
-    )
+    return tuple(title for sheet in sheets if (title := sheet.attrib.get("name", "")) != kept)
 
 
 def _workbook_rows(
