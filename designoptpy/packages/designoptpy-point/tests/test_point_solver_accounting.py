@@ -1823,6 +1823,9 @@ def _short_step(
     point: FloatArray,
     direction: FloatArray,
     maximum: float,
+    *,
+    starting_value: float,
+    directional_derivative: float,
 ) -> LineSearchResult:
     """Accept a fixed small step, so a steepest-descent run never converges early.
 
@@ -1840,6 +1843,10 @@ def _short_step(
     maximum : float
         Nonnegative permitted step length; cap the fixture's fixed step at this
         value.
+    starting_value : float
+        Known value at the start of the line, passed by the solver; unused here.
+    directional_derivative : float
+        Known slope along the direction at the start, passed by the solver; unused here.
 
     Returns
     -------

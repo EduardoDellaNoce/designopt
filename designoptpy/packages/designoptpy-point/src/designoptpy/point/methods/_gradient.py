@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Protocol
 
 import numpy as np
 
@@ -49,18 +50,63 @@ from designoptpy.point.results import (
     ObjectiveEvaluation,
 )
 
-LineSearch = Callable[
-    [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
-]
-"""Line-search callback ``(scalar, point, direction, maximum_step) -> LineSearchResult``.
 
-Every local point method with a line search, unconstrained or constrained, uses this contract.
-Return a finite ``step_size`` in ``[0, maximum_step]``; ``maximum_step`` can be infinite on a ray
-without a restricting bound. ``converged=True`` accepts the step. ``converged=False`` rejects
-it: steepest descent, conjugate gradient, quasi-Newton, and modified Newton then keep the current
-design and stop with NO_FEASIBLE_STEP, whatever ``step_size`` holds. Evaluate trials through the
-supplied ``scalar``; the solver reuses the last trial when it lies exactly at the accepted design.
-"""
+class LineSearch(Protocol):
+    """Line-search callback shared by every local point method with a line search.
+
+    The call is ``line_search(scalar, point, direction, maximum_step, *, starting_value,
+    directional_derivative) -> LineSearchResult``. Steepest descent, conjugate gradient,
+    quasi-Newton, modified Newton, and the SQP merit search use this contract. The solver
+    passes the two values that it already holds at ``point``: ``starting_value`` is
+    ``scalar(point)``, and ``directional_derivative`` is the slope of ``scalar`` along
+    ``direction`` at ``point``. A search can use them instead of new evaluations; for example
+    ``functools.partial(backtracking_search, bounds=problem.bounds)`` plugs in directly and
+    evaluates only its trials. The four positional inputs can have any names.
+
+    Return a finite ``step_size`` in ``[0, maximum_step]``; ``maximum_step`` can be infinite on a
+    ray without a restricting bound. ``converged=True`` accepts the step. ``converged=False``
+    rejects it: steepest descent, conjugate gradient, quasi-Newton, and modified Newton then
+    keep the current design and stop with NO_FEASIBLE_STEP, whatever ``step_size`` holds.
+    Evaluate trials through the supplied ``scalar``; the solver reuses the last trial when it
+    lies exactly at the accepted design.
+    """
+
+    def __call__(
+        self,
+        scalar: Callable[[FloatArray], float],
+        point: FloatArray,
+        direction: FloatArray,
+        maximum_step: float,
+        /,
+        *,
+        starting_value: float,
+        directional_derivative: float,
+    ) -> LineSearchResult:
+        """Search along ``direction`` from ``point`` and return the selected step.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Solver scalar of one design vector; every trial goes through it.
+        point : FloatArray
+            Start of the line, shape (n_variables,), read-only.
+        direction : FloatArray
+            Search direction, shape (n_variables,), read-only.
+        maximum_step : float
+            Largest admissible nonnegative multiplier; infinite on a ray without a bound.
+        starting_value : float
+            ``scalar(point)``, already evaluated by the solver.
+        directional_derivative : float
+            Slope of ``scalar`` along ``direction`` at ``point``: ``gradient @ direction`` for
+            the unconstrained methods, and the one-sided slope of the L1 merit for SQP. A
+            nonnegative value means that the solver found no first-order descent along the line.
+
+        Returns
+        -------
+        LineSearchResult
+            Selected step, acceptance flag, and the evaluated trials.
+        """
+        ...
 
 
 GradientFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]

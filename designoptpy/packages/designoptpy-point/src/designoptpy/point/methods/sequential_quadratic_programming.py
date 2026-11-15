@@ -114,7 +114,12 @@ from designoptpy.point.differentiation import (
     is_negligible_step,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
-from designoptpy.point.line_search import GoldenSectionOptions, golden_section_search
+from designoptpy.point.line_search import (
+    BacktrackingOptions,
+    GoldenSectionOptions,
+    backtracking_search,
+    golden_section_search,
+)
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     LineSearch,
@@ -220,8 +225,16 @@ class SqpOptions(ImmutableArrayRecord):
     initial_equality_multipliers : FloatArray | None
         Starting Lagrange multipliers for the equality constraints, or
         ``None`` to initialize them at zero.
-    line_search_options : GoldenSectionOptions
-        Controls for the golden-section line search along the descent direction.
+    line_search_options : GoldenSectionOptions | BacktrackingOptions
+        Merit line search along the step direction; its type selects the search. The default
+        :class:`GoldenSectionOptions` brackets and sections the line, about nine or more merit
+        samples per iteration. :class:`BacktrackingOptions` selects Armijo backtracking from the
+        unit step: it accepts the first trial t with ``merit(x + t d) <= merit(x) + c t D``,
+        often after one to three samples. D is the one-sided directional derivative of the L1
+        merit at x, formed from the gradient, the Jacobians, and the residuals that the
+        iteration already holds, so it costs no model row. Tradeoff: Armijo accepts the first
+        sufficient decrease and does not minimize along the line, so steps, iteration counts,
+        and statuses can differ from the golden-section default.
     quadratic_program_options : ActiveSetOptions
         Controls for the active-set solver used on each quadratic subproblem, including its
         start-repair budget ``feasibility_max_iterations``. A failed subproblem stops the run.
@@ -247,7 +260,9 @@ class SqpOptions(ImmutableArrayRecord):
     normalize_direction: bool = False
     initial_inequality_multipliers: FloatArray | None = None
     initial_equality_multipliers: FloatArray | None = None
-    line_search_options: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
+    line_search_options: GoldenSectionOptions | BacktrackingOptions = field(
+        default_factory=GoldenSectionOptions
+    )
     quadratic_program_options: ActiveSetOptions = field(default_factory=ActiveSetOptions)
     stop_callback: StopCallback | None = None
 
@@ -307,8 +322,10 @@ class SqpOptions(ImmutableArrayRecord):
                 array = as_float_array(value, name=name)
                 if array.ndim > 1 or not np.all(np.isfinite(array)):
                     raise ValueError(f"{name} must be a finite scalar or vector.")
-        if not isinstance(self.line_search_options, GoldenSectionOptions):
-            raise TypeError("line_search_options must be GoldenSectionOptions.")
+        if not isinstance(self.line_search_options, (GoldenSectionOptions, BacktrackingOptions)):
+            raise TypeError(
+                "line_search_options must be GoldenSectionOptions or BacktrackingOptions."
+            )
         if not isinstance(self.quadratic_program_options, ActiveSetOptions):
             raise TypeError("quadratic_program_options must be ActiveSetOptions.")
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -446,7 +463,10 @@ def sequential_quadratic_programming(
         The result holds the displacement in point and the constraint multiplier estimates.
         If omitted, the method uses the package active-set quadratic-program solver.
     line_search_function : LineSearch | None
-        Optional ``(merit_scalar, point, direction, maximum_step)`` callback.
+        Optional ``(merit_scalar, point, direction, maximum_step, *, starting_value,
+        directional_derivative)`` callback. The method passes the merit at the current design
+        and the one-sided directional derivative of the merit along the direction (see
+        ``SqpOptions.line_search_options``), so the callback needs no evaluation for them.
         The callback returns a LineSearchResult and must treat design vectors as read-only.
         The returned step_size is finite and lies within ``[0, maximum_step]``.
         ``converged=True`` accepts the
@@ -739,24 +759,51 @@ def sequential_quadratic_programming(
                     inequality_weights=inequality_weights.copy(),
                     equality_weights=equality_weights.copy(),
                 )
-                search = (
-                    golden_section_search(
+                start_merit = _merit_from_values(
+                    current_objective_value,
+                    current_constraints,
+                    inequality_weights,
+                    equality_weights,
+                )
+                merit_slope = _merit_slope(
+                    gradient,
+                    inequality_jacobian,
+                    equality_jacobian,
+                    current_constraints,
+                    inequality_weights,
+                    equality_weights,
+                    direction,
+                )
+                if line_search_function is not None:
+                    search = line_search_function(
+                        merit,
+                        current,
+                        direction,
+                        maximum,
+                        starting_value=start_merit,
+                        directional_derivative=merit_slope,
+                    )
+                elif isinstance(options.line_search_options, BacktrackingOptions):
+                    search = backtracking_search(
+                        merit,
+                        current,
+                        direction,
+                        maximum,
+                        directional_derivative=merit_slope,
+                        starting_value=start_merit,
+                        bounds=problem.bounds,
+                        options=options.line_search_options,
+                    )
+                else:
+                    search = golden_section_search(
                         merit,
                         current,
                         direction,
                         maximum,
                         options=options.line_search_options,
-                        starting_value=_merit_from_values(
-                            current_objective_value,
-                            current_constraints,
-                            inequality_weights,
-                            equality_weights,
-                        ),
+                        starting_value=start_merit,
                         bounds=problem.bounds,
                     )
-                    if line_search_function is None
-                    else line_search_function(merit, current, direction, maximum)
-                )
                 search = _validated_line_search(search, maximum)
                 # A rejected search keeps the design. A rejected zero step found no evaluated
                 # step that lowers the merit, so the stopping rule may still decide.
@@ -956,6 +1003,60 @@ def _merit_value(
     return _merit_from_values(
         evaluator.scalar(point), constraints(point), inequality_weights, equality_weights
     )
+
+
+def _merit_slope(
+    gradient: FloatArray,
+    inequality_jacobian: FloatArray,
+    equality_jacobian: FloatArray,
+    residuals: ConstraintValues,
+    inequality_weights: FloatArray,
+    equality_weights: FloatArray,
+    direction: FloatArray,
+) -> float:
+    """Return the one-sided directional derivative of the L1 merit along ``direction``.
+
+    The merit is ``f + w @ max(c, 0) + v @ abs(h)``. Its slope at step zero is
+    ``g @ d + sum_i w_i s_i + sum_j v_j t_j``. A violated inequality (``c_i > 0``) gives
+    ``s_i = J_i @ d``, an active one (``c_i == 0``) gives ``max(J_i @ d, 0)``, and a satisfied
+    one (``c_i < 0``) gives zero. A nonzero equality gives ``t_j = sign(h_j) * (E_j @ d)`` and a
+    zero equality ``abs(E_j @ d)``. The positive part and the absolute value have one-sided
+    derivatives at zero, so this slope is exact for the linearized model. A step that restores
+    feasibility while the objective rises has a negative merit slope, which the objective slope
+    ``g @ d`` alone would miss.
+
+    Parameters
+    ----------
+    gradient : FloatArray
+        Objective gradient g at the current design, shape (n_variables,).
+    inequality_jacobian, equality_jacobian : FloatArray
+        Jacobians J and E at the current design, one row per residual.
+    residuals : ConstraintValues
+        One-row residuals c and h at the current design.
+    inequality_weights, equality_weights : FloatArray
+        Nonnegative merit weights w and v of the search.
+    direction : FloatArray
+        Search direction d, shape (n_variables,).
+
+    Returns
+    -------
+    float
+        Directional derivative D of the merit; it needs no model evaluation.
+    """
+    slope = float(gradient @ direction)
+    inequality = residuals.inequality.reshape(-1)
+    if inequality.size:
+        rates = inequality_jacobian @ direction
+        parts = np.where(
+            inequality > 0.0, rates, np.where(inequality == 0.0, np.maximum(rates, 0.0), 0.0)
+        )
+        slope += float(inequality_weights @ parts)
+    equality = residuals.equality.reshape(-1)
+    if equality.size:
+        rates = equality_jacobian @ direction
+        parts = np.where(equality != 0.0, np.sign(equality) * rates, np.abs(rates))
+        slope += float(equality_weights @ parts)
+    return slope
 
 
 def _merit_from_values(

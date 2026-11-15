@@ -24,7 +24,7 @@ from designoptpy.core.arrays import FloatArray
 from designoptpy.point import StationarityOptions
 from designoptpy.point.differentiation import DerivativePolicy
 from designoptpy.point.evaluation import inverse_barrier, logarithmic_barrier
-from designoptpy.point.line_search import backtracking_search
+from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
@@ -2078,7 +2078,7 @@ def test_final_stationarity_preserves_selected_derivative_providers() -> None:
             max_iterations=1,
             derivative_policy=DerivativePolicy(gradient_relative_step=1e-3),
         ),
-        convergence_function=lambda *args: True,
+        convergence_function=lambda *args, **known: True,
         gradient_function=lambda objective, point: np.zeros(1),
         jacobian_function=lambda problem, point: (np.ones((1, 1)), np.empty((0, 1))),
     )
@@ -2187,6 +2187,9 @@ def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
         point: FloatArray,
         direction: FloatArray,
         maximum: float,
+        *,
+        starting_value: float,
+        directional_derivative: float,
     ) -> LineSearchResult:
         """Return the full step, but report that the search rejected it.
 
@@ -2204,6 +2207,10 @@ def test_sqp_rejected_merit_search_keeps_the_design_and_stops() -> None:
         maximum : float
             Nonnegative permitted step length; cap the fixture's fixed step at this
             value.
+        starting_value : float
+            Known value at the start of the line, passed by the solver; unused here.
+        directional_derivative : float
+            Known slope along the direction at the start, passed by the solver; unused here.
 
         Returns
         -------
@@ -2457,6 +2464,9 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
             point: FloatArray,
             direction: FloatArray,
             maximum: float,
+            *,
+            starting_value: float,
+            directional_derivative: float,
         ) -> LineSearchResult:
             """Accept a fixed short step, so the second step depends on the Broyden-Fletcher-
             Goldfarb-Shanno (BFGS) update.
@@ -2475,6 +2485,10 @@ def test_sqp_bfgs_iterates_do_not_depend_on_callback_output_buffer_reuse() -> No
             maximum : float
                 Nonnegative permitted step length; cap the fixture's fixed step at this
                 value.
+            starting_value : float
+                Known value at the start of the line, passed by the solver; unused here.
+            directional_derivative : float
+                Known slope along the direction at the start, passed by the solver; unused here.
 
             Returns
             -------
@@ -3096,3 +3110,40 @@ def test_batched_derivative_probes_keep_the_sqp_run_with_fewer_callback_calls() 
     assert batched.counts.constraints == one_probe.counts.constraints
     assert batched.counts.objective_batches < one_probe.counts.objective_batches
     assert batched.counts.constraint_batches < one_probe.counts.constraint_batches
+
+
+def test_sqp_armijo_merit_search_restores_feasibility_against_the_objective_slope() -> None:
+    """Armijo merit search of SQP accepts a feasibility-restoring step that raises f.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Minimize x subject to 1 - x <= 0 from the infeasible start x = 0. The step d = 1 raises the
+    objective (g @ d = 1), but the merit weight w = 2 makes the L1 merit slope
+    1 + 2 * (-1) = -1 negative. With the merit slope the Armijo test accepts the unit step and
+    the run converges at x = 1. With the objective slope alone the search would return step
+    zero, and the run could not leave the infeasible start.
+
+    Regression: Prevent the Armijo merit search from using the objective slope in place of the
+    merit slope.
+    """
+    problem = OptimizationProblem(
+        lambda x: x[:, 0],
+        [[0.0]],
+        Bounds([-5.0], [5.0]),
+        NonlinearConstraints(inequality=lambda x: 1.0 - x[:, :1]),
+    )
+    result = sequential_quadratic_programming(
+        problem, options=SqpOptions(line_search_options=BacktrackingOptions())
+    )
+    assert result.success
+    assert_allclose(result.point, [1.0], atol=1e-8)
+    first_search = result.history[0].line_search
+    assert first_search is not None
+    assert all(trial.search_type == "backtracking" for trial in first_search.iterations)

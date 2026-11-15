@@ -408,6 +408,11 @@ SQP merit and line search:
 
 - The merit weights are `|lambda| + max(1, |lambda|)` from the QP multipliers lambda at the first iteration, and `max(w_new, (w_old + w_new) / 2)` later. Both rules keep the weights strictly above the multipliers.
 - The merit search receives the design bounds and the known merit of the current design. This saves one row per callback in each search, and a rounded trial cannot leave the box.
+- `SqpOptions.line_search_options` selects the merit search by its type: `GoldenSectionOptions` (default) or `BacktrackingOptions` (Armijo backtracking from the unit step).
+  The Armijo test uses the one-sided directional derivative of the L1 merit, `D = g @ d + sum_i w_i s_i + sum_j v_j t_j`, formed from the gradient, the Jacobians, and the residuals of the iteration, so it costs no model row.
+  Here `s_i = J_i @ d` for a violated inequality, `max(J_i @ d, 0)` for an active one, and zero for a satisfied one; `t_j = sign(h_j) (E_j @ d)`, or `|E_j @ d|` for `h_j = 0`.
+  A step that restores feasibility while the objective rises therefore has a negative slope, as it must.
+  Armijo often needs one to three merit samples instead of about nine, but it accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ.
 - A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STEP`.
   The exception is a rejected zero step where the stopping rule passes at the unchanged feasible design.
 
@@ -1071,6 +1076,7 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Collaborator | Call and returned value |
 | --- | --- |
 | Local `gradient_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, MMA, penalty) | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. A callback that needs a finite-difference step captures it from its own scope. |
+| Local `line_search` (steepest descent, conjugate gradient, quasi-Newton, modified Newton) and SQP `line_search_function` | `line_search(scalar, point, direction, maximum_step, *, starting_value, directional_derivative)` returns a `LineSearchResult`. The solver passes the value at `point` and the slope along `direction` that it already holds (`gradient @ direction`, or the L1 merit slope in SQP). `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly and evaluates only its trials. |
 | SLP, SQP, or MMA `jacobian_function` | `jacobian_function(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |

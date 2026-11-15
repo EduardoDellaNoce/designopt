@@ -133,3 +133,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With the option, the entry comes from two corners and the four diagonal probes, `n**2 + n` rows; a pair with a one-sided stencil keeps the corners.
   In a 6-variable Rosenbrock run of modified Newton with an analytic gradient, the objective rows fell from 1481 to 941 with the same 18 iterations and status.
   Tradeoff: the truncation error gains `h_i h_j f_iijj / 4` and the worst-case rounding error is about three times larger, so iterates and statuses can change.
+- Interface change: the `LineSearch` contract of steepest descent, conjugate gradient, quasi-Newton, modified Newton, and the SQP `line_search_function`
+  is now `(scalar, point, direction, maximum_step, *, starting_value, directional_derivative) -> LineSearchResult`.
+  Before, a custom search received only the four positional inputs, so an Armijo search evaluated the start again and estimated a gradient by finite differences, `2 n + 1` rows per search.
+  The solvers now pass the value and the slope that they already hold, and `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly.
+  A custom search must accept the two keywords. Default runs do not change.
+- `SqpOptions.line_search_options` now takes `GoldenSectionOptions` (default) or `BacktrackingOptions`; its type selects the merit search.
+  The Armijo search uses the one-sided directional derivative of the L1 merit from the gradient, the Jacobians, and the residuals of the iteration, so a feasibility-restoring step that raises the objective is still a descent step.
+  With analytic derivatives and `use_bfgs=True` on a two-variable problem with a circle constraint, the objective rows fell from 72 to 16 (7 to 6 iterations, same status).
+  Tradeoff: Armijo accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ from the golden-section default.

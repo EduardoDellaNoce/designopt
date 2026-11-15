@@ -198,8 +198,12 @@ def quasi_newton(
         Evaluation, line-search, stop-rule, stationarity, finite-difference, curvature, and
         iteration controls; :class:`LocalOptions` defaults are used when omitted.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. The callback must treat point and direction as read-only design vectors.
+        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
+        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
+        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
+        ``directional_derivative``, so an Armijo search such as
+        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
+        trials. The callback must treat point and direction as read-only design vectors.
         It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
         on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
@@ -317,7 +321,14 @@ def quasi_newton(
                     bounds=problem.bounds,
                 )
                 if line_search is None
-                else line_search(trials, current, direction, maximum_step)
+                else line_search(
+                    trials,
+                    current,
+                    direction,
+                    maximum_step,
+                    starting_value=current_value,
+                    directional_derivative=float(gradient @ direction),
+                )
             )
             search = _validated_line_search(search, maximum_step)
             rejected = not search.converged
