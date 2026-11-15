@@ -120,6 +120,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
         value per design variable; default ``1e-4``. A second difference has rounding error
         ``O(eps / h**2)``, which a step near ``eps**(1/4)`` balances against its truncation
         error ``O(h**2)``.
+    two_probe_mixed_derivatives : bool
+        False (default) estimates each mixed entry of the trust-region Hessian with four corner
+        probes per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
+        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
+        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
+        three times larger, so iterates, iteration counts, and statuses can change.
     gradient_step : float | FloatArray
         Positive finite relative step for bound-aware numerical gradients, one scalar or one
         value per design variable; default ``cbrt(eps)``, about ``6.1e-6``, which balances the
@@ -163,6 +170,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    two_probe_mixed_derivatives: bool = False
     typical_x: float | FloatArray = 1.0
     batch_derivative_probes: bool = False
     initial_radius: float = 1.0
@@ -221,8 +229,9 @@ class TrustRegionOptions(ImmutableArrayRecord):
             raise ValueError("cg_tolerance must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        if not isinstance(self.batch_derivative_probes, bool):
-            raise TypeError("batch_derivative_probes must be a boolean.")
+        for name in ("batch_derivative_probes", "two_probe_mixed_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -374,6 +383,7 @@ def trust_region(
                         bounds=problem.bounds,
                         value_at_point=current_value,
                         batched=options.batch_derivative_probes,
+                        two_probe_mixed=options.two_probe_mixed_derivatives,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),

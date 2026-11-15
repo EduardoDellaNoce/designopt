@@ -304,6 +304,13 @@ class LocalOptions(ImmutableArrayRecord):
         rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
         truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
         takes the gradient from the Hessian probes and saves the gradient probes.
+    two_probe_mixed_derivatives : bool
+        False (default) estimates each mixed entry of the modified-Newton Hessian with four corner
+        probes per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
+        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
+        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
+        three times larger, so iterates, iteration counts, and statuses can change.
     typical_x : float | FloatArray
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
@@ -345,6 +352,7 @@ class LocalOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    two_probe_mixed_derivatives: bool = False
     typical_x: float | FloatArray = 1.0
     batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-12
@@ -395,6 +403,7 @@ class LocalOptions(ImmutableArrayRecord):
             "retain_line_search",
             "retain_derivatives",
             "batch_derivative_probes",
+            "two_probe_mixed_derivatives",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")

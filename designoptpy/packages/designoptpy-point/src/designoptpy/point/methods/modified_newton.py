@@ -339,6 +339,7 @@ def modified_newton(
                     bounds=problem.bounds,
                     value_at_point=current_value,
                     batched=options.batch_derivative_probes,
+                    two_probe_mixed=options.two_probe_mixed_derivatives,
                 )
                 hessian_evaluations += 1
             else:
@@ -384,6 +385,7 @@ def modified_newton(
                         bounds=problem.bounds,
                         value_at_point=current_value,
                         batched=options.batch_derivative_probes,
+                        two_probe_mixed=options.two_probe_mixed_derivatives,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),

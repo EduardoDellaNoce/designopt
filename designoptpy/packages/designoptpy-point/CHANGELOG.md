@@ -127,3 +127,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
 - New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
   Before, the check always used the default steps with one probe per call. The default keeps that behavior.
+- New option `two_probe_mixed_derivatives` (default False) in `LocalOptions` (modified Newton), `TrustRegionOptions`, and `DerivativePolicy` (SQP),
+  and the new keyword `two_probe_mixed` (default False) of `finite_difference_hessian` and `finite_difference_gradient_and_hessian`.
+  Before, every mixed entry of two central variables used four corner probes, so an interior Hessian cost `2 n**2` objective rows.
+  With the option, the entry comes from two corners and the four diagonal probes, `n**2 + n` rows; a pair with a one-sided stencil keeps the corners.
+  In a 6-variable Rosenbrock run of modified Newton with an analytic gradient, the objective rows fell from 1481 to 941 with the same 18 iterations and status.
+  Tradeoff: the truncation error gains `h_i h_j f_iijj / 4` and the worst-case rounding error is about three times larger, so iterates and statuses can change.

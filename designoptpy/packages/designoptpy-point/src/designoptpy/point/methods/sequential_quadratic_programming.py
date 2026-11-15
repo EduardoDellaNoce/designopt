@@ -623,6 +623,7 @@ def sequential_quadratic_programming(
                         relative_step=options.derivative_policy.hessian_relative_step,
                         bounds=problem.bounds,
                         batched=batched,
+                        two_probe_mixed=options.derivative_policy.two_probe_mixed_derivatives,
                     )
                     if hessian_function is None
                     else hessian_function(hessian_objective, current.copy()),

@@ -757,6 +757,68 @@ def test_batched_probes_give_the_scalar_derivatives_in_one_call() -> None:
         assert set(scalar_rows) == {1}
 
 
+def test_two_probe_mixed_formula_is_exact_for_a_quadratic_with_fewer_rows() -> None:
+    """The two-probe mixed formula recovers a quadratic Hessian with n**2 + n rows.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For f = x0**2 + 3 x0 x1 - x1 x2 + 2 x2**2 the Hessian is [[2, 3, 0], [3, 0, -1],
+    [0, -1, 4]]. Both mixed formulas are exact for a quadratic. At an interior point the
+    product stencil costs 2 n**2 = 18 probe rows and the two-probe formula n**2 + n = 12. At
+    the upper bound of x1 the stencil of x1 is one-sided, so its pairs keep the product
+    stencil and both forms give the same Hessian bit for bit.
+
+    Regression: Prevent the two-probe option from losing exactness or from changing pairs
+    that have a one-sided stencil.
+    """
+    calls = 0
+
+    def quadratic(point: FloatArray) -> float:
+        """Count one call and evaluate the quadratic.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (3,).
+
+        Returns
+        -------
+        float
+            ``x0**2 + 3 x0 x1 - x1 x2 + 2 x2**2``.
+        """
+        nonlocal calls
+        calls += 1
+        x0, x1, x2 = point
+        return float(x0**2 + 3.0 * x0 * x1 - x1 * x2 + 2.0 * x2**2)
+
+    expected = [[2.0, 3.0, 0.0], [3.0, 0.0, -1.0], [0.0, -1.0, 4.0]]
+    interior = np.array([0.3, -0.2, 0.5])
+    known = quadratic(interior)
+    calls = 0
+    product = finite_difference_hessian(quadratic, interior, value_at_point=known)
+    assert calls == 18
+    calls = 0
+    two_probe = finite_difference_hessian(
+        quadratic, interior, value_at_point=known, two_probe_mixed=True
+    )
+    assert calls == 12
+    assert_allclose(product, expected, atol=1e-6)
+    assert_allclose(two_probe, expected, atol=1e-6)
+    bounds = Bounds([-1.0, -1.0, -1.0], [1.0, -0.2, 1.0])
+    at_bound = [
+        finite_difference_hessian(quadratic, interior, bounds=bounds, two_probe_mixed=flag)
+        for flag in (False, True)
+    ]
+    assert np.array_equal(at_bound[0][1], at_bound[1][1])
+
+
 def test_derivative_beyond_float64_range_raises_value_error_naming_its_entry() -> None:
     """The exact derivative 2e308 exceeds the float64 maximum, about 1.8e308.
 

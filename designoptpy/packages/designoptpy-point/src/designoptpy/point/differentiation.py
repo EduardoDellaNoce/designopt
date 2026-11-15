@@ -123,11 +123,18 @@ class DerivativePolicy:
         callback whose batch arithmetic differs at rounding level gives other last bits. A
         callback that accepts only one design per call fails.
         :func:`finite_difference_jacobian` describes the batch form.
+    two_probe_mixed_derivatives : bool
+        False (default) estimates each mixed entry of the SQP Hessian with four corner
+        probes per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
+        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
+        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
+        three times larger, so iterates, iteration counts, and statuses can change.
 
     Raises
     ------
     TypeError
-        If ``batch_derivative_probes`` is not a boolean.
+        If ``batch_derivative_probes`` or ``two_probe_mixed_derivatives`` is not a boolean.
     ValueError
         If a step is Boolean, nonreal, NaN, infinite, nonpositive, or nonscalar.
 
@@ -155,6 +162,7 @@ class DerivativePolicy:
     jacobian_relative_step: float = DEFAULT_GRADIENT_STEP
     hessian_relative_step: float = DEFAULT_HESSIAN_STEP
     batch_derivative_probes: bool = False
+    two_probe_mixed_derivatives: bool = False
 
     def __post_init__(self) -> None:
         """Validate the three relative steps and the probe-batch switch.
@@ -177,8 +185,9 @@ class DerivativePolicy:
             if not np.isfinite(array) or array <= 0.0:
                 raise ValueError(f"{name} must be a positive finite real scalar")
             object.__setattr__(self, name, float(array))
-        if not isinstance(self.batch_derivative_probes, bool):
-            raise TypeError("batch_derivative_probes must be a boolean.")
+        for name in ("batch_derivative_probes", "two_probe_mixed_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
 
 
 def _coordinate_controls(
@@ -645,6 +654,7 @@ def finite_difference_hessian(
     bounds: Bounds | None = None,
     value_at_point: float | None = None,
     batched: bool = False,
+    two_probe_mixed: bool = False,
 ) -> FloatArray:
     """Approximate a symmetric Hessian within the design domain.
 
@@ -657,7 +667,8 @@ def finite_difference_hessian(
     first keeps a large step from removing the entry by underflow. By default each distinct
     probe design is one callback call. With ``batched=True`` all distinct probe designs go to
     the callback in one call, as rows of one matrix; :func:`finite_difference_jacobian`
-    describes the tradeoffs of this batch form.
+    describes the tradeoffs of this batch form. ``two_probe_mixed=True`` selects a cheaper
+    mixed formula for pairs of central coordinates.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -696,6 +707,17 @@ def finite_difference_hessian(
     batched : bool
         False (default) calls ``function`` once per distinct design vector. True calls it once
         with all distinct designs as rows.
+    two_probe_mixed : bool
+        False (default) uses the product stencil: four corner probes ``x +/- h_i e_i +/- h_j e_j``
+        per pair of central coordinates. True uses the two-probe mixed formula for such a pair:
+        ``[d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j)] / (2 h_i h_j)`` with
+        ``d(a) = f(x + a) - f(x)``. It reuses the four diagonal probes and evaluates only the
+        two corners ``x + h_i e_i + h_j e_j`` and ``x - h_i e_i - h_j e_j``, so an interior
+        Hessian costs ``n**2 + n`` rows instead of ``2 n**2``. A pair with a one-sided stencil
+        keeps the product stencil. Tradeoff: both formulas are exact for quadratics with
+        truncation error ``O(h**2)``, but the two-probe formula adds ``h_i h_j f_iijj / 4`` to the
+        truncation error, and its worst-case rounding error is about three times larger (six
+        differences with weight 1/2 instead of four with weight 1/4).
 
     Returns
     -------
@@ -705,14 +727,21 @@ def finite_difference_hessian(
     Raises
     ------
     TypeError
-        ``batched`` is not a boolean.
+        ``batched`` or ``two_probe_mixed`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     _, hessian = _second_order_sweep(
-        function, point, relative_step, typical_x, bounds, value_at_point, batched=batched
+        function,
+        point,
+        relative_step,
+        typical_x,
+        bounds,
+        value_at_point,
+        batched=batched,
+        two_probe_mixed=two_probe_mixed,
     )
     _require_finite_hessian(hessian)
     return hessian
@@ -727,6 +756,7 @@ def finite_difference_gradient_and_hessian(
     bounds: Bounds | None = None,
     value_at_point: float | None = None,
     batched: bool = False,
+    two_probe_mixed: bool = False,
 ) -> tuple[FloatArray, FloatArray]:
     """Approximate the gradient and the Hessian from the probes of one Hessian stencil.
 
@@ -737,10 +767,10 @@ def finite_difference_gradient_and_hessian(
     :func:`finite_difference_gradient` with the same ``relative_step``, ``typical_x``, and
     ``bounds``, up to rounding.
 
-    The probes, weights, domain rules, and the batch form are those of
-    :func:`finite_difference_hessian`. The gradient uses the Hessian step, ``1e-4`` by default.
-    Its three-point truncation error, ``O(h**2)``, is then larger than with the gradient default
-    ``cbrt(eps)``.
+    The probes, weights, domain rules, the batch form, and the two-probe mixed formula are those
+    of :func:`finite_difference_hessian`; the mixed formula does not change the gradient. The
+    gradient uses the Hessian step, ``1e-4`` by default. Its three-point truncation error,
+    ``O(h**2)``, is then larger than with the gradient default ``cbrt(eps)``.
 
     Parameters
     ----------
@@ -764,6 +794,9 @@ def finite_difference_gradient_and_hessian(
     batched : bool
         False (default) calls ``function`` once per distinct design vector. True calls it once
         with all distinct designs as rows.
+    two_probe_mixed : bool
+        False (default) uses four corner probes per pair of central coordinates; True uses the
+        two-probe mixed formula of :func:`finite_difference_hessian`.
 
     Returns
     -------
@@ -775,14 +808,21 @@ def finite_difference_gradient_and_hessian(
     Raises
     ------
     TypeError
-        ``batched`` is not a boolean.
+        ``batched`` or ``two_probe_mixed`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     gradient, hessian = _second_order_sweep(
-        function, point, relative_step, typical_x, bounds, value_at_point, batched=batched
+        function,
+        point,
+        relative_step,
+        typical_x,
+        bounds,
+        value_at_point,
+        batched=batched,
+        two_probe_mixed=two_probe_mixed,
     )
     nonfinite = np.flatnonzero(~np.isfinite(gradient))
     if nonfinite.size:
@@ -803,6 +843,7 @@ def _second_order_sweep(
     value_at_point: float | None,
     *,
     batched: bool,
+    two_probe_mixed: bool,
 ) -> tuple[FloatArray, FloatArray]:
     """Evaluate one bounded Hessian stencil and assemble the gradient and the Hessian.
 
@@ -820,6 +861,14 @@ def _second_order_sweep(
     probes of coordinate i, then the mixed probes of the pairs (i, j) with j > i. The batch form
     sends the same designs in the same order as the rows of one call.
 
+    With ``two_probe_mixed``, a pair of central coordinates uses the two corners
+    ``x + h_i e_i + h_j e_j`` and ``x - h_i e_i - h_j e_j`` and the four diagonal probes of the
+    pair. The Taylor series of f around x gives
+    ``d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j) = 2 h_i h_j f_ij + O(h**4)``: the
+    quadratic terms ``h_i**2 f_ii`` and ``h_j**2 f_jj`` cancel, and the odd terms cancel between
+    each probe and its mirror. The weights 1/2 and -1/2 on these six differences then give the
+    mixed entry with the same division by the steps as the product stencil.
+
     Parameters
     ----------
     function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
@@ -834,6 +883,8 @@ def _second_order_sweep(
         Known ``function(point)``, or None to evaluate it.
     batched : bool
         True evaluates all distinct designs in one call.
+    two_probe_mixed : bool
+        True uses the two-probe mixed formula for pairs of central coordinates.
 
     Returns
     -------
@@ -844,12 +895,14 @@ def _second_order_sweep(
     Raises
     ------
     TypeError
-        ``batched`` is not a boolean.
+        ``batched`` or ``two_probe_mixed`` is not a boolean.
     ValueError
         An input or callback output is invalid, or a stencil is outside the supported domain.
     """
     if not isinstance(batched, bool):
         raise TypeError("batched must be a boolean.")
+    if not isinstance(two_probe_mixed, bool):
+        raise TypeError("two_probe_mixed must be a boolean.")
     evaluation_point = as_float_array(point, name="point").reshape(-1)
     steps, typical = _coordinate_controls(relative_step, typical_x, evaluation_point.size)
     if not np.all(np.isfinite(evaluation_point)):
@@ -860,6 +913,8 @@ def _second_order_sweep(
         for i in range(evaluation_point.size)
     ]
     size = evaluation_point.size
+    # Only the central stencil has probes on both sides of the point.
+    central = [offsets.size == 3 and offsets[0] < 0.0 < offsets[2] for offsets, *_ in stencils]
 
     # Step 1: build the distinct probe designs. Each design is keyed by its float64 bytes; adding
     # 0.0 maps -0.0 to 0.0, so equal coordinates give equal keys. The point itself has the
@@ -904,6 +959,14 @@ def _second_order_sweep(
             if other_step == 0.0:
                 continue
             terms = mixed_terms.setdefault((i, j), [])
+            if two_probe_mixed and central[i] and central[j]:
+                # Two corners and the four diagonal probes: offsets[0] is -h and offsets[2] is +h.
+                terms.append((position_of(((i, offsets[2]), (j, other_offsets[2]))), 0.5))
+                terms.append((position_of(((i, offsets[0]), (j, other_offsets[0]))), 0.5))
+                for coordinate, axial in ((i, offsets), (j, other_offsets)):
+                    for offset in (axial[0], axial[2]):
+                        terms.append((position_of(((coordinate, offset),)), -0.5))
+                continue
             for offset, weight in zip(offsets, first, strict=True):
                 for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
                     if weight * other_weight != 0.0:

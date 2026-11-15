@@ -1129,6 +1129,10 @@ Callback cost:
 - A gradient or Jacobian evaluates the callback once at `x` and twice for each variable that is not fixed.
 - A one-sided stencil reuses the value at `x` for its probe at `x`.
 - A Hessian evaluates each distinct probe design once. The mixed probes of a one-sided stencil repeat diagonal probes of the other variable, and these repeats reuse the known values.
+- `two_probe_mixed=True` (solver option `two_probe_mixed_derivatives` of `LocalOptions`, `TrustRegionOptions`, and `DerivativePolicy`, default False) estimates the mixed entry of two central variables from two corners and the four diagonal probes:
+  `H_ij ~ [d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j)] / (2 h_i h_j)` with `d(a) = f(x + a) - f(x)`.
+  An interior Hessian then costs `n**2 + n` rows instead of `2 n**2`. Both formulas are exact for quadratics.
+  The two-probe formula adds `h_i h_j f_iijj / 4` to the truncation error, and its worst-case rounding error is about three times larger, so the default keeps the four corners.
 - `finite_difference_gradient`, `finite_difference_jacobian`, and `finite_difference_hessian` take a known value at `x` as `value_at_point` and then make no callback there.
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
   Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
