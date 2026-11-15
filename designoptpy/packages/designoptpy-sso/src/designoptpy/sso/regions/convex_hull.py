@@ -340,6 +340,8 @@ class ConvexHullRegion(ImmutableArrayRecord):
     variant_score_policy: DeficitScoringPolicy | None = None
     fast_trial_membership: bool = False
     keep_only_defining_evidence: bool = False
+    # Sampling box of the evidence, filled at the first read. The region is immutable.
+    _sampling_box_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -645,16 +647,24 @@ class ConvexHullRegion(ImmutableArrayRecord):
         """
         if self.vertices is None:
             return self.bounds if self.sampling_bounds is None else self.sampling_bounds
-        if self.definition is not None:
-            active, relaxed = _definition_boxes(self.definition, self.bounds)
-        else:
-            active = Box(np.min(self.vertices, axis=0), np.max(self.vertices, axis=0))
-            relaxed = self.bounds
-        slack = self.sampling_box_slack
-        return Box(
-            active.lower * (1 - slack) + relaxed.lower * slack,
-            active.upper * (1 - slack) + relaxed.upper * slack,
-        )
+        if self._sampling_box_cache is None:
+            # The evidence boxes scan every evidence row, so they are computed once per region.
+            if self.definition is not None:
+                active, relaxed = _definition_boxes(self.definition, self.bounds)
+            else:
+                active = Box(np.min(self.vertices, axis=0), np.max(self.vertices, axis=0))
+                relaxed = self.bounds
+            slack = self.sampling_box_slack
+            object.__setattr__(
+                self,
+                "_sampling_box_cache",
+                Box(
+                    active.lower * (1 - slack) + relaxed.lower * slack,
+                    active.upper * (1 - slack) + relaxed.upper * slack,
+                ),
+            )
+        assert self._sampling_box_cache is not None
+        return self._sampling_box_cache
 
     @property
     def membership_box(self) -> Box:

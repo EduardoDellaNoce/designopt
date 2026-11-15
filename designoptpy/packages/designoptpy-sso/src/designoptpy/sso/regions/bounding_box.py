@@ -249,6 +249,8 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     sampling_box_slack: float = 0.0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     keep_only_defining_evidence: bool = False
+    # Sampling box of the evidence, filled at the first read. The region is immutable.
+    _sampling_box_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -312,16 +314,24 @@ class BoundingBoxRegion(ImmutableArrayRecord):
                 self.box.lower * (1 - slack) + self.bounds.lower * slack,
                 self.box.upper * (1 - slack) + self.bounds.upper * slack,
             )
-        _, relaxed = _definition_boxes(self.definition, self.bounds)
-        strict = self.box
-        relaxed = Box(
-            np.minimum(relaxed.lower, strict.lower), np.maximum(relaxed.upper, strict.upper)
-        )
-        slack = self.sampling_box_slack
-        return Box(
-            strict.lower * (1 - slack) + relaxed.lower * slack,
-            strict.upper * (1 - slack) + relaxed.upper * slack,
-        )
+        if self._sampling_box_cache is None:
+            # The relaxed box scans every evidence row, so it is computed once per region.
+            _, relaxed = _definition_boxes(self.definition, self.bounds)
+            strict = self.box
+            relaxed = Box(
+                np.minimum(relaxed.lower, strict.lower), np.maximum(relaxed.upper, strict.upper)
+            )
+            slack = self.sampling_box_slack
+            object.__setattr__(
+                self,
+                "_sampling_box_cache",
+                Box(
+                    strict.lower * (1 - slack) + relaxed.lower * slack,
+                    strict.upper * (1 - slack) + relaxed.upper * slack,
+                ),
+            )
+        assert self._sampling_box_cache is not None
+        return self._sampling_box_cache
 
     @property
     def membership_box(self) -> Box:
