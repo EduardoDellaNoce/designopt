@@ -347,7 +347,9 @@ def sampling_optimization(
         # A batch that the problem evaluation budget denies adds no observation. The run then
         # stops with the incumbent of the completed batches.
         try:
-            values, records = evaluator.evaluate(points[start:end])
+            # The merits and the constraint values of the same callback batch, without
+            # per-row decomposition records.
+            values, batch_values = evaluator.values_and_constraints(points[start:end])
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
             budget_message = (
@@ -356,33 +358,6 @@ def sampling_optimization(
             )
             break
         objectives[start:end] = values
-        batch_constraints = records[0].constraints
-        if batch_constraints is None:
-            batch_values = ConstraintValues.empty(end - start)
-        else:
-            inequality = np.vstack(
-                [
-                    record.constraints.inequality
-                    for record in records
-                    if record.constraints is not None
-                ]
-            )
-            equality = np.vstack(
-                [
-                    record.constraints.equality
-                    for record in records
-                    if record.constraints is not None
-                ]
-            )
-            source = next(
-                record.constraints for record in records if record.constraints is not None
-            )
-            batch_values = ConstraintValues(
-                inequality,
-                equality,
-                inequality_tolerance=source.inequality_tolerance,
-                equality_tolerance=source.equality_tolerance,
-            )
         inequality_parts.append(batch_values.inequality)
         equality_parts.append(batch_values.equality)
         evaluated_count = end
