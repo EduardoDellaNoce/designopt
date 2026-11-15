@@ -76,6 +76,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `AcquisitionModel` forwards the capability. The routes that read one output (the samplers, the region checks, and
   `plot_surrogate_boundary`) pass `measure_index`, so the GP computes only that output; `AcquisitionModel.predict_mean`
   forwards the selection too. Results, statuses, and random streams do not change.
+  A subclass of `GaussianProcessSurrogate` that overrides `predict` but not `predict_mean` gets `predict_mean` from its
+  own `predict` or `predict_selected`, so the mean-only routes keep the overridden means.
   Reason: 100,000 query rows with 2 outputs predicted 1.4 times faster with 100 training rows and 2.0 times faster with 400.
   `SurrogateMapping` keeps its full `predict` call; pass `performance_model=model.predict_mean` to use the mean-only route there.
   Limit: the mean-only route does not evaluate the prior diagonal of a callable kernel, so it does not check that kernel's

@@ -19,7 +19,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Never, cast
+from typing import Literal, Never, cast
 
 import numpy as np
 import pytest
@@ -28,7 +28,14 @@ from scipy.optimize import OptimizeResult, minimize
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import RBF, Kernel, Matern, RationalQuadratic
 
-from designoptpy.surrogate import GaussianProcessSurrogate, predict_measures
+from designoptpy.core.geometry import Box
+from designoptpy.surrogate import (
+    GaussianProcessSurrogate,
+    Prediction,
+    predict_measures,
+    sample_limit_random,
+)
+from designoptpy.surrogate.model_protocols import MeasureSelection
 
 NATIVE_KERNELS = (
     "squared_exponential",
@@ -1687,6 +1694,82 @@ def test_gp_mean_only_prediction_returns_the_means_of_predict() -> None:
     assert mean_only.standard_deviation is None
     assert mean_only.uncertainty_kind is None
     np.testing.assert_array_equal(model.predict_mean(query, [1]).mean, full.mean[:, [1]])
+
+
+def test_mean_only_routes_keep_the_means_of_an_overridden_gp_predict() -> None:
+    """A GP subclass that shifts its predicted means keeps the shift in mean-only routes.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The inherited ``predict_mean`` evaluated the posterior formula of the base
+    class, so the pool sampler ranked candidates by means that the subclass had replaced.
+
+    The fit interpolates ``y = x``, and the subclass adds 10 to every mean. With both limits
+    at 10.2, the candidate 0.2 lies on the limit by the overridden means and the candidate
+    0.8 lies on it by the posterior means of the base class.
+    """
+
+    class ShiftedSurrogate(GaussianProcessSurrogate):
+        """Add 10 to every predicted mean of the base Gaussian process."""
+
+        def predict(
+            self,
+            design_samples: np.ndarray,
+            *,
+            uncertainty_kind: Literal["response", "latent"] | None = None,
+            measure_index: MeasureSelection = None,
+        ) -> Prediction:
+            """Return the base prediction with every mean shifted by 10.
+
+            Parameters
+            ----------
+            design_samples : np.ndarray
+                Finite query designs matching the fitted input width.
+            uncertainty_kind : {"response", "latent"} or None, optional
+                Uncertainty kind, forwarded to the base method.
+            measure_index : MeasureSelection, optional
+                Zero-based output selection, forwarded to the base method.
+
+            Returns
+            -------
+            Prediction
+                The base prediction with means increased by 10.
+            """
+            base = super().predict(
+                design_samples, uncertainty_kind=uncertainty_kind, measure_index=measure_index
+            )
+            return Prediction(base.mean + 10.0, base.standard_deviation, base.uncertainty_kind)
+
+    x = np.linspace(0.0, 1.0, 6)[:, None]
+    model = ShiftedSurrogate(
+        basis="linear",
+        length_scale=0.5,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=0.1,
+        optimize_hyperparameters=False,
+        kernel_candidates=None,
+        basis_candidates=None,
+    ).fit(x, x)
+    pool = np.array([[0.2], [0.8]])
+    np.testing.assert_array_equal(model.predict_mean(pool).mean, model.predict(pool).mean)
+    np.testing.assert_array_equal(model.predict_mean(pool, 0).mean, model.predict(pool).mean)
+    selection = sample_limit_random(
+        model,
+        Box(np.array([0.0]), np.array([1.0])),
+        0,
+        10.2,
+        10.2,
+        2,
+        sampling_function=lambda box, count, rng: pool.copy(),
+    )
+    np.testing.assert_array_equal(selection.designs, [[0.2]])
 
 
 def test_gp_empty_selection_and_query_bypass_covariance() -> None:

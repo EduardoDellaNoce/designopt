@@ -188,6 +188,8 @@ Latent and response uncertainty:
   A negative or unavailable index raises `IndexError` on every route.
 - A subclass of `GaussianProcessSurrogate` that overrides `predict` without the `uncertainty_kind` and `measure_index`
   keywords must also override `predict_latent`, `predict_latent_selected`, and `predict_selected`.
+- A subclass that overrides `predict` but not `predict_mean` gets `predict_mean` from its own `predict` (all outputs)
+  or `predict_selected` (a selection). The mean-only routes then use the overridden means, without the saving.
 
 Mean-only prediction:
 

@@ -2912,7 +2912,9 @@ class GaussianProcessSurrogate:
         Prediction
             Means of shape ``(n_samples, n_selected_measures)`` in response units, with
             ``standard_deviation=None`` (uncertainty unavailable) and
-            ``uncertainty_kind=None``.
+            ``uncertainty_kind=None``. For a subclass that overrides :meth:`predict` but not
+            this method, the prediction of that override (see Notes), with its standard
+            deviations.
 
         Raises
         ------
@@ -2931,6 +2933,13 @@ class GaussianProcessSurrogate:
         evaluates the same mean expression on the same query blocks. It skips the variance
         step: the Cholesky solve, the prior variance, and the square root.
 
+        Subclasses. A subclass that overrides :meth:`predict` defines its own means, which
+        the posterior formula of this class does not know. If the subclass does not also
+        override this method, the method returns ``self.predict(design_samples)`` without a
+        selection and ``self.predict_selected(design_samples, measure_index)`` with one.
+        The mean-only routes therefore use the overridden prediction, without the saving.
+        Override this method to restore the saving.
+
         Cost. For ``n`` training rows and ``q`` query rows, the mean of one output costs
         about ``q * n * n_dimensions`` operations for the kernel and ``q * n`` for the
         weighted sum. The skipped variance step costs about ``2 * q * n**2`` operations.
@@ -2947,6 +2956,15 @@ class GaussianProcessSurrogate:
         ``SurrogateMapping(performance_model=model.predict_mean)`` also skips the variance.
         Its metadata then holds a prediction without standard deviations.
         """
+        cls = type(self)
+        if (
+            cls.predict is not GaussianProcessSurrogate.predict
+            and cls.predict_mean is GaussianProcessSurrogate.predict_mean
+        ):
+            # The subclass changed the means; the posterior formula would bypass its change.
+            if measure_index is None:
+                return self.predict(design_samples)
+            return self.predict_selected(design_samples, measure_index)
         return self._posterior(design_samples, measure_index, None)
 
     def _posterior(
