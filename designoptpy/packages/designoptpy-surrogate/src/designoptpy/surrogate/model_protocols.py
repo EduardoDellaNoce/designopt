@@ -287,7 +287,10 @@ class Prediction(ImmutableArrayRecord):
                 "the model has nonfinite coefficients; scale the design variables or query "
                 "closer to the training data"
             )
-        mean = _matrix(raw_mean, "mean")
+        # The mean is finite, so only its shape remains: the rule of _matrix with one scan.
+        mean = raw_mean[:, None] if raw_mean.ndim == 1 else raw_mean
+        if mean.ndim != 2:
+            raise ValueError("mean must be a finite one- or two-dimensional array")
         if self.uncertainty_kind not in (None, "response", "latent"):
             raise ValueError("uncertainty_kind must be response, latent, or None")
         object.__setattr__(self, "mean", mean)
