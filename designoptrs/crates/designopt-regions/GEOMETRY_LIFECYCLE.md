@@ -51,6 +51,14 @@ The unique rows sort in numeric lexicographic order before fitting.
 An update without remaining inside evidence returns unavailable `Degenerate` geometry.
 Invalid inputs still return `InvalidInput`.
 
+`BoxRegionOptions::keep_defining_rows_only` and `HullRegionOptions::keep_defining_rows_only` default to false.
+True keeps, after each full update, only the rows that define the record: for a box the first inside row at each
+coordinate extremum and the face-support shape rows; for a hull the vertices, the inside coordinate extrema, and the
+inside rows that place the classification planes. The update keeps its geometry and membership, and the rows keep their
+sorted order. A later mixed update depends only on its new inside rows in exact arithmetic, but later results can
+differ when a new outside row repeats a kept row, or, for hulls, through fit allowances and plane placement.
+`Region::initialize_from_box` keeps the box options, as it keeps the hull options.
+
 An evidence-free fitted trial supplies its two box corners when a later full update needs seed evidence.
 A newly constructed domain without fitted evidence contributes no prior rows.
 Explicit `from_box` seeds already retain their two corners.
@@ -68,7 +76,8 @@ An available membership shortcut performs one `DesignBox::contains` pass over th
 It computes no scores. Its bounds preparation and duplicate proof perform no membership pass.
 An evidence-free trial object uses the same shortcut when no bound is zero.
 For zero bounds, the trial object runs the full merge and fit to preserve the full result's bound bits.
-Its `definition()` remains `None`. A selected full apply always retains complete merged evidence.
+Its `definition()` remains `None`. A selected full apply retains the merged evidence, or only its defining rows
+with `BoxRegionOptions::keep_defining_rows_only`.
 The shortcut changes neither the default search policy nor the represented geometry.
 
 ## Cut growth and redundancy
@@ -163,8 +172,10 @@ Final floating-point measure underflow returns zero. Final overflow remains unav
 Cut regions use `measure_samples` when configured.
 Otherwise they use ten proposals per retained evidence row, with at least one evidence row for sizing.
 There is no hidden 100000-row clamp. Other native defaults use 10000 proposals.
-An explicit native evaluation cap rejects unaffordable new work before classification.
-The Python measure options omit that native admission-only key.
+`MeasureOptions::maximum_membership_rows` caps the new membership rows of one estimate: the Monte Carlo
+points classified against the region. These rows are not model evaluations.
+The cap rejects unaffordable new work before classification, with `WorkLimit`. Default `None` sets no cap.
+The bridge and the Python measure options accept the same key.
 
 Monte Carlo estimates retain the actual inside count and binomial standard error.
 Wilson score intervals remain nonzero at zero or full hits, even when standard error is zero.

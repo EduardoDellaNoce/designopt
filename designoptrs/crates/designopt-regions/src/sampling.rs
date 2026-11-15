@@ -360,7 +360,7 @@ pub fn sample_hit_and_run(
             return Ok(result);
         }
         result.attempted_count += 1;
-        // `inside_labels` gives the labels and the errors of `classify` without the scores.
+        // `inside_labels` gives the labels of `classify` without the scores and their arithmetic.
         if !region.inside_labels(point.view().insert_axis(Axis(0)))?[0] {
             return Err(RegionError::InvalidInput(
                 "explicit hit-and-run seed lies outside the region".into(),
@@ -534,8 +534,10 @@ pub struct MeasureOptions {
     pub number_samples: Option<usize>,
     /// Seed of the local generator. Caller random state is not used.
     pub seed: u64,
-    /// Maximum new membership rows. None disables the native admission cap and is the default.
-    pub maximum_evaluations: Option<usize>,
+    /// Maximum new membership rows: Monte Carlo points classified against the region. They are not
+    /// model evaluations. The cap is checked against the full requested count before any classification.
+    /// None disables this native admission cap and is the default.
+    pub maximum_membership_rows: Option<usize>,
     /// Use an exact measure when the region supplies one. Default true.
     pub prefer_exact: bool,
 }
@@ -548,7 +550,7 @@ impl Default for MeasureOptions {
             refresh: false,
             number_samples: None,
             seed: 0,
-            maximum_evaluations: None,
+            maximum_membership_rows: None,
             prefer_exact: true,
         }
     }
@@ -683,7 +685,7 @@ pub fn estimate_measure<R: CandidateRegion + ?Sized>(
     } else {
         check_work(
             count,
-            options.maximum_evaluations,
+            options.maximum_membership_rows,
             "measure membership evaluations",
         )?;
         let mut rng = ChaCha8Rng::seed_from_u64(options.seed);

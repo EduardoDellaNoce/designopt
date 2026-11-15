@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows,
+    box_labels, checked_volume, classify_box, equal_rows, evidence_box, merge_labeled_rows,
     merge_sorted_labeled_rows, unavailable, validate_contained, validate_domain, validate_points,
 };
 use crate::{
@@ -12,8 +12,37 @@ use crate::{
     RegionError, RegionResult,
 };
 use designopt_core::DesignBox;
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
+
+/// Evidence options of a bounding-box region. Planar, corner, and hull regions keep their evidence options
+/// in `PlanarRegionOptions`, `CornerRegionOptions`, and `HullRegionOptions`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct BoxRegionOptions {
+    /// Keep only the evidence rows that define the box record after a full update. Default false keeps every row.
+    ///
+    /// Behavior. False: a full update (`Region::apply_trimming` or `Region::apply_trimmings`, also through their
+    /// trial forms with `trial` false) keeps every merged row, so the evidence grows by the new rows of each
+    /// update. True: after the box of a full update is fitted, the evidence keeps only the first inside row at
+    /// the smallest and the largest value of each coordinate, which give the box faces, and the shape rows,
+    /// which are the nearest supports on both sides of each face. That is at most `6 * d` rows for `d`
+    /// coordinates. The rows keep their sorted order and their labels. The box, its membership, its measure,
+    /// and its shape rows of that update stay the same. The option acts on full updates only: `fit` and
+    /// `with_evidence` replace the evidence, growth adds the two grown corners, and a trial keeps no evidence.
+    ///
+    /// Theory. The box of a mixed-label update is the box of its new inside rows: the earlier inside rows are
+    /// first restricted to that box, so they cannot move a face. The box of an all-inside update is the box of
+    /// the earlier face rows and the new rows, and the option keeps those face rows. The earlier rows that the
+    /// option drops can therefore matter only when a new row repeats a kept face row with an outside label:
+    /// then the next earlier row at that face can be gone.
+    ///
+    /// Tradeoff (solution quality). The cost of a full update no longer grows with the iteration count: the merge,
+    /// the box fit, and the shape search see about `6 * d` earlier rows instead of all earlier rows. In the repeated-row
+    /// case above, a later box can be smaller, or a later update can report `Degenerate` geometry where the full
+    /// evidence still holds an inside row. The stored diagnostics change: `definition`, `active_design`, and the
+    /// evidence rows that seed hit-and-run sampling hold fewer rows.
+    pub keep_defining_rows_only: bool,
+}
 
 /// An inclusive candidate box inside a positive-width outer domain.
 /// Stored labels describe evidence; coordinate extrema of selected rows define fitted membership.
@@ -22,6 +51,7 @@ pub struct BoundingBoxRegion {
     bounds: DesignBox,
     candidate: DesignBox,
     definition: Option<RegionDefinition>,
+    options: BoxRegionOptions,
     // An evidence-free trial has fitted geometry. A new domain has no fit to seed an update.
     #[serde(skip)]
     has_fitted_box: bool,
@@ -39,9 +69,22 @@ impl BoundingBoxRegion {
             candidate: bounds.clone(),
             bounds,
             definition: None,
+            options: BoxRegionOptions::default(),
             has_fitted_box: false,
             evidence_is_sorted: false,
         })
+    }
+
+    /// Return the evidence options without copying them.
+    pub fn options(&self) -> &BoxRegionOptions {
+        &self.options
+    }
+
+    /// Replace the evidence options. The box and its current evidence stay the same.
+    /// The options act at the next full update (see `BoxRegionOptions`).
+    pub fn with_options(mut self, options: BoxRegionOptions) -> Self {
+        self.options = options;
+        self
     }
 
     /// Initialize an inclusive candidate box contained in `bounds`. Fixed seed coordinates are valid.
@@ -52,6 +95,7 @@ impl BoundingBoxRegion {
             bounds,
             candidate,
             definition: None,
+            options: BoxRegionOptions::default(),
             has_fitted_box: true,
             evidence_is_sorted: false,
         }
@@ -74,6 +118,7 @@ impl BoundingBoxRegion {
             bounds,
             candidate,
             definition: Some(definition),
+            options: BoxRegionOptions::default(),
             has_fitted_box: true,
             evidence_is_sorted: false,
         })
@@ -137,6 +182,7 @@ impl BoundingBoxRegion {
                 bounds: self.bounds.clone(),
                 candidate,
                 definition: None,
+                options: self.options.clone(),
                 has_fitted_box: true,
                 evidence_is_sorted: false,
             });
@@ -152,14 +198,21 @@ impl BoundingBoxRegion {
         let definition = if trial {
             None
         } else {
-            Some(box_definition(points, labels, &candidate)?)
+            let definition = box_definition(points, labels, &candidate)?;
+            Some(if self.options.keep_defining_rows_only {
+                defining_rows(definition)?
+            } else {
+                definition
+            })
         };
         // The merged rows are sorted and unique, so a later full update can merge into them.
+        // A selection of those rows in their order keeps this property.
         let evidence_is_sorted = definition.is_some();
         Ok(Self {
             bounds: self.bounds.clone(),
             candidate,
             definition,
+            options: self.options.clone(),
             has_fitted_box: true,
             evidence_is_sorted,
         })
@@ -309,6 +362,42 @@ fn box_definition(
     RegionDefinition::new(samples, inside)?.with_shape_mask(shape)
 }
 
+/// Return a box evidence record reduced to the rows that define the box record (`keep_defining_rows_only`).
+///
+/// Input: the record of `box_definition` for a fitted box, with at least one inside row. Output: a record with
+/// the kept rows in their stored order, with their labels and their shape flags. A row is kept when it is a
+/// shape row or the first inside row at the smallest or the largest value of a coordinate. The first rows at
+/// these extrema give the faces of the box, because `evidence_box` takes the extrema of the inside rows.
+/// The nearest support on each side of a face is a kept row, and the selection keeps the row order, so a shape
+/// search of the kept rows marks the same rows.
+fn defining_rows(definition: RegionDefinition) -> RegionResult<RegionDefinition> {
+    let samples = definition.samples();
+    let inside = definition.is_inside();
+    let mut keep = definition.is_shape().clone();
+    let inside_rows: Vec<usize> = (0..samples.nrows()).filter(|&i| inside[i]).collect();
+    if let Some(&first) = inside_rows.first() {
+        for j in 0..samples.ncols() {
+            let (mut lowest, mut highest) = (first, first);
+            for &i in &inside_rows {
+                if samples[[i, j]] < samples[[lowest, j]] {
+                    lowest = i;
+                }
+                if samples[[i, j]] > samples[[highest, j]] {
+                    highest = i;
+                }
+            }
+            keep[lowest] = true;
+            keep[highest] = true;
+        }
+    }
+    let rows: Vec<usize> = (0..samples.nrows()).filter(|&i| keep[i]).collect();
+    RegionDefinition::new(
+        samples.select(Axis(0), &rows),
+        inside.select(Axis(0), &rows),
+    )?
+    .with_shape_mask(definition.is_shape().select(Axis(0), &rows))
+}
+
 impl CandidateRegion for BoundingBoxRegion {
     fn membership_box(&self) -> Option<&DesignBox> {
         Some(&self.candidate)
@@ -331,6 +420,10 @@ impl CandidateRegion for BoundingBoxRegion {
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         classify_box(&self.candidate, samples)
+    }
+    /// Return the box labels of `classify` from coordinate comparisons only, without the face scores.
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        box_labels(&self.candidate, samples)
     }
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         Ok(Some(checked_volume(&self.candidate)?))
@@ -361,6 +454,7 @@ impl CandidateRegion for BoundingBoxRegion {
             bounds: self.bounds.clone(),
             candidate,
             definition,
+            options: self.options.clone(),
             has_fitted_box: self.has_fitted_box,
             evidence_is_sorted: false,
         })

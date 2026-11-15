@@ -62,6 +62,7 @@ pub(super) fn sampling_options(dictionary: Option<&Value>) -> BridgeResult<Regio
 }
 
 /// Read measure_options inputs with strict typed values and unchanged native defaults.
+/// `maximum_membership_rows` caps the Monte Carlo points classified against the region. Default None, no cap.
 pub(super) fn measure_options(dictionary: Option<&Value>) -> BridgeResult<MeasureOptions> {
     let mut options = MeasureOptions::default();
     if let Some(dictionary) = dictionary {
@@ -72,6 +73,7 @@ pub(super) fn measure_options(dictionary: Option<&Value>) -> BridgeResult<Measur
                 "confidence_level" => options.confidence_level = read(value)?,
                 "refresh" => options.refresh = read(value)?,
                 "prefer_exact" => options.prefer_exact = read(value)?,
+                "maximum_membership_rows" => options.maximum_membership_rows = read(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown measure option: {name}"
@@ -269,6 +271,7 @@ fn hull_options(dictionary: Option<&Value>) -> BridgeResult<HullRegionOptions> {
                 "normalize_growth_direction" => options.normalize_growth_direction = read(value)?,
                 "classification_tolerance" => options.classification_tolerance = read(value)?,
                 "fast_trial_membership" => options.fast_trial_membership = read(value)?,
+                "keep_defining_rows_only" => options.keep_defining_rows_only = read(value)?,
                 "compute_variant_score" => options.scoring.enabled = read(value)?,
                 "variant_score_policy" => {
                     options.scoring = scoring_options(Some(value), options.scoring.enabled)?
@@ -280,6 +283,23 @@ fn hull_options(dictionary: Option<&Value>) -> BridgeResult<HullRegionOptions> {
         }
     }
     options.validate().map_err(region_error)?;
+    Ok(options)
+}
+
+/// Read box_options inputs with strict typed values and unchanged native defaults.
+/// `keep_defining_rows_only` (default false) keeps only the rows that define the box after each full update.
+fn box_options(dictionary: Option<&Value>) -> BridgeResult<BoxRegionOptions> {
+    let mut options = BoxRegionOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary.as_record()? {
+            match key.as_str() {
+                "keep_defining_rows_only" => options.keep_defining_rows_only = read(value)?,
+                name => {
+                    return Err(BridgeError::invalid(format!("unknown box option: {name}")));
+                }
+            }
+        }
+    }
     Ok(options)
 }
 
@@ -354,28 +374,33 @@ fn corner_cuts(value: &Value) -> BridgeResult<Vec<CornerCut>> {
         .collect()
 }
 /// Construct native domain or contained box geometry without evidence or corner enumeration.
+/// Optional evidence options act at later full updates.
 fn box_region(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let domain = design_box(args.required("domain")?)?;
+    let options = box_options(args.optional("options"))?;
     let result = if let Some(value) = args.optional("candidate") {
         BoundingBoxRegion::from_box(domain, design_box(value)?)
     } else {
         BoundingBoxRegion::new(domain)
     };
     Ok(region_value(Region::BoundingBox(
-        result.map_err(region_error)?,
+        result.map_err(region_error)?.with_options(options),
     )))
 }
 /// Fit the tight box of rows marked inside. Native validation preserves aligned evidence.
+/// Optional evidence options act at later full updates.
 fn fit_box(args: &Args, _context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     let inside: Array1<bool> = read(args.required("inside")?)?;
+    let options = box_options(args.optional("options"))?;
     Ok(region_value(Region::BoundingBox(
         BoundingBoxRegion::fit(
             design_box(args.required("domain")?)?,
             samples.view(),
             inside.view(),
         )
-        .map_err(region_error)?,
+        .map_err(region_error)?
+        .with_options(options),
     )))
 }
 /// Fit full-dimensional native hull geometry with explicit geometry caps and lifecycle options.
@@ -513,15 +538,12 @@ fn classify(object: &ObjectRef, args: &Args, context: &mut CallContext) -> Bridg
     })
 }
 /// Return the native inclusive membership mask for finite sample-major query rows.
+/// The labels come from the score-free `inside_labels` path. They equal the labels of `classify`;
+/// errors that only the score arithmetic raises do not occur.
 fn contains(object: &ObjectRef, args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let samples = matrix(args.required("samples")?)?;
     with_region(object, context, |region| {
-        to_value(
-            &region
-                .classify(samples.view())
-                .map_err(region_error)?
-                .is_inside,
-        )
+        to_value(&region.inside_labels(samples.view()).map_err(region_error)?)
     })
 }
 /// Attach evidence through the native initialization or fixed-envelope rule.
@@ -786,21 +808,23 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "CandidateRegion.box_region",
                 family: "sso_regions",
-                doc: "Construct a native box region from domain and optional contained candidate.",
+                doc: "Construct a native box region from domain, optional contained candidate, and optional evidence options.",
                 params: &[
                     p("domain", Object),
                     o("candidate", Optional(&Object), "None"),
+                    k("options", Optional(&Record), "None"),
                 ],
                 run: box_region,
             },
             Operation {
                 name: "CandidateRegion.fit_box",
                 family: "sso_regions",
-                doc: "Fit the tight native box of finite inside evidence rows.",
+                doc: "Fit the tight native box of finite inside evidence rows, with optional evidence options.",
                 params: &[
                     p("domain", Object),
                     p("samples", RealArray),
                     p("inside", BoolArray),
+                    k("options", Optional(&Record), "None"),
                 ],
                 run: fit_box,
             },

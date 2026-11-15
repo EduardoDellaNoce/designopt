@@ -168,7 +168,7 @@ fn component_trimming_reports_actual_product_membership() {
     .unwrap();
     let limited = ComponentTrimmingOptions {
         measure: MeasureOptions {
-            maximum_evaluations: Some(0),
+            maximum_membership_rows: Some(0),
             ..MeasureOptions::default()
         },
         ..options
@@ -268,7 +268,7 @@ fn unavailable_trim_measure_keeps_the_accepted_regions() {
         maximum_consolidation_iterations: Some(0),
         trimming: ComponentTrimmingOptions {
             measure: MeasureOptions {
-                maximum_evaluations: Some(0),
+                maximum_membership_rows: Some(0),
                 ..MeasureOptions::default()
             },
             ..ComponentTrimmingOptions::default()

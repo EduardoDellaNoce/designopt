@@ -115,7 +115,7 @@ fn certified_analytical_support_enables_total_measure_without_claiming_exactness
     );
     let controls = MeasureOptions {
         number_samples: Some(2000),
-        maximum_evaluations: Some(2000),
+        maximum_membership_rows: Some(2000),
         ..Default::default()
     };
     let measured = estimate_measure(&region, &controls, &GeometryWorkPolicy::default()).unwrap();

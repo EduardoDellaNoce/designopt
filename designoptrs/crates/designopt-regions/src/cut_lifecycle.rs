@@ -1871,6 +1871,8 @@ impl super::CornerRemovalRegion {
             sampling_cache: std::cell::OnceCell::new(),
             sampling_start: self.sampling_start.clone(),
             measure_cache: crate::base::MeasureCountCache::default(),
+            exact_measure_cache: std::cell::RefCell::new(None),
+            face_cache: std::cell::RefCell::new(None),
         };
         region.cuts.extend_from_slice(cuts);
         if region

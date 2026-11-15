@@ -17,7 +17,7 @@ mod sampling;
 mod trimming;
 
 pub use base::*;
-pub use box_region::BoundingBoxRegion;
+pub use box_region::{BoundingBoxRegion, BoxRegionOptions};
 pub use cuts::{
     CornerCut, CornerGrowthDirection, CornerRegionOptions, CornerRemovalRegion, PlanarCut,
     PlanarGrowthDirection, PlanarRedundancyRule, PlanarRegion, PlanarRegionOptions,

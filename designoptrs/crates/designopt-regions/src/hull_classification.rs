@@ -56,6 +56,30 @@ pub struct HullRegionOptions {
     /// The option is a reasonable choice for well-scaled hulls in few coordinates and many trimming passes.
     /// On the `component_hull_4d` benchmark (two 2D hulls), it made the five-seed run about 2.8 times faster with the same regions.
     pub fast_trial_membership: bool,
+    /// Keep only the evidence rows that define the hull record after a full update (`refit`). Default false keeps every row.
+    ///
+    /// Behavior. False: each refit keeps every merged row, so the evidence grows by the new rows of each update.
+    /// Growth already resets the evidence to the grown vertex rows, so this growth matters in consolidation, where
+    /// regions do not grow. True: after the hull of a refit is fitted, its evidence keeps only the rows that
+    /// define the hull record, in their stored order and with their labels and shape flags:
+    /// the hull vertices (the shape rows), the first inside row at the smallest and the largest value of each
+    /// coordinate (they give the envelope), and for each facet the first inside row with the largest positive
+    /// projection (it places the classification plane, see `rebuild_classification`). The facets, the planes,
+    /// the envelope, the measure, and the membership of that refit stay the same. Fits, trials that a shortcut
+    /// decides, `with_evidence`, and growth are not changed.
+    ///
+    /// Theory. A later mixed-label refit restricts the earlier inside rows by a fresh hull of its new inside rows,
+    /// and then fits the merged inside rows. An earlier inside row that the fresh hull accepts lies in that hull
+    /// (up to the fit allowances), so in exact arithmetic it cannot move the merged hull. An all-inside refit
+    /// fits the earlier rows and the new rows, and the earlier vertices span the same hull as all earlier rows.
+    ///
+    /// Tradeoff (solution quality). The cost of a refit no longer grows with the iteration count: the restriction,
+    /// the merge, and the fit see the defining earlier rows instead of all earlier rows. Later hulls can still
+    /// differ: the fit allowances, the removal of flat-face points, and the plane placement see other rows, and a
+    /// new outside row that repeats a kept row can remove a row that the full evidence would replace by another.
+    /// Later labels, measures, and statuses can therefore change. The stored diagnostics change: `definition`,
+    /// `active_design`, and the evidence rows that seed hit-and-run sampling hold fewer rows.
+    pub keep_defining_rows_only: bool,
 }
 
 impl HullRegionOptions {
@@ -380,6 +404,31 @@ impl ConvexHullRegion {
         }
         Ok(result)
     }
+    /// Return the inside labels of `classify` for a fitted hull without variant scoring, without any score.
+    ///
+    /// Inputs: finite rows of the domain width. Output: one label per row, equal to the label of `classify`.
+    /// The domain box test comes first and uses coordinate comparisons only. Each row inside the domain is then
+    /// tested facet by facet with `facet_deficit`, in facet order, and the first positive deficit ends its tests:
+    /// one facet that rejects a row decides its label (an early stop).
+    /// Errors: invalid rows and the pending-hull error of `deficit_terms`, then the arithmetic errors of the
+    /// facets that are tested. The facets after the first rejecting one, the rows outside the domain, and the box
+    /// scores are not computed, so their arithmetic errors do not occur.
+    pub(super) fn labels_folded(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        let terms = self.deficit_terms(samples, None)?;
+        let mut inside = self.bounds.contains(samples)?;
+        for (label, point) in inside.iter_mut().zip(samples.rows()) {
+            if !*label {
+                continue;
+            }
+            for facet in 0..self.facets.len() {
+                if self.facet_deficit(point, facet, &terms)? > 0.0 {
+                    *label = false;
+                    break;
+                }
+            }
+        }
+        Ok(inside)
+    }
     /// Return prior labeled rows for a refit. A pending positive-width seed contributes its complete box corners.
     fn refit_prior(&self) -> RegionResult<(Array2<f64>, Array1<bool>)> {
         let dimension = self.bounds.dimension();
@@ -588,6 +637,7 @@ impl ConvexHullRegion {
     }
     /// Merge new labeled evidence, restricting prior inside rows by a fresh hull only for mixed new labels.
     /// Latest labels win at duplicate points. Preserve pending seed corners until the first real fit.
+    /// With `keep_defining_rows_only`, the refit keeps only the evidence rows that define the hull record.
     pub fn refit(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -601,7 +651,73 @@ impl ConvexHullRegion {
             labels.view(),
             policy,
             self.options.clone(),
-        )
+        )?
+        .finish_refit()
+    }
+    /// Apply the evidence option of a full update to a refitted hull.
+    ///
+    /// Input: the hull that a refit has just fitted. Output: the same hull, with its evidence reduced to the
+    /// defining rows when `keep_defining_rows_only` is true (see that option), else unchanged.
+    fn finish_refit(self) -> RegionResult<Self> {
+        if self.options.keep_defining_rows_only {
+            self.keep_defining_rows()
+        } else {
+            Ok(self)
+        }
+    }
+    /// Return this fitted hull with its evidence reduced to the rows that define the hull record.
+    ///
+    /// The kept rows are the shape rows (the hull vertices of the fit), the first inside row at the smallest and
+    /// the largest value of each coordinate, and, for each facet, the first inside row with the largest positive
+    /// local projection. The fit took its envelope from the inside extrema and placed each classification plane at
+    /// the larger of zero and the largest inside projection, so a plane placement over the kept rows gives the same
+    /// offsets. The facets, the planes, the envelope, and the measure are not changed. The projections repeat
+    /// those of the plane placement of the fit, so they are finite, and an error cannot occur in practice.
+    fn keep_defining_rows(mut self) -> RegionResult<Self> {
+        let Some(definition) = self.definition.take() else {
+            return Ok(self);
+        };
+        let samples = definition.samples();
+        let inside = definition.is_inside();
+        let mut keep = definition.is_shape().clone();
+        let inside_rows: Vec<usize> = (0..samples.nrows()).filter(|&i| inside[i]).collect();
+        if let Some(&first) = inside_rows.first() {
+            for j in 0..samples.ncols() {
+                let (mut lowest, mut highest) = (first, first);
+                for &i in &inside_rows {
+                    if samples[[i, j]] < samples[[lowest, j]] {
+                        lowest = i;
+                    }
+                    if samples[[i, j]] > samples[[highest, j]] {
+                        highest = i;
+                    }
+                }
+                keep[lowest] = true;
+                keep[highest] = true;
+            }
+        }
+        let widths = self.bounds.lengths();
+        for facet in 0..self.facets.len() {
+            let mut outermost: Option<(usize, f64)> = None;
+            for &i in &inside_rows {
+                let projection = self.local_projection(samples.row(i), facet, widths.view())?;
+                if projection > outermost.map_or(0.0, |(_, largest)| largest) {
+                    outermost = Some((i, projection));
+                }
+            }
+            if let Some((i, _)) = outermost {
+                keep[i] = true;
+            }
+        }
+        let rows: Vec<usize> = (0..samples.nrows()).filter(|&i| keep[i]).collect();
+        self.definition = Some(
+            crate::RegionDefinition::new(
+                samples.select(Axis(0), &rows),
+                inside.select(Axis(0), &rows),
+            )?
+            .with_shape_mask(definition.is_shape().select(Axis(0), &rows))?,
+        );
+        Ok(self)
     }
     /// Return the merged rows and labels that `refit` fits. This is the first part of `refit`.
     ///
@@ -900,7 +1016,8 @@ impl PreparedHullTrials<'_> {
     /// Return `ConvexHullRegion::refit(samples, retained, policy)` for the prepared rows.
     ///
     /// The steps are those of `refit`: check the labels, restrict the prior inside rows by the preliminary fit of a
-    /// mixed-label update, select the labels of the sorted unique merged rows, and fit those rows.
+    /// mixed-label update, select the labels of the sorted unique merged rows, fit those rows, and apply
+    /// `keep_defining_rows_only`.
     pub(crate) fn refit(
         &self,
         retained: ArrayView1<'_, bool>,
@@ -940,7 +1057,8 @@ impl PreparedHullTrials<'_> {
             labels.view(),
             policy,
             region.options.clone(),
-        )
+        )?
+        .finish_refit()
     }
 
     /// Return `ConvexHullRegion::trial_membership(samples, retained, policy)` for the prepared rows.

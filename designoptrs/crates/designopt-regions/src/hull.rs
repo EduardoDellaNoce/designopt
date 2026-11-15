@@ -13,8 +13,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::base::{
-    check_work, classify_box, evidence_box, sorted_unique_last_rows, unavailable, validate_domain,
-    validate_points, validate_rate,
+    box_labels, check_work, classify_box, evidence_box, sorted_unique_last_rows, unavailable,
+    validate_domain, validate_points, validate_rate,
 };
 use crate::{
     CandidateRegion, GeometryStatus, GeometryWorkPolicy, RegionClassification, RegionDefinition,
@@ -344,6 +344,18 @@ impl CandidateRegion for ConvexHullRegion {
             result.score[i] = result.score[i].max(score[i]);
         }
         Ok(result)
+    }
+    /// Return the labels of `classify` without scores. A pending box compares coordinates only. A fitted hull
+    /// tests the domain box first and then the facets up to the first rejecting one (see `labels_folded`).
+    /// Variant scoring keeps the scored path, so its configuration errors stay those of `classify`.
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        if !self.fitted {
+            return box_labels(&self.envelope, samples);
+        }
+        if self.options.scoring.enabled {
+            return Ok(self.classify(samples)?.is_inside);
+        }
+        self.labels_folded(samples)
     }
     fn measure_is_defined(&self) -> bool {
         self.fitted || self.initialized || self.definition.is_some()

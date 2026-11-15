@@ -5,7 +5,7 @@
 
 use crate::RegionScoringOptions;
 use crate::base::{
-    check_work, checked_volume, classify_box, projection_rounding_factor, unavailable,
+    box_labels, check_work, checked_volume, classify_box, projection_rounding_factor, unavailable,
     validate_contained, validate_rate,
 };
 use crate::{
@@ -631,6 +631,58 @@ impl PlanarRegion {
         }
         Ok(result)
     }
+
+    /// Return the inside labels of `classify_with_options` without any score.
+    ///
+    /// Behavior: the inputs are those of `classify_with_options`. The envelope (or the domain) labels come
+    /// from coordinate comparisons. Each row still inside is then tested cut by cut, in cut order, with the
+    /// same prevalidated deficit, and the first positive deficit ends its tests. The labels equal those of
+    /// `classify_with_options`. With variant scoring the method returns the labels of that scored path.
+    ///
+    /// Theory: a row is inside when it lies in the box and every deficit is at most zero, so one positive
+    /// deficit decides the label (an early stop). The scored path forms every deficit of every row and a box
+    /// score with two divisions per coordinate. Errors: an invalid tolerance or invalid rows, and the
+    /// arithmetic errors of the cuts that are tested (a nonzero term that underflows, a deficit outside the
+    /// floating-point range). Errors of the box score, of rows outside the box, and of cuts after the first
+    /// removing one do not occur on this path.
+    pub fn inside_labels_with_options(
+        &self,
+        samples: ArrayView2<'_, f64>,
+        include_envelope: bool,
+        tolerance: Option<f64>,
+    ) -> RegionResult<Array1<bool>> {
+        if self.scoring.enabled {
+            return Ok(self
+                .classify_with_options(samples, include_envelope, tolerance)?
+                .is_inside);
+        }
+        if tolerance.is_some_and(|value| !value.is_finite() || value < 0.0) {
+            return Err(RegionError::InvalidInput(
+                "projection tolerance must be finite and nonnegative".into(),
+            ));
+        }
+        let tolerance = tolerance.or(self.options.tolerance);
+        let mut inside = box_labels(
+            if include_envelope {
+                &self.envelope
+            } else {
+                &self.bounds
+            },
+            samples,
+        )?;
+        for (label, row) in inside.iter_mut().zip(samples.rows()) {
+            if !*label {
+                continue;
+            }
+            for cut in &self.cuts {
+                if cut.deficit_prevalidated(row, tolerance)? > 0.0 {
+                    *label = false;
+                    break;
+                }
+            }
+        }
+        Ok(inside)
+    }
 }
 
 impl CandidateRegion for PlanarRegion {
@@ -682,6 +734,9 @@ impl CandidateRegion for PlanarRegion {
     }
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
         self.classify_with_options(samples, true, None)
+    }
+    fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
+        self.inside_labels_with_options(samples, true, None)
     }
     fn exact_measure(&self, _policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if !self.measure_is_defined() {
@@ -844,6 +899,99 @@ pub struct CornerRemovalRegion {
     sampling_start: Option<DesignBox>,
     #[serde(skip)]
     measure_cache: crate::base::MeasureCountCache,
+    /// Cell sum of the last exact measure, with the envelope and cuts it describes. A clone keeps it, so a
+    /// repeated measure of the same geometry needs no second cell loop. The stored key decides reuse.
+    #[serde(skip)]
+    exact_measure_cache: RefCell<Option<Box<CornerMeasureCache>>>,
+    /// Exact boundary faces of the last geometry comparison. A clone keeps them, so the prior region of the next
+    /// comparison needs no second partition. The stored key decides reuse.
+    #[serde(skip)]
+    face_cache: RefCell<Option<Box<CornerFaceCache>>>,
+}
+
+/// Return whether two coordinate vectors hold the same values bit for bit.
+fn same_bits(first: &Array1<f64>, second: &Array1<f64>) -> bool {
+    first.len() == second.len()
+        && first
+            .iter()
+            .zip(second)
+            .all(|(left, right)| left.to_bits() == right.to_bits())
+}
+
+/// Return whether two boxes hold the same bounds bit for bit.
+fn same_box(first: &DesignBox, second: &DesignBox) -> bool {
+    same_bits(first.lower(), second.lower()) && same_bits(first.upper(), second.upper())
+}
+
+/// Return whether two corner cut lists hold the same cuts in the same order, with anchors equal bit for bit.
+fn same_corner_cuts(first: &[CornerCut], second: &[CornerCut]) -> bool {
+    first.len() == second.len()
+        && first.iter().zip(second).all(|(left, right)| {
+            left.direction == right.direction && same_bits(&left.anchor, &right.anchor)
+        })
+}
+
+/// Cell sum of one exact corner measure, kept for later measures of the same geometry.
+///
+/// The cell sum depends only on the envelope and the cuts, so they are stored as the key and compared bit
+/// for bit before a reuse. A region whose envelope or cuts differ from the key never reuses the value.
+/// `value` is the result of the cell loop: the compensated sum of the kept cells, or `None` when a cell volume
+/// or the sum is not representable. The cell count and its cap are checked again at each call.
+#[derive(Debug, Clone)]
+pub(crate) struct CornerMeasureCache {
+    envelope: DesignBox,
+    cuts: Vec<CornerCut>,
+    value: Option<f64>,
+}
+
+impl CornerMeasureCache {
+    /// Return whether this value describes the envelope and the cuts, comparing every coordinate bit for bit.
+    fn describes(&self, envelope: &DesignBox, cuts: &[CornerCut]) -> bool {
+        same_box(&self.envelope, envelope) && same_corner_cuts(&self.cuts, cuts)
+    }
+}
+
+/// Canonical boundary faces of one corner description, kept for later geometry comparisons.
+///
+/// The faces depend only on the domain, the sampling box, the cuts, and the decimal precision of the comparison.
+/// These are stored as the key and compared bit for bit before a reuse, so a region whose description differs
+/// never reuses the faces. `cells` is the partition work of the reconstruction (cells plus boundary strata),
+/// which a reuse adds to the comparison work again. Errors are never stored.
+#[derive(Debug, Clone)]
+pub(crate) struct CornerFaceCache {
+    bounds: DesignBox,
+    sampling_box: DesignBox,
+    cuts: Vec<CornerCut>,
+    precision_digits: u32,
+    pub(crate) faces: Array2<f64>,
+    pub(crate) cells: usize,
+}
+
+impl CornerFaceCache {
+    /// Store the faces of `region` at `precision_digits`, with `cells` units of partition work.
+    pub(crate) fn new(
+        region: &CornerRemovalRegion,
+        precision_digits: u32,
+        faces: Array2<f64>,
+        cells: usize,
+    ) -> Self {
+        Self {
+            bounds: region.bounds.clone(),
+            sampling_box: region.sampling_box().clone(),
+            cuts: region.cuts.clone(),
+            precision_digits,
+            faces,
+            cells,
+        }
+    }
+
+    /// Return whether these faces describe `region` at `precision_digits`, comparing every coordinate bit for bit.
+    pub(crate) fn describes(&self, region: &CornerRemovalRegion, precision_digits: u32) -> bool {
+        self.precision_digits == precision_digits
+            && same_box(&self.bounds, &region.bounds)
+            && same_box(&self.sampling_box, region.sampling_box())
+            && same_corner_cuts(&self.cuts, &region.cuts)
+    }
 }
 
 impl CornerRemovalRegion {
@@ -897,7 +1045,13 @@ impl CornerRemovalRegion {
             sampling_cache: OnceCell::new(),
             sampling_start: None,
             measure_cache: crate::base::MeasureCountCache::default(),
+            exact_measure_cache: RefCell::new(None),
+            face_cache: RefCell::new(None),
         })
+    }
+    /// Return the boundary-face cache of geometry comparisons. Its key decides whether its faces apply.
+    pub(crate) fn face_cache(&self) -> &RefCell<Option<Box<CornerFaceCache>>> {
+        &self.face_cache
     }
     /// Return the undominated strict corner removals in stable order.
     pub fn cuts(&self) -> &[CornerCut] {
@@ -983,53 +1137,106 @@ impl CornerRemovalRegion {
 
     /// Return the inside labels of `classify_with_options` without the score of every row and cut.
     ///
-    /// Behavior: the envelope (or the domain) labels come from the box test. Then each row that is
-    /// still inside is compared with the cuts, and the first cut that removes it ends its tests.
-    /// No signed difference is formed. Labels and errors equal those of `classify_with_options`.
+    /// Behavior: the envelope (or the domain) labels come from coordinate comparisons. Then each row
+    /// that is still inside is compared with the cuts, and the first cut that removes it ends its tests.
+    /// No signed difference and no box score is formed. The labels equal those of `classify_with_options`.
+    /// With variant scoring the method returns the labels of that scored path, with its errors.
     ///
     /// Theory: the scored path forms the minimum directed difference of every row and cut, so its
     /// work grows with rows times cuts times coordinates. Both counts grow during consolidation:
     /// padding rows accumulate and cuts are added. The label of a cut needs only the sign of each
-    /// difference, and for finite values `x - a > 0` exactly when `x > a`. A row that one cut removes
-    /// needs no further cut.
+    /// difference, and for finite values `x - a > 0` exactly when `x > a`. This holds also when the
+    /// rounded difference overflows to an infinity, so the comparison gives the label in every case.
+    /// A row that one cut removes needs no further cut.
     ///
-    /// Limits: the scored path raises `ArithmeticUnavailable` when a difference overflows, and the
-    /// variant score can raise its own errors. To keep these signals, this method uses the scored path
-    /// when variant scoring is enabled or when a sample or an anchor coordinate exceeds `f64::MAX / 2`
-    /// in magnitude (only then can a difference overflow).
+    /// Errors: only invalid rows. The scored path can also raise `ArithmeticUnavailable` for an
+    /// overflowed difference or box score, and for an underflowed outside box score. That arithmetic
+    /// does not take part in a label, so these errors do not occur on this path.
     pub fn inside_labels_with_options(
         &self,
         samples: ArrayView2<'_, f64>,
         include_envelope: bool,
     ) -> RegionResult<Array1<bool>> {
-        let limit = f64::MAX / 2.0;
-        let is_moderate = |value: &f64| value.abs() <= limit;
-        if self.scoring.enabled
-            || !samples.iter().all(is_moderate)
-            || !self
-                .cuts
-                .iter()
-                .all(|cut| cut.anchor.iter().all(is_moderate))
-        {
+        if self.scoring.enabled {
             return Ok(self
                 .classify_with_options(samples, include_envelope)?
                 .is_inside);
         }
-        let mut inside = classify_box(
+        let mut inside = box_labels(
             if include_envelope {
                 &self.envelope
             } else {
                 &self.bounds
             },
             samples,
-        )?
-        .is_inside;
+        )?;
         for (label, row) in inside.iter_mut().zip(samples.rows()) {
             if *label && self.cuts.iter().any(|cut| cut.removes(row)) {
                 *label = false;
             }
         }
         Ok(inside)
+    }
+
+    /// Return the cell sum of the exact corner measure over the anchor-coordinate partition `axes`.
+    ///
+    /// Inputs: the sorted knots of each axis without duplicates, from the envelope faces and the anchor
+    /// coordinates inside the envelope, and their cell count `cells`. Output: the compensated sum of the volumes
+    /// of the cells that no cut removes, in cell order, or None when a cell volume is zero or not finite, or when
+    /// the sum is not finite. Every cell volume is checked before the sum is returned.
+    fn cell_measure(&self, axes: &[Vec<f64>], cells: usize) -> Option<f64> {
+        // Every cell is open for this measure calculation. Its boundary has zero measure.
+        // Interval endpoints identify the strict side without requiring a representable midpoint:
+        // a cut removes a cell when, on every axis, the cell lies on its removed side. The knots of each axis
+        // are sorted without duplicates, so those intervals form one index range per axis, and the cells that
+        // a cut removes form the product of these ranges. The cells are marked once per cut, one bit each.
+        let lengths: Vec<usize> = axes.iter().map(|axis| axis.len() - 1).collect();
+        let mut removed = vec![0_u64; cells.div_ceil(64)];
+        for cut in &self.cuts {
+            let ranges: Vec<(usize, usize)> = axes
+                .iter()
+                .enumerate()
+                .map(|(j, axis)| {
+                    let intervals = axis.len() - 1;
+                    if cut.direction[j] {
+                        // Interval `k` lies above the anchor when its lower knot `axis[k]` is at least the anchor.
+                        (
+                            axis.partition_point(|value| *value < cut.anchor[j]),
+                            intervals,
+                        )
+                    } else {
+                        // Interval `k` lies below the anchor when its upper knot `axis[k + 1]` is at most the anchor.
+                        let at_most = axis.partition_point(|value| *value <= cut.anchor[j]);
+                        (0, at_most.saturating_sub(1).min(intervals))
+                    }
+                })
+                .collect();
+            lifecycle::for_each_in_index_box(&lengths, &ranges, |cell| {
+                removed[cell / 64] |= 1_u64 << (cell % 64);
+                true
+            });
+        }
+        let mut total = 0.0;
+        let mut compensation = 0.0;
+        for cell in 0..cells {
+            let mut index = cell;
+            let mut cell_volume = 1.0;
+            for axis in axes {
+                let interval = index % (axis.len() - 1);
+                index /= axis.len() - 1;
+                cell_volume *= axis[interval + 1] - axis[interval];
+            }
+            if !cell_volume.is_finite() || cell_volume == 0.0 {
+                return None;
+            }
+            if (removed[cell / 64] >> (cell % 64)) & 1 == 0 {
+                let adjusted = cell_volume - compensation;
+                let next = total + adjusted;
+                compensation = (next - total) - adjusted;
+                total = next;
+            }
+        }
+        total.is_finite().then_some(total)
     }
 }
 
@@ -1082,6 +1289,8 @@ impl CandidateRegion for CornerRemovalRegion {
     /// Return the exact measure from the anchor-coordinate cells.
     /// Return None when the cells exceed `maximum_cells`, or when the cell arithmetic is not representable: a width product or the total underflows or overflows.
     /// None selects the Monte Carlo estimate. The exact value has the same expectation as that estimate and no sampling error.
+    /// The cell sum of the last call is kept with its envelope and cuts. A later call on the same geometry (also on a
+    /// clone) checks the cell count and the cap again and then returns the kept sum without the cell loop.
     fn exact_measure(&self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         if !self.measure_is_defined() {
             return Ok(None);
@@ -1116,58 +1325,19 @@ impl CandidateRegion for CornerRemovalRegion {
             }
             axes.push(axis);
         }
-        // Every cell is open for this measure calculation. Its boundary has zero measure.
-        // Interval endpoints identify the strict side without requiring a representable midpoint:
-        // a cut removes a cell when, on every axis, the cell lies on its removed side. The knots of each axis
-        // are sorted without duplicates, so those intervals form one index range per axis, and the cells that
-        // a cut removes form the product of these ranges. The cells are marked once per cut, one bit each.
-        let lengths: Vec<usize> = axes.iter().map(|axis| axis.len() - 1).collect();
-        let mut removed = vec![0_u64; cells.div_ceil(64)];
-        for cut in &self.cuts {
-            let ranges: Vec<(usize, usize)> = axes
-                .iter()
-                .enumerate()
-                .map(|(j, axis)| {
-                    let intervals = axis.len() - 1;
-                    if cut.direction[j] {
-                        // Interval `k` lies above the anchor when its lower knot `axis[k]` is at least the anchor.
-                        (
-                            axis.partition_point(|value| *value < cut.anchor[j]),
-                            intervals,
-                        )
-                    } else {
-                        // Interval `k` lies below the anchor when its upper knot `axis[k + 1]` is at most the anchor.
-                        let at_most = axis.partition_point(|value| *value <= cut.anchor[j]);
-                        (0, at_most.saturating_sub(1).min(intervals))
-                    }
-                })
-                .collect();
-            lifecycle::for_each_in_index_box(&lengths, &ranges, |cell| {
-                removed[cell / 64] |= 1_u64 << (cell % 64);
-                true
-            });
+        if let Some(cached) = self.exact_measure_cache.borrow().as_ref()
+            && cached.describes(&self.envelope, &self.cuts)
+        {
+            return Ok(cached.value);
         }
-        let mut total = 0.0;
-        let mut compensation = 0.0;
-        for cell in 0..cells {
-            let mut index = cell;
-            let mut cell_volume = 1.0;
-            for axis in &axes {
-                let interval = index % (axis.len() - 1);
-                index /= axis.len() - 1;
-                cell_volume *= axis[interval + 1] - axis[interval];
-            }
-            if !cell_volume.is_finite() || cell_volume == 0.0 {
-                return Ok(None);
-            }
-            if (removed[cell / 64] >> (cell % 64)) & 1 == 0 {
-                let adjusted = cell_volume - compensation;
-                let next = total + adjusted;
-                compensation = (next - total) - adjusted;
-                total = next;
-            }
-        }
-        Ok(total.is_finite().then_some(total))
+        let value = self.cell_measure(&axes, cells);
+        self.exact_measure_cache
+            .replace(Some(Box::new(CornerMeasureCache {
+                envelope: self.envelope.clone(),
+                cuts: self.cuts.clone(),
+                value,
+            })));
+        Ok(value)
     }
     fn expanded(&self, rate: f64, _policy: &GeometryWorkPolicy) -> RegionResult<Self> {
         validate_rate(rate)?;

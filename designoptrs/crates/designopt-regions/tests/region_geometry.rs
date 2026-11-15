@@ -295,7 +295,7 @@ fn rejection_limits_report_their_work_and_seeded_measure_is_repeatable() {
     assert_eq!(a.evaluations, 20_000);
     assert!((a.value.unwrap() - 0.25).abs() < 0.015);
     let estimate_limit = MeasureOptions {
-        maximum_evaluations: Some(10),
+        maximum_membership_rows: Some(10),
         refresh: true,
         ..options
     };

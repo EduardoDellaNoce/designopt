@@ -1363,7 +1363,7 @@ fn validate_measure_estimate(
     }
     check_work(
         result.evaluations,
-        options.maximum_evaluations,
+        options.maximum_membership_rows,
         "custom measure membership evaluations",
     )
 }

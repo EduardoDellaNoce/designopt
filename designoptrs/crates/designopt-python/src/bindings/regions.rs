@@ -102,7 +102,9 @@ pub(super) fn sampling_options(
     Ok(options)
 }
 
-/// Parse measure count, seed, confidence, and refresh controls. None selects the native evidence-derived count.
+/// Parse measure count, seed, confidence, refresh, and membership-row cap controls.
+/// None selects the native evidence-derived count. `maximum_membership_rows` caps the Monte Carlo points
+/// classified against the region; None, the default, sets no cap.
 pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<MeasureOptions> {
     let mut options = MeasureOptions::default();
     if let Some(dictionary) = dictionary {
@@ -113,6 +115,9 @@ pub(super) fn measure_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "confidence_level" => options.confidence_level = checked_extract(&value)?,
                 "refresh" => options.refresh = checked_extract(&value)?,
                 "prefer_exact" => options.prefer_exact = checked_extract(&value)?,
+                "maximum_membership_rows" => {
+                    options.maximum_membership_rows = checked_extract(&value)?
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown measure option: {name}"
@@ -337,6 +342,9 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
                     options.classification_tolerance = checked_extract(&value)?
                 }
                 "fast_trial_membership" => options.fast_trial_membership = checked_extract(&value)?,
+                "keep_defining_rows_only" => {
+                    options.keep_defining_rows_only = checked_extract(&value)?
+                }
                 "compute_variant_score" => options.scoring.enabled = checked_extract(&value)?,
                 "variant_score_policy" => {
                     options.scoring =
@@ -351,6 +359,25 @@ fn hull_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HullRegionOp
         }
     }
     options.validate().map_err(region_error)?;
+    Ok(options)
+}
+
+/// Parse box evidence options. `keep_defining_rows_only` (default false) keeps only the rows that define
+/// the box after each full update.
+fn box_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxRegionOptions> {
+    let mut options = BoxRegionOptions::default();
+    if let Some(dictionary) = dictionary {
+        for (key, value) in dictionary {
+            match key.extract::<String>()?.as_str() {
+                "keep_defining_rows_only" => {
+                    options.keep_defining_rows_only = checked_extract(&value)?
+                }
+                name => {
+                    return Err(PyValueError::new_err(format!("unknown box option: {name}")));
+                }
+            }
+        }
+    }
     Ok(options)
 }
 
@@ -535,25 +562,41 @@ impl PyCandidateRegion {
         )
     }
     /// Fit the tight inclusive box of inside finite evidence rows; retain the original aligned labels.
+    /// Optional evidence options act at later full updates.
     #[staticmethod]
-    fn fit_box(domain: &PyDesignBox, samples: RealArray2, inside: BooleanArray1) -> PyResult<Self> {
+    #[pyo3(signature = (domain, samples, inside, *, options=None))]
+    fn fit_box(
+        domain: &PyDesignBox,
+        samples: RealArray2,
+        inside: BooleanArray1,
+        options: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let options = box_options(options)?;
         Ok(Self {
             inner: Region::BoundingBox(
                 BoundingBoxRegion::fit(domain.inner.clone(), samples.as_array(), inside.0.view())
-                    .map_err(region_error)?,
+                    .map_err(region_error)?
+                    .with_options(options),
             ),
         })
     }
     /// Construct a domain box or a contained candidate box. Fixed candidate coordinates are valid.
+    /// Optional evidence options act at later full updates.
     #[staticmethod]
-    #[pyo3(signature = (domain, candidate=None))]
-    fn box_region(domain: &PyDesignBox, candidate: Option<&PyDesignBox>) -> PyResult<Self> {
+    #[pyo3(signature = (domain, candidate=None, *, options=None))]
+    fn box_region(
+        domain: &PyDesignBox,
+        candidate: Option<&PyDesignBox>,
+        options: Option<&Bound<'_, PyDict>>,
+    ) -> PyResult<Self> {
+        let options = box_options(options)?;
         let region = if let Some(candidate) = candidate {
             BoundingBoxRegion::from_box(domain.inner.clone(), candidate.inner.clone())
         } else {
             BoundingBoxRegion::new(domain.inner.clone())
         }
-        .map_err(region_error)?;
+        .map_err(region_error)?
+        .with_options(options);
         Ok(Self {
             inner: Region::BoundingBox(region),
         })
@@ -725,16 +768,14 @@ impl PyCandidateRegion {
     }
 
     /// Return one inclusive membership label per finite query row of the local region dimension.
+    /// The labels come from the score-free native label path. They equal the `is_inside` labels of `classify`;
+    /// errors that only the score arithmetic raises do not occur.
     fn contains<'py>(
         &self,
         py: Python<'py>,
         samples: RealArray2,
     ) -> PyResult<Bound<'py, PyArray1<bool>>> {
-        Ok(
-            finish(self.inner.classify(samples.as_array()), &[&self.inner])?
-                .is_inside
-                .into_pyarray(py),
-        )
+        Ok(finish(self.inner.inside_labels(samples.as_array()), &[&self.inner])?.into_pyarray(py))
     }
 
     /// Grow by a finite nonnegative fraction of domain widths. Return independent native geometry.

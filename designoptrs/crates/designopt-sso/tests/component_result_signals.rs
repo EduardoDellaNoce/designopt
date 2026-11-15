@@ -55,7 +55,7 @@ fn initial_measure_failure_preserves_regions_and_typed_empty_work_evidence() {
             measure: MeasureOptions {
                 prefer_exact: false,
                 number_samples: Some(4),
-                maximum_evaluations: Some(0),
+                maximum_membership_rows: Some(0),
                 ..Default::default()
             },
             ..Default::default()

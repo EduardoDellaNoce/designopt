@@ -473,7 +473,7 @@ fn component_batch_initial_measure_limit_retains_unavailable_measure_and_zero_mo
         trimming: ComponentTrimmingOptions {
             measure: MeasureOptions {
                 number_samples: Some(4),
-                maximum_evaluations: Some(0),
+                maximum_membership_rows: Some(0),
                 prefer_exact: false,
                 ..MeasureOptions::default()
             },

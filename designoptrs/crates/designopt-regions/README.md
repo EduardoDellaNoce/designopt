@@ -12,6 +12,11 @@ It does not call Python, Qhull, or C/C++ geometry libraries.
 - `membership_box()` returns optional certified containing bounds for accepted points.
 - `sampling_box()` returns a uniform-proposal envelope. It need not contain all accepted points of custom regions.
 - `classify(samples)` returns aligned `is_inside` and `score` arrays.
+- `inside_labels(samples)` returns the `is_inside` labels of `classify` without scores.
+  Native box, hull, planar, and corner regions compare coordinates for the box test and stop the cut or facet tests of a
+  row at the first one that removes it. The errors are the input errors and the arithmetic errors of the tested cuts and
+  facets only: a box score overflow or underflow, or a failure of a skipped cut, does not occur on this path.
+  A region with variant scoring answers through `classify`.
 - `definition()` returns optional retained sample evidence.
 - `exact_measure(policy)` returns an exact geometric measure when available.
 - `expanded(rate, policy)` returns grown geometry when that capability is available.
@@ -202,6 +207,15 @@ The merge retains the last row's coordinate bits and sorts the unique rows numer
 The resulting inside extrema define the updated box. Missing inside evidence returns unavailable `Degenerate` geometry.
 These geometric labels do not certify model feasibility between evidence rows.
 
+A full update keeps every merged row by default, so the box evidence grows by the rows of each update.
+`BoxRegionOptions::keep_defining_rows_only` (default false; `BoundingBoxRegion::with_options`) keeps only the rows that
+define the box record after each full update: the first inside row at each coordinate extremum and the face-support
+shape rows, at most `6 * d` rows. That update keeps its box, membership, and shape rows.
+`HullRegionOptions::keep_defining_rows_only` does the same for hull refits: it keeps the vertices, the inside coordinate
+extrema, and the inside rows that place the classification planes. Tradeoff (solution quality): later updates see fewer
+earlier rows, so a later box or hull can differ in rare cases (see the option documentation), and `definition` holds
+fewer rows. In exchange, the cost of an update no longer grows with the iteration count.
+
 For example, start with inside evidence `0, 0.5, 1` in the unit interval.
 Update with `0.2` inside, `0.8` inside, then `0.8` outside.
 The fresh interval restricts the old inside evidence to `0.5`.
@@ -211,7 +225,7 @@ An outside-only update at `1` instead preserves `0` and `0.5`, giving `[0, 0.5]`
 Box shape rows support individual faces. A row qualifies only when its other coordinates project inside the box.
 Each face keeps the nearest row on either side. The first row wins an exact distance tie.
 Far unrelated corners therefore cannot replace a projected face support.
-Fit and evidence refresh use inclusive comparisons without unused violation scores.
+Fit, evidence refresh, and `inside_labels` use inclusive comparisons without unused violation scores.
 Explicit `classify` still reports unrepresentable scores as unavailable arithmetic.
 
 `BoundingBoxRegion::trial_membership(samples, retained)` returns exact mixed-update membership when proved, otherwise `None`.
@@ -220,7 +234,7 @@ Planar, corner, and dynamic regions return `Ok(None)` without provider queries o
 Nonmixed labels and duplicate face conflicts require the ordinary full trial path.
 A trial object has the full update's box and measure, but `definition()` returns `None`.
 Zero-bound trial objects use the full merge to preserve signed-zero bound bits.
-Apply the selected cut with `trial=false` before retaining complete evidence.
+Apply the selected cut with `trial=false` before retaining evidence (all merged rows by default).
 See [GEOMETRY_LIFECYCLE.md](GEOMETRY_LIFECYCLE.md#box-trials-and-labeled-evidence) for the update rules.
 
 ### Convex hull
@@ -457,6 +471,10 @@ A source vertex that is also an exact target vertex has distance zero and solves
 can stay below `planned_linear_programs`.
 A planar region keeps the exact vertices of its last comparison, keyed by its envelope and cuts. A clone with the same
 key reuses them, runs the work checks again, and adds the stored cell count to `geometry_cells`.
+A corner region keeps the canonical faces of its last comparison in the same way, keyed bit for bit by its domain,
+sampling box, cuts, and `precision_digits`. A reuse checks the partition size and the cell cap again and adds the stored
+cells and strata to `geometry_cells`. Its exact measure keeps the last cell sum, keyed by its envelope and cuts,
+and checks the cell count and `maximum_cells` again before a reuse.
 `maximum_linear_program_iterations` defaults to `None`, which uses `10 * (rows + variables)` pivots, so a larger program can use more pivots.
 A floor of 1000 pivots applies, because Bland's rule can need more pivots than the dual simplex method.
 Rounded box descriptions use no corner reconstruction cells.

@@ -1415,13 +1415,17 @@ pub fn corner_boundary_faces(
 }
 
 /// Reconstruct occupied cell boundaries and maximal isolated lower-dimensional pieces, then merge coplanar neighbors.
+///
+/// The faces of the last successful call are kept in the region with their description as the key (domain,
+/// sampling box, cuts, and `precision_digits`). A call on the same description, also on a clone, runs the same
+/// partition-size checks first, then adds the stored partition work to `work.cells` and returns the stored faces.
+/// The faces and the work equal those of a new reconstruction, because both depend only on that description.
 fn corner_faces(
     region: &CornerRemovalRegion,
     policy: &GeometryWorkPolicy,
     work: &mut ComparisonWork,
 ) -> RegionResult<Array2<f64>> {
     let axes = corner_axes(region.bounds(), &[region], false);
-    let dimension = axes.len();
     let shape: Vec<usize> = axes.iter().map(|axis| (axis.len() - 1).max(1)).collect();
     let strata_shape: Vec<usize> = axes.iter().map(|axis| 2 * axis.len() - 1).collect();
     let cells = grid_count(&shape)?;
@@ -1433,7 +1437,41 @@ fn corner_faces(
         )
     })?;
     check_work(total, policy.maximum_cells, "corner comparison partition")?;
-    let unit = normalize_axes(region.bounds(), &axes)?;
+    if let Some(cached) = region.face_cache().borrow().as_ref()
+        && cached.describes(region, policy.precision_digits)
+    {
+        work.cells += cached.cells;
+        return Ok(cached.faces.clone());
+    }
+    let faces = corner_face_rows(region, policy, &axes, total, work)?;
+    region
+        .face_cache()
+        .replace(Some(Box::new(crate::cuts::CornerFaceCache::new(
+            region,
+            policy.precision_digits,
+            faces.clone(),
+            total,
+        ))));
+    Ok(faces)
+}
+
+/// Return the canonical exposed-face rows of `corner_faces` for the partition `axes` of `region`.
+///
+/// `total` is the partition work, cells plus boundary strata, which the caller has checked against the cap.
+/// Each examined cell and stratum adds one unit to `work.cells`, so a complete call adds `total` units.
+fn corner_face_rows(
+    region: &CornerRemovalRegion,
+    policy: &GeometryWorkPolicy,
+    axes: &[Vec<f64>],
+    total: usize,
+    work: &mut ComparisonWork,
+) -> RegionResult<Array2<f64>> {
+    let dimension = axes.len();
+    let shape: Vec<usize> = axes.iter().map(|axis| (axis.len() - 1).max(1)).collect();
+    let strata_shape: Vec<usize> = axes.iter().map(|axis| 2 * axis.len() - 1).collect();
+    let cells = grid_count(&shape)?;
+    let strata = total - cells;
+    let unit = normalize_axes(region.bounds(), axes)?;
     let mut occupied = vec![false; cells];
     for (index, inside) in occupied.iter_mut().enumerate() {
         let cell = grid_index(index, &shape);
@@ -1442,7 +1480,7 @@ fn corner_faces(
             .enumerate()
             .map(|(j, &i)| if axes[j].len() > 1 { 2 * i + 1 } else { 0 })
             .collect();
-        *inside = corner_piece_inside(region, &axes, &pieces);
+        *inside = corner_piece_inside(region, axes, &pieces);
         work.cells += 1;
     }
     let strides = grid_strides(&shape);
@@ -1481,7 +1519,7 @@ fn corner_faces(
     }
     let mut retained = vec![false; strata];
     for (index, inside) in retained.iter_mut().enumerate() {
-        *inside = corner_piece_inside(region, &axes, &grid_index(index, &strata_shape));
+        *inside = corner_piece_inside(region, axes, &grid_index(index, &strata_shape));
         work.cells += 1;
     }
     let strides = grid_strides(&strata_shape);

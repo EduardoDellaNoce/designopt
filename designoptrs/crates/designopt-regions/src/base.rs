@@ -413,9 +413,18 @@ pub trait CandidateRegion {
     fn classify(&self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification>;
     /// Return only the inside labels of finite sample rows of local dimension.
     ///
-    /// The labels and the errors are those of `classify`. The default calls `classify` and drops the
-    /// scores. A region overrides it when labels cost less without scores: corner box removal
-    /// compares coordinates instead of computing the signed differences of every row and cut.
+    /// Behavior: the labels are those of `classify`. The errors are the input errors of `classify` and the
+    /// arithmetic errors of the label computation only. The default calls `classify` and drops the scores.
+    /// The native box, hull, planar, and corner regions override it with a score-free path: a box test
+    /// by coordinate comparisons, and then, for each row still inside, the cut or facet tests in their
+    /// order up to the first one that removes the row (an early stop).
+    ///
+    /// Theory: a label needs only the sign of each cut or facet deficit, and one positive deficit decides
+    /// it. The scores need every deficit and a box score with two divisions per coordinate. The score-free
+    /// path therefore skips arithmetic that cannot change a label. Errors that only the skipped arithmetic
+    /// raises do not occur on this path: a box projection overflow, an outside box score underflow, and the
+    /// arithmetic failure of a cut or facet after the first removing one. A region with variant scoring
+    /// keeps the errors of `classify`, because its overrides call `classify` then.
     fn inside_labels(&self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<bool>> {
         Ok(self.classify(samples)?.is_inside)
     }
@@ -550,10 +559,10 @@ impl Region {
     ) -> RegionResult<Self> {
         validate_contained(self.bounds(), initial)?;
         Ok(match self {
-            Self::BoundingBox(region) => Self::BoundingBox(BoundingBoxRegion::from_box(
-                region.bounds().clone(),
-                initial.clone(),
-            )?),
+            Self::BoundingBox(region) => Self::BoundingBox(
+                BoundingBoxRegion::from_box(region.bounds().clone(), initial.clone())?
+                    .with_options(region.options().clone()),
+            ),
             Self::ConvexHull(region) => Self::ConvexHull(
                 ConvexHullRegion::from_box(region.bounds().clone(), initial.clone(), policy)?
                     .with_options(region.options().clone())?,
@@ -681,6 +690,21 @@ pub(crate) fn classify_box(
         ));
     }
     Ok(RegionClassification { is_inside, score })
+}
+
+/// Return the inclusive box labels of `classify_box` without its scores.
+///
+/// Inputs: the box and query rows. Output: one label per row, true when every coordinate lies between the
+/// box faces, faces included. The rows go through the same validation as in `classify_box`, so invalid
+/// rows return the same `InvalidInput` error. The labels come from the same `DesignBox::contains` call.
+/// No face score is formed, so the score errors of `classify_box` (projection overflow, outside-score
+/// underflow) cannot occur here.
+pub(crate) fn box_labels(
+    bounds: &DesignBox,
+    points: ArrayView2<'_, f64>,
+) -> RegionResult<Array1<bool>> {
+    validate_points(points, bounds.dimension())?;
+    Ok(bounds.contains(points)?)
 }
 
 /// Order equally sized finite rows lexicographically. Negative and positive zero tie.

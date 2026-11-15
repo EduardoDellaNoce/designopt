@@ -753,7 +753,8 @@ impl Region {
     /// Apply all selected descriptions on detached geometry, with explicit trial-ranking mode.
     /// A dynamic result must certify containment in its source geometry. Sample agreement is insufficient.
     /// Box labels merge with prior evidence, also for an empty cut list. Plane descriptions do not define the box.
-    /// A box trial omits evidence; a full selected apply retains the complete merged evidence.
+    /// A box trial omits evidence; a full selected apply retains the merged evidence, or only its defining rows
+    /// with `BoxRegionOptions::keep_defining_rows_only`.
     pub fn apply_trimmings_trial(
         &self,
         samples: ArrayView2<'_, f64>,
