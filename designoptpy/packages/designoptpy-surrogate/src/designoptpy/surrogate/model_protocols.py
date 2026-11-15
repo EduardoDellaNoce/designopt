@@ -169,6 +169,43 @@ def _training_matrices(
     Every model family applies this rule to each fit and update batch. An update
     therefore cannot report success without adding a finite row.
     """
+    x, y, _ = _finite_training_rows(design_samples, measures)
+    return x, y
+
+
+def _finite_training_rows(
+    design_samples: FloatArray,
+    measures: FloatArray,
+) -> tuple[FloatArray, FloatArray, BoolArray]:
+    """Filter paired training matrices and return the mask of the retained rows.
+
+    Parameters
+    ----------
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Real training designs, one row per sample.
+    measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+        Real responses paired row-for-row with ``design_samples``.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_finite, n_dimensions)
+        New array of the rows whose design and response values are all finite.
+    responses : ndarray of shape (n_finite, n_measures)
+        New array of the paired response rows.
+    valid : ndarray of bool, shape (n_samples,)
+        True for each retained input row, so row-aligned data such as observation
+        weights can follow the same rule.
+
+    Raises
+    ------
+    ValueError
+        As stated in :func:`_training_matrices`.
+
+    Notes
+    -----
+    Boolean indexing always copies, so the returned matrices never share memory with the
+    caller's arrays.
+    """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
     if y.ndim == 1:
@@ -179,7 +216,7 @@ def _training_matrices(
     x, y = x[valid], y[valid]
     if x.shape[0] == 0:
         raise ValueError("no finite training samples are available")
-    return x, y
+    return x, y, valid
 
 
 def _appended_training_matrices(

@@ -28,9 +28,9 @@ from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     Prediction,
+    _finite_training_rows,
     _matrix,
     _real_numeric_array,
-    _training_matrices,
 )
 
 _DEFAULT_MAXIMUM_POLYNOMIAL_TERMS = 100_000
@@ -497,7 +497,9 @@ class PolynomialSurrogate:
         if weights is not None:
             root_weights = np.sqrt(weights)
             row_scale = (root_weights / np.max(root_weights))[:, None]
-            features = features * row_scale
+            # The features are private to this fit, so they are scaled in place. The
+            # responses are stored below, so the scaled target is a new array.
+            features *= row_scale
             target = y * row_scale
         with np.errstate(over="ignore", invalid="ignore"):
             coefficients = np.linalg.lstsq(features, target, rcond=None)[0]
@@ -505,11 +507,13 @@ class PolynomialSurrogate:
             raise ValueError(
                 "polynomial coefficients are not finite; rescale the measures or the designs"
             )
+        # The filtered rows and weights are new arrays owned by this fit, so they are
+        # stored without another copy.
         self.coefficients = coefficients
         self.exponents = exponents
-        self.design_samples = x.copy()
-        self.measures = y.copy()
-        self.sample_weight = None if weights is None else weights.copy()
+        self.design_samples = x
+        self.measures = y
+        self.sample_weight = weights
         return self
 
     def update(
@@ -637,24 +641,24 @@ def _weighted_training_rows(
     ValueError
         If no row is finite, the weights are not a vector with one entry per input row,
         or a retained weight is negative or not finite, or no retained weight is positive.
+
+    Notes
+    -----
+    One finite-row mask selects the designs, the responses, and the weights. The three
+    results are new float64 arrays, because Boolean indexing always copies.
     """
-    x, y = _training_matrices(design_samples, measures)
+    x, y, valid = _finite_training_rows(design_samples, measures)
     if sample_weight is None:
         return x, y, None
-    raw_x = _real_numeric_array(design_samples, "design_samples")
-    raw_y = _real_numeric_array(measures, "measures")
-    if raw_y.ndim == 1:
-        raw_y = raw_y[:, None]
     weights = _real_numeric_array(sample_weight, "sample_weight")
-    if weights.ndim != 1 or weights.shape[0] != raw_x.shape[0]:
+    if weights.ndim != 1 or weights.shape[0] != valid.shape[0]:
         raise ValueError("sample_weight must be a vector with one weight per input row")
-    valid = np.all(np.isfinite(raw_x), axis=1) & np.all(np.isfinite(raw_y), axis=1)
     retained = weights[valid]
     if not np.all(np.isfinite(retained)) or np.any(retained < 0.0):
         raise ValueError("sample_weight must be finite and nonnegative for every retained row")
     if not np.any(retained > 0.0):
         raise ValueError("sample_weight must hold a positive weight for a retained row")
-    return x, y, retained.astype(np.float64, copy=True)
+    return x, y, retained
 
 
 __all__ = ["PolynomialSurrogate", "polynomial_exponents", "polynomial_features"]
