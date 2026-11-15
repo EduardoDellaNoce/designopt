@@ -206,3 +206,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   subtracted term is a sum of squares, and it halves the triangular-solve work. The variance step of 2,000 query rows
   takes 0.95 ms instead of 1.35 ms with 100 training rows, 5.3 ms instead of 8.9 ms with 400, and 21 ms instead of 40 ms
   with 1,000.
+- Result-signal change: the random-feature learner of `kernel_surrogate` predicts in row blocks. Each block maps at
+  most 64 MiB of query rows to features (`8 * n_components` bytes per row; at least one row). Before, one call built the
+  features of the whole query batch at once: 8 bytes times the rows times `n_components`, about 4.1 GB per output for a
+  default pool of 1,000,000 rows in 10 variables. Reason: with 512 features, the traced peak memory of a 300,000-row
+  prediction falls from 1,195 MiB to 153 MiB at the same time (3.05 s and 3.10 s). Tradeoff: the matrix-vector product
+  of the linear model can round differently for another row count, so the predictions of a batch above one block
+  (16,384 rows at 512 features) change in their last bits (at most 9.4e-16 for predictions of magnitude up to 1.7 in
+  the measurement). Smaller batches keep their bits. The present predictions already depend on the batch size in the
+  same way.

@@ -108,6 +108,8 @@ Other factories:
   It standardizes the designs, builds random Fourier features of a Gaussian kernel, and fits a linear support-vector regression with the epsilon-insensitive loss.
   The kernel is `exp(-||u - u'||**2 / kernel_scale**2)` on designs standardized by the weighted mean and sample standard deviation.
   Observation weights are normalized, so a common weight factor does not change the fit.
+  Prediction maps the query rows to features in blocks of at most 64 MiB (`8 * n_components` bytes per row),
+  so the feature memory of a large candidate pool does not grow with its row count.
 - For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
 - `hyperparameter_search_surrogate` wraps any estimator in the same search.
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
