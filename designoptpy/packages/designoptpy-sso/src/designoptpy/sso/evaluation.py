@@ -2134,6 +2134,19 @@ class CompensationEvaluator:
         Declared performance/physical column counts, validated against each
         result. Empty batches return the declared widths, or the widths of an earlier
         call, without base-model work.
+    start_batch_row_metadata : Callable[[object, int], object] | None, default=None
+        Per-row metadata adapter: a function that receives the metadata of one base-evaluator
+        batch and a zero-based row index and returns the metadata of that row. With the
+        adapter and ``do_not_optimize_if_initial_is_valid=False``, the evaluator evaluates all
+        unique starts of one A row in one base-evaluator call instead of one call per start.
+        Each start then keeps the metadata that the adapter returns for its row. ``None``
+        keeps one call per start. The option requires a row-independent base evaluator: the
+        deficits and metadata of a row must not depend on the other rows of the batch. Then
+        the evaluated designs, the selected designs, the scores, and
+        ``number_of_evaluations`` stay the same, and only the number of base-evaluator calls
+        drops. A batch that raises fails all its starts. With the initial shortcut on, the
+        starts stay one call each, because the shortcut skips the starts after the first
+        valid one.
     _a_indices : np.ndarray
         Derived zero-based full-design columns belonging to A-space.
     _b_indices : np.ndarray
@@ -2180,6 +2193,7 @@ class CompensationEvaluator:
     noisy_repeats: bool = False
     maximum_cached_designs: int | None = None
     requirement_widths: tuple[int, int] | None = None
+    start_batch_row_metadata: Callable[[object, int], object] | None = None
     _a_indices: np.ndarray = field(init=False, repr=False)
     _b_indices: np.ndarray = field(init=False, repr=False)
     _a_space_initial_design: FloatArray | None = field(init=False, repr=False, default=None)
@@ -2338,6 +2352,10 @@ class CompensationEvaluator:
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
+        if self.start_batch_row_metadata is not None and not callable(
+            self.start_batch_row_metadata
+        ):
+            raise TypeError("start_batch_row_metadata must be callable or None")
         self.optimizer_options = dict(self.optimizer_options)
         for name in ("scoring", "noisy_repeats"):
             if name in self.optimizer_options:
@@ -2485,8 +2503,8 @@ class CompensationEvaluator:
         design[self._b_indices] = b_space
         return design
 
-    def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
-        """Evaluate one assembled A/B pair as a single-row design batch.
+    def _evaluate_pairs(self, a_space: FloatArray, b_designs: FloatArray) -> DesignEvaluation:
+        """Evaluate one A design with one or more B designs in one base-evaluator batch.
 
         The method requires the declared ``requirement_widths``, or else the widths of the
         first evaluated pair, so every candidate ranks the same requirements.
@@ -2495,20 +2513,22 @@ class CompensationEvaluator:
         ----------
         a_space : FloatArray, shape (n_a,)
             Caller-fixed coordinates.
-        b_space : FloatArray, shape (n_b,)
-            Compensation coordinates.
+        b_designs : FloatArray, shape (n_designs, n_b)
+            Compensation coordinates, one B design per row.
 
         Returns
         -------
         DesignEvaluation
-            One-row evaluation of the assembled full design.
+            Evaluation of the assembled full designs, one row per B design.
 
         Raises
         ------
         ValueError
             If the deficit widths differ from the declared or first observed widths.
         """
-        full = self._full_design(a_space, b_space)[None, :]
+        full = np.empty((b_designs.shape[0], self.a_space_mask.size), dtype=float)
+        full[:, self._a_indices] = a_space
+        full[:, self._b_indices] = b_designs
         result = evaluate(self.base_evaluator, full)
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
         expected = self.requirement_widths or self._observed_requirement_widths
@@ -2796,14 +2816,39 @@ class CompensationEvaluator:
                 key = tuple(float(value) for value in point)
                 if not self.noisy_repeats and key in owned_cache:
                     return owned_cache[key]
-                result = self._evaluate_pair(a_design, point)
+                result = self._evaluate_pairs(a_design, point[None, :])
                 evaluation_counts[row_index] += 1
                 if not self.noisy_repeats:
                     owned_cache[key] = result
                 return result
 
-            for start in unique_starts:
-                result = evaluate_current(start)
+            start_results: list[DesignEvaluation] | None = None
+            if (
+                self.start_batch_row_metadata is not None
+                and not self.do_not_optimize_if_initial_is_valid
+            ):
+                # Every start is evaluated: evaluate them in one base-evaluator batch and
+                # give each start its own row and its row metadata.
+                if any(start.shape != (self._b_indices.size,) for start in unique_starts):
+                    raise ValueError("compensation evaluation requires one B-space vector")
+                batch = self._evaluate_pairs(a_current, np.vstack(unique_starts))
+                evaluation_counts[original_index] += len(unique_starts)
+                start_results = []
+                for row, start in enumerate(unique_starts):
+                    row_result = DesignEvaluation(
+                        batch.performance_deficit[row : row + 1],
+                        batch.physical_feasibility_deficit[row : row + 1],
+                        self.start_batch_row_metadata(batch.metadata, row),
+                    )
+                    if not self.noisy_repeats:
+                        evaluation_cache[tuple(float(value) for value in start)] = row_result
+                    start_results.append(row_result)
+            for start_index, start in enumerate(unique_starts):
+                result = (
+                    evaluate_current(start)
+                    if start_results is None
+                    else start_results[start_index]
+                )
                 candidate = CompensationOptimizationStep(
                     start.copy(), result, self.scoring.score(result)
                 )

@@ -1073,6 +1073,106 @@ def test_compensation_repeat_policy_counts_actual_initial_work(noisy: bool, expe
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [expected])
 
 
+def test_batched_starts_keep_the_selection_counts_and_row_metadata() -> None:
+    """One batch per A row gives the per-start results with one base-evaluator call.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The model is row-independent: each row's deficit depends only on that row, and its
+    metadata is the row's own B coordinate. With the initial shortcut off, every start is
+    evaluated, so the batch evaluates the same designs. The selected designs, scores,
+    counts, and selected metadata must equal the per-start path, and each A row then makes
+    one base-evaluator call.
+
+    Regression: Batched starts change the selection, the counts, or the retained metadata.
+    """
+
+    class Model:
+        """Count calls and return a row-independent quadratic deficit with row metadata."""
+
+        def __init__(self) -> None:
+            """Start the call counter at zero.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.calls = 0
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return (B - A / 2)**2 - 0.01 per row and the B coordinate as metadata.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray, shape (n, 2)
+                Full designs: one A coordinate, then one B coordinate.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance column, no physical columns, and the B column as metadata.
+            """
+            self.calls += 1
+            deficit = (samples[:, 1] - samples[:, 0] / 2) ** 2 - 0.01
+            return DesignEvaluation(
+                deficit[:, None], np.empty((samples.shape[0], 0)), samples[:, 1].copy()
+            )
+
+    def run(adapter: Callable[[object, int], object] | None) -> tuple[DesignEvaluation, int]:
+        """Evaluate three A rows with four additional starts and no solver.
+
+        Parameters
+        ----------
+        adapter : callable or None
+            Per-row metadata adapter, or ``None`` for one call per start.
+
+        Returns
+        -------
+        tuple[DesignEvaluation, int]
+            The compensation result and the number of base-evaluator calls.
+        """
+        model = Model()
+        evaluator = CompensationEvaluator(
+            model,
+            np.array([True, False]),
+            np.zeros(2),
+            np.ones(2),
+            additional_initial_designs=np.array([[0.1], [0.3], [0.5], [0.7]]),
+            do_not_optimize_if_initial_is_valid=False,
+            maximum_optimizations=0,
+            save_b_space_optimal=True,
+            save_base_evaluation_metadata_optimal=True,
+            start_batch_row_metadata=adapter,
+        )
+        return evaluator.evaluate(np.array([[0.2], [0.6], [1.0]])), model.calls
+
+    single, single_calls = run(None)
+    batched, batched_calls = run(lambda metadata, row: np.asarray(metadata)[row])
+    single_meta = single.metadata
+    batched_meta = batched.metadata
+    assert isinstance(single_meta, CompensationEvaluationMetadata)
+    assert isinstance(batched_meta, CompensationEvaluationMetadata)
+    np.testing.assert_array_equal(batched.performance_deficit, single.performance_deficit)
+    np.testing.assert_array_equal(batched_meta.b_space_optimal, single_meta.b_space_optimal)
+    np.testing.assert_array_equal(
+        batched_meta.number_of_evaluations, single_meta.number_of_evaluations
+    )
+    np.testing.assert_array_equal(
+        np.ravel(batched_meta.base_evaluation_metadata_optimal),
+        np.ravel(single_meta.base_evaluation_metadata_optimal),
+    )
+    assert single_calls == int(np.sum(single_meta.number_of_evaluations))
+    assert batched_calls == 3
+
+
 def test_zero_optimization_budget_returns_best_initial_design() -> None:
     """A zero optimizer budget still evaluates and selects all initial starts.
 

@@ -224,6 +224,9 @@ Warm starts and reuse:
 - The evaluator evaluates each reused B design again at the current A row. Proximity does not prove satisfaction.
 - Within one A row, identical B designs reuse their saved evaluation. This reuse is memoization.
 - `noisy_repeats=True` requests fresh evaluations of repeated starts.
+- Within one solve, `scipy_compensation_optimizer` reuses the evaluation of every point that it already evaluated. The reuse assumes a deterministic model; `noisy_repeats=True` turns it off.
+- `start_batch_row_metadata`, a per-row metadata adapter `(batch_metadata, row) -> row_metadata`, evaluates all starts of one A row in one base-evaluator call when `do_not_optimize_if_initial_is_valid=False`. The default `None` keeps one call per start.
+  The adapter requires a row-independent base evaluator. Then the selected designs and `number_of_evaluations` stay the same, and only the number of base-evaluator calls drops.
 
 Bounds and A-space settings:
 

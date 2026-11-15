@@ -261,3 +261,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: threads share the global interpreter lock, so they save time only for a model that releases it
   (eight box cases with a 20 ms lock-free model: 3.4 s serial, 2.1 s with four workers; a cheap NumPy model gained
   nothing). Progress messages interleave, and wall-clock diagnostics grow under contention.
+- Add `start_batch_row_metadata` (default `None`) to `CompensationEvaluator`. It is a per-row metadata adapter that
+  receives the metadata of one base-evaluator batch and a row index. With the adapter and
+  `do_not_optimize_if_initial_is_valid=False`, the evaluator evaluates all unique starts of one A row in one
+  base-evaluator call instead of one call per start, and each start keeps the metadata of its row.
+  The default keeps one call per start. The option requires a row-independent base evaluator; then selections, scores,
+  and `number_of_evaluations` do not change. Measured: 200 A rows with 21 starts each and a 0.2 ms fixed cost per call:
+  4,200 calls in 2.24 s become 200 calls in 1.37 s. A batch that raises fails all its starts.
