@@ -402,9 +402,7 @@ def _export_npz(
         "qoi_active": np.asarray([item.active for item in quantities], dtype=bool),
         "design_variable_names": np.asarray(tuple(item.name for item in domain.variables)),
         "qoi_names": np.asarray(tuple(item.name for item in quantities)),
-        "session_record_json": json.dumps(
-            session.session_record(current=current), allow_nan=False
-        ),
+        "session_record_json": json.dumps(session.session_record(current=current), allow_nan=False),
     }
     if domain.sample_data is not None:
         stored = domain.sample_data.aligned(

@@ -127,9 +127,7 @@ def test_box_edit_copies_only_the_pairs_whose_sampling_box_did_not_change() -> N
     assert session.is_current()
 
 
-@pytest.mark.parametrize(
-    "case", ["option off", "no bound edit", "limit edit", "batch option edit"]
-)
+@pytest.mark.parametrize("case", ["option off", "no bound edit", "limit edit", "batch option edit"])
 def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> None:
     """Draw and evaluate every pair unless the option is on and only bounds changed.
 

@@ -14,9 +14,8 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 import pytest
@@ -609,11 +608,15 @@ def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit
     started, released = threading.Event(), threading.Event()
     write_files = gui._write_export_files
 
-    def held_write(*arguments: Any) -> None:
+    def held_write(
+        staging: Path,
+        export: gui._PreparedExport,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> None:
         """Wait until the test releases the write, then write the files."""
         started.set()
         assert released.wait(5)
-        write_files(*arguments)
+        write_files(staging, export, progress)
 
     monkeypatch.setattr(gui, "_write_export_files", held_write)
     model = _DeclaredCoefficient()
