@@ -288,13 +288,20 @@ def low_pass_filter_first_order(
     if continuation is not None:
         filtered[0] = continuation.value
     # y(i) = (1 - 2*w)*y(i-1) + w*(x(i) + x(i-1)), with w = r/(1 + r) and r = (h/tau)/2.
+    # The decay 1 - 2*w and the drive w*(x(i) + x(i-1)) do not depend on earlier outputs, so
+    # they are computed as arrays. Only the recurrence runs sample by sample, on Python floats,
+    # with the same operations in the same order.
     with np.errstate(over="ignore", invalid="ignore"):
-        for index in range(1, signal.size):
-            ratio = ((times[index] - times[index - 1]) / time_constant) / 2.0
-            weight = ratio / (1.0 + ratio)
-            filtered[index] = (1.0 - 2.0 * weight) * filtered[index - 1] + weight * (
-                signal[index] + signal[index - 1]
-            )
+        ratio = (np.diff(times) / time_constant) / 2.0
+        weight = ratio / (1.0 + ratio)
+        decay = 1.0 - 2.0 * weight
+        drive = weight * (signal[1:] + signal[:-1])
+    value = float(filtered[0])
+    recurrence: list[float] = []
+    for decay_value, drive_value in zip(decay.tolist(), drive.tolist(), strict=True):
+        value = decay_value * value + drive_value
+        recurrence.append(value)
+    filtered[1:] = recurrence
     output = filtered if continuation is None else filtered[1:]
     _require_finite_output(output, "low-pass filtered signal")
     state = FilterState(float(filtered[-1]), float(signal[-1]), float(times[-1]), time_constant)
@@ -525,10 +532,17 @@ def derivative_with_low_pass_filter(
             # The weights sum to zero; subtracting the first value removes a constant offset.
             result[0] = coefficients @ (start_values - start_values[0]) / start_step
         # d(i) = (1 - r)/(1 + r)*d(i-1) + ((x(i) - x(i-1))/tau)/(1 + r), with r = (h/tau)/2.
-        for index in range(1, signal.size):
-            ratio = ((times[index] - times[index - 1]) / time_constant) / 2.0
-            increment = ((signal[index] - signal[index - 1]) / time_constant) / (1.0 + ratio)
-            result[index] = (1.0 - ratio) / (1.0 + ratio) * result[index - 1] + increment
+        # The decay and the increment do not depend on earlier outputs, so they are arrays.
+        # Only the recurrence runs sample by sample, on Python floats, in the same order.
+        ratio = (np.diff(times) / time_constant) / 2.0
+        increment = ((signal[1:] - signal[:-1]) / time_constant) / (1.0 + ratio)
+        decay = (1.0 - ratio) / (1.0 + ratio)
+    value = float(result[0])
+    recurrence: list[float] = []
+    for decay_value, increment_value in zip(decay.tolist(), increment.tolist(), strict=True):
+        value = decay_value * value + increment_value
+        recurrence.append(value)
+    result[1:] = recurrence
     output = result if continuation is None else result[1:]
     _require_finite_output(output, "filtered derivative")
     state = FilterState(float(result[-1]), float(signal[-1]), float(times[-1]), time_constant)
