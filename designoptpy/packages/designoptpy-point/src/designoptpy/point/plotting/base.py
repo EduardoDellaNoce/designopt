@@ -619,14 +619,15 @@ def _design_limits(
     tuple[float, float]
         Finite display limits with ``lower < upper``.
     """
+    lower = float(result.problem.bounds.lower[coordinate])
+    upper = float(result.problem.bounds.upper[coordinate])
+    if use_design_space_limits and np.isfinite(lower) and np.isfinite(upper):
+        return _finite_limits(lower, upper)
+    # Only the remaining cases need the recorded history, which is rebuilt on each access.
     history = result.point_history[:, coordinate]
     history_lower, history_upper = float(np.min(history)), float(np.max(history))
     if not use_design_space_limits:
         return _finite_limits(history_lower, history_upper)
-    lower = float(result.problem.bounds.lower[coordinate])
-    upper = float(result.problem.bounds.upper[coordinate])
-    if np.isfinite(lower) and np.isfinite(upper):
-        return _finite_limits(lower, upper)
     if history_lower == history_upper:
         fallback_lower, fallback_upper = _finite_limits(history_lower, history_upper)
     else:
