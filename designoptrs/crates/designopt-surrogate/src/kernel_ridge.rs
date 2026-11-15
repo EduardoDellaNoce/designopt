@@ -7,6 +7,8 @@
 //! Only kernel ridge prediction uses guarded squared-distance matrix multiplication.
 //! The shared public kernel remains unchanged for support-vector models.
 
+// The tiled Cholesky factorization returns the factor and the failures of `Cholesky::new`, in less time.
+use crate::gaussian_process::gaussian_cholesky::cholesky;
 use crate::gaussian_process::{location_scale, transform};
 use crate::linalg::{PREDICTION_BLOCK_ROWS, array, least_squares, predict_in_blocks, row_blocks};
 use crate::protocol::{unfitted, validate_query};
@@ -444,7 +446,7 @@ fn ridge_guarded_training(
     if !ridge_svd_arithmetic_range(&matrix, response, inverse_old) {
         return None;
     }
-    let factor = Cholesky::new(matrix.clone())?;
+    let factor = cholesky(matrix.clone())?;
     let solution = factor.solve(response);
     if !solution.iter().all(|value| value.is_finite()) {
         return None;
@@ -917,7 +919,7 @@ fn ridge_radial_cholesky(
         ridge_psd_inverse_bound(matrix, centers, roots, gamma, alpha)
     {
         let certificate = RidgeCholeskyCertificate {
-            factor: Cholesky::new(matrix.clone())?,
+            factor: cholesky(matrix.clone())?,
             inverse_infinity,
         };
         if let Some(solution) = ridge_cholesky_solution(matrix, response, &certificate) {
@@ -974,7 +976,7 @@ fn ridge_cholesky_certificate(
     let (a_one, a_infinity) = ridge_matrix_norms(matrix)?;
     let factor = match factor {
         Some(factor) => factor,
-        None => Cholesky::new(matrix.clone())?,
+        None => cholesky(matrix.clone())?,
     };
     let inverse = factor.inverse();
     let (b_one, b_infinity) = ridge_matrix_norms(&inverse)?;

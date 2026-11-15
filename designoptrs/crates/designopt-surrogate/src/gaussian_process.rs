@@ -13,9 +13,11 @@ use crate::{
     PredictionModel, SurrogateModel, TrainableModel, TrainingData, UncertaintyKind, ValidationPlan,
     ValidationSplit,
 };
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, Dyn, linalg::Cholesky};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use std::ops::Range;
 use std::time::Instant;
 use std::{cell::RefCell, rc::Rc};
 
@@ -25,7 +27,11 @@ mod gaussian_training;
 #[path = "gaussian_fitting.rs"]
 mod gaussian_fitting;
 
-/// Native covariance callback in fitted coordinates. Return a finite `left.rows × right.rows` matrix.
+/// Tiled Cholesky factorization with the bits of `nalgebra::linalg::Cholesky::new`. Kernel ridge uses it too.
+#[path = "gaussian_cholesky.rs"]
+pub(crate) mod gaussian_cholesky;
+
+/// Native covariance callback in fitted coordinates. Return a finite `left.rows Ã— right.rows` matrix.
 /// Length scales are positive, with one entry per coordinate. Standardization follows model options.
 /// Self covariance must be symmetric with nonnegative diagonal. Positive semidefiniteness remains the caller's responsibility.
 /// Errors propagate unchanged. Only `Numerical` errors permit the configured numerical fallback.
@@ -115,6 +121,14 @@ impl std::fmt::Debug for GaussianCallbacks {
 }
 
 impl GaussianCallbacks {
+    /// Return true when a fit calls no callback of the caller: no custom covariance, trend, or optimizer.
+    /// A selection loss does not count, because the family search calls it on the calling thread.
+    /// Such a fit uses only built-in components, so it gives the same result with the default callbacks
+    /// on any thread. The callback handles use `Rc` and cannot cross threads; a worker builds its own default.
+    fn fits_natively(&self) -> bool {
+        self.covariance.is_none() && self.trend.is_none() && self.optimizer.is_none()
+    }
+
     fn provenance(&self, options: &GaussianProcessOptions) -> GaussianProcessProvenance {
         GaussianProcessProvenance {
             covariance: self.covariance.as_ref().map_or(
@@ -346,6 +360,23 @@ pub struct GaussianProcessOptions {
     /// values do not depend on the other rows of a call gives the same predictions. A callback that depends on
     /// the call shape or on its call count can give other values, other errors, or other admitted variances.
     pub covariance_callback_rows: usize,
+    /// Largest number of threads for the native loops of a fit and of a prediction. Default: one worker,
+    /// which runs every loop on the calling thread in its serial order.
+    ///
+    /// With more workers, three loops can run on scoped threads:
+    /// the kernel and trend candidates of the family search, the optimizer starts of one hyperparameter search
+    /// (when `optimizer_starts > 1`), and the query rows of a prediction. The family search runs the starts of
+    /// its scoring fits serially, so the thread count stays at most `workers` (a nested-region rule).
+    /// Every loop item depends only on its own input and on read-only fitted data, and the outputs are merged
+    /// in the serial order. Values, statuses, scores, counters, histories, and errors are therefore the same
+    /// for every worker count. Only the elapsed times change.
+    ///
+    /// The fits stay serial when they would call a callback of the caller: a custom covariance, trend, or
+    /// optimizer keeps the family search and the starts on the calling thread. A selection loss always runs on
+    /// the calling thread, in candidate order, after the fits of each candidate.
+    /// Prediction splits rows only for a built-in covariance and only when each thread receives enough work.
+    /// Prediction reads the current options, not the options of the last fit, because the count changes no result.
+    pub workers: WorkerCount,
 }
 
 impl Default for GaussianProcessOptions {
@@ -392,6 +423,7 @@ impl Default for GaussianProcessOptions {
             retain_history: false,
             refit_policy: GaussianRefitPolicy::default(),
             covariance_callback_rows: 1,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -652,6 +684,7 @@ impl GaussianProcessSurrogate {
     /// Predict requested finite rows and uncertainty. Response variance adds modeled noise variance.
     /// Profiled trend coefficients are fixed at prediction time; their estimation uncertainty is excluded.
     /// Invalid negative posterior variance raises a numerical error beyond the established roundoff tolerance.
+    /// `options.workers` threads can condition the rows of a built-in covariance; the values stay the same.
     pub fn predict_with_uncertainty(
         &self,
         samples: ArrayView2<'_, f64>,
@@ -669,7 +702,7 @@ impl GaussianProcessSurrogate {
         let mut means = Array2::zeros((samples.nrows(), fits.len()));
         let mut deviations = Array2::zeros(means.dim());
         for (output, fit) in fits.iter().enumerate() {
-            let prediction = predict_output(fit, samples, Some(kind))?;
+            let prediction = predict_output(fit, samples, Some(kind), self.options.workers)?;
             means.column_mut(output).assign(&prediction.mean.column(0));
             deviations
                 .column_mut(output)
@@ -703,7 +736,12 @@ impl GaussianProcessSurrogate {
             let mut cache: Vec<Option<Prediction>> = vec![None; fits.len()];
             for (target, &source) in columns.iter().enumerate() {
                 if cache[source].is_none() {
-                    cache[source] = Some(predict_output(&fits[source], samples, kind)?);
+                    cache[source] = Some(predict_output(
+                        &fits[source],
+                        samples,
+                        kind,
+                        self.options.workers,
+                    )?);
                 }
                 let prediction = cache[source].as_ref().ok_or_else(|| {
                     DesignOptError::Numerical(
@@ -724,19 +762,23 @@ impl GaussianProcessSurrogate {
 
 /// Condition one output at finite query rows. Return original-unit means and, for `Some(kind)`, deviations of that kind.
 /// `None` returns only the means. It skips the prior self covariance, the forward substitution, and the variance check.
+/// `workers` is the largest number of threads for the rows of a built-in covariance (see `row_chunks`).
 ///
-/// Behavior: each query row is conditioned alone, in row order, with one reused covariance buffer.
+/// Behavior: each query row is conditioned alone with its own cross covariance (`condition_row`).
 /// For row `q`, the cross covariance `k` holds one value per training row. The mean is the trend plus
 /// `k'alpha`, with `alpha = K^-1 (y - trend)` from the fit. The latent variance is `prior - ||L^-1 k||^2`,
 /// where `L L'` is the fitted covariance `K`. Response variance adds the observation noise variance.
-/// Custom covariance callbacks receive one query row per call, in row order, by default. With
-/// `covariance_callback_rows = b > 1` (fit-time options), one cross call and one prior call serve each block
+/// A built-in covariance conditions contiguous chunks of rows, on several threads when `workers > 1` and the
+/// batch is large enough. The first error in row order is returned.
+/// Custom covariance callbacks receive one query row per call, in row order, on the calling thread, by default.
+/// With `covariance_callback_rows = b > 1` (fit-time options), one cross call and one prior call serve each block
 /// of `b` rows; each row then reads its column of the cross values and its diagonal prior entry.
 /// A mean-only request calls them only for the cross covariance.
 ///
 /// Theory: `k' K^-1 k = k' L^-T L^-1 k = ||L^-1 k||^2`, so one forward substitution replaces the solve
 /// with `K`. Every row uses the same operations whatever the other rows are. A query therefore gets the
-/// same bits alone or in a batch, and identical queries tie exactly. The mean sum `k'alpha` is formed
+/// same bits alone or in a batch, and identical queries tie exactly. For the same reason, the row chunks and
+/// the worker count do not change any value. The mean sum `k'alpha` is formed
 /// before the substitution changes the buffer, so a mean-only request returns the same mean bits.
 /// A small negative variance is subtraction roundoff. The check allows
 /// `256*EPSILON*max(|prior|, |projection|)` and raises an error beyond it.
@@ -750,6 +792,7 @@ fn predict_output(
     fit: &GaussianFit,
     samples: ArrayView2<'_, f64>,
     kind: Option<UncertaintyKind>,
+    workers: WorkerCount,
 ) -> Result<Prediction> {
     let queries = transform(samples, &fit.x_mean, &fit.x_scale)?;
     let h = checked_basis(queries.view(), &fit.options, &fit.callbacks)?;
@@ -769,9 +812,38 @@ fn predict_output(
             "Gaussian-process coordinates must be stored contiguously".into(),
         ));
     };
-    let dimensions = scales.len();
     let lower = fit.factor.l_dirty().as_slice();
     let alpha = fit.alpha.as_slice();
+    if fit.callbacks.covariance.is_none() {
+        let conditioning = BuiltinConditioning {
+            kernel: fit.options.kernel,
+            shape: fit.options.rational_quadratic_alpha,
+            amplitude: fit.options.signal_standard_deviation.unwrap_or(1.0).powi(2),
+            prior: fit.signal_standard_deviation.map(|signal| signal.powi(2)),
+            noise: fit.noise,
+            training,
+            scales,
+            lower,
+            alpha,
+        };
+        let chunks = row_chunks(
+            samples.nrows(),
+            conditioning.row_work(kind.is_some()),
+            workers,
+        );
+        // Each row reads only the fitted data and its own coordinates, so the chunks are independent.
+        let rows = try_map_ordered(workers, &chunks, |_, chunk| {
+            conditioning.condition_rows(query_values, chunk.clone(), kind)
+        })?;
+        for (row, (correction, deviation)) in rows.into_iter().flatten().enumerate() {
+            means[[row, 0]] += correction;
+            if let (Some(deviations), Some(deviation)) = (deviations.as_mut(), deviation) {
+                deviations[[row, 0]] = deviation;
+            }
+        }
+        return Prediction::new(means, deviations, kind);
+    }
+    // A custom covariance callback runs on the calling thread, row after row.
     let mut covariance = vec![0.0; fit.scaled_samples.nrows()];
     // Custom covariance callbacks receive `covariance_callback_rows` query rows per call. With one row per
     // call (the default) the callback values come row by row below. Otherwise one cross call and one prior
@@ -780,7 +852,7 @@ fn predict_output(
     let mut callback_block: Option<CallbackBlock> = None;
     for row in 0..samples.nrows() {
         let query = queries.slice_axis(ndarray::Axis(0), ndarray::Slice::from(row..row + 1));
-        if fit.callbacks.covariance.is_some() && callback_rows > 1 && row % callback_rows == 0 {
+        if callback_rows > 1 && row % callback_rows == 0 {
             let end = (row + callback_rows).min(samples.nrows());
             callback_block = Some(CallbackBlock::evaluate(
                 fit,
@@ -795,7 +867,7 @@ fn predict_output(
                 .iter_mut()
                 .zip(block.cross.column(row - block.first_row))
                 .for_each(|(target, &value)| *target = value);
-        } else if fit.callbacks.covariance.is_some() {
+        } else {
             let cross = checked_covariance(
                 fit.scaled_samples.view(),
                 query,
@@ -808,71 +880,172 @@ fn predict_output(
                 .iter_mut()
                 .zip(cross.iter())
                 .for_each(|(target, &value)| *target = value);
-        } else {
-            let amplitude = fit.options.signal_standard_deviation.unwrap_or(1.0).powi(2);
-            let query_row = &query_values[row * dimensions..(row + 1) * dimensions];
-            for (target, training_row) in
-                covariance.iter_mut().zip(training.chunks_exact(dimensions))
-            {
-                *target = prediction_kernel(
-                    fit.options.kernel,
-                    fit.options.rational_quadratic_alpha,
-                    training_row,
-                    query_row,
-                    scales,
-                ) * amplitude;
-            }
         }
-        let correction: f64 = covariance
-            .iter()
-            .zip(alpha)
-            .map(|(&value, &weight)| value * weight)
-            .sum();
-        let (Some(kind), Some(deviations)) = (kind, deviations.as_mut()) else {
-            means[[row, 0]] += correction;
-            continue;
-        };
-        let prior = if let Some(prior) = callback_block.as_ref().and_then(|block| block.prior(row))
-        {
-            prior
-        } else if fit.callbacks.covariance.is_some() {
-            checked_covariance(
-                query,
-                query,
-                fit.length_scales.view(),
-                &fit.options,
-                &fit.callbacks,
-                true,
-            )?[[0, 0]]
-        } else {
-            fit.signal_standard_deviation
-                .ok_or_else(|| {
-                    DesignOptError::Numerical(
-                        "built-in covariance has no resolved signal standard deviation".into(),
-                    )
-                })?
-                .powi(2)
-        };
-        let projection = forward_substitution_norm(lower, &mut covariance);
-        let variance = prior - projection;
-        // Both covariance terms use squared response units. A unit floor would change errors when response units change.
-        // This preserves the established relative roundoff allowance without asserting a bound for an ill-conditioned solve.
-        let tolerance = (256.0 * f64::EPSILON) * prior.abs().max(projection.abs());
-        if !variance.is_finite() || variance < -tolerance {
-            return Err(DesignOptError::Numerical(format!(
-                "Gaussian-process posterior variance is invalid: {variance}"
-            )));
-        }
-        let variance = variance.max(0.0)
-            + if kind == UncertaintyKind::Response {
-                fit.noise
-            } else {
-                0.0
-            };
+        let (correction, deviation) =
+            condition_row(&mut covariance, alpha, lower, kind, fit.noise, || {
+                if let Some(prior) = callback_block.as_ref().and_then(|block| block.prior(row)) {
+                    return Ok(prior);
+                }
+                Ok(checked_covariance(
+                    query,
+                    query,
+                    fit.length_scales.view(),
+                    &fit.options,
+                    &fit.callbacks,
+                    true,
+                )?[[0, 0]])
+            })?;
         means[[row, 0]] += correction;
-        deviations[[row, 0]] = variance.sqrt();
+        if let (Some(deviations), Some(deviation)) = (deviations.as_mut(), deviation) {
+            deviations[[row, 0]] = deviation;
+        }
     }
     Prediction::new(means, deviations, kind)
+}
+
+/// Condition one query row from its cross covariance. Return the mean correction `k'alpha` and, for
+/// `Some(kind)`, the deviation of that kind. `prior` returns the prior variance of the row; it runs only
+/// when a deviation is requested, after the mean correction, as the callback order of the serial loop requires.
+///
+/// Inputs: `covariance` holds the cross covariance `k` (one finite value per training row) and holds
+/// `L^-1 k` on return when a deviation is requested; `alpha` and `lower` are the fitted weights and the
+/// column-major lower Cholesky factor; `noise` is the observation noise variance.
+/// Output: the correction and the optional deviation, or a numerical error for a posterior variance
+/// below the roundoff allowance `256*EPSILON*max(|prior|, |projection|)` or a nonfinite variance.
+fn condition_row(
+    covariance: &mut [f64],
+    alpha: &[f64],
+    lower: &[f64],
+    kind: Option<UncertaintyKind>,
+    noise: f64,
+    prior: impl FnOnce() -> Result<f64>,
+) -> Result<(f64, Option<f64>)> {
+    let correction: f64 = covariance
+        .iter()
+        .zip(alpha)
+        .map(|(&value, &weight)| value * weight)
+        .sum();
+    let Some(kind) = kind else {
+        return Ok((correction, None));
+    };
+    let prior = prior()?;
+    let projection = forward_substitution_norm(lower, covariance);
+    let variance = prior - projection;
+    // Both covariance terms use squared response units. A unit floor would change errors when response units change.
+    // This preserves the established relative roundoff allowance without asserting a bound for an ill-conditioned solve.
+    let tolerance = (256.0 * f64::EPSILON) * prior.abs().max(projection.abs());
+    if !variance.is_finite() || variance < -tolerance {
+        return Err(DesignOptError::Numerical(format!(
+            "Gaussian-process posterior variance is invalid: {variance}"
+        )));
+    }
+    let variance = variance.max(0.0)
+        + if kind == UncertaintyKind::Response {
+            noise
+        } else {
+            0.0
+        };
+    Ok((correction, Some(variance.sqrt())))
+}
+
+/// Read-only data of one fitted output with a built-in covariance, for conditioning query rows.
+/// It holds only slices and plain values, not the `Rc` fields of the fit, so any thread can use it.
+struct BuiltinConditioning<'a> {
+    kernel: GaussianKernel,
+    /// Rational-quadratic shape of the fit. Other kernels ignore it.
+    shape: f64,
+    /// Signal variance that multiplies every unit-signal kernel value.
+    amplitude: f64,
+    /// Prior variance of a query row, or `None` when the fit has no resolved signal deviation.
+    prior: Option<f64>,
+    /// Observation noise variance.
+    noise: f64,
+    /// Training rows in fitted coordinates, row-major, one row per training observation.
+    training: &'a [f64],
+    scales: &'a [f64],
+    lower: &'a [f64],
+    alpha: &'a [f64],
+}
+
+impl BuiltinConditioning<'_> {
+    /// Return the approximate multiply-add count of one query row: the kernel values, plus the forward
+    /// substitution when a deviation is requested. `row_chunks` uses it to size the chunks.
+    fn row_work(&self, with_deviation: bool) -> usize {
+        let rows = self.alpha.len();
+        let kernel = rows * (self.scales.len() + 1);
+        if with_deviation {
+            kernel + rows * rows / 2
+        } else {
+            kernel
+        }
+    }
+
+    /// Condition the query rows `rows` of `queries` (fitted coordinates, row-major) in row order.
+    /// Return one `(correction, deviation)` pair per row, or the first error in row order.
+    /// One covariance buffer serves all rows of the chunk; every row overwrites all of its entries.
+    fn condition_rows(
+        &self,
+        queries: &[f64],
+        rows: Range<usize>,
+        kind: Option<UncertaintyKind>,
+    ) -> Result<Vec<(f64, Option<f64>)>> {
+        let dimensions = self.scales.len();
+        let mut covariance = vec![0.0; self.alpha.len()];
+        rows.map(|row| {
+            let query = &queries[row * dimensions..(row + 1) * dimensions];
+            for (target, training_row) in covariance
+                .iter_mut()
+                .zip(self.training.chunks_exact(dimensions))
+            {
+                *target =
+                    prediction_kernel(self.kernel, self.shape, training_row, query, self.scales)
+                        * self.amplitude;
+            }
+            condition_row(
+                &mut covariance,
+                self.alpha,
+                self.lower,
+                kind,
+                self.noise,
+                || {
+                    self.prior.ok_or_else(|| {
+                        DesignOptError::Numerical(
+                            "built-in covariance has no resolved signal standard deviation".into(),
+                        )
+                    })
+                },
+            )
+        })
+        .collect()
+    }
+}
+
+/// Smallest multiply-add count of one row chunk on a thread: about 0.3 to 1 ms of work in a release build.
+/// Smaller batches run on the calling thread. With 40 training rows in three dimensions, a batch of
+/// 1094 rows or more is split; with 200 training rows, a batch of 52 rows or more.
+/// Starting a thread costs some tens of microseconds on an idle computer. On an oversubscribed computer a
+/// new thread can wait for milliseconds before it runs. In a measurement on such a computer, chunks of about
+/// 0.3 ms made a 1000-row batch up to ten times slower than the serial loop. With this size, the batches of
+/// that measurement ran serially or 1.6 to 2.3 times faster with three workers.
+const MINIMUM_CHUNK_WORK: usize = 1 << 19;
+
+/// Split `rows` query rows into contiguous chunks for `workers` threads.
+/// Input: the row count, the approximate work of one row (see `BuiltinConditioning::row_work`), and the worker count.
+/// Output: chunks that cover `0..rows` in order. One worker, or a batch with too little work, gives one chunk
+/// (none for no rows), which `try_map_ordered` runs on the calling thread. Otherwise each chunk holds at least
+/// `MINIMUM_CHUNK_WORK` operations, and about four chunks per worker balance the load when threads run at
+/// different speeds. The chunks change only the schedule, never a value.
+fn row_chunks(rows: usize, row_work: usize, workers: WorkerCount) -> Vec<Range<usize>> {
+    let minimum = MINIMUM_CHUNK_WORK.div_ceil(row_work.max(1));
+    let size = if workers.is_serial() || rows < 2 * minimum {
+        rows
+    } else {
+        minimum.max(rows.div_ceil(4 * workers.get()))
+    };
+    (0..rows)
+        .step_by(size.max(1))
+        .map(|start| start..(start + size).min(rows))
+        .collect()
 }
 
 /// Custom covariance values of one block of query rows, from one cross call and an optional prior call.

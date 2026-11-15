@@ -1315,6 +1315,12 @@ During prediction a covariance callback receives one query row per call by defau
 The Gaussian option `covariance_callback_rows=b` sends up to `b` query rows per cross call and per prior call.
 The prior call returns `b` by `b` values, of which only the diagonal is used. A row-independent callback gives the same predictions.
 A callback that depends on the call shape can give other values or errors, so the default stays one row.
+The Gaussian option `workers` (a positive integer, default 1) is the largest number of native threads of one fit
+and one prediction. Native threads run the kernel and trend candidates of the family search, the optimizer starts,
+and the query rows of a built-in covariance. The outputs are merged in the serial order, so every value, score,
+counter, history, and error is the same for every count. Only elapsed times change.
+A Python covariance, trend, or covariance optimizer keeps the fits on the calling thread.
+A Python selection loss always runs on the calling thread, in candidate order. No worker thread holds a Python object.
 
 `predict(..., outputs=[...])` conditions only the requested outputs where the family supports it, also with `latent=True`.
 `predict(..., uncertainty=False)` returns means without deviations. A Gaussian process then solves no posterior variance,

@@ -77,6 +77,13 @@ fn optimization(
     Ok(())
 }
 
+/// Parse the positive thread count of the native fitting and prediction loops. Zero is an input error.
+/// The count changes only the schedule, never a result (see `GaussianProcessOptions::workers`).
+fn workers(value: &Value) -> BridgeResult<designopt_core::parallel::WorkerCount> {
+    designopt_core::parallel::WorkerCount::new(checked_extract::<usize>(value)?)
+        .ok_or_else(|| BridgeError::invalid("Gaussian-process workers must be positive"))
+}
+
 /// Parse typed nonrecursive recovery settings. Shared standardization and recovery policy cannot be overridden.
 fn fallback(dictionary: &Value) -> BridgeResult<designopt_surrogate::GaussianFallbackOptions> {
     let mut result = designopt_surrogate::GaussianFallbackOptions::default();
@@ -225,6 +232,7 @@ pub(super) fn construct_model(dictionary: Option<&Value>) -> BridgeResult<Native
                 "covariance_callback_rows" => {
                     options.covariance_callback_rows = checked_extract(value)?
                 }
+                "workers" => options.workers = workers(value)?,
                 _ => {
                     return Err(BridgeError::invalid(format!(
                         "unknown Gaussian-process option: {name}"

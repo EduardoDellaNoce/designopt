@@ -5,6 +5,7 @@
 //! Continuous coordinates are unconstrained. Positivity comes from exponentials, including the noise offset.
 
 use super::*;
+use designopt_core::parallel::map_ordered;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -85,7 +86,8 @@ fn profile(
     for row in 0..covariance.nrows() {
         covariance[(row, row)] += settings.noise * settings.noise;
     }
-    let factor = Cholesky::new(covariance).ok_or_else(|| {
+    // The tiled factorization gives the bits and the failures of `Cholesky::new`, in less time.
+    let factor = gaussian_cholesky::cholesky(covariance).ok_or_else(|| {
         DesignOptError::Numerical("covariance Cholesky factorization failed".into())
     })?;
     let lower = factor.l_dirty();
@@ -623,7 +625,32 @@ pub(super) fn fit_output(
     ))
 }
 
+/// Read-only inputs that every optimizer start of one hyperparameter search shares.
+/// They hold no callback handle, so a start on another thread can borrow them.
+#[derive(Clone, Copy)]
+struct SearchInputs<'a> {
+    x: &'a Array2<f64>,
+    h: &'a DMatrix<f64>,
+    y: &'a DMatrix<f64>,
+    options: &'a GaussianProcessOptions,
+    initial: &'a Settings,
+    coordinates: &'a [GaussianLogParameter],
+    /// Number of starts of the search, reported to each optimizer call.
+    starts: usize,
+}
+
 /// Invoke every meaningful seeded start. Only independently validated converged candidates can win.
+///
+/// Behavior: start 0 begins at the data-based `origin`; later starts begin at seeded random points
+/// (`start_points`). Each start runs the optimizer and validates its candidate (`run_start`). The search
+/// then merges the starts in start order (`StartMerge`): the counters add up, and the first start with the
+/// strictly lowest validated likelihood wins. The first start that ends with an error stops the search.
+/// `work` receives the likelihood evaluations, the optional history, and the optimizer evidence.
+///
+/// With `options.workers > 1`, several starts, and no custom covariance, trend, or optimizer, the starts run
+/// on scoped threads. Each start then owns its objective, its likelihood cache, and its work record, and reads
+/// only the shared inputs, so the starts are independent. The merge in start order gives the values, counters,
+/// history, and error of the serial loop. Starts after a failed start can run, but the merge ignores them.
 #[expect(
     clippy::too_many_arguments,
     reason = "keep covariance inputs, coordinate meanings, and work evidence visible"
@@ -648,190 +675,75 @@ fn optimize(
         )
     });
     let starts = if varies { options.optimizer_starts } else { 1 };
-    let mut generator = ChaCha8Rng::seed_from_u64(options.seed);
+    let (points, draw_error) =
+        start_points(origin, coordinates, initial, spread, starts, options.seed);
     let name = callbacks
         .optimizer
         .as_ref()
         .map_or("native_bfgs", |c| c.0.as_str())
         .to_owned();
-    let mut evidence = GaussianCovarianceOptimizerDiagnostics {
-        name,
-        coordinates: coordinates.to_vec(),
-        trials: Vec::with_capacity(starts),
-        accepted_start: None,
-        actual_optimizer_calls: 0,
-        actual_objective_calls: 0,
-        actual_gradient_calls: 0,
-        validated_candidates: 0,
+    let mut merge = StartMerge {
+        evidence: GaussianCovarianceOptimizerDiagnostics {
+            name,
+            coordinates: coordinates.to_vec(),
+            trials: Vec::with_capacity(starts),
+            accepted_start: None,
+            actual_optimizer_calls: 0,
+            actual_objective_calls: 0,
+            actual_gradient_calls: 0,
+            validated_candidates: 0,
+        },
+        best: None,
+        numerical_rejection: false,
+        custom_optimizer: callbacks.optimizer.is_some(),
     };
-    let mut best: Option<(Settings, Profile)> = None;
-    let mut numerical_rejection = false;
-    for start_index in 0..starts {
-        let mut point = origin.clone();
-        if start_index > 0 {
-            for (index, coordinate) in coordinates.iter().enumerate() {
-                point[index] = match coordinate {
-                    GaussianLogParameter::LengthScale { .. } => {
-                        generator.random_range(1e-3_f64.ln()..1e3_f64.ln())
-                    }
-                    GaussianLogParameter::NoiseStandardDeviationOffset => {
-                        let upper = (10.0 * spread).max(1e-3);
-                        if !upper.is_finite() {
-                            return Err(DesignOptError::InvalidInput("GP noise-start range exceeds the finite numerical range; rescale the responses".into()));
-                        }
-                        let sigma = generator.random_range(1e-4_f64.ln()..upper.ln()).exp();
-                        (sigma - initial.lower).max(1e-3).ln()
-                    }
-                    _ => point[index],
-                };
-            }
-        }
-        let mut objective = Objective {
-            x,
-            h,
-            y,
-            options,
-            callbacks,
-            initial,
-            coordinates,
-            work,
-            cache: None,
-            start: point.clone(),
-            start_value: None,
-            calls: 0,
-            gradient_calls: 0,
-        };
-        let result = {
-            let mut problem = GaussianCovarianceProblem {
-                objective: &mut objective,
-                initial: point.view(),
-                coordinates,
-                noise_standard_deviation_lower_bound: initial.lower,
-                analytic_gradient: callbacks.covariance.is_none(),
+    let inputs = SearchInputs {
+        x,
+        h,
+        y,
+        options,
+        initial,
+        coordinates,
+        starts,
+    };
+    if callbacks.fits_natively() && !options.workers.is_serial() && points.len() > 1 {
+        // Each start owns its objective, cache, and work record, so the starts are independent.
+        let retain_history = work.history.is_some();
+        let runs = map_ordered(options.workers, &points, |start_index, point| {
+            let mut start_work = FitWork::new(retain_history);
+            let run = run_start(
+                inputs,
+                &GaussianCallbacks::default(),
                 start_index,
-                start_count: starts,
-                maximum_iterations: options.maximum_search_iterations,
-                step_tolerance: options.search_step_tolerance,
-            };
-            if let Some((_, provider)) = &callbacks.optimizer {
-                provider
-                    .try_borrow_mut()
-                    .map_err(|_| {
-                        DesignOptError::InvalidInput(
-                            "covariance optimizer is already borrowed by another fit".into(),
-                        )
-                    })?
-                    .optimize(&mut problem)
-            } else {
-                native_bfgs(&mut problem)
-            }
-        };
-        evidence.actual_optimizer_calls += 1;
-        evidence.actual_objective_calls += objective.calls;
-        evidence.actual_gradient_calls += objective.gradient_calls;
-        let solution = match result {
-            Ok(solution) => solution,
-            Err(error) => {
-                objective.work.callback_error = callbacks.optimizer.is_some();
-                objective.work.optimizer = Some(evidence);
-                return Err(error);
-            }
-        };
-        if let Some(parameters) = &solution.log_parameters {
-            validate_parameters(parameters.view(), coordinates.len())?;
-        }
-        let mut recomputed = None;
-        let mut rejection = None;
-        let mut accepted = false;
-        if solution.status != GaussianOptimizerStatus::Nonconverged {
-            let parameters = solution.log_parameters.as_ref().ok_or_else(|| {
-                DesignOptError::InvalidInput(
-                    "a converged covariance optimizer must return logarithmic parameters".into(),
-                )
-            })?;
-            evidence.validated_candidates += 1;
-            let decoded = decode(parameters.view(), coordinates, initial);
-            let invalid_decode = decoded.is_none();
-            let candidate =
-                decoded
-                    .ok_or_else(|| {
-                        DesignOptError::Numerical(
-                "covariance optimizer returned settings outside the positive finite range".into())
-                    })
-                    .and_then(|settings| {
-                        // The native solver returns a point that it has just evaluated. Its cached fit is the
-                        // same deterministic computation, so the driver reuses it. A custom optimizer's claim
-                        // is always recomputed, so its check stays independent of the provider's calls.
-                        if callbacks.optimizer.is_none()
-                            && let Some(reused) = objective.take_validated_fit(parameters.view())
-                        {
-                            return reused;
-                        }
-                        objective.work.evaluations += 1;
-                        profile(x, h, y, options, callbacks, &settings).and_then(|fit| {
-                            if callbacks.covariance.is_none()
-                                && !finite_gradient(x, options, &settings, &fit, coordinates)
-                            {
-                                Err(DesignOptError::Numerical(
-                                    "profiled likelihood gradient is not finite".into(),
-                                ))
-                            } else {
-                                Ok((settings, fit))
-                            }
-                        })
-                    });
-            match candidate {
-                Ok((settings, fit)) => {
-                    recomputed = Some(fit.value);
-                    accepted = solution.reported_objective.is_none_or(|v| v.is_finite());
-                    if solution.status == GaussianOptimizerStatus::LineSearchStopped {
-                        // This driver comparison is independent of the provider's claimed value.
-                        let start_value = if let Some(value) = objective.start_value {
-                            value
-                        } else {
-                            // A provider need not query its start. Count this driver comparison without adding a trajectory entry.
-                            let history = objective.work.history.take();
-                            let evaluated = objective.cached_value(point.view());
-                            objective.work.history = history;
-                            evaluated?
-                        };
-                        accepted &= fit.value < start_value;
-                    }
-                    if accepted {
-                        if let Some(history) = &mut objective.work.history {
-                            history.push(fit.value);
-                        }
-                        if best
-                            .as_ref()
-                            .is_none_or(|(_, previous)| fit.value < previous.value)
-                        {
-                            best = Some((settings, fit));
-                            evidence.accepted_start = Some(start_index);
-                        }
-                    } else {
-                        rejection =
-                            Some("nonfinite report or line-search stop without improvement".into());
-                    }
-                }
-                Err(DesignOptError::Numerical(message)) => {
-                    // A provider's unrepresentable result is nonconvergence, distinct from a valid setting's numerical fit failure.
-                    numerical_rejection |= !invalid_decode;
-                    rejection = Some(message);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        evidence.trials.push(GaussianCovarianceOptimizerTrial {
-            start_index,
-            initial_log_parameters: point,
-            solution,
-            actual_objective_calls: objective.calls,
-            actual_gradient_calls: objective.gradient_calls,
-            recomputed_objective: recomputed,
-            numerical_rejection: rejection,
-            accepted,
+                point,
+                &mut start_work,
+            );
+            (start_work, run)
         });
+        for (start_index, (start_work, run)) in runs.into_iter().enumerate() {
+            // Evaluations add up and histories join in start order, as one shared record fills serially.
+            work.evaluations += start_work.evaluations;
+            if let (Some(history), Some(start_history)) = (&mut work.history, start_work.history) {
+                history.extend(start_history);
+            }
+            merge.add(start_index, run, work)?;
+        }
+    } else {
+        // The serial loop: one start after the other on the calling thread, which callbacks of the caller need.
+        for (start_index, point) in points.iter().enumerate() {
+            let run = run_start(inputs, callbacks, start_index, point, work);
+            merge.add(start_index, run, work)?;
+        }
     }
+    if let Some(error) = draw_error {
+        return Err(error);
+    }
+    let StartMerge {
+        evidence,
+        best,
+        numerical_rejection,
+        ..
+    } = merge;
     work.optimizer = Some(evidence);
     if let Some(best) = best {
         work.termination = HyperparameterTermination::OptimizerConverged;
@@ -848,6 +760,324 @@ fn optimize(
         } else {
             "covariance optimizer did not converge from any configured start".into()
         }))
+    }
+}
+
+/// Draw the start points of a search in start order from one stream seeded with `seed`.
+///
+/// Start 0 is the data-based `origin`. Every later start draws each length-scale logarithm uniformly in
+/// `[ln 1e-3, ln 1e3)` and the noise deviation log-uniformly in `[1e-4, max(10 spread, 1e-3))`, then stores
+/// the logarithm of its offset above the lower bound `initial.lower` (at least `ln 1e-3`). Other coordinates
+/// keep their origin values. The draws do not depend on any optimizer result, so drawing all points before
+/// the first start gives the same stream and the same points as drawing each point at the top of its start.
+///
+/// Output: the points of the starts that can begin, and the input error of a noise range that leaves the
+/// finite numerical range. That error belongs to start 1, so the search returns it after start 0.
+fn start_points(
+    origin: &Array1<f64>,
+    coordinates: &[GaussianLogParameter],
+    initial: &Settings,
+    spread: f64,
+    starts: usize,
+    seed: u64,
+) -> (Vec<Array1<f64>>, Option<DesignOptError>) {
+    let mut generator = ChaCha8Rng::seed_from_u64(seed);
+    let mut points = vec![origin.clone()];
+    for _ in 1..starts {
+        let mut point = origin.clone();
+        for (index, coordinate) in coordinates.iter().enumerate() {
+            point[index] = match coordinate {
+                GaussianLogParameter::LengthScale { .. } => {
+                    generator.random_range(1e-3_f64.ln()..1e3_f64.ln())
+                }
+                GaussianLogParameter::NoiseStandardDeviationOffset => {
+                    let upper = (10.0 * spread).max(1e-3);
+                    if !upper.is_finite() {
+                        return (points, Some(DesignOptError::InvalidInput("GP noise-start range exceeds the finite numerical range; rescale the responses".into())));
+                    }
+                    let sigma = generator.random_range(1e-4_f64.ln()..upper.ln()).exp();
+                    (sigma - initial.lower).max(1e-3).ln()
+                }
+                _ => point[index],
+            };
+        }
+        points.push(point);
+    }
+    (points, None)
+}
+
+/// What one optimizer start reports to the search before the merge in start order.
+struct StartRun {
+    /// Objective and gradient requests that the optimizer made through the controlled objective.
+    objective_calls: usize,
+    gradient_calls: usize,
+    /// The finished trial, or the error that stops the search at this start.
+    outcome: std::result::Result<FinishedStart, StartStop>,
+}
+
+/// A start that produced a trial record.
+struct FinishedStart {
+    trial: GaussianCovarianceOptimizerTrial,
+    /// The optimizer reported a candidate, so the driver validated it.
+    validated: bool,
+    /// The validated settings and fit when the trial was accepted.
+    candidate: Option<(Settings, Profile)>,
+    /// A valid decoded setting failed its numerical likelihood validation.
+    numerical_rejection: bool,
+}
+
+/// The error that stops the search at one start.
+enum StartStop {
+    /// The optimizer returned an error. The search keeps its evidence and returns the error.
+    Optimizer(DesignOptError),
+    /// A driver check returned an error that is not a numerical rejection. The search returns it without evidence.
+    Check(DesignOptError),
+}
+
+/// Run one optimizer start from `point` and validate its reported candidate.
+///
+/// Inputs: the shared search inputs, the callbacks of the fit, the start index, the start point (finite
+/// logarithms in coordinate order), and the work record that counts likelihood evaluations and history.
+/// Output: the request counts and how the start ended. A converged or line-search-stopped report is
+/// recomputed (or reused from the native solver's cache) and must have a finite likelihood and, for a built-in
+/// covariance, a finite gradient. A line-search stop must also improve strictly on the start value.
+/// An accepted candidate adds its likelihood to the history.
+fn run_start(
+    inputs: SearchInputs<'_>,
+    callbacks: &GaussianCallbacks,
+    start_index: usize,
+    point: &Array1<f64>,
+    work: &mut FitWork,
+) -> StartRun {
+    let SearchInputs {
+        x,
+        h,
+        y,
+        options,
+        initial,
+        coordinates,
+        starts,
+    } = inputs;
+    let mut objective = Objective {
+        x,
+        h,
+        y,
+        options,
+        callbacks,
+        initial,
+        coordinates,
+        work,
+        cache: None,
+        start: point.clone(),
+        start_value: None,
+        calls: 0,
+        gradient_calls: 0,
+    };
+    let result = {
+        let mut problem = GaussianCovarianceProblem {
+            objective: &mut objective,
+            initial: point.view(),
+            coordinates,
+            noise_standard_deviation_lower_bound: initial.lower,
+            analytic_gradient: callbacks.covariance.is_none(),
+            start_index,
+            start_count: starts,
+            maximum_iterations: options.maximum_search_iterations,
+            step_tolerance: options.search_step_tolerance,
+        };
+        if let Some((_, provider)) = &callbacks.optimizer {
+            match provider.try_borrow_mut() {
+                Ok(mut provider) => provider.optimize(&mut problem),
+                Err(_) => {
+                    return StartRun {
+                        objective_calls: 0,
+                        gradient_calls: 0,
+                        outcome: Err(StartStop::Check(DesignOptError::InvalidInput(
+                            "covariance optimizer is already borrowed by another fit".into(),
+                        ))),
+                    };
+                }
+            }
+        } else {
+            native_bfgs(&mut problem)
+        }
+    };
+    let (objective_calls, gradient_calls) = (objective.calls, objective.gradient_calls);
+    let outcome = match result {
+        Ok(solution) => validate_start(
+            inputs,
+            callbacks,
+            start_index,
+            point,
+            solution,
+            &mut objective,
+        )
+        .map_err(StartStop::Check),
+        Err(error) => Err(StartStop::Optimizer(error)),
+    };
+    StartRun {
+        objective_calls,
+        gradient_calls,
+        outcome,
+    }
+}
+
+/// Validate the report of one optimizer start and build its trial record. See `run_start`.
+/// The errors are driver-check errors: invalid reported parameters and nonnumerical likelihood errors.
+fn validate_start(
+    inputs: SearchInputs<'_>,
+    callbacks: &GaussianCallbacks,
+    start_index: usize,
+    point: &Array1<f64>,
+    solution: crate::GaussianCovarianceSolution,
+    objective: &mut Objective<'_>,
+) -> Result<FinishedStart> {
+    let SearchInputs {
+        x,
+        h,
+        y,
+        options,
+        initial,
+        coordinates,
+        ..
+    } = inputs;
+    if let Some(parameters) = &solution.log_parameters {
+        validate_parameters(parameters.view(), coordinates.len())?;
+    }
+    let mut recomputed = None;
+    let mut rejection = None;
+    let mut accepted = false;
+    let mut accepted_candidate = None;
+    let mut numerical_rejection = false;
+    let validated = solution.status != GaussianOptimizerStatus::Nonconverged;
+    if validated {
+        let parameters = solution.log_parameters.as_ref().ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "a converged covariance optimizer must return logarithmic parameters".into(),
+            )
+        })?;
+        let decoded = decode(parameters.view(), coordinates, initial);
+        let invalid_decode = decoded.is_none();
+        let candidate = decoded
+            .ok_or_else(|| {
+                DesignOptError::Numerical(
+                    "covariance optimizer returned settings outside the positive finite range"
+                        .into(),
+                )
+            })
+            .and_then(|settings| {
+                // The native solver returns a point that it has just evaluated. Its cached fit is the
+                // same deterministic computation, so the driver reuses it. A custom optimizer's claim
+                // is always recomputed, so its check stays independent of the provider's calls.
+                if callbacks.optimizer.is_none()
+                    && let Some(reused) = objective.take_validated_fit(parameters.view())
+                {
+                    return reused;
+                }
+                objective.work.evaluations += 1;
+                profile(x, h, y, options, callbacks, &settings).and_then(|fit| {
+                    if callbacks.covariance.is_none()
+                        && !finite_gradient(x, options, &settings, &fit, coordinates)
+                    {
+                        Err(DesignOptError::Numerical(
+                            "profiled likelihood gradient is not finite".into(),
+                        ))
+                    } else {
+                        Ok((settings, fit))
+                    }
+                })
+            });
+        match candidate {
+            Ok((settings, fit)) => {
+                recomputed = Some(fit.value);
+                accepted = solution.reported_objective.is_none_or(|v| v.is_finite());
+                if solution.status == GaussianOptimizerStatus::LineSearchStopped {
+                    // This driver comparison is independent of the provider's claimed value.
+                    let start_value = if let Some(value) = objective.start_value {
+                        value
+                    } else {
+                        // A provider need not query its start. Count this driver comparison without adding a trajectory entry.
+                        let history = objective.work.history.take();
+                        let evaluated = objective.cached_value(point.view());
+                        objective.work.history = history;
+                        evaluated?
+                    };
+                    accepted &= fit.value < start_value;
+                }
+                if accepted {
+                    if let Some(history) = &mut objective.work.history {
+                        history.push(fit.value);
+                    }
+                    accepted_candidate = Some((settings, fit));
+                } else {
+                    rejection =
+                        Some("nonfinite report or line-search stop without improvement".into());
+                }
+            }
+            Err(DesignOptError::Numerical(message)) => {
+                // A provider's unrepresentable result is nonconvergence, distinct from a valid setting's numerical fit failure.
+                numerical_rejection = !invalid_decode;
+                rejection = Some(message);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(FinishedStart {
+        trial: GaussianCovarianceOptimizerTrial {
+            start_index,
+            initial_log_parameters: point.clone(),
+            solution,
+            actual_objective_calls: objective.calls,
+            actual_gradient_calls: objective.gradient_calls,
+            recomputed_objective: recomputed,
+            numerical_rejection: rejection,
+            accepted,
+        },
+        validated,
+        candidate: accepted_candidate,
+        numerical_rejection,
+    })
+}
+
+/// The merged result of the optimizer starts of one search, filled in start order.
+struct StartMerge {
+    evidence: GaussianCovarianceOptimizerDiagnostics,
+    best: Option<(Settings, Profile)>,
+    numerical_rejection: bool,
+    /// A custom optimizer reported the error of a start, which marks a callback error for the recovery policy.
+    custom_optimizer: bool,
+}
+
+impl StartMerge {
+    /// Add the report of start `start_index`. An accepted candidate replaces the best one only with a strictly
+    /// lower likelihood, so ties keep the earliest start. Return the error that stops the search: an optimizer
+    /// error keeps the evidence so far in `work`, and a check error returns without evidence.
+    fn add(&mut self, start_index: usize, run: StartRun, work: &mut FitWork) -> Result<()> {
+        self.evidence.actual_optimizer_calls += 1;
+        self.evidence.actual_objective_calls += run.objective_calls;
+        self.evidence.actual_gradient_calls += run.gradient_calls;
+        let finished = match run.outcome {
+            Ok(finished) => finished,
+            Err(StartStop::Optimizer(error)) => {
+                work.callback_error = self.custom_optimizer;
+                work.optimizer = Some(self.evidence.clone());
+                return Err(error);
+            }
+            Err(StartStop::Check(error)) => return Err(error),
+        };
+        self.evidence.validated_candidates += usize::from(finished.validated);
+        self.numerical_rejection |= finished.numerical_rejection;
+        if let Some((settings, fit)) = finished.candidate
+            && self
+                .best
+                .as_ref()
+                .is_none_or(|(_, previous)| fit.value < previous.value)
+        {
+            self.best = Some((settings, fit));
+            self.evidence.accepted_start = Some(start_index);
+        }
+        self.evidence.trials.push(finished.trial);
+        Ok(())
     }
 }
 
@@ -1059,6 +1289,14 @@ fn score(
 
 /// Choose one output's kernel and basis by complete out-of-fold loss. Reserve the final fit in the per-output budget.
 /// Failed scoring fits stop that pair and score infinity. Ties and all-failed searches keep the first pair.
+///
+/// Inputs: the options, the callbacks, the accepted rows `x`, the one-column `response`, and the optional
+/// normalized scoring weights. Output: the options of the selected pair, one score per pair in pair order,
+/// and the number of scoring fits.
+/// Each pair fits its folds (`held_out_means`) and then receives its score (`FamilySearch::record`).
+/// With `options.workers > 1` and no custom covariance, trend, or optimizer, the pairs fit their folds on
+/// scoped threads, and the scores follow in pair order on the calling thread. The selection, the scores,
+/// the fit count, the selection-loss calls, and the first error are then those of the serial loop.
 pub(super) fn select_output_family(
     options: &GaussianProcessOptions,
     callbacks: &GaussianCallbacks,
@@ -1133,67 +1371,153 @@ pub(super) fn select_output_family(
         ));
     }
     score(callbacks, response, response, weights)?;
-    let mut scores = Vec::new();
-    let mut fit_count = 0;
-    let mut best = f64::INFINITY;
-    for kernel in kernels {
-        for &basis in &bases {
-            let mut candidate = chosen.clone();
-            candidate.kernel = kernel;
-            candidate.basis = basis;
-            candidate.fit_failure_action = FitFailureAction::Error;
-            let mut prediction = Array2::zeros(response.dim());
-            let mut failure = None;
-            for split in plan.folds() {
-                let training = x.select(ndarray::Axis(0), &split.training_indices);
-                let y = response.select(ndarray::Axis(0), &split.training_indices);
-                let (center, scale) = gp_location_scale(training.view(), candidate.standardize)?;
-                let transformed = Rc::new(transform(training.view(), &center, &scale)?);
-                let mut work = FitWork::new(false);
-                fit_count += 1;
-                let fit = match fit_output(
-                    transformed,
-                    &center,
-                    &scale,
-                    &y,
-                    &candidate,
-                    callbacks,
-                    &mut work,
-                ) {
-                    Ok((fit, _, _)) => fit,
-                    Err(DesignOptError::Numerical(message)) if !work.callback_error => {
-                        failure = Some(message);
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let validation = x.select(ndarray::Axis(0), &split.validation_indices);
-                // Prediction errors remain owned errors. They must not be converted into infinite candidate scores.
-                let result = predict_output_mean(&fit, validation.view())?;
-                for (source, &destination) in split.validation_indices.iter().enumerate() {
-                    prediction[[destination, 0]] = result[[source, 0]];
-                }
-            }
-            let loss = if failure.is_some() {
-                f64::INFINITY
-            } else {
-                score(callbacks, response, &prediction, weights)?
-            };
-            let provenance = callbacks.provenance(&candidate);
-            scores.push(GaussianFamilyScore {
-                kernel: provenance.covariance,
-                basis: provenance.trend,
-                loss,
-                failure,
-            });
-            if loss < best {
-                best = loss;
-                chosen.kernel = kernel;
-                chosen.basis = basis;
-            }
+    let families: Vec<(GaussianKernel, GaussianBasis)> = kernels
+        .iter()
+        .flat_map(|&kernel| bases.iter().map(move |&basis| (kernel, basis)))
+        .collect();
+    let mut template = chosen.clone();
+    template.fit_failure_action = FitFailureAction::Error;
+    let mut search = FamilySearch {
+        chosen,
+        scores: Vec::with_capacity(families.len()),
+        fit_count: 0,
+        best: f64::INFINITY,
+    };
+    if callbacks.fits_natively() && !options.workers.is_serial() {
+        // Each family fits its own folds from read-only data and calls no callback of the caller, so the
+        // families are independent and can run on any thread. Their fits run their starts serially, so the
+        // thread count stays at most `workers`. The scores follow in family order on this thread.
+        template.workers = WorkerCount::ONE;
+        let held_out = map_ordered(options.workers, &families, |_, &family| {
+            held_out_means(
+                &template,
+                family,
+                &GaussianCallbacks::default(),
+                x,
+                response,
+                &plan,
+            )
+        });
+        for (&family, means) in families.iter().zip(held_out) {
+            search.record(family, means?, callbacks, response, weights)?;
+        }
+    } else {
+        // The serial loop: fits and scores alternate in family order, as the callbacks of the caller expect.
+        for &family in &families {
+            let means = held_out_means(&template, family, callbacks, x, response, &plan)?;
+            search.record(family, means, callbacks, response, weights)?;
         }
     }
-    Ok((chosen, scores, fit_count))
+    Ok((search.chosen, search.scores, search.fit_count))
+}
+
+/// The out-of-fold means of one kernel and trend family, before its score.
+struct HeldOutMeans {
+    /// Held-out means in original row order, complete when `failure` is `None`.
+    prediction: Array2<f64>,
+    /// The numerical failure that stopped the folds of this family, if any.
+    failure: Option<String>,
+    /// Scoring fits that this family started, including a failed one.
+    fits: usize,
+}
+
+/// Fit one family on every training fold and predict its validation rows. A numerical fit failure stops
+/// the folds of this family and is returned as its failure. Other errors, including prediction errors, are returned.
+///
+/// Inputs: `template`, the options of every candidate with error as fit-failure action; `family`, the kernel
+/// and trend of this candidate; the callbacks of the fits; the accepted rows `x` and the one-column
+/// `response`; and the validation `plan`. Output: the held-out means, the failure, and the fit count.
+fn held_out_means(
+    template: &GaussianProcessOptions,
+    (kernel, basis): (GaussianKernel, GaussianBasis),
+    callbacks: &GaussianCallbacks,
+    x: &Array2<f64>,
+    response: &Array2<f64>,
+    plan: &ValidationPlan,
+) -> Result<HeldOutMeans> {
+    let mut candidate = template.clone();
+    candidate.kernel = kernel;
+    candidate.basis = basis;
+    let mut means = HeldOutMeans {
+        prediction: Array2::zeros(response.dim()),
+        failure: None,
+        fits: 0,
+    };
+    for split in plan.folds() {
+        let training = x.select(ndarray::Axis(0), &split.training_indices);
+        let y = response.select(ndarray::Axis(0), &split.training_indices);
+        let (center, scale) = gp_location_scale(training.view(), candidate.standardize)?;
+        let transformed = Rc::new(transform(training.view(), &center, &scale)?);
+        let mut work = FitWork::new(false);
+        means.fits += 1;
+        let fit = match fit_output(
+            transformed,
+            &center,
+            &scale,
+            &y,
+            &candidate,
+            callbacks,
+            &mut work,
+        ) {
+            Ok((fit, _, _)) => fit,
+            Err(DesignOptError::Numerical(message)) if !work.callback_error => {
+                means.failure = Some(message);
+                break;
+            }
+            Err(error) => return Err(error),
+        };
+        let validation = x.select(ndarray::Axis(0), &split.validation_indices);
+        // Prediction errors remain owned errors. They must not be converted into infinite candidate scores.
+        let result = predict_output_mean(&fit, validation.view())?;
+        for (source, &destination) in split.validation_indices.iter().enumerate() {
+            means.prediction[[destination, 0]] = result[[source, 0]];
+        }
+    }
+    Ok(means)
+}
+
+/// The scores of the family search and the selected family, filled in family order.
+struct FamilySearch {
+    chosen: GaussianProcessOptions,
+    scores: Vec<GaussianFamilyScore>,
+    fit_count: usize,
+    best: f64,
+}
+
+impl FamilySearch {
+    /// Score the held-out means of one family and keep the first family with the lowest loss.
+    /// A failed family scores positive infinity. The selection loss, when set, runs here on the calling thread.
+    fn record(
+        &mut self,
+        (kernel, basis): (GaussianKernel, GaussianBasis),
+        means: HeldOutMeans,
+        callbacks: &GaussianCallbacks,
+        response: &Array2<f64>,
+        weights: Option<&Array1<f64>>,
+    ) -> Result<()> {
+        self.fit_count += means.fits;
+        let loss = if means.failure.is_some() {
+            f64::INFINITY
+        } else {
+            score(callbacks, response, &means.prediction, weights)?
+        };
+        let mut candidate = self.chosen.clone();
+        candidate.kernel = kernel;
+        candidate.basis = basis;
+        let provenance = callbacks.provenance(&candidate);
+        self.scores.push(GaussianFamilyScore {
+            kernel: provenance.covariance,
+            basis: provenance.trend,
+            loss,
+            failure: means.failure,
+        });
+        if loss < self.best {
+            self.best = loss;
+            self.chosen.kernel = kernel;
+            self.chosen.basis = basis;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

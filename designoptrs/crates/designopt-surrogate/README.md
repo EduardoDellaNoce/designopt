@@ -518,14 +518,25 @@ Every pair keeps its coordinate order and the original half-plus-half averaging.
 The objective reads the fitted factor diagonal directly and reuses its existing coefficient solve.
 Custom covariance callbacks retain their full matrix calls and evaluation order.
 The symmetric route retains the current likelihood formula and its fitted-factor checks.
+The covariance factorization keeps a 4 by 4 tile of entries in registers while it subtracts the earlier columns.
+Each entry still receives its subtractions in the order of the nalgebra column algorithm, so the factor,
+its failures, and every fit keep their bits. Kernel ridge uses the same factorization.
+In a release measurement it was about 1.4 to 2.3 times as fast as `Cholesky::new` from 40 to 1200 rows.
 
-Gaussian prediction conditions each query row alone, in row order, with one reused covariance buffer.
+`GaussianProcessOptions::workers` (default one worker) runs three native loops on scoped threads:
+the kernel and trend candidates of the family search, the optimizer starts of one hyperparameter search,
+and the query rows of a built-in-covariance prediction. The items of each loop are independent,
+and their outputs are merged in the serial order, so every value, score, counter, history, and error stays the same.
+A custom covariance, trend, or optimizer keeps the fits serial. A selection loss runs on the calling thread.
+
+Gaussian prediction conditions each query row alone, with one reused covariance buffer per chunk of rows.
 It computes the posterior projection as `||L^-1 k||^2`, where `L L^T` is the fitted covariance matrix.
 This identity needs one forward substitution instead of a forward and a backward solve.
 Every row uses the same operations whatever the other rows are. A query gets the same bits alone or in a batch,
 and identical queries tie exactly. Acquisition searches that evaluate one row therefore agree with batch scores.
 Built-in kernels sum squared scaled coordinate differences directly when every square is a normal float.
-Subnormal or huge differences use the stable `hypot` distance. Custom covariance callbacks receive one query row per call.
+Subnormal or huge differences use the stable `hypot` distance. Custom covariance callbacks receive one query row per call,
+in row order, on the calling thread.
 `GaussianProcessOptions::covariance_callback_rows` (default 1) can send a block of query rows per callback call.
 Tradeoff: a blocked solve with matrix products is faster for large batches, but its result depends on the batch.
 The squared norm uses compensated summation, because `prior - ||L^-1 k||^2` cancels most digits when the variance is small.

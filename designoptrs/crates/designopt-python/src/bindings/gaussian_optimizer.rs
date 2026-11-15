@@ -538,6 +538,14 @@ pub(super) fn construct_model(dictionary: Option<&Bound<'_, PyDict>>) -> PyResul
                 "covariance_callback_rows" => {
                     options.covariance_callback_rows = checked_extract(&value)?
                 }
+                // The native loops run on worker threads only without Python callbacks, so no worker holds a Python object.
+                "workers" => {
+                    options.workers =
+                        designopt_core::parallel::WorkerCount::new(checked_extract(&value)?)
+                            .ok_or_else(|| {
+                                PyValueError::new_err("Gaussian-process workers must be positive")
+                            })?
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown Gaussian-process option: {name}"

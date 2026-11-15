@@ -491,6 +491,7 @@ class GaussianProcessOptions(TypedDict, total=False):
     maximum_model_selection_fits: int
     retain_history: bool
     covariance_callback_rows: int
+    workers: int
 
 class RadialBasisOptions(TypedDict, total=False):
     """Control native radial interpolation or smoothing and its polynomial tail."""

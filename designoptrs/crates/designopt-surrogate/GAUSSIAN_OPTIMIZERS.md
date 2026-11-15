@@ -90,6 +90,12 @@ Noise draws range from `1e-4` to `max(1e-3, 10 sample_std(y))` before offset enc
 Shape and signal retain their first-start values.
 Only shape or signal optimization therefore uses one start.
 The seed uses native ChaCha8 and does not reproduce NumPy's random sequence.
+The driver draws all start points before the first start. The draws do not depend on any optimizer result,
+so the points are the same as when each start draws its own point.
+With `GaussianProcessOptions::workers` above one, the native optimizer, and a built-in covariance and trend,
+the starts run on scoped threads. Each start has its own objective, likelihood cache, and work record.
+The driver merges the starts in start order, so the trials, counters, history, and winner stay the same.
+A custom optimizer always receives its starts one after the other on the calling thread.
 
 ## Decisions and recovery
 
@@ -120,6 +126,9 @@ Ties and all-infinite scores keep the first pair for final fitting.
 Prediction errors and nonfinite losses propagate instead of becoming candidate-fit failures.
 Custom losses receive complete single-output arrays in accepted input order.
 Optional scoring weights use safe normalization and never weight covariance fitting.
+With `workers` above one and no custom covariance, trend, or optimizer, the kernel and trend pairs fit their folds
+on scoped threads, and their fits run their starts serially. The scores, the custom loss calls, the fit count,
+and the first error then follow in pair order on the calling thread.
 
 ## Diagnostics and Python callbacks
 
