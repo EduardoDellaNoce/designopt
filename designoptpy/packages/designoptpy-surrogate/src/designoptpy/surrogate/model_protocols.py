@@ -561,7 +561,11 @@ class PredictionModel(Protocol):
         ...
 
 
-def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
+def _acquisition_prediction(
+    model: PredictionModel,
+    designs: FloatArray,
+    measure_index: MeasureSelection = None,
+) -> Prediction:
     """Predict acquisition designs with latent uncertainty when the model provides it.
 
     Parameters
@@ -569,18 +573,27 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
     model : PredictionModel
         Fitted predictor. A model that provides ``predict_latent(design_samples)`` returns
         latent uncertainty from it. Other models receive the ordinary ``predict`` call.
+        With ``measure_index``, a model that provides
+        ``predict_latent_selected(design_samples, measure_index)`` computes only the
+        selected outputs.
     designs : ndarray of shape (n_samples, n_dimensions)
         Validated sample-major (one row per sample) acquisition query designs.
+    measure_index : int, sequence of int, Boolean vector, or None, optional
+        Zero-based output selection with the rules of :func:`select_prediction`.
+        None (the default) returns every output.
 
     Returns
     -------
     Prediction
-        Query-aligned prediction, preserving its named uncertainty metadata.
+        Query-aligned prediction of the selected outputs, preserving its named
+        uncertainty metadata.
 
     Raises
     ------
     ValueError
-        If the predictor returns a malformed batch.
+        If the predictor returns a malformed batch, or ``measure_index`` is invalid.
+    IndexError
+        If ``measure_index`` names an output that the prediction does not contain.
 
     Notes
     -----
@@ -590,14 +603,27 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
     not the observation noise, so acquisitions use latent uncertainty when it is available.
 
     Built-in Gaussian process (GP) public predictions default to response uncertainty, and
-    the GP provides ``predict_latent``. The method name is the explicit capability, so the
-    optional method does not widen the minimal ``PredictionModel`` protocol. A generic model
-    supplies the uncertainty that its own ``predict`` contract defines. This function never
-    inspects parameter lists, and a predictor exception propagates without a second call.
+    the GP provides ``predict_latent`` and ``predict_latent_selected``. The method names are
+    the explicit capabilities, so the optional methods do not widen the minimal
+    ``PredictionModel`` protocol. A generic model supplies the uncertainty that its own
+    ``predict`` contract defines. This function never inspects parameter lists, and a
+    predictor exception propagates without a second call.
+
+    A selection lets an acquisition that scores one output skip the work of the other
+    outputs. A model without ``predict_latent_selected`` predicts every output, and this
+    function then selects the columns with :func:`select_prediction`. Both forms give the
+    same selected values when each output is predicted independently, as in the GP.
     """
+    if measure_index is not None:
+        predict_latent_selected = getattr(model, "predict_latent_selected", None)
+        if predict_latent_selected is not None:
+            return validate_prediction_batch(
+                predict_latent_selected(designs, measure_index), designs.shape[0]
+            )
     predict_latent = getattr(model, "predict_latent", None)
     prediction = model.predict(designs) if predict_latent is None else predict_latent(designs)
-    return validate_prediction_batch(prediction, designs.shape[0])
+    prediction = validate_prediction_batch(prediction, designs.shape[0])
+    return select_prediction(prediction, measure_index)
 
 
 def _mean_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
@@ -631,6 +657,56 @@ def _mean_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
     """
     predict_mean = getattr(model, "predict_mean", None)
     return model.predict(designs) if predict_mean is None else predict_mean(designs)
+
+
+def _selected_mean(model: PredictionModel, designs: FloatArray, measure_index: int) -> FloatArray:
+    """Return the predicted mean of one output for a caller that reads only that mean.
+
+    Parameters
+    ----------
+    model : PredictionModel
+        Fitted predictor. The function uses its fastest mean-only capability: first
+        ``predict_mean(design_samples)``, then ``predict_selected(design_samples, index)``,
+        then the ordinary ``predict`` call.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Sample-major (one row per sample) query designs.
+    measure_index : int
+        Zero-based output column.
+
+    Returns
+    -------
+    ndarray of shape (n_samples,)
+        Finite predicted means of output ``measure_index``, one per design row.
+
+    Raises
+    ------
+    ValueError
+        If the model does not return one finite row per design, or the prediction has no
+        column ``measure_index``.
+    IndexError
+        If a model with ``predict_selected`` has no output ``measure_index``.
+
+    Notes
+    -----
+    Behavior. All three paths give the same means: a model that provides a capability must
+    return the same means as ``predict``.
+
+    Theory. ``predict_mean`` comes first, because the uncertainty step of a Gaussian process
+    costs about ``n_train`` times more than its mean step, while the mean of an extra output
+    costs only one more matrix-vector product. ``predict_selected`` still skips the other
+    outputs of a model without ``predict_mean``.
+    """
+    if getattr(model, "predict_mean", None) is None:
+        predict_selected = getattr(model, "predict_selected", None)
+        if predict_selected is not None:
+            selected = validate_prediction_batch(
+                predict_selected(designs, measure_index), designs.shape[0], 1
+            )
+            return selected.mean[:, 0]
+    prediction = validate_prediction_batch(_mean_prediction(model, designs), designs.shape[0]).mean
+    if measure_index >= prediction.shape[1]:
+        raise ValueError("model prediction does not contain the requested measure")
+    return prediction[:, measure_index]
 
 
 class TrainableModel(PredictionModel, Protocol):

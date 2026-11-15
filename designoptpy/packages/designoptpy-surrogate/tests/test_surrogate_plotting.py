@@ -680,6 +680,55 @@ def test_three_free_dimensions_preserve_unrestricted_and_fixed_planes(
     assert_surface_projects_to_polygon(surfaces, sum_plane_corners(displayed_sum))
 
 
+def test_isosurface_points_set_only_the_three_dimensional_grid() -> None:
+    """``isosurface_points=3`` predicts a 3 x 3 x 3 grid; the default uses the common points.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The three-coordinate route ignored ``isosurface_points``, or the option
+    changed the default surface that ``interpolation_points`` defines.
+
+    The model records the number of predicted rows of each call.
+    """
+
+    class CountingSumModel(CoordinateSumModel):
+        """Record the number of predicted rows of each call."""
+
+        rows: list[int]
+
+        def predict(self, design_samples: FloatArray) -> Prediction:
+            """Record the row count and return the coordinate sum.
+
+            Parameters
+            ----------
+            design_samples : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                The coordinate sum of every queried design.
+            """
+            self.rows.append(np.asarray(design_samples).shape[0])
+            return CoordinateSumModel.predict(self, design_samples)
+
+    model = CountingSumModel(np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]]))
+    model.rows = []
+    axes = plt.figure().add_subplot(projection="3d")
+    plot_surrogate_boundary(axes, model, 1.5, interpolation_points=6, isosurface_points=3)
+    plot_surrogate_boundary(axes, model, 1.5, interpolation_points=6)
+    assert model.rows == [27, 216]
+    with pytest.raises(ValueError, match="isosurface_points"):
+        plot_surrogate_boundary(axes, model, 1.5, isosurface_points=1)
+
+
 def test_more_than_three_free_dimensions_are_rejected() -> None:
     """Four free variables exceed the supported plotting dimensions and raise an error.
 

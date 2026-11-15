@@ -1415,7 +1415,8 @@ def train_bayesian_uncertainty(
                 current_model : SurrogateModel, optional
                     Captured fitted model used for this iteration.
                 output_count : int, optional
-                    Captured number of model outputs; the prediction must have this width.
+                    Captured number of model outputs. A full prediction must have this
+                    width; a selected prediction must have one column.
 
                 Returns
                 -------
@@ -1433,16 +1434,27 @@ def train_bayesian_uncertainty(
                 The first output index is zero. Greater standard deviation indicates
                 more uncertainty under the fitted model. A model that provides
                 ``predict_latent`` returns latent uncertainty, which excludes modeled
-                observation noise.
+                observation noise. A model that provides ``predict_latent_selected``
+                computes only output ``index``, so a round over all outputs predicts
+                each output once per call instead of every output.
                 """
-                prediction = validate_prediction_batch(
-                    _acquisition_prediction(current_model, candidates),
-                    candidates.shape[0],
-                    output_count,
-                )
+                if getattr(current_model, "predict_latent_selected", None) is not None:
+                    prediction = validate_prediction_batch(
+                        _acquisition_prediction(current_model, candidates, index),
+                        candidates.shape[0],
+                        1,
+                    )
+                    column = 0
+                else:
+                    prediction = validate_prediction_batch(
+                        _acquisition_prediction(current_model, candidates),
+                        candidates.shape[0],
+                        output_count,
+                    )
+                    column = index
                 if prediction.standard_deviation is None:
                     raise ValueError("Bayesian uncertainty training requires model uncertainty")
-                return prediction.standard_deviation[:, index]
+                return prediction.standard_deviation[:, column]
 
             optimizer_result = optimizer(
                 acquisition, design_space, starts, generator, **optimizer_settings

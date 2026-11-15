@@ -120,6 +120,8 @@ Other factories:
   Each fitted model reports `least_squares_fits_` and `screening_projections_`.
 - Construct the cascade-forward network directly with `CascadeForwardSurrogate`.
   Its `rng` field (default 0) sets the initial weights. An integer seed gives equal networks for equal data.
+  Its `prediction_block_rows` field (default `None`, one batch) predicts a large query in row blocks of that size.
+  The blocks bound the temporary memory; a block product can round differently, so predictions can change in their last bits.
 - Support-vector classifiers fit boundaries using selected training points called support vectors.
 
 ### Gaussian processes
@@ -176,6 +178,14 @@ Latent and response uncertainty:
 - `GaussianProcessSurrogate.predict_latent` returns `predict(design_samples, uncertainty_kind="latent")`.
 - Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
   An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
+- An acquisition that scores one output calls `predict_latent_selected(design_samples, measure_index)` when the model
+  provides it. `GaussianProcessSurrogate.predict_latent_selected` returns
+  `predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)`, so the other outputs need no
+  covariance work. Each GP output has its own fit, so the selected column has the same values as in the full prediction.
+  A model without the method predicts every output, and the route keeps the requested column.
+- The samplers that read only the predicted mean of one output call `predict_selected` when the model provides it.
+- A subclass of `GaussianProcessSurrogate` that overrides `predict` without the `uncertainty_kind` and `measure_index`
+  keywords must also override `predict_latent`, `predict_latent_selected`, and `predict_selected`.
 
 Mean-only prediction:
 
@@ -383,12 +393,22 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   The best pair is refitted on all rows.
   A pooled score gives each row the same weight, so it is steadier than a mean of fold scores when the folds are small, as early in active learning.
 - With `sample_weight`, the balanced accuracy weights each row.
-- Each fold repeats the class weighting and the standardization on its own training rows.
+- Each fold has its own class weighting and standardization of its own training rows.
+  They do not depend on the trial, so each fold is prepared once and the trials vary only `C` and `s`.
+- `search_workers` (default 1) sets the number of threads that fit the trials. The selected pair and score do not change,
+  because all random draws occur before the trials and the first maximum by trial index wins.
+  A value above 1 requires an integer `random_state` in `two_class_options`, so that no fit draws its seed from a
+  shared random state in schedule order. libsvm releases the interpreter lock: one search on 600 rows took 1.4 s with
+  4 workers instead of 4.7 s, and on 40 rows the threads gave no gain.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
   This is cheaper and can classify worse.
+- `PeriodicSearchSvmTrainer(search_interval=k)` is an opt-in `classifier_trainer` for `train_svm_active`.
+  It searches on every k-th two-class fit and reuses the last selected `C` and `s` on the fits between, with one SVC fit each
+  and `search_score=None`. The default trainer searches in every round. Tradeoff: a reused pair was selected on fewer rows,
+  so the classifier can be worse on the new rows. A 20-round 2-D run took 2.2 s with `k=5` instead of 8.1 s.
 - A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
 
 These classifier controls affect fitted boundaries. They do not certify accuracy on unseen designs.
@@ -631,9 +651,14 @@ The optimal-acquisition exploration sampler constrains its optimizer with the cl
 It then classifies the optimized designs with the shared rule, so a prediction equal to a one-sided limit is not reported as in the region.
 
 A random regional pool of `n` candidates in `d` dimensions stores about `8 * n * (4 * d + 8)` bytes while it is ranked.
-Without a count (`acquisition_parameters=None`), the random and line-search samplers use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091 / (3 * d + 8)))`.
+Without a count (`acquisition_parameters=None`), the random samplers use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091 / (3 * d + 8)))`.
 For example, 20 design variables give 789,516 candidates.
 This default resolves predicted boundaries finely. Its prediction work and memory grow with the count, up to about 546 MiB per pool.
+The two-ray samplers divide that count by the largest number of predicted rows of one ray at the default 20 iterations:
+85 for `sample_limit_line_search` (its start, 41 probes in each direction, and two final endpoints) and 84 for
+`sample_exploration_line_search` (one chord point at the end). Up to 15 design variables this gives 11,764 and 11,904 rays,
+so a default call has the prediction budget of one default random pool. More rays give more boundary points for the maximin choice.
+Both searches of a ray start at the same point, so these samplers predict each distinct start once.
 `sample_limit_optimal_acquisition` uses the exploration factor 0.5 when `acquisition_parameters=None`.
 Proposal bounds can be narrower than historical training bounds. Line samplers project selected starts without changing observations.
 Their default start selector samples with replacement, so ray starts can use repeated training rows.
@@ -790,6 +815,10 @@ One free coordinate returns crossing-marker lines; interpolation locates each cr
 The marker line is empty when the level is not crossed.
 Two free coordinates return the contour set, or an empty tuple when the level lies outside the predicted range.
 Three free coordinates return a one-element tuple with the isosurface collection.
+`interpolation_points` (default 100) sets the grid nodes per free coordinate; `isosurface_points` (default `None`, the
+same value) sets them for the three-coordinate route alone. The default 3-D grid predicts 1,000,000 designs.
+A smaller `isosurface_points` divides the prediction work by the cube of the resolution ratio and places the surface less accurately.
+The grid predictions use `predict_measures`, so a model with `predict_selected` computes only the plotted output.
 The function never closes caller-created figures or axes.
 `plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
 Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.

@@ -122,3 +122,75 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   took 0.48 s with the gradient and 0.19 s without it; for 200 rows, 3.34 s and 0.89 s. Tradeoff: without the gradient, a setting with a
   finite likelihood and a nonfinite gradient is no longer rejected, so in extreme settings the search path, the fitted
   settings, and the convergence result can change.
+
+- `GaussianProcessSurrogate.predict_latent_selected(design_samples, measure_index)` predicts only the selected outputs
+  with latent uncertainty. Before, the acquisition routes that score one output (`sample_limit_optimal_acquisition`,
+  `sample_exploration_optimal_acquisition`, `train_bayesian_uncertainty`, and `LimitCandidateStrategy` and
+  `ExplorationCandidateStrategy` with a `measure_index`) predicted every output and kept one column. Now they call this
+  method when the model provides it, through the `AcquisitionModel` wrapper of `train_top_down` too. The mean-only
+  queries of the samplers call `predict_selected` when the model provides it. Reason: a GP with `m` outputs did `m`
+  times the needed covariance and Cholesky-solve work; the Bayesian trainer did `m**2` output predictions per round
+  instead of `m`. Selected values and the selected designs do not change. Measured with an 80-row, 3-output GP:
+  `sample_limit_optimal_acquisition` 0.44 s -> 0.32 s, `LimitCandidateStrategy` with 20,000 candidates 0.29 s -> 0.18 s,
+  `ExplorationCandidateStrategy` with 20,000 candidates 0.64 s -> 0.38 s. A subclass of `GaussianProcessSurrogate`
+  that overrides `predict` without its keywords must also override `predict_latent_selected`.
+- Result-signal change: a selected-output prediction computes only the selected outputs. A nonfinite mean of another
+  output no longer raises `"prediction mean is not finite"`, and a callable kernel or basis of another output is no
+  longer called. On the selected route, the prediction must have one column; the check of the full output width of
+  the request no longer runs. A negative `measure_index` in `ExplorationCandidateStrategy` now raises `IndexError`, as
+  in `LimitCandidateStrategy`; before, NumPy indexing selected an output from the end.
+- `CascadeForwardSurrogate` option `prediction_block_rows` (default `None`). With `None`, `predict` passes all query rows
+  through the network in one batch, as before. With a positive integer, it standardizes and predicts one row block at a
+  time and writes the blocks into one result. Reason: the point-prediction route of `train_top_down_mapping` predicts
+  pools of 1,000,000 rows, and every temporary had the pool size. With 50,000-row blocks, the traced peak memory of a
+  1,000,000 x 10 prediction falls from 392 MB to 53 MB at about the same time. Tradeoff: a block matrix product can round
+  differently from one product over all rows, so a prediction can change in its last bits, and candidates with almost
+  equal predictions can change rank. Independently, the forward pass no longer copies the inputs of the first hidden
+  layer, no longer keeps the preactivations of a prediction, and returns the output features to the training objective.
+  Fitted networks and predictions keep their bits; the default prediction peak falls from 528 MB to 392 MB.
+- `plot_surrogate_boundary` option `isosurface_points` (default `None`, which uses `interpolation_points`). It sets the
+  grid nodes per free coordinate of the three-coordinate route alone, so a caller can draw a coarser isosurface
+  without changing the 1-D and 2-D routes. The default surface does not change. Tradeoff: a smaller value divides the
+  prediction work by the cube of the resolution ratio and the marching-tetrahedra work by about its square, and it
+  places the surface less accurately. The grid predictions now use `predict_measures`, so a model with
+  `predict_selected` predicts only the plotted output: for a 60-row, 3-output GP on a 60**3 grid the prediction takes
+  0.59 s instead of 1.08 s. Tightened validation: a negative `measure_index` now raises `IndexError`; before, NumPy
+  indexing selected an output from the end.
+- Result-signal change: the `CascadeForwardSurrogate` training objective skips the squared-weight penalty and its
+  gradient when `l2_regularization` is 0 (the default). Before, finite weights whose squares overflowed gave the NaN
+  loss `0 * inf`, so the fit failed; now the loss is the data term alone. The backward pass also no longer computes the
+  gradient product of the input columns, which no layer uses. Fitted networks keep their bits. One objective
+  evaluation on 200 rows of 10 inputs takes 156 us instead of 192 us with one hidden layer of 10 units.
+- `train_svm_classifier` option `search_workers` (default 1). With 1, the hyperparameter-search trials run in order on
+  the calling thread, as before. A larger value fits whole trials on that many threads. The selected pair and
+  `search_score` do not change, because every random draw of the search occurs before the trials and the first maximum
+  by trial index wins. A value above 1 requires an integer `random_state` in `two_class_options` and raises
+  `ValueError` without it: each `SVC` fit otherwise draws its seed from a shared random state, in an order that would
+  depend on the thread schedule. Reason: libsvm releases the interpreter lock, so the fits run in parallel. Measured
+  with 4 workers and 3 design variables: 600 rows 4.7 s -> 1.4 s, 200 rows 0.76 s -> 0.46 s, 40 rows no gain.
+- `sample_limit_line_search` and `sample_exploration_line_search` predict each distinct ray start once and pass the states
+  to both ray searches (`region_limit_line_search` option `initial_state`). Before, each of the two searches predicted
+  every start, so the starts cost `2 * rays` predicted rows; now they cost at most the number of distinct training
+  starts. With 2,000 rays and a 40-row GP, a call predicted 128,925 instead of 132,909 rows. The final boundary
+  candidates are still predicted again. For a model whose prediction of a row depends on the other rows of the batch
+  by rounding, a start that lies on a limit within rounding can change its state, so a seeded result can change.
+- Default ray count of `sample_limit_line_search` and `sample_exploration_line_search`: before, `acquisition_parameters=None`
+  selected `default_candidate_count(d)` rays, 1,000,000 up to 15 design variables. One ray predicts up to 85 rows (limit)
+  or 84 rows (exploration) at the default 20 iterations, so a default call predicted up to 85 times a default random
+  pool. Now the default is `max(1, default_candidate_count(d) // 85)` rays for the limit search and `// 84` for the
+  exploration search: 11,764 and 11,904 rays up to 15 design variables, the prediction budget of one default random pool.
+  Reason: the earlier default was excessive and gave no guarantee at the end. A default call with a 40-row GP in 3
+  design variables took 2.3 s; the earlier default predicted about 66 million rows, about 170 s by proportion.
+  Tradeoff: fewer rays give fewer boundary points for the maximin choice, so the selected design can lie closer to the
+  training designs. Seeded results of default calls change, because the sampler draws fewer starts and directions.
+- `PeriodicSearchSvmTrainer` (new, opt-in). A `classifier_trainer` for `train_svm_active` that runs the hyperparameter
+  search of `train_svm_classifier` on every `search_interval`-th two-class fit (default 5) and reuses the last selected
+  `C` and kernel scale on the fits between. The default trainer is unchanged and searches in every round. Reason: a
+  default search makes 251 SVC fits from five rows on, and a reuse fit makes one. A 20-round 2-D run took 2.2 s with
+  `search_interval=5` instead of 8.1 s. Tradeoff: a reused pair was selected on fewer rows, so the classifier can be
+  worse on the new rows; this trades solution quality for speed. A reuse fit reports `search_score=None`.
+- Result-signal change: `SklearnSvmClassifier.decision_function` calls only the estimator decision function. Before, it
+  called `predict`, which also ran the estimator `predict` for a two-class fit and validated its labels, which the score
+  does not use. Now a two-class fit evaluates its kernel once per query, and `decision_function` no longer raises for
+  non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
+  instead of 542 ms.

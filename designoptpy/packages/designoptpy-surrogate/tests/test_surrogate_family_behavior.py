@@ -1376,6 +1376,37 @@ def test_cascade_forward_training_is_seeded() -> None:
     assert_allclose(first.predict(x).mean, second.predict(x).mean)
 
 
+def test_cascade_prediction_blocks_give_the_one_batch_prediction() -> None:
+    """Row blocks of three rows predict the one-batch values within rounding.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: A block-wise prediction lost, reordered, or misaligned rows of the last
+    partial block, or a nonpositive block size was accepted.
+
+    Ten query rows give three full blocks and one partial block. Each row is predicted
+    independently, so only the rounding of the block matrix products can differ.
+    """
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = np.column_stack((x[:, 0] ** 2, np.sin(2.0 * x[:, 0])))
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(3, 2), maximum_iterations=50, rng=9).fit(
+        x, y
+    )
+    query = np.linspace(-0.95, 0.95, 10)[:, None]
+    one_batch = model.predict(query).mean
+    model.prediction_block_rows = 3
+    assert_allclose(model.predict(query).mean, one_batch, rtol=1e-13, atol=1e-13)
+    with pytest.raises(ValueError, match="prediction_block_rows"):
+        CascadeForwardSurrogate(prediction_block_rows=0)
+
+
 def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop() -> None:
     """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network.
 

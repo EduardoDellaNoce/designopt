@@ -416,6 +416,12 @@ Distance rankings:
 - Bracketing starts at the box-boundary step divided by `2**min(max_iterations, 52)`.
   Smaller steps are not resolvable relative to the boundary step.
 - Bisection stops early when every midpoint equals one of its endpoints, because no further halving can change a bracket.
+- `initial_state` (default `None`) supplies the known criterion states of the initial points, one Boolean per ray.
+  The search then makes no criterion call for them. A wrong state gives a wrong bracket.
+- `batch_first_search=True` (default `False`) evaluates the whole first-search probe ladder in one criterion call.
+  The probe steps and the brackets are the same; a default search makes at most 22 instead of 42 calls.
+  The criterion must be row-independent. The ladder also evaluates probes after an early state change, so it evaluates more rows.
+  If a ladder point is not finite, the search falls back to the sequential first search.
 - A distance to a box face, a box-boundary step, or a ray point that is not finite raises `ValueError`.
   An example is a direction of 1e-320.
 - A nearest-boundary interpretation requires one membership transition along the ray.

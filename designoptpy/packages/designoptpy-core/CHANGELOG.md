@@ -113,3 +113,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   solver works on another program, so a query within the feasibility tolerance of the boundary can change its label, and an
   inconclusive status (NaN score) can appear or disappear. The free function then needs generators that span their ambient
   dimension, and it raises the `ValueError` of `convex_hull` otherwise. The default keeps every generator and its results.
+
+- `region_limit_line_search` option `initial_state` (default `None`). With `None`, the search evaluates the criterion at
+  the initial points, as before. With one Boolean per ray, it uses these states and makes no criterion call for the
+  initial points. Reason: the two-ray surrogate samplers search the same starts twice and can predict each start once.
+  The states must be the criterion values at these points; a wrong state gives a wrong bracket. The hit-and-run chain
+  keeps its origin call.
+- `region_limit_line_search` option `batch_first_search` (default `False`). With `True`, the search evaluates the complete
+  probe ladder of its first search in one criterion call and takes the first state change of each ray. The ladder uses
+  the recurrence of the sequential search, so the probe steps and the brackets are the same, and bisection is unchanged.
+  Reason: a default search then makes at most 22 instead of 42 criterion calls, which helps a cheap criterion with few
+  rows; 200 searches of 2 rays with a disk criterion made 4,400 instead of 8,239 calls (335 ms instead of 431 ms).
+  Tradeoff: the ladder also evaluates the probes after an early state change, so it evaluates more rows (16,800 instead
+  of 16,409 in that case), and it needs a row-independent criterion. If a point of the full ladder is not finite, the
+  search falls back to the sequential first search, which evaluates only the probes that it needs.

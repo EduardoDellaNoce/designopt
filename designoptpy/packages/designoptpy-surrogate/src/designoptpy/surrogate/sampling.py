@@ -9,7 +9,8 @@ of how it was chosen.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
 bytes while it is ranked. Choose the candidate count with this cost in mind. Without an
-explicit count, the random and line-search samplers use :func:`default_candidate_count`.
+explicit count, the random samplers use :func:`default_candidate_count`, and the two-ray
+line-search samplers use that count divided by the predicted rows of one ray.
 
 An acquisition function assigns each design a score for choosing the next expensive
 evaluation.
@@ -26,7 +27,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import minimize
 
-from designoptpy.core import measure_normalization_factor, measure_to_deficit
+from designoptpy.core import DeficitConversionPolicy, measure_normalization_factor
 from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
@@ -40,10 +41,12 @@ from designoptpy.surrogate.active_learning import (
     gaussian_straddle_acquisition,
     uniform_design_box_sampler,
 )
+from designoptpy.surrogate.gaussian_process import GaussianProcessSurrogate
 from designoptpy.surrogate.learning_boundaries import (
     BoxSamplingFunction,
     _draw_box_sample,
     _existing_rows,
+    _first_occurrence_mask,
     _model_training_data,
     _validated_evaluation_ledger,
 )
@@ -51,8 +54,8 @@ from designoptpy.surrogate.model_protocols import (
     Prediction,
     RetainedPredictionModel,
     _acquisition_prediction,
-    _mean_prediction,
     _real_numeric_array,
+    _selected_mean,
     validate_prediction_batch,
 )
 
@@ -502,10 +505,13 @@ def default_candidate_count(n_dimensions: int) -> int:
 
     Notes
     -----
-    The random and line-search samplers use this count when their candidate count is
-    omitted. A larger pool resolves the predicted response boundary more finely. Its
-    prediction work and memory grow in proportion to the count, so this default is a
-    thorough, not a cheap, search.
+    The random samplers use this count when their candidate count is omitted. A larger
+    pool resolves the predicted response boundary more finely. Its prediction work and
+    memory grow in proportion to the count, so this default is a thorough, not a cheap,
+    search. The two-ray samplers divide this count by the largest number of predicted rows
+    of one ray (85 for ``sample_limit_line_search`` and 84 for
+    ``sample_exploration_line_search`` at the default 20 line-search iterations), so a
+    default call has the prediction budget of one default random pool.
 
     The rule estimates ``3 * d + 8`` doubles of storage per candidate;
     ``53_687_091`` doubles are 80 percent of 512 MiB. The Python samplers store about
@@ -521,17 +527,29 @@ def default_candidate_count(n_dimensions: int) -> int:
     return count
 
 
-def _candidate_count(parameters: object, n_dimensions: int) -> int:
+# Largest number of predicted rows of one ray of a two-ray sampler at the default
+# max_line_search_iterations=20: one prediction of its start, 21 first-search probes and
+# 20 bisection probes in each of the two directions, and the final predictions (the two
+# endpoints of the limit search, or the one chord point of the exploration search).
+_LIMIT_LINE_SEARCH_ROWS_PER_RAY = 1 + 2 * (21 + 20) + 2
+_EXPLORATION_LINE_SEARCH_ROWS_PER_RAY = 1 + 2 * (21 + 20) + 1
+
+
+def _candidate_count(parameters: object, n_dimensions: int, rows_per_candidate: int = 1) -> int:
     """Resolve the requested positive number of candidate designs from acquisition options.
 
     Parameters
     ----------
     parameters : int, mapping, or None
         Candidate count, or options containing ``NumberOfCandidates`` or
-        ``number_of_candidates``. None, or a mapping whose count is None, selects
-        :func:`default_candidate_count`.
+        ``number_of_candidates``. None, or a mapping whose count is None, selects the
+        default count ``max(1, default_candidate_count(d) // rows_per_candidate)``.
     n_dimensions : int
         Positive design dimension used by the default count.
+    rows_per_candidate : int, default=1
+        Largest number of predicted rows of one candidate at the default settings. A
+        random pool predicts one row per candidate; a ray of a two-ray sampler predicts
+        many. The default count then has the prediction budget of one default random pool.
 
     Returns
     -------
@@ -554,7 +572,7 @@ def _candidate_count(parameters: object, n_dimensions: int) -> int:
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
     if value is None:
-        return default_candidate_count(n_dimensions)
+        return max(1, default_candidate_count(n_dimensions) // rows_per_candidate)
     return validate_integer(value, "NumberOfCandidates", minimum=1)
 
 
@@ -703,12 +721,19 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     ------
     ValueError
         If the prediction is not one finite row per design or has no column ``index``.
+    IndexError
+        If a model with ``predict_selected`` has no output ``index``. The samplers check
+        ``index`` against the training responses first, so a consistent model does not
+        raise it.
+
+    Notes
+    -----
+    A model that provides ``predict_mean(designs)`` skips its uncertainty step. Otherwise a
+    model that provides ``predict_selected(designs, index)`` computes only the requested
+    output, as in ``predict_measures``. Other models predict every output, and the function
+    keeps the requested column. Each capability must give the same means as ``predict``.
     """
-    # Only the mean is read, so a model with predict_mean skips its uncertainty step.
-    prediction = validate_prediction_batch(_mean_prediction(model, designs), designs.shape[0]).mean
-    if index >= prediction.shape[1]:
-        raise ValueError("model prediction does not contain the requested measure")
-    return prediction[:, index]
+    return _selected_mean(model, designs, index)
 
 
 def _grown_training_box(points: FloatArray, design_space: Box, growth_rate: float) -> Box:
@@ -941,10 +966,8 @@ def _novel(designs: FloatArray, known: FloatArray | None) -> NDArray[np.bool_]:
     """
     if known is None:
         return np.ones(designs.shape[0], dtype=bool)
-    novel = ~_existing_rows(designs, known)
-    repeated = np.ones(designs.shape[0], dtype=bool)
-    repeated[np.unique(designs, axis=0, return_index=True)[1]] = False
-    novel[repeated] = False
+    novel = _first_occurrence_mask(designs)
+    novel[novel] = ~_existing_rows(designs[novel], known)
     return novel
 
 
@@ -1063,7 +1086,8 @@ def sample_limit_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -1180,7 +1204,8 @@ def sample_exploration_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates, used_region_fallback=False)
     candidate_measure = _predict_measure(model, candidates, measure_index)
@@ -1222,7 +1247,7 @@ def _line_inputs(
     rng: np.random.Generator,
     *,
     exploration: bool,
-) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
+) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None, FloatArray, IntArray]:
     """Select bounded ray starts and return owned unit directions for regional search.
 
     Parameters
@@ -1237,7 +1262,8 @@ def _line_inputs(
         Shared or output-specific limits. Exploration permits one absent side.
     acquisition_parameters : real scalar, mapping, or None
         Requested number of rays, read from the candidate-count option. None selects
-        :func:`default_candidate_count` of the design dimension.
+        ``max(1, default_candidate_count(d) // rows_per_ray)``, with 85 rows per ray for
+        the limit search and 84 for the exploration search.
     vector_norm : float
         Direction norm order, at least one. Positive infinity selects the maximum norm.
     selector, direction_sampler : callable
@@ -1253,9 +1279,11 @@ def _line_inputs(
     Returns
     -------
     tuple
-        Training designs, clipped starts, unit directions, and selected scalar limits.
+        Training designs, clipped starts, unit directions, the selected scalar limits, the
+        distinct clipped start rows, and the index of the start row of each ray.
         Design arrays have one row per design and one column per coordinate.
-        Training designs retain all observations; starts and directions have one row per ray.
+        Training designs retain all observations; starts and directions have one row per
+        ray, and ``starts`` equals ``start_rows[start_of_ray]``.
 
     Raises
     ------
@@ -1272,8 +1300,14 @@ def _line_inputs(
     it applies the requested norm. This preserves the ray while avoiding overflow and
     underflow from finite scale extremes.
     New direction arrays preserve buffers owned by the sampling collaborator.
+
+    The default selector draws start indices with replacement, so many rays share a start.
+    The distinct start rows let a sampler predict each start once for both ray searches.
     """
-    count = _candidate_count(acquisition_parameters, design_space.dimension)
+    rows_per_ray = (
+        _EXPLORATION_LINE_SEARCH_ROWS_PER_RAY if exploration else _LIMIT_LINE_SEARCH_ROWS_PER_RAY
+    )
+    count = _candidate_count(acquisition_parameters, design_space.dimension, rows_per_ray)
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
     lower = (
@@ -1306,7 +1340,9 @@ def _line_inputs(
         or np.any(selected_indices >= starts_available.shape[0])
     ):
         raise ValueError("initial_point_selector returned invalid indices")
-    starts = np.clip(starts_available[selected_indices], design_space.lower, design_space.upper)
+    distinct, start_of_ray = np.unique(selected_indices, return_inverse=True)
+    start_rows = np.clip(starts_available[distinct], design_space.lower, design_space.upper)
+    starts = start_rows[start_of_ray]
     directions = _real_numeric_array(
         direction_sampler(
             count,
@@ -1323,7 +1359,7 @@ def _line_inputs(
         raise ValueError("direction_sampling_function returned a zero direction")
     scaled = directions / magnitude[:, None]
     norms = np.linalg.norm(scaled, ord=vector_norm, axis=1)
-    return training, starts, scaled / norms[:, None], lower, upper
+    return training, starts, scaled / norms[:, None], lower, upper, start_rows, start_of_ray
 
 
 def sample_limit_line_search(
@@ -1361,8 +1397,13 @@ def sample_limit_line_search(
     lower_limit, upper_limit : array_like
         Requested finite or infinite response interval.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
-        None selects :func:`default_candidate_count` of the design dimension.
+        Number of start/direction pairs (rays), or a mapping containing
+        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 85)``
+        rays: 11,764 up to 15 design variables. One ray predicts at most 85 rows at the
+        default 20 iterations (its start, 41 probes in each direction, and its two final
+        endpoints), so the default has the prediction budget of one default random pool.
+        More rays give more boundary points for the maximin choice; the work grows in
+        proportion to the count.
     vector_norm : float
         Norm used to normalize sampled directions; at least one.
     max_line_search_iterations : int
@@ -1417,7 +1458,9 @@ def sample_limit_line_search(
     -----
     The function chooses starts and normalized directions, searches both rays for
     response-limit crossings, and selects a candidate that passes the cutoff and lies
-    farthest from its nearest training design.
+    farthest from its nearest training design. The two searches share their starts, so
+    the function predicts each distinct start once and passes the states to both
+    searches. The final endpoints are predicted again for the cutoff margin.
 
     The function divides the absolute predicted-response distance to the nearer limit by
     ``measure_normalization_factor``. Cutoff values therefore have no response units.
@@ -1448,7 +1491,7 @@ def sample_limit_line_search(
     """
 
     generator = np.random.default_rng(rng)
-    training, starts, directions, lower, upper = _line_inputs(
+    training, starts, directions, lower, upper, start_rows, start_of_ray = _line_inputs(
         model,
         design_space,
         measure_index,
@@ -1482,12 +1525,15 @@ def sample_limit_line_search(
         measure = _predict_measure(model, designs, measure_index)
         return (measure >= lower) & (measure <= upper)
 
+    # Both searches start at the same rays, so each distinct start is predicted once.
+    start_state = criterion(start_rows)[start_of_ray]
     positive, _ = region_limit_line_search(
         criterion,
         starts,
         directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     negative, _ = region_limit_line_search(
         criterion,
@@ -1495,6 +1541,7 @@ def sample_limit_line_search(
         -directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     # Rounding at the box-boundary step can put a ray point one unit in the last place
     # past a box face, so the points are clipped to the box. The line search has already
@@ -1507,7 +1554,8 @@ def sample_limit_line_search(
         design_space.lower,
         design_space.upper,
     )
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -1560,8 +1608,13 @@ def sample_exploration_line_search(
         boundaries. If only upper is supplied, it targets predictions strictly above it.
         If only lower is supplied, it targets predictions strictly below it.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
-        None selects :func:`default_candidate_count` of the design dimension.
+        Number of start/direction pairs (rays), or a mapping containing
+        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 84)``
+        rays: 11,904 up to 15 design variables. One ray predicts at most 84 rows at the
+        default 20 iterations (its start, 41 probes in each direction, and its chord
+        point), so the default has the prediction budget of one default random pool.
+        More rays give more chord points for the maximin choice; the work grows in
+        proportion to the count.
     vector_norm : float, default=2.0
         Norm used to normalize sampled directions; must be at least one.
     max_line_search_iterations : int, default=20
@@ -1613,7 +1666,9 @@ def sample_exploration_line_search(
     If training observations belong to the region, the sampler chooses ray starts from
     those observations. If none belong, it chooses starts from all training
     observations. It finds predicted-region chord endpoints along sampled directions and
-    interpolates candidate points across the chords.
+    interpolates candidate points across the chords. The two searches share their
+    starts, so the function predicts each distinct start once and passes the states to
+    both searches.
     If eligible points belong to the region, it chooses the largest nearest-training
     distance among them.
     If none belong, it chooses the point with the smallest predicted-response distance to
@@ -1642,7 +1697,7 @@ def sample_exploration_line_search(
     """
 
     generator = np.random.default_rng(rng)
-    training, starts, directions, lower, upper = _line_inputs(
+    training, starts, directions, lower, upper, start_rows, start_of_ray = _line_inputs(
         model,
         design_space,
         measure_index,
@@ -1676,12 +1731,15 @@ def sample_exploration_line_search(
             _predict_measure(model, designs, measure_index), lower, upper
         )[0]
 
+    # Both searches start at the same rays, so each distinct start is predicted once.
+    start_state = criterion(start_rows)[start_of_ray]
     positive, _ = region_limit_line_search(
         criterion,
         starts,
         directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     negative, _ = region_limit_line_search(
         criterion,
@@ -1689,6 +1747,7 @@ def sample_exploration_line_search(
         -directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     first = starts + positive[:, None] * directions
     second = starts + negative[:, None] * -directions
@@ -1702,7 +1761,8 @@ def sample_exploration_line_search(
         )
     # Rounding can put a chord point one unit in the last place past a box face.
     candidates = np.clip(candidates, design_space.lower, design_space.upper)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates, used_region_fallback=False)
     valid, margin = _region_membership_and_margin(
@@ -1758,15 +1818,26 @@ def _single_measure_prediction(
     ------
     ValueError
         If the prediction has incorrect row alignment or lacks the selected output.
+    IndexError
+        If a model with ``predict_latent_selected`` has no output ``measure_index``. The
+        samplers check the index against the training responses first, so a consistent
+        model does not raise it.
 
     Notes
     -----
     The function requests latent uncertainty only from a model that provides
-    ``predict_latent``. Latent uncertainty describes the underlying response without
-    observation noise. Generic predictors retain their ordinary prediction contract.
-    The function keeps the quantity name so acquisition functions can validate the
-    uncertainty they use.
+    ``predict_latent`` or ``predict_latent_selected``. Latent uncertainty describes the
+    underlying response without observation noise. Generic predictors retain their
+    ordinary prediction contract. The function keeps the quantity name so acquisition
+    functions can validate the uncertainty they use.
+
+    A model that provides ``predict_latent_selected`` computes only the requested output.
+    Other models predict every output, and the function keeps the requested column.
     """
+    if getattr(model, "predict_latent_selected", None) is not None:
+        return validate_prediction_batch(
+            _acquisition_prediction(model, designs, measure_index), designs.shape[0], 1
+        )
     prediction = _acquisition_prediction(model, designs)
     deviation = prediction.standard_deviation
     if prediction.mean.shape[0] != designs.shape[0] or measure_index >= prediction.mean.shape[1]:
@@ -1776,6 +1847,35 @@ def _single_measure_prediction(
         None if deviation is None else deviation[:, measure_index : measure_index + 1],
         prediction.uncertainty_kind,
     )
+
+
+def _is_builtin_gaussian_process(model: RetainedPredictionModel) -> bool:
+    """Return True for the built-in GP, directly or inside the trainer acquisition wrapper.
+
+    Parameters
+    ----------
+    model : RetainedPredictionModel
+        Model that a sampler received.
+
+    Returns
+    -------
+    bool
+        True when ``model`` is exactly a :class:`GaussianProcessSurrogate`, or exactly the
+        ``AcquisitionModel`` wrapper of ``train_top_down`` around one. Subclasses are
+        excluded, because they can override the prediction methods.
+
+    Notes
+    -----
+    The built-in GP is deterministic, and its latent and response means are the same
+    values: the uncertainty kind changes only the variance. A sampler may therefore read
+    the mean of a constraint from the stored latent prediction of the objective at the
+    same design. The function imports the wrapper class at call time, because the
+    ``top_down`` module imports this module.
+    """
+    from designoptpy.surrogate.top_down import AcquisitionModel
+
+    inner = model.model if type(model) is AcquisitionModel else model
+    return type(inner) is GaussianProcessSurrogate
 
 
 def _optimized_trial_designs(
@@ -2031,6 +2131,7 @@ def sample_limit_optimal_acquisition(
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng(rng)
     starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
+    options = dict(acquisition_options or {})
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate limit acquisition for the selected predicted measure.
@@ -2051,7 +2152,7 @@ def sample_limit_optimal_acquisition(
                 np.array([lower]),
                 np.array([upper]),
                 factor,
-                **dict(acquisition_options or {}),
+                **options,
             ),
             "acquisition_function",
         ).reshape(-1)
@@ -2182,6 +2283,15 @@ def sample_exploration_optimal_acquisition(
     bounded candidate can exist before convergence.
     Accepting it does not certify acquisition optimality or predicted-region membership.
 
+    For the built-in GP (also inside the ``train_top_down`` acquisition wrapper), the
+    objective, the constraint, and the region check share one prediction per design:
+    a small memo keyed by the exact design bits keeps the latest predictions of one
+    optimizer iteration. The GP is deterministic and its latent and response means are
+    equal, so the shared mean is the value that a separate prediction would give. In a
+    measured case with 3 design variables, the memo removed 441 of 788 model calls. Other
+    models keep separate predictions, because their two means or repeated calls can
+    differ. ``predictor_rows`` still counts every objective query.
+
     These one-sided requests explore rejected response regions outside an acceptable interval.
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.
     Membership uses predictions; new evaluations can disagree with them.
@@ -2209,6 +2319,56 @@ def sample_exploration_optimal_acquisition(
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng(rng)
     starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
+    # One optimizer iteration evaluates the objective and the constraint at the iterate and
+    # at one difference point per coordinate. The memo keeps these few latest predictions.
+    shared = _is_builtin_gaussian_process(model)
+    memo_size = 2 * (design_space.dimension + 2)
+    memo: dict[tuple[tuple[int, ...], bytes], Prediction] = {}
+    options = dict(acquisition_options or {})
+
+    def prediction_of(designs: FloatArray) -> Prediction:
+        """Return the latent prediction of the requested output, shared for the built-in GP.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Candidate designs.
+
+        Returns
+        -------
+        Prediction
+            One mean column and its latent uncertainty column. For the built-in GP, a
+            design batch with the same shape and bits as a recent query returns the
+            stored prediction of that query.
+        """
+        if not shared:
+            return _single_measure_prediction(model, designs, measure_index)
+        key = (designs.shape, designs.tobytes())
+        prediction = memo.get(key)
+        if prediction is None:
+            prediction = _single_measure_prediction(model, designs, measure_index)
+            if len(memo) >= memo_size:
+                del memo[next(iter(memo))]
+            memo[key] = prediction
+        return prediction
+
+    def predicted_mean(designs: FloatArray) -> FloatArray:
+        """Return the predicted mean of the requested output.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Candidate designs.
+
+        Returns
+        -------
+        ndarray of shape (n_samples,)
+            The mean of the shared latent prediction for the built-in GP. Other models
+            give the mean of their ordinary prediction, from ``_predict_measure``.
+        """
+        if shared:
+            return prediction_of(designs).mean[:, 0]
+        return _predict_measure(model, designs, measure_index)
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate pure predictive-uncertainty acquisition.
@@ -2225,14 +2385,20 @@ def sample_exploration_optimal_acquisition(
         """
         return _real_numeric_array(
             acquisition_function(
-                _single_measure_prediction(model, designs, measure_index),
+                prediction_of(designs),
                 np.array([-np.inf]),
                 np.array([np.inf]),
                 np.inf,
-                **dict(acquisition_options or {}),
+                **options,
             ),
             "acquisition_function",
         ).reshape(-1)
+
+    # The region limits are fixed for the call, so the deficit settings are prepared once.
+    region_deficit = DeficitConversionPolicy(
+        lower_limit=-np.inf if lower is None else lower,
+        upper_limit=np.inf if upper is None else upper,
+    )
 
     def constraint(designs: FloatArray) -> FloatArray:
         """Return predicted-region constraint residuals.
@@ -2247,10 +2413,7 @@ def sample_exploration_optimal_acquisition(
         ndarray of shape (n_samples,)
             Residuals using the optimizer convention ``<= 0`` for feasibility.
         """
-        predicted = _predict_measure(model, designs, measure_index)
-        effective_lower = -np.inf if lower is None else lower
-        effective_upper = np.inf if upper is None else upper
-        deficit = measure_to_deficit(predicted[:, None], effective_lower, effective_upper)[0][:, 0]
+        deficit = region_deficit.convert(predicted_mean(designs)[:, None])[0][:, 0]
         if lower is None or upper is None:
             deficit = -deficit
         return deficit
@@ -2274,9 +2437,7 @@ def sample_exploration_optimal_acquisition(
             optimizer_result=optimizer_result,
         )
     # The post-check uses the package membership rule: a one-sided boundary is outside.
-    in_region, _ = _region_membership_and_margin(
-        _predict_measure(model, optimized, measure_index), lower, upper
-    )
+    in_region, _ = _region_membership_and_margin(predicted_mean(optimized), lower, upper)
     used_fallback = not bool(np.any(in_region))
     # Rank only region members unless no candidate is in the region (the fallback).
     ranking = objective if used_fallback else np.where(in_region, objective, np.inf)

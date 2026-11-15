@@ -21,8 +21,9 @@ import copy
 import logging
 import time
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -66,6 +67,9 @@ from designoptpy.surrogate.learning_snapshots import (
 from designoptpy.surrogate.logging_options import ProgressLog
 from designoptpy.surrogate.logging_options import logging_level as _logging_level
 from designoptpy.surrogate.model_protocols import _real_numeric_array
+
+if TYPE_CHECKING:
+    from sklearn.svm import SVC
 
 
 def _binary_labels(value: ArrayLike) -> BoolArray:
@@ -419,10 +423,52 @@ class SklearnSvmClassifier:
 
         A decision score indicates the predicted boundary side. Its magnitude is not
         necessarily geometric distance.
+
+        The method calls only the estimator decision function. It does not call the
+        estimator ``predict``, whose labels a score does not need, so a two-class fit
+        evaluates its kernel once per query.
         """
-        prediction = self.predict(designs)
-        score = prediction.boundary_distance
+        _, score = self._standardized_scores(designs)
         return -score if self.one_class_label is False else score
+
+    def _standardized_scores(self, designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Validate and standardize designs, then return them with the estimator scores.
+
+        Parameters
+        ----------
+        designs : numpy.ndarray
+            Finite query matrix, one row per design, with the training width. Zero rows
+            are valid.
+
+        Returns
+        -------
+        samples : ndarray of shape (n_samples, n_dimensions)
+            The designs in the standardized coordinates of the estimator.
+        distance : ndarray of shape (n_samples,)
+            Finite estimator decision scores in the estimator's sign convention.
+
+        Raises
+        ------
+        ValueError
+            If ``designs`` is not a finite matrix with the training width, or the
+            estimator returns nonfinite or misaligned scores.
+        """
+        samples = _real_numeric_array(designs, "designs")
+        if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
+            raise ValueError("designs must match the classifier training dimension")
+        if np.any(~np.isfinite(samples)):
+            raise ValueError("designs must be finite")
+        if samples.shape[0] == 0:
+            return samples, np.empty(0)
+        if self.center is not None and self.scale is not None:
+            samples = (samples - self.center) / self.scale
+        decision_function = cast(Any, self.estimator).decision_function
+        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
+        if np.any(~np.isfinite(distance)):
+            raise ValueError("classification labels and distances must be finite and aligned")
+        if distance.shape != (samples.shape[0],):
+            raise ValueError("classification_batch must match query rows")
+        return samples, distance
 
     @property
     def support_vectors_(self) -> FloatArray:
@@ -479,23 +525,15 @@ class SklearnSvmClassifier:
         nonnegative score maps to ``one_class_label``; otherwise sklearn's two-class
         prediction is converted to Boolean.
         """
-        samples = _real_numeric_array(designs, "designs")
-        if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
-            raise ValueError("designs must match the classifier training dimension")
-        if np.any(~np.isfinite(samples)):
-            raise ValueError("designs must be finite")
-        if samples.shape[0] == 0:
+        samples, distance = self._standardized_scores(designs)
+        if distance.shape[0] == 0:
             return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
-        if self.center is not None and self.scale is not None:
-            samples = (samples - self.center) / self.scale
-        decision_function = cast(Any, self.estimator).decision_function
-        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
         if self.one_class_label is not None:
             predicted = np.where(distance >= 0, self.one_class_label, not self.one_class_label)
         else:
             predicted = _binary_labels(cast(Any, self.estimator).predict(samples))
         return validate_classification_batch(
-            ClassificationPrediction(predicted, distance), samples.shape[0]
+            ClassificationPrediction(predicted, distance), distance.shape[0]
         )
 
 
@@ -552,16 +590,12 @@ def _class_prior_weights(target: BoolArray, weights: FloatArray | None) -> Float
     return result
 
 
-def _fit_standardized_svc(
+def _svc_standardization(
     samples: FloatArray,
     target: BoolArray,
     weights: FloatArray | None,
-    metadata: FitMetadataPolicy,
-    options: Mapping[str, object],
-    box_constraint: float,
-    gamma: object,
-) -> tuple[Any, FloatArray, FloatArray]:
-    """Fit one two-class ``SVC`` on class-prior-standardized designs.
+) -> tuple[FloatArray, FloatArray, FloatArray]:
+    """Return the class-prior weights and the weighted standardization of one SVC fit.
 
     Parameters
     ----------
@@ -571,8 +605,51 @@ def _fit_standardized_svc(
         Training labels.
     weights : ndarray of shape (n_samples,) or None
         Caller observation weights; None means unit weights.
+
+    Returns
+    -------
+    prior : ndarray of shape (n_samples,)
+        Class-prior weights that sum to one (see ``_class_prior_weights``).
+    center, scale : ndarray of shape (n_dimensions,)
+        Weighted standardization of the estimator input (see
+        ``_weighted_standardization``).
+
+    Raises
+    ------
+    ValueError
+        If a class present in ``target`` has zero total weight.
+
+    Notes
+    -----
+    The preprocessing depends only on the training rows, not on ``C`` or the kernel
+    scale. The hyperparameter search therefore prepares each fold once for all trials.
+    """
+    prior = _class_prior_weights(target, weights)
+    center, scale = _weighted_standardization(samples, prior)
+    return prior, center, scale
+
+
+def _fit_standardized_svc(
+    standardized: FloatArray,
+    target: BoolArray,
+    prior: FloatArray,
+    metadata: FitMetadataPolicy,
+    options: Mapping[str, object],
+    box_constraint: float,
+    gamma: object,
+) -> SVC:
+    """Fit one two-class ``SVC`` on class-prior-standardized designs.
+
+    Parameters
+    ----------
+    standardized : ndarray of shape (n_samples, n_dimensions)
+        Training designs after the standardization of ``_svc_standardization``.
+    target : ndarray of bool, shape (n_samples,)
+        Training labels with both labels present.
+    prior : ndarray of shape (n_samples,)
+        Class-prior weights of the same rows, from ``_svc_standardization``.
     metadata : FitMetadataPolicy
-        Fit metadata aligned with ``samples``.
+        Fit metadata aligned with the rows.
     options : mapping
         Other ``SVC`` constructor options, without ``C`` and ``gamma``.
     box_constraint : float
@@ -582,28 +659,23 @@ def _fit_standardized_svc(
 
     Returns
     -------
-    estimator : sklearn.svm.SVC
+    sklearn.svm.SVC
         Fitted estimator in standardized coordinates.
-    center, scale : ndarray of shape (n_dimensions,)
-        Standardization of the estimator input.
 
     Notes
     -----
-    The function normalizes the weights to a uniform class prior, standardizes with them,
-    and passes ``n`` times them as ``sample_weight``. scikit-learn then uses the
-    per-observation box constraint ``C * n * w_j``.
+    The function passes ``n`` times the class-prior weights as ``sample_weight``.
+    scikit-learn then uses the per-observation box constraint ``C * n * w_j``.
     """
     from sklearn.svm import SVC
 
-    prior = _class_prior_weights(target, weights)
-    center, scale = _weighted_standardization(samples, prior)
     estimator = SVC(**{**options, "C": box_constraint, "gamma": gamma})
     estimator.fit(
-        (samples - center) / scale,
+        standardized,
         target,
-        **metadata.keywords(estimator, samples.shape[0] * prior),
+        **metadata.keywords(estimator, standardized.shape[0] * prior),
     )
-    return estimator, center, scale
+    return estimator
 
 
 def _stratified_folds(target: BoolArray, generator: np.random.Generator) -> IntArray:
@@ -653,18 +725,23 @@ def _search_svc_hyperparameters(
     options: Mapping[str, object],
     trials: int,
     generator: np.random.Generator,
+    workers: int = 1,
 ) -> tuple[float, float, float]:
     """Select the box constraint and kernel scale by cross-validated random search.
 
     Parameters
     ----------
     samples, target, weights, metadata, options
-        Training data and fixed fit settings, as for ``_fit_standardized_svc``. Both
-        labels occur at least twice.
+        Training data and fixed fit settings: designs, labels, optional observation
+        weights, aligned fit metadata, and other ``SVC`` options. Both labels occur at
+        least twice.
     trials : int
         Positive number of random (C, s) pairs.
     generator : numpy.random.Generator
         Source of the trial pairs and the fold shuffle.
+    workers : int, default=1
+        Positive number of threads that fit the trials. 1 fits them in order on the
+        calling thread.
 
     Returns
     -------
@@ -678,19 +755,29 @@ def _search_svc_hyperparameters(
     ``[1e-3, 1e3]``, six orders of magnitude around the unit values that suit
     standardized designs. It assigns the rows once to ``min(5, n_rows)`` stratified folds
     with :func:`_stratified_folds`, so every trial uses the same folds. It fits every
-    trial on the training part of each fold. Each fold fit repeats the class-prior
-    weighting and the standardization on its own rows, so no validation row influences
-    its preprocessing. Each row then has one out-of-fold prediction, from the fit that
+    trial on the training part of each fold. Each fold has its own class-prior
+    weighting and standardization of its own rows, so no validation row influences its
+    preprocessing. This preprocessing does not depend on the trial, so the function
+    prepares each fold once before the trial loop; the trials vary only ``C`` and the
+    kernel scale. Each row then has one out-of-fold prediction, from the fit that
     excluded it.
 
     The function scores these pooled predictions once by balanced accuracy, the mean of
-    the two class recalls. Caller observation weights weight each recall, so a row
-    counts with its weight. This equals one minus the pooled misclassification rate
-    when the weights of each class are normalized to a class prior of one half.
+    the two class recalls. Without observation weights, each recall is the exact ratio
+    of correct rows to class rows, the value of scikit-learn's
+    ``balanced_accuracy_score``. Caller observation weights weight each recall, so a row
+    counts with its weight; that case uses ``balanced_accuracy_score``. This equals one
+    minus the pooled misclassification rate when the weights of each class are
+    normalized to a class prior of one half.
 
     A pooled score gives each row the same weight. It is steadier than a mean of fold
     scores when the folds are small, as early in active learning. There, one fold of
     two rows would count as much as a fold of twenty.
+
+    With several workers, threads fit whole trials at the same time. All random draws
+    occur before the trials, the scores are stored by trial index, and the first
+    maximum wins, so the result does not depend on the worker count or the schedule.
+    The libsvm fit releases the interpreter lock, so threads run fits in parallel.
     """
     from scipy.stats import loguniform
     from sklearn.metrics import balanced_accuracy_score
@@ -700,25 +787,69 @@ def _search_svc_hyperparameters(
     kernel_scales = loguniform(low, high).rvs(size=trials, random_state=generator)
     folds = _stratified_folds(target, generator)
     rows = samples.shape[0]
-    scores = np.empty(trials)
-    for trial in range(trials):
-        # Each row is predicted once, by the fit of the folds that exclude it.
-        predicted = np.empty(rows, dtype=bool)
-        for fold in np.unique(folds):
-            train = np.flatnonzero(folds != fold)
-            valid = np.flatnonzero(folds == fold)
-            estimator, center, scale = _fit_standardized_svc(
-                samples[train],
+    # Prepare each fold once: its validation rows, its standardized training and
+    # validation designs, its training labels, its class-prior weights, and its metadata.
+    prepared = []
+    for fold in np.unique(folds):
+        train = np.flatnonzero(folds != fold)
+        valid = np.flatnonzero(folds == fold)
+        prior, center, scale = _svc_standardization(
+            samples[train], target[train], None if weights is None else weights[train]
+        )
+        prepared.append(
+            (
+                valid,
+                (samples[train] - center) / scale,
                 target[train],
-                None if weights is None else weights[train],
+                prior,
                 metadata.subset(train, rows),
+                (samples[valid] - center) / scale,
+            )
+        )
+
+    def out_of_fold_predictions(trial: int) -> BoolArray:
+        """Fit one trial on every fold and predict each row by the fit that excluded it.
+
+        Parameters
+        ----------
+        trial : int
+            Zero-based index of the (C, kernel scale) pair.
+
+        Returns
+        -------
+        ndarray of bool, shape (n_rows,)
+            Out-of-fold label of every row.
+        """
+        predicted = np.empty(rows, dtype=bool)
+        for valid, train_x, train_target, prior, fold_metadata, valid_x in prepared:
+            estimator = _fit_standardized_svc(
+                train_x,
+                train_target,
+                prior,
+                fold_metadata,
                 options,
                 float(box_constraints[trial]),
                 float(kernel_scales[trial]) ** -2.0,
             )
-            predicted[valid] = estimator.predict((samples[valid] - center) / scale)
-        # Pooled weighted class recalls over all out-of-fold rows.
-        scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
+            predicted[valid] = estimator.predict(valid_x)
+        return predicted
+
+    if workers == 1:
+        predictions = [out_of_fold_predictions(trial) for trial in range(trials)]
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            predictions = list(pool.map(out_of_fold_predictions, range(trials)))
+    true_rows = int(np.count_nonzero(target))
+    false_rows = rows - true_rows
+    scores = np.empty(trials)
+    for trial, predicted in enumerate(predictions):
+        # Pooled class recalls over all out-of-fold rows.
+        if weights is None:
+            false_recall = np.count_nonzero(~predicted & ~target) / false_rows
+            true_recall = np.count_nonzero(predicted & target) / true_rows
+            scores[trial] = 0.5 * (false_recall + true_recall)
+        else:
+            scores[trial] = float(balanced_accuracy_score(target, predicted, sample_weight=weights))
     best = int(np.argmax(scores))
     return float(box_constraints[best]), float(kernel_scales[best]), float(scores[best])
 
@@ -751,6 +882,7 @@ def train_svm_classifier(
     fit_metadata: FitMetadataPolicy | None = None,
     hyperparameter_trials: int | None = 50,
     rng: np.random.Generator | int | None = None,
+    search_workers: int = 1,
 ) -> SklearnSvmClassifier:
     """Train a scikit-learn support-vector machine (SVM), including a one-class bootstrap case.
 
@@ -787,6 +919,16 @@ def train_svm_classifier(
         assignment. None uses a generator seeded with :data:`SVM_HYPERPARAMETER_SEED`, so
         repeated default fits select the same hyperparameters. An integer seed creates a
         new generator.
+    search_workers : int, default=1
+        Positive number of threads that fit the search trials. The default 1 fits them in
+        order on the calling thread. More workers give the same selected pair and score,
+        because every random draw of the search occurs before the trials and the scores
+        are kept by trial index. A value above 1 requires an integer ``random_state`` in
+        ``two_class_options``: without it, each ``SVC`` fit draws its seed from a shared
+        random state, and the order of these draws would depend on the thread schedule.
+        Threads help from about 200 training rows (measured 0.88 s -> 0.36 s for one
+        search on 200 rows with 4 workers); for 40 rows they gave no gain. The option has
+        no effect when no search runs.
 
     Returns
     -------
@@ -801,9 +943,12 @@ def train_svm_classifier(
         If designs and labels are not finite, aligned sample-major data (one row per
         sample). If the labels are not binary. If ``hyperparameter_trials`` is not a
         positive integer or None. If ``two_class_options`` sets ``C`` or ``gamma`` while
-        the search is enabled. If a class has zero total weight.
+        the search is enabled. If a class has zero total weight. If ``search_workers`` is
+        not positive, or it is above 1 without an integer ``random_state`` in
+        ``two_class_options``.
     TypeError
-        If ``hyperparameter_trials`` is not an integer or None.
+        If ``hyperparameter_trials`` or ``search_workers`` is not an integer, or
+        ``hyperparameter_trials`` is not None.
 
     Notes
     -----
@@ -874,6 +1019,7 @@ def train_svm_classifier(
         hyperparameter_trials = validate_integer(
             hyperparameter_trials, "hyperparameter_trials", minimum=1
         )
+    search_workers = validate_integer(search_workers, "search_workers", minimum=1)
     weights = observation_weights(sample_weight, samples.shape[0])
     metadata = (fit_metadata or FitMetadataPolicy()).subset(
         np.arange(samples.shape[0]), samples.shape[0]
@@ -905,21 +1051,34 @@ def train_svm_classifier(
         raise ValueError(
             "two_class_options can set C or gamma only with hyperparameter_trials=None"
         )
+    seed = options.get("random_state")
+    if search_workers > 1 and (isinstance(seed, bool) or not isinstance(seed, (int, np.integer))):
+        raise ValueError(
+            "search_workers above 1 requires an integer random_state in two_class_options"
+        )
     minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
     search_score: float | None = None
     if hyperparameter_trials is not None and minority >= 2:
         # Tune C and the kernel scale by cross-validated random search, then refit.
         generator = np.random.default_rng(SVM_HYPERPARAMETER_SEED if rng is None else rng)
         box_constraint, kernel_scale, search_score = _search_svc_hyperparameters(
-            samples, target, weights, metadata, options, hyperparameter_trials, generator
+            samples,
+            target,
+            weights,
+            metadata,
+            options,
+            hyperparameter_trials,
+            generator,
+            search_workers,
         )
         gamma: object = kernel_scale**-2.0
     else:
         # Fixed fit: the caller's values, or C = 1 and kernel scale sqrt(d).
         box_constraint = float(options.pop("C", 1.0))
         gamma = options.pop("gamma", default_gamma)
-    estimator, center, scale = _fit_standardized_svc(
-        samples, target, weights, metadata, options, box_constraint, gamma
+    prior, center, scale = _svc_standardization(samples, target, weights)
+    estimator = _fit_standardized_svc(
+        (samples - center) / scale, target, prior, metadata, options, box_constraint, gamma
     )
     return SklearnSvmClassifier(
         estimator,
@@ -964,7 +1123,8 @@ def _default_classifier_trainer(
     reproducible. Each two-class update therefore makes ``min(5, n_rows) * 50 + 1`` SVC
     fits, 251 from five rows on. For
     another search, pass a ``classifier_trainer``
-    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``. The protocol
+    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``, or a
+    :class:`PeriodicSearchSvmTrainer`, which searches only on every k-th two-class fit. The protocol
     is the required calling interface, independent of a particular trainer class.
     """
     return train_svm_classifier(
@@ -973,6 +1133,147 @@ def _default_classifier_trainer(
         two_class_options=two_class_options,
         one_class_options=one_class_options,
     )
+
+
+@dataclass(slots=True)
+class PeriodicSearchSvmTrainer:
+    """Train SVM classifiers and repeat the hyperparameter search on every k-th two-class fit.
+
+    Pass an instance as ``classifier_trainer`` of :func:`train_svm_active`. A two-class
+    fit with a search calls :func:`train_svm_classifier` with ``hyperparameter_trials``
+    and keeps the selected box constraint ``C`` and kernel scale ``s``. The next
+    ``search_interval - 1`` two-class fits reuse that pair: they call
+    :func:`train_svm_classifier` with ``hyperparameter_trials=None`` and
+    ``C`` and ``gamma = s**-2`` in ``two_class_options``. A one-class fit has no search
+    and does not count.
+
+    Parameters
+    ----------
+    search_interval : int, default=5
+        Positive number of two-class fits per search. 1 searches at every fit, as the
+        default trainer of :func:`train_svm_active` does.
+    hyperparameter_trials : int, default=50
+        Positive number of random trials of each search.
+    rng : numpy.random.Generator, int, or None, default=None
+        Search seed forwarded to :func:`train_svm_classifier`. None uses
+        ``SVM_HYPERPARAMETER_SEED`` at every search, as the default trainer does.
+    search_workers : int, default=1
+        Threads of each search, forwarded to :func:`train_svm_classifier`.
+
+    Raises
+    ------
+    ValueError
+        If ``search_interval`` or ``hyperparameter_trials`` is below one.
+    TypeError
+        If ``search_interval`` or ``hyperparameter_trials`` is not an integer.
+
+    Notes
+    -----
+    A default search makes ``min(5, n_rows) * 50 + 1`` SVC fits, 251 from five rows on,
+    and the default trainer searches in every round. A fit that reuses the pair makes one
+    SVC fit. With ``search_interval=k``, about ``(k - 1) / k`` of the search fits of a run
+    disappear. Tradeoff: a reused pair was selected for fewer rows, so the classifier can
+    be worse on the new rows than a fresh search would make it. This trades solution
+    quality for speed, so the default trainer of :func:`train_svm_active` keeps a search
+    in every round. A fit that reuses the pair reports ``search_score=None``, because no
+    search scored it. If a search cannot run, for example because the smaller class has
+    fewer than two rows, the trainer keeps no pair and searches again at the next
+    two-class fit. The reused ``gamma`` comes from the recorded kernel scale and can
+    differ from the searched ``gamma`` in its last bits.
+
+    The object keeps the selected pair between calls, so use one instance per run.
+    """
+
+    search_interval: int = 5
+    hyperparameter_trials: int = 50
+    rng: np.random.Generator | int | None = None
+    search_workers: int = 1
+    _pair: tuple[float, float] | None = field(default=None, init=False, repr=False)
+    _two_class_fits: int = field(default=0, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate the search interval and the trial count.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        validate_integer(self.search_interval, "search_interval", minimum=1)
+        validate_integer(self.hyperparameter_trials, "hyperparameter_trials", minimum=1)
+
+    def __call__(
+        self,
+        design_samples: FloatArray,
+        labels: BoolArray,
+        two_class_options: Mapping[str, object] | None,
+        one_class_options: Mapping[str, object] | None,
+    ) -> ClassificationModel:
+        """Fit one classifier, with a search when the interval calls for one.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite training designs.
+        labels : ndarray of bool, shape (n_samples,)
+            Training labels.
+        two_class_options, one_class_options : mapping or None
+            Estimator keyword overrides for :func:`train_svm_classifier`. They must not set
+            ``C`` or ``gamma``, which the search selects.
+
+        Returns
+        -------
+        ClassificationModel
+            The fitted :class:`SklearnSvmClassifier`.
+
+        Raises
+        ------
+        ValueError
+            As :func:`train_svm_classifier`.
+        """
+        target = _binary_labels(labels)
+        if np.all(target) or not np.any(target):
+            return train_svm_classifier(
+                design_samples,
+                target,
+                two_class_options=two_class_options,
+                one_class_options=one_class_options,
+            )
+        search = self._pair is None or self._two_class_fits % self.search_interval == 0
+        self._two_class_fits += 1
+        if search:
+            model = train_svm_classifier(
+                design_samples,
+                target,
+                two_class_options=two_class_options,
+                one_class_options=one_class_options,
+                hyperparameter_trials=self.hyperparameter_trials,
+                rng=self.rng,
+                search_workers=self.search_workers,
+            )
+            self._pair = None
+            if (
+                model.search_score is not None
+                and model.box_constraint is not None
+                and model.kernel_scale is not None
+            ):
+                self._pair = (model.box_constraint, model.kernel_scale)
+            return model
+        assert self._pair is not None
+        box_constraint, kernel_scale = self._pair
+        return train_svm_classifier(
+            design_samples,
+            target,
+            two_class_options={
+                **dict(two_class_options or {}),
+                "C": box_constraint,
+                "gamma": kernel_scale**-2.0,
+            },
+            one_class_options=one_class_options,
+            hyperparameter_trials=None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
