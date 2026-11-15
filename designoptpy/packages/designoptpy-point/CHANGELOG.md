@@ -149,3 +149,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With `"analytic"`, the fit computes the squared distances once and passes the exact profile-likelihood gradient.
   Measured: 100 rows and four variables 51 ms -> 26 ms per fit, 200 rows and six variables 222 ms -> 100 ms, with the same likelihood
   to six digits. Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.
+- `CovarianceMatrixAdaptationOptions` has the new option `reuse_eigendecomposition` (default `False`, the old behavior).
+  Before, each CMA-ES generation decomposed the covariance again, although the covariance update of the previous generation had just
+  computed its floored eigenpairs. With `True`, the generation reuses these eigenpairs and saves one `O(d**3)` decomposition.
+  Measured in 300 generations: 50 variables 1.15 s -> 0.72 s; 10 variables 0.13 s -> 0.12 s.
+  Tradeoff: the offspring change at rounding level, so a seeded run can follow another path after many generations.

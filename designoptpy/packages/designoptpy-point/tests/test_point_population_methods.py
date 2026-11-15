@@ -2535,3 +2535,44 @@ def test_binomial_crossover_with_zero_rate_takes_only_the_forced_coordinate() ->
         ),
     )
     assert np.all(np.sum(result.history[0].recombination_mask, axis=1) == 1)
+
+
+def test_reused_cma_eigendecomposition_keeps_the_search_quality() -> None:
+    """Reusing the floored CMA-ES eigenpairs converges like a fresh decomposition.
+
+    Regression: ``reuse_eigendecomposition`` must sample from the same covariance, so the seeded
+    search reaches the minimum of a scaled quadratic and stops on the same spread tests.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The floored eigenpairs of the update describe the assembled covariance up to rounding, so
+    the offspring differ only at rounding level. The minimum ``(0.3, ..., 0.3)`` of the
+    quadratic lies inside the box, and both runs converge to it.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum((points - 0.3) ** 2 * np.arange(1, 7), axis=1),
+        [[0.9] * 6],
+        [-1.0] * 6,
+        [1.0] * 6,
+    )
+    results = [
+        covariance_matrix_adaptation(
+            problem,
+            options=CovarianceMatrixAdaptationOptions(
+                max_iterations=300, rng=1, reuse_eigendecomposition=reuse
+            ),
+        )
+        for reuse in (False, True)
+    ]
+    for result in results:
+        assert result.status is OptimizationStatus.CONVERGED
+        assert_allclose(result.point, np.full(6, 0.3), atol=1e-5)
+    with pytest.raises(TypeError, match="boolean"):
+        CovarianceMatrixAdaptationOptions(reuse_eigendecomposition=1)  # type: ignore[arg-type]
