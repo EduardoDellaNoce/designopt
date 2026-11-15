@@ -250,3 +250,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Several checks of one event can then share one capture. `result_configuration_status` captures nothing when no producing
   record exists, because the status is then unavailable for every input. `session_record()` captures once for its four
   freshness fields. The statuses do not change.
+- `XRaySession.compute_optimization` accepts `cancel_requested`, a zero-argument function, as `compute_projections` does.
+  It is checked before the optimization, before each evaluator batch of a model optimization, and after the optimizer
+  returns. True raises `XRayEvaluationCancelledError`. The default `None` keeps the optimization unchanged.

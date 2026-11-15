@@ -21,7 +21,7 @@ from typing import Any, Literal, cast
 
 import numpy as np
 
-from designoptpy.core import RequirementSpace
+from designoptpy.core import DesignEvaluation, RequirementSpace
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, snapshot_value
 from designoptpy.core.configuration import (
     ConfigurationCapture,
@@ -51,8 +51,14 @@ from ._xray_export import (
     _validate_export_freshness,
 )
 from ._xray_stored import XRayStoredBoxResult, stored_evaluation, trim_stored_box
-from ._xray_types import XRayOptimizationWorkPlan, XRayWorkPlan
+from ._xray_types import (
+    Evaluator,
+    XRayEvaluationCancelledError,
+    XRayOptimizationWorkPlan,
+    XRayWorkPlan,
+)
 from .box import optimize_box
+from .evaluation import evaluate
 from .models import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -110,6 +116,69 @@ def _box_options_from_mapping(configured: Mapping[str, object], *, stored: bool)
     # The mapping uses the batch-table names and the batch-table cell rules.
     translated = _options_from_table(configured, BoxSsoOptions)
     return _build_options(BoxSsoOptions, defaults, translated)
+
+
+def _raise_if_optimization_cancelled(cancel_requested: Callable[[], bool] | None) -> None:
+    """Raise XRayEvaluationCancelledError when an optimization cancellation is requested.
+
+    Parameters
+    ----------
+    cancel_requested : Callable[[], bool] | None
+        Function without arguments, or ``None`` for no cancellation.
+
+    Raises
+    ------
+    XRayEvaluationCancelledError
+        If ``cancel_requested`` returns True.
+    """
+    if cancel_requested is not None and cancel_requested():
+        raise XRayEvaluationCancelledError("Box X-Ray optimization was cancelled")
+
+
+@dataclass(frozen=True, slots=True)
+class _CancellableEvaluator:
+    """Check a cancellation function before each evaluator batch of an optimization.
+
+    The optimizer calls ``evaluate`` once per sample batch. The check runs before the wrapped
+    evaluator, so a cancelled optimization stops before its next model batch.
+
+    Attributes
+    ----------
+    evaluator : Evaluator
+        Evaluator of the optimization, such as :meth:`XRayDomain.effective_evaluator`.
+    cancel_requested : Callable[[], bool]
+        Function without arguments. True raises :class:`XRayEvaluationCancelledError`.
+
+    Notes
+    -----
+    The wrapper exists only during one call of :meth:`XRaySession.compute_optimization`. The
+    domain keeps its own evaluator, so the configuration capture of the domain is unchanged.
+    """
+
+    evaluator: Evaluator
+    cancel_requested: Callable[[], bool]
+
+    def evaluate(self, samples: FloatArray) -> DesignEvaluation:
+        """Check the cancellation function, then evaluate one batch with the wrapped evaluator.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray, shape (n_samples, n_variables)
+            Finite design rows, passed unchanged to the wrapped evaluator.
+
+        Returns
+        -------
+        DesignEvaluation
+            Evaluation of the wrapped evaluator, as :func:`designoptpy.sso.evaluation.evaluate`
+            returns it.
+
+        Raises
+        ------
+        XRayEvaluationCancelledError
+            If the cancellation function returns True before the batch.
+        """
+        _raise_if_optimization_cancelled(self.cancel_requested)
+        return evaluate(self.evaluator, samples)
 
 
 def transposed_projection(projection: ProjectionEvaluation) -> ProjectionEvaluation:
@@ -846,6 +915,7 @@ class XRaySession:
         *,
         options: BoxSsoOptions | None = None,
         rng: np.random.Generator | int | None = None,
+        cancel_requested: Callable[[], bool] | None = None,
     ) -> XRayOptimizationResult:
         """Optimize the solution box of a domain copy without changing the session.
 
@@ -863,6 +933,12 @@ class XRaySession:
         rng : numpy.random.Generator | int | None
             Generator of the optimizer samples, an integer seed for
             ``numpy.random.default_rng``, or ``None`` for an unseeded generator.
+        cancel_requested : callable, optional
+            Zero-argument cancellation function, as in :meth:`compute_projections`. It is
+            checked before the optimization, before each evaluator batch of a model
+            optimization, and after the optimizer returns. True raises
+            :class:`XRayEvaluationCancelledError`. A request during the trimming or the final
+            steps of one iteration therefore takes effect at the next batch or at the end.
 
         Returns
         -------
@@ -878,23 +954,30 @@ class XRaySession:
             If the proposed box leaves the design space, or a declared input changed during
             the optimization. Stored sessions also reject a request with no valid observation
             inside the design space, before changing the session or box.
+        XRayEvaluationCancelledError
+            If ``cancel_requested`` returns True at one of its checks.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
         producing_configuration = capture_configuration(domain)
         selected_options = self._selected_optimization_options(options)
         work_plan = self.plan_optimization(selected_options)
+        _raise_if_optimization_cancelled(cancel_requested)
         optimization: BoxOptimizationResult | XRayStoredBoxResult
         if domain.sample_data is not None:
             optimization = trim_stored_box(domain, selected_options, np.random.default_rng(rng))
         else:
+            evaluator = domain.effective_evaluator()
             optimization = optimize_box(
-                domain.effective_evaluator(),
+                evaluator
+                if cancel_requested is None
+                else _CancellableEvaluator(evaluator, cancel_requested),
                 domain.solution_box,
                 domain.design_space,
                 options=selected_options,
                 rng=rng,
             )
+        _raise_if_optimization_cancelled(cancel_requested)
         domain._solution_variables(optimization.candidate_box)
         if configuration_status(capture_configuration(domain), producing_configuration)[
             "inputs_changed"

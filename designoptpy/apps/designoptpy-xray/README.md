@@ -142,12 +142,13 @@ Both paths derive their generator in the same way, so one seed gives the same sa
 - Each job evaluates a copied session on one background worker.
   The live session changes only when the controller commits the result.
 - Projection jobs check cancellation between variable pairs and evaluation batches.
-- An optimization job cannot stop inside the optimizer.
-  Cancellation discards its result after the optimizer returns.
+- An optimization job checks cancellation before each evaluator batch of the optimizer and after the optimizer returns.
+  A request during the trimming or the final steps of one iteration takes effect at the next batch or at the end.
+  A cancelled optimization ends without a result.
 - `XRayResourceLimits.maximum_wall_time_seconds` of the domain sets the job deadline.
   The default is 3,600 s.
 - After the deadline, the same checks stop a projection job, and the controller reports a timeout.
-  An optimization reports the timeout when the optimizer returns.
+  An optimization stops at its next evaluator batch and reports the timeout.
   A result that arrives after the deadline is discarded.
 - No check can interrupt model code that is running, so a model call that never returns keeps the job active.
 - `controller.close()` waits for the worker at most until the job deadline.

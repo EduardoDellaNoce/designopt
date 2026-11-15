@@ -97,3 +97,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and compared again, two to four times per event. The statuses do not change, because the event changes no input
   after its edit. A declared collaborator edit that bypasses the domain setters is seen at the next event.
   Commits, saves, and export checks still capture the inputs directly.
+- A cancelled or timed-out optimization job now stops before its next evaluator batch. Before, the optimizer ran all
+  its remaining iterations, and the job discarded the proposal afterwards. The final event type stays the same; only its
+  time changes. A request during the trimming or the final steps of one iteration takes effect at the next batch or at
+  the end. The window then unlocks earlier, and a closed window no longer waits for the rest of the optimization.

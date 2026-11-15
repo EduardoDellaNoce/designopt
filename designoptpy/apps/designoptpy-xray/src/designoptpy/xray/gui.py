@@ -2186,8 +2186,8 @@ class XRayController:
         Notes
         -----
         Cancellation is cooperative: projection work checks the request between evaluation
-        batches and between variable pairs. Optimization can finish internally, but its
-        proposal is discarded after cancellation.
+        batches and between variable pairs. Optimization checks it before each evaluator
+        batch and after the optimizer returns; the job then ends without a proposal.
         """
         if self._active_job is None:
             return False
