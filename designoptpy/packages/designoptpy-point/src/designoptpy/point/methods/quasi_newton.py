@@ -151,12 +151,13 @@ def _reduced_inverse(inverse_hessian: FloatArray, free: BoolArray) -> FloatArray
     Returns
     -------
     FloatArray
-        Matrix of shape ``(n_free, n_free)``; ``H`` itself when no coordinate is active.
+        Matrix of shape ``(n_free, n_free)``; ``H`` itself, not a copy, when no coordinate is
+        active. The caller only multiplies it with the free gradient.
     """
     active = ~free
-    reduced = inverse_hessian[np.ix_(free, free)]
     if not np.any(active):
-        return reduced
+        return inverse_hessian
+    reduced = inverse_hessian[np.ix_(free, free)]
     coupling = inverse_hessian[np.ix_(free, active)]
     return reduced - coupling @ np.linalg.solve(
         inverse_hessian[np.ix_(active, active)], inverse_hessian[np.ix_(active, free)]
@@ -198,8 +199,12 @@ def quasi_newton(
         Evaluation, line-search, stop-rule, stationarity, finite-difference, curvature, and
         iteration controls; :class:`LocalOptions` defaults are used when omitted.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. The callback must treat point and direction as read-only design vectors.
+        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
+        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
+        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
+        ``directional_derivative``, so an Armijo search such as
+        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
+        trials. The callback must treat point and direction as read-only design vectors.
         It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
         on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
@@ -259,6 +264,8 @@ def quasi_newton(
                 problem.bounds,
                 value_at_point=current_value,
                 typical_x=options.typical_x,
+                objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                stencil=options.first_derivative_stencil,
             )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -291,6 +298,7 @@ def quasi_newton(
                     current - previous_point,
                     gradient - previous_gradient,
                     curvature_tolerance=options.curvature_tolerance,
+                    form=options.inverse_update_form,
                 )
             # Solve B_FF d_F = -g_F on the free set with the Schur complement of H; the active
             # coordinates stay.
@@ -316,7 +324,14 @@ def quasi_newton(
                     bounds=problem.bounds,
                 )
                 if line_search is None
-                else line_search(trials, current, direction, maximum_step)
+                else line_search(
+                    trials,
+                    current,
+                    direction,
+                    maximum_step,
+                    starting_value=current_value,
+                    directional_derivative=float(gradient @ direction),
+                )
             )
             search = _validated_line_search(search, maximum_step)
             rejected = not search.converged

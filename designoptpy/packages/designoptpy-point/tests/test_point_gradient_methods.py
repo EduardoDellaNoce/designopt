@@ -15,6 +15,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import NoReturn
 
 import numpy as np
@@ -24,6 +25,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import LocalOptions, OptimizationProblem
+from designoptpy.point.line_search import backtracking_search
 from designoptpy.point.methods.conjugate_gradient import (
     conjugate_gradient,
     fletcher_reeves_coefficient,
@@ -46,6 +48,9 @@ def _quarter_step(
     start: FloatArray,
     direction: FloatArray,
     maximum_step: float,
+    *,
+    starting_value: float,
+    directional_derivative: float,
 ) -> LineSearchResult:
     """Select a controlled quarter step, respecting the supplied feasible interval.
 
@@ -59,6 +64,10 @@ def _quarter_step(
         Search direction matching start; accepted but unused by this fixed-step callback.
     maximum_step : float
         Nonnegative feasible upper bound on the line multiplier; it can be infinite.
+    starting_value : float
+        Known value at the start of the line, passed by the solver; unused here.
+    directional_derivative : float
+        Known slope along the direction at the start, passed by the solver; unused here.
 
     Returns
     -------
@@ -536,6 +545,9 @@ def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two
         start: FloatArray,
         direction: FloatArray,
         maximum_step: float,
+        *,
+        starting_value: float,
+        directional_derivative: float,
     ) -> LineSearchResult:
         """Return the exact quadratic minimizer along the ray, alpha = -(g.d) / (d.H.d).
 
@@ -549,6 +561,10 @@ def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two
             Finite search direction with the same width as the starting design.
         maximum_step : float
             Nonnegative feasible upper bound on the line multiplier; it can be infinite.
+        starting_value : float
+            Known value at the start of the line, passed by the solver; unused here.
+        directional_derivative : float
+            Known slope along the direction at the start, passed by the solver; unused here.
 
         Returns
         -------
@@ -721,7 +737,7 @@ def test_bfgs_stops_at_an_analytic_stationary_endpoint() -> None:
         problem,
         options=LocalOptions(max_iterations=2),
         gradient_function=lambda objective, point: 2.0 * point,
-        line_search=lambda objective, start, direction, maximum: LineSearchResult(
+        line_search=lambda objective, start, direction, maximum, **known: LineSearchResult(
             step_size=min(0.5, maximum),
             iterations=(),
             converged=True,
@@ -763,7 +779,7 @@ def test_selected_bfgs_guard_changes_weak_curvature_steps() -> None:
             problem,
             options=LocalOptions(max_iterations=2, curvature_tolerance=tolerance),
             gradient_function=lambda objective, point: 0.01 * point,
-            line_search=lambda *args: LineSearchResult(
+            line_search=lambda *args, **known: LineSearchResult(
                 step_size=0.5,
                 iterations=(),
                 converged=True,
@@ -877,7 +893,7 @@ def test_positive_objective_scale_preserves_normalized_motion(scale: float) -> N
         problem,
         options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: 2.0 * scale * point,
-        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+        line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
         ),
     )
@@ -918,7 +934,7 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
         problem,
         options=LocalOptions(max_iterations=1, normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: scale * np.array([3.0, 4.0]),
-        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+        line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.5, iterations=(), converged=True
         ),
     )
@@ -968,7 +984,7 @@ def test_accepted_unrepresentable_step_does_not_certify_convergence(
         problem,
         options=options,
         gradient_function=lambda objective, point: 2.0 * point,
-        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+        line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=1e-30, iterations=(), converged=True
         ),
     )
@@ -1100,7 +1116,7 @@ def test_rejected_small_scale_step_does_not_certify_convergence() -> None:
         problem,
         options=LocalOptions(normalize_direction=True, gradient_tolerance=0.0),
         gradient_function=lambda objective, point: 2e-200 * point,
-        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+        line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.0, iterations=(), converged=False
         ),
     )
@@ -1146,7 +1162,7 @@ def test_rejected_positive_step_keeps_the_current_design(
         derivatives["hessian_function"] = lambda objective, point: np.array([[2.0]])
     result = solver(
         problem,
-        line_search=lambda objective, point, direction, maximum: LineSearchResult(
+        line_search=lambda objective, point, direction, maximum, **known: LineSearchResult(
             step_size=0.5, iterations=(), converged=False
         ),
         **derivatives,
@@ -1288,7 +1304,7 @@ def test_local_line_search_rejects_invalid_accepted_multiplier(step: float) -> N
         steepest_descent(
             _bounded_problem(lambda points: (points[:, 0] - 1) ** 2),
             options=LocalOptions(max_iterations=1),
-            line_search=lambda *args: LineSearchResult(
+            line_search=lambda *args, **known: LineSearchResult(
                 step_size=step, iterations=(), converged=True
             ),
         )
@@ -1531,6 +1547,9 @@ def test_compact_local_retention_preserves_endpoint_work_and_actual_iterations()
         point: FloatArray,
         direction: FloatArray,
         maximum: float,
+        *,
+        starting_value: float,
+        directional_derivative: float,
     ) -> LineSearchResult:
         """Provide controlled small accepted steps so a fixed work budget is used.
 
@@ -1544,6 +1563,10 @@ def test_compact_local_retention_preserves_endpoint_work_and_actual_iterations()
             Scalar search direction vector; unused by this fixed-step callback.
         maximum : float
             Nonnegative feasible upper bound on the line multiplier.
+        starting_value : float
+            Known value at the start of the line, passed by the solver; unused here.
+        directional_derivative : float
+            Known slope along the direction at the start, passed by the solver; unused here.
 
         Returns
         -------
@@ -1584,3 +1607,139 @@ def test_compact_local_retention_preserves_endpoint_work_and_actual_iterations()
     assert compact.merit_function(compact.point)[0] == pytest.approx(
         compact.objective_value, abs=1e-9
     )
+
+
+def test_custom_line_search_receives_the_known_start_value_and_slope() -> None:
+    """A custom line search receives the current value and gradient @ direction.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The bowl (x**2 + 4 y**2) / 2 has the analytic gradient (x, 4 y). Quasi-Newton passes its
+    current scalar and the slope ``gradient @ direction`` to the search. Armijo backtracking
+    then evaluates only its trials, so the objective rows are the initial row plus one row per
+    trial record after the start record of each search.
+
+    Regression: Prevent the line-search contract from dropping the known start value or slope,
+    which made an Armijo search estimate a gradient and evaluate the start again.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: 0.5 * (points[:, 0] ** 2 + 4.0 * points[:, 1] ** 2),
+        initial_design=[1.0, 1.0],
+        lower=[-2.0, -2.0],
+        upper=[2.0, 2.0],
+    )
+    armijo = partial(backtracking_search, bounds=problem.bounds)
+    known: list[tuple[float, float, float, float]] = []
+
+    def recording_search(
+        scalar: Callable[[FloatArray], float],
+        point: FloatArray,
+        direction: FloatArray,
+        maximum_step: float,
+        *,
+        starting_value: float,
+        directional_derivative: float,
+    ) -> LineSearchResult:
+        """Record the known values with their exact counterparts and run Armijo backtracking.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Solver scalar of one design.
+        point, direction : FloatArray
+            Start and direction of the line, shape (2,).
+        maximum_step : float
+            Largest admissible multiplier.
+        starting_value, directional_derivative : float
+            Values that the solver passes for the start of the line.
+
+        Returns
+        -------
+        LineSearchResult
+            Result of the Armijo search.
+        """
+        exact_value = 0.5 * (point[0] ** 2 + 4.0 * point[1] ** 2)
+        exact_slope = float(np.array([point[0], 4.0 * point[1]]) @ direction)
+        known.append((starting_value, exact_value, directional_derivative, exact_slope))
+        return armijo(
+            scalar,
+            point,
+            direction,
+            maximum_step,
+            starting_value=starting_value,
+            directional_derivative=directional_derivative,
+        )
+
+    result = quasi_newton(
+        problem,
+        gradient_function=lambda _scalar, point: np.array([point[0], 4.0 * point[1]]),
+        line_search=recording_search,
+    )
+    assert result.success
+    assert known
+    for starting_value, exact_value, slope, exact_slope in known:
+        assert starting_value == pytest.approx(exact_value, rel=1e-14)
+        assert slope == pytest.approx(exact_slope, rel=1e-14)
+    trials = sum(
+        len(record.line_search.iterations) - 1
+        for record in result.history
+        if record.line_search is not None
+    )
+    assert result.counts.objective == 1 + trials
+
+
+def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> None:
+    """Steepest descent starts each later search where the last step's slope predicts.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The quadratic 50 (x0**2 + 30 x1**2) has a steep gradient, so the fixed unit first trial is
+    far too long and each default search contracts many times. With the option, the first
+    trial of the second search is ``t_1 * (g_1 @ d_1) / (g_2 @ d_2)``, with the accepted step
+    and the slopes of the retained records. The box is unbounded, so no step limit replaces the
+    trial. Both runs reach the minimizer at the origin, and the adaptive run needs fewer
+    objective rows.
+
+    Regression: Prevent the adaptive first trial from using another rule, or from leaving the
+    default fixed start unchanged.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2),
+        initial_design=[2.0, 1.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+    )
+    gradient = lambda _scalar, x: np.array([100.0 * x[0], 3000.0 * x[1]])  # noqa: E731
+    fixed = steepest_descent(
+        problem, options=LocalOptions(objective_tolerance=1e-12), gradient_function=gradient
+    )
+    adaptive = steepest_descent(
+        problem,
+        options=LocalOptions(objective_tolerance=1e-12, adaptive_initial_step=True),
+        gradient_function=gradient,
+    )
+    assert fixed.success and adaptive.success
+    assert_allclose(adaptive.point, [0.0, 0.0], atol=1e-4)
+    assert adaptive.counts.objective < fixed.counts.objective
+    first, second = adaptive.history[0], adaptive.history[1]
+    assert second.line_search is not None
+    expected = (
+        first.step_size
+        * float(first.gradient @ first.search_direction)
+        / float(second.gradient @ second.search_direction)
+    )
+    assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)

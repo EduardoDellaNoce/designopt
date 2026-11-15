@@ -10,6 +10,7 @@ Rejected trials, sparse histories, and derivative probes must keep values, statu
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -1066,3 +1067,153 @@ def test_least_squares_options_reject_invalid_numerical_controls(
     """
     with pytest.raises((TypeError, ValueError), match=token):
         options_type(**parameters)
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
+    solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
+) -> None:
+    """A batched finite-difference Jacobian keeps the fit and sends each sweep in one call.
+
+    Parameters
+    ----------
+    solver : LeastSquaresSolver
+        Residual solver of the case.
+    options_type : type[LeastSquaresOptions]
+        Options record of that solver.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The exponential residuals vanish at x = (log(2), log(3)). The residual model treats its
+    rows independently, so the batch form gives the same Jacobians and the same run. The row
+    count stays the same, and each Jacobian sweep of four probes becomes one call.
+
+    Regression: Prevent the batch switch from changing a residual fit or from leaving the
+    Jacobian sweep with one probe per call.
+    """
+    observed_rows: list[int] = []
+
+    def residual(points: FloatArray) -> FloatArray:
+        """Record the rows of each call and evaluate two exponential residuals.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Residuals ``exp(x) - (2, 3)``, shape (n_rows, 2).
+        """
+        observed_rows.append(points.shape[0])
+        return np.exp(points) - np.array([2.0, 3.0])
+
+    problem = LeastSquaresProblem(residual, np.array([0.2, 0.4]))
+    one_probe = solver(problem, options=options_type())
+    one_probe_calls = len(observed_rows)
+    observed_rows.clear()
+    batched = solver(problem, options=options_type(batch_derivative_probes=True))
+    assert one_probe.success and batched.success
+    assert_allclose(batched.point, np.log([2.0, 3.0]), atol=1e-8)
+    assert np.array_equal(batched.point, one_probe.point)
+    assert batched.counts.objective == one_probe.counts.objective == sum(observed_rows)
+    assert batched.counts.objective_batches == len(observed_rows) < one_probe_calls
+    assert 4 in observed_rows
+
+
+def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
+    """Closed-form damped steps equal the augmented least-squares steps of the default.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock residuals ``(10 (x1 - x0**2), 1 - x0)`` from (-1.2, 1) reject several trials,
+    so several trials share one linearization. The spectral form
+    ``V diag(s / (s**2 + damping)) U.T (-r)`` minimizes the same model as ``lstsq`` on
+    ``[J; sqrt(damping) I]``, so each trial step agrees to rounding. A rank-one Jacobian with
+    identical columns gives the symmetric minimum-norm step in both forms.
+
+    Regression: Prevent the spectral option from changing the damped step, the reuse of one
+    decomposition after a rejection, or the minimum-norm rule of rank-deficient Jacobians.
+    """
+    problem = LeastSquaresProblem(
+        lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
+        np.array([-1.2, 1.0]),
+    )
+    options = LevenbergMarquardtOptions()
+    default = levenberg_marquardt(problem, options=options)
+    spectral = levenberg_marquardt(problem, options=replace(options, spectral_steps=True))
+    assert default.success and spectral.success
+    assert any(not record.step_accepted for record in default.history)
+    assert len(default.history) == len(spectral.history)
+    for left, right in zip(default.history, spectral.history, strict=True):
+        assert_allclose(right.search_direction, left.search_direction, rtol=1e-9, atol=1e-12)
+        assert left.step_accepted == right.step_accepted
+    rank_one = LeastSquaresProblem(
+        lambda points: points.sum(axis=1, keepdims=True) - 2.0,
+        np.array([0.0, 0.0]),
+        jacobian=lambda point: np.ones((1, 2)),
+    )
+    result = levenberg_marquardt(rank_one, options=LevenbergMarquardtOptions(spectral_steps=True))
+    assert result.success
+    assert_allclose(result.point, [1.0, 1.0], atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_residual_retain_derivatives_drops_only_the_record_matrices(
+    solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
+) -> None:
+    """The residual retention switch changes the records, not the fit.
+
+    Parameters
+    ----------
+    solver : LeastSquaresSolver
+        Residual solver of the case.
+    options_type : type[LeastSquaresOptions]
+        Options record of that solver.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock residuals from (-1.2, 1) need several attempts. Retention decides only what
+    the records copy, so the fit, the counts, and the status agree, and each record keeps its
+    residuals but empty Jacobian, gradient, and step arrays.
+
+    Regression: Prevent the retention switch from changing a residual fit or from copying the
+    Jacobian into every attempt record.
+    """
+    problem = LeastSquaresProblem(
+        lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
+        np.array([-1.2, 1.0]),
+    )
+    full = solver(problem, options=options_type())
+    lean = solver(problem, options=options_type(retain_derivatives=False))
+    assert full.status is lean.status
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    for full_record, lean_record in zip(full.history, lean.history, strict=True):
+        assert np.array_equal(full_record.residuals, lean_record.residuals)
+        assert lean_record.jacobian.shape == (0, 0)
+        assert lean_record.gradient.size == lean_record.search_direction.size == 0

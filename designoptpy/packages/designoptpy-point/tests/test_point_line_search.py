@@ -914,3 +914,110 @@ def test_line_search_options_reject_invalid_domains(
     """
     with pytest.raises((TypeError, ValueError), match=next(iter(keywords))):
         factory(**keywords)
+
+
+def test_golden_section_records_keep_the_design_that_the_objective_received() -> None:
+    """An objective that overwrites its argument cannot change the recorded trial designs.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The search builds each trial design once and copies it before the callback. The objective
+    writes NaN into its argument after it reads the value, so a record built from the same
+    array would hold NaN. The known start value keeps the start out of the callback. Every
+    record must hold ``start + step * direction`` instead.
+
+    Regression: Prevent the single trial construction of the golden-section search from
+    exposing its records to a callback that changes its argument.
+    """
+
+    def overwriting(point: FloatArray) -> float:
+        """Return (x - 1)**2 and then overwrite the argument.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Trial design, shape (1,).
+
+        Returns
+        -------
+        float
+            ``(x - 1)**2`` at the received design.
+        """
+        value = float((point[0] - 1.0) ** 2)
+        point[:] = np.nan
+        return value
+
+    result = golden_section_search(overwriting, [0.0], [1.0], 4.0, starting_value=1.0)
+    assert result.converged
+    for record in result.iterations:
+        assert_allclose(record.point, [record.step_size], atol=1e-15)
+
+
+def test_reused_bracket_point_saves_one_sectioning_sample() -> None:
+    """Sectioning from the bracket middle evaluates one setup sample instead of two.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Along the parabola (t - 3)**2 from t = 0, the unit first trial decreases the value, so
+    bracketing expands to (1, 2, 4) with the interior middle 2. With the option, the middle is
+    one sectioning point and only the other is new. The default sectioning evaluates two new
+    interior points. Both searches accept a step near the minimizer 3, and the reused form makes
+    exactly one objective call fewer.
+
+    Regression: Prevent the bracket-reuse option from evaluating both setup points again, or
+    from keeping a non-interior middle sample.
+    """
+    calls: list[float] = []
+
+    def parabola(point: FloatArray) -> float:
+        """Record one call and evaluate (t - 3)**2.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design on the line, shape (1,).
+
+        Returns
+        -------
+        float
+            ``(t - 3)**2``.
+        """
+        calls.append(float(point[0]))
+        return float((point[0] - 3.0) ** 2)
+
+    default = golden_section_search(parabola, [0.0], [1.0], np.inf, starting_value=9.0)
+    default_calls = len(calls)
+    calls.clear()
+    reused = golden_section_search(
+        parabola,
+        [0.0],
+        [1.0],
+        np.inf,
+        starting_value=9.0,
+        options=GoldenSectionOptions(reuse_bracket_point=True),
+    )
+    assert default.converged and reused.converged
+    assert default.step_size == pytest.approx(3.0, abs=1e-6)
+    assert reused.step_size == pytest.approx(3.0, abs=1e-6)
+    assert len(calls) == default_calls - 1
+    setup = [
+        record
+        for record in reused.iterations
+        if record.search_type == "sectioning" and record.iteration == 0
+    ]
+    assert len(setup) == 1
+    assert 1.0 < setup[0].step_size < 4.0 and setup[0].step_size != 2.0

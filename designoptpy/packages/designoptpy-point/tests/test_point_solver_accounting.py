@@ -1425,7 +1425,9 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
     keeps the accepted design, its objective, residuals, and history. It reports
     MAX_EVALUATIONS in ``status`` and ``solver_status``. The final feasibility
     check reuses the observed residuals of the design, so ``feasible`` stays
-    available.
+    available. Both runs set ``reuse_final_derivatives=False``: the run ends at the
+    design of its last linearization, so the default check would reuse those
+    derivatives and need no row that a budget could deny.
 
     Regression: Prevent denied stationarity checks from certifying accepted designs.
     """
@@ -1483,11 +1485,16 @@ def test_denied_stationarity_check_reports_a_budget_stop_at_the_accepted_design(
         """
         return 2.0 * (point - 0.6)
 
-    reference = sequential_linear_programming(problem_with(None), gradient_function=gradient)
+    # The run ends at the design of its last linearization, so the default check would reuse
+    # those derivatives and need no probe row. A fresh check keeps the denied path testable.
+    fresh_check = SlpOptions(reuse_final_derivatives=False)
+    reference = sequential_linear_programming(
+        problem_with(None), options=fresh_check, gradient_function=gradient
+    )
     assert reference.status is OptimizationStatus.CONVERGED
     total = reference.counts.objective + reference.counts.constraints - 3
     result = sequential_linear_programming(
-        problem_with(EvaluationBudget(total=total)), gradient_function=gradient
+        problem_with(EvaluationBudget(total=total)), options=fresh_check, gradient_function=gradient
     )
     assert result.status is OptimizationStatus.MAX_EVALUATIONS
     assert result.solver_status is OptimizationStatus.MAX_EVALUATIONS
@@ -1534,7 +1541,9 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
     -----
     The start ``x = 1`` minimizes ``(x - 1)**2`` and satisfies the inactive ``x <=
     2``, so the outer checks would pass at the inner design. The fixture inner
-    solver requests a 100-row batch, which the budget of 50 rows denies. It catches
+    solver requests a batch of 100 distinct designs, which the budget of 50 rows
+    denies; distinct designs keep the observation memo of the augmented Lagrangian
+    method from answering them. It catches
     the denial, evaluates its start, and claims CONVERGED, as a solver that catches
     budget denials returns an early result. The subproblem objective records the
     denial, so the outer method stops with MAX_EVALUATIONS at its last accepted
@@ -1564,7 +1573,7 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
         """
         point = subproblem.initial_design[0]
         with pytest.raises(EvaluationBudgetExceededError):
-            subproblem.objective(np.tile(point, (100, 1)))
+            subproblem.objective(point + np.linspace(0.0, 1e-3, 100).reshape(-1, 1))
         value = float(np.asarray(subproblem.objective(point.reshape(1, -1))).reshape(-1)[0])
         return OptimizationResult(
             problem=subproblem,
@@ -1823,6 +1832,9 @@ def _short_step(
     point: FloatArray,
     direction: FloatArray,
     maximum: float,
+    *,
+    starting_value: float,
+    directional_derivative: float,
 ) -> LineSearchResult:
     """Accept a fixed small step, so a steepest-descent run never converges early.
 
@@ -1840,6 +1852,10 @@ def _short_step(
     maximum : float
         Nonnegative permitted step length; cap the fixture's fixed step at this
         value.
+    starting_value : float
+        Known value at the start of the line, passed by the solver; unused here.
+    directional_derivative : float
+        Known slope along the direction at the start, passed by the solver; unused here.
 
     Returns
     -------

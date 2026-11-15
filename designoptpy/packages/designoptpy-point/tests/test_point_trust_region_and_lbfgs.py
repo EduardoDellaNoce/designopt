@@ -22,10 +22,12 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.point import LocalOptions
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
+from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import GradientOptimizationResult, OptimizationStatus
@@ -1090,3 +1092,188 @@ def test_local_methods_accept_outward_infinite_bounds(
     )
     assert result.success
     assert_allclose(result.point, [3.0, -1.0], atol=1e-6)
+
+
+def test_lbfgs_retention_switches_keep_the_run_and_drop_the_record_arrays() -> None:
+    """Retention switches of L-BFGS change the records only.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock function in four variables needs several stored pairs. Retention decides
+    only what the records copy, so the designs, values, counts, and statuses are the same. With
+    the switches off, the records hold empty derivative arrays, no line search, and no
+    decomposition record.
+
+    Regression: Prevent the L-BFGS retention switches from changing the solver arithmetic or
+    from keeping copies of the curvature memory in every record.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: np.sum(
+            100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
+        ),
+        initial_design=np.full(4, -0.5),
+        lower=np.full(4, -2.0),
+        upper=np.full(4, 2.0),
+    )
+    full = limited_memory_bfgs(problem)
+    lean = limited_memory_bfgs(
+        problem,
+        options=LimitedMemoryBFGSOptions(
+            retain_derivatives=False, retain_line_search=False, retain_evaluations=False
+        ),
+    )
+    assert full.status is lean.status is OptimizationStatus.CONVERGED
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    assert len(full.history) == len(lean.history)
+    assert any(record.memory_steps.shape[0] > 1 for record in full.history)
+    for full_record, lean_record in zip(full.history, lean.history, strict=True):
+        assert np.array_equal(full_record.point, lean_record.point)
+        assert full_record.initial_inverse_scale == lean_record.initial_inverse_scale
+        assert lean_record.memory_steps.size == lean_record.memory_gradient_changes.size == 0
+        assert lean_record.gradient.size == lean_record.search_direction.size == 0
+        assert lean_record.line_search is None
+        assert lean_record.evaluation is None
+
+
+@pytest.mark.parametrize("method", ["modified_newton", "trust_region"])
+def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) -> None:
+    """A Hessian from differences of a supplied gradient uses gradient calls only.
+
+    Parameters
+    ----------
+    method : str
+        Newton-type solver of the case: ``"modified_newton"`` or ``"trust_region"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The quadratic x0**2 + 3 x0 x1 + 4 x1**2 has the Hessian [[2, 3], [3, 8]]. Differences of its
+    exact gradient (2 x0 + 3 x1, 3 x0 + 8 x1) recover that matrix to rounding, with two gradient
+    calls per variable. The run then makes the objective rows of a run with the exact Hessian
+    callback: the start and the trial designs, no Hessian stencil. The option without a
+    gradient callback is an input error.
+
+    Regression: Prevent the gradient-difference Hessian from using objective rows, from losing
+    symmetry, or from accepting a run without a gradient callback.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: x[:, 0] ** 2 + 3.0 * x[:, 0] * x[:, 1] + 4.0 * x[:, 1] ** 2,
+        initial_design=[1.0, -2.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+    calls = 0
+
+    def gradient(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Count one call and return the exact gradient of the quadratic.
+
+        Parameters
+        ----------
+        _scalar : Callable[[FloatArray], float]
+            Solver scalar; unused, because the gradient is analytic.
+        x : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            ``(2 x0 + 3 x1, 3 x0 + 8 x1)``.
+        """
+        nonlocal calls
+        calls += 1
+        return np.array([2.0 * x[0] + 3.0 * x[1], 3.0 * x[0] + 8.0 * x[1]])
+
+    def exact_hessian(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Return the exact Hessian of the quadratic.
+
+        Parameters
+        ----------
+        _scalar : Callable[[FloatArray], float]
+            Solver scalar; unused.
+        x : FloatArray
+            Design, shape (2,); unused, because the Hessian is constant.
+
+        Returns
+        -------
+        FloatArray
+            ``[[2, 3], [3, 8]]``.
+        """
+        return np.array([[2.0, 3.0], [3.0, 8.0]])
+
+    if method == "modified_newton":
+        result = modified_newton(
+            problem, options=LocalOptions(hessian_from_gradient=True), gradient_function=gradient
+        )
+        gradient_calls = calls
+        exact = modified_newton(problem, gradient_function=gradient, hessian_function=exact_hessian)
+        with pytest.raises(ValueError, match="hessian_from_gradient requires"):
+            modified_newton(problem, options=LocalOptions(hessian_from_gradient=True))
+    else:
+        result = trust_region(
+            problem,
+            options=TrustRegionOptions(hessian_from_gradient=True),
+            gradient_function=gradient,
+        )
+        gradient_calls = calls
+        exact = trust_region(problem, gradient_function=gradient, hessian_function=exact_hessian)
+        with pytest.raises(ValueError, match="hessian_from_gradient requires"):
+            trust_region(problem, options=TrustRegionOptions(hessian_from_gradient=True))
+    assert result.success
+    assert_allclose(result.point, [0.0, 0.0], atol=1e-6)
+    assert_allclose(result.history[0].hessian, [[2.0, 3.0], [3.0, 8.0]], rtol=1e-8)
+    assert result.counts.hessian is not None and result.counts.gradient is not None
+    assert result.counts.gradient == gradient_calls
+    assert gradient_calls >= result.counts.hessian * 2 * 2
+    assert result.counts.objective == exact.counts.objective
+
+
+def test_trust_region_retain_derivatives_drops_only_the_record_matrices() -> None:
+    """The trust-region retention switch changes the records, not the run.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock function in three variables needs rejected and accepted trials. Retention
+    decides only what the records copy, so the designs, values, counts, and statuses agree.
+    Without retention, each record holds empty gradient, step, and Hessian arrays.
+
+    Regression: Prevent the retention switch from changing the trust-region arithmetic or from
+    copying the Hessian into every trial record.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: np.sum(
+            100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
+        ),
+        initial_design=np.full(3, -0.5),
+        lower=np.full(3, -2.0),
+        upper=np.full(3, 2.0),
+    )
+    full = trust_region(problem)
+    lean = trust_region(problem, options=TrustRegionOptions(retain_derivatives=False))
+    assert full.status is lean.status
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    assert [record.trial_objective_value for record in full.history] == [
+        record.trial_objective_value for record in lean.history
+    ]
+    for record in lean.history:
+        assert record.hessian.shape == (0, 0)
+        assert record.gradient.size == record.search_direction.size == 0

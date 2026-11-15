@@ -62,6 +62,7 @@ from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil,
     finite_difference_hessian,
 )
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
@@ -71,6 +72,7 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _gradient,
+    _gradient_difference_hessian,
     _projected_gradient,
     _single_initial_point,
 )
@@ -120,6 +122,21 @@ class TrustRegionOptions(ImmutableArrayRecord):
         value per design variable; default ``1e-4``. A second difference has rounding error
         ``O(eps / h**2)``, which a step near ``eps**(1/4)`` balances against its truncation
         error ``O(h**2)``.
+    hessian_from_gradient : bool
+        False (default) estimates a missing Hessian from objective values with the second-order
+        stencil, about ``2 n**2`` objective rows. True differences the supplied
+        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
+        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
+        includes these gradient calls. It requires ``gradient_function`` and no
+        ``hessian_function``; otherwise the solver raises ValueError. Tradeoff: the Hessian then
+        has other truncation and rounding errors, so iterates, counts, and statuses can change.
+    two_probe_mixed_derivatives : bool
+        False (default) estimates each mixed entry of the trust-region Hessian with four corner
+        probes per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
+        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
+        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
+        three times larger, so iterates, iteration counts, and statuses can change.
     gradient_step : float | FloatArray
         Positive finite relative step for bound-aware numerical gradients, one scalar or one
         value per design variable; default ``cbrt(eps)``, about ``6.1e-6``, which balances the
@@ -129,6 +146,22 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. Coordinate i of both stencils
         uses the step scale ``max(|x_i|, typical_x[i])``.
+    first_derivative_stencil : {"three-point", "two-point"}
+        Stencil of the finite-difference gradient; default ``"three-point"``.
+        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
+        numerical first derivative costs about half the rows. Tradeoff: the truncation error
+        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
+        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
+        test then uses the less accurate derivative, so iterates, counts, and statuses near a
+        tolerance can change.
+    batch_derivative_probes : bool
+        False (default) evaluates each finite-difference probe of the gradient and the Hessian
+        in its own objective call. True sends all probe designs of one sweep to the objective in
+        one call, with the same derivative for an objective that treats its rows independently.
+        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a whole sweep is admitted
+        or denied by an evaluation budget, the batch counts fall, and an objective that accepts
+        only one design per call fails.
     initial_radius, maximum_radius, minimum_radius : float
         Positive Euclidean radii. A trial that shrinks the radius below the minimum, without an
         accepted stationary design, terminates without claiming convergence.
@@ -139,6 +172,11 @@ class TrustRegionOptions(ImmutableArrayRecord):
         (Nocedal and Wright, Algorithm 4.1).
     cg_tolerance : float
         Relative residual tolerance for the truncated conjugate-gradient solve, in (0, 1).
+    retain_derivatives : bool
+        Whether each trial record keeps the gradient, the trial step, and the Hessian; default
+        True. False stores empty arrays (shapes ``(0,)`` and ``(0, 0)``), so the history no
+        longer grows with ``n_variables**2`` per trial and a rejected trial no longer copies the
+        Hessian again. Results, counts, and statuses do not change.
     history_stride : int
         The history retains the first, the latest, and each stride-th iteration. A positive
         integer.
@@ -156,12 +194,17 @@ class TrustRegionOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    two_probe_mixed_derivatives: bool = False
+    hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
+    batch_derivative_probes: bool = False
     initial_radius: float = 1.0
     maximum_radius: float = 100.0
     minimum_radius: float = 1e-12
     acceptance_threshold: float = 0.1
     cg_tolerance: float = 0.1
+    retain_derivatives: bool = True
     history_stride: int = 1
     history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
@@ -187,7 +230,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If integer controls, evaluation settings, or stop_callback have incompatible types.
+            If integer controls, evaluation settings, a boolean switch, or stop_callback have
+            incompatible types.
         ValueError
             If counts, radii, derivative steps, or acceptance controls violate their limits.
         """
@@ -212,6 +256,16 @@ class TrustRegionOptions(ImmutableArrayRecord):
             raise ValueError("cg_tolerance must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        for name in (
+            "batch_derivative_probes",
+            "two_probe_mixed_derivatives",
+            "hessian_from_gradient",
+            "retain_derivatives",
+        ):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -304,8 +358,20 @@ def trust_region(
         ``hessian`` counts Hessian evaluations: the first one and one after each accepted step
         that does not stop the run. When the budget denies the initial evaluation, the result
         holds the initial design with a NaN objective and MAX_EVALUATIONS.
+
+    Raises
+    ------
+    ValueError
+        A derivative callback returns an invalid value, or ``options.hessian_from_gradient`` is
+        set without ``gradient_function`` or together with ``hessian_function``.
     """
     options = TrustRegionOptions() if options is None else options
+    if options.hessian_from_gradient and (
+        gradient_function is None or hessian_function is not None
+    ):
+        raise ValueError(
+            "hessian_from_gradient requires gradient_function and no hessian_function."
+        )
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -339,6 +405,8 @@ def trust_region(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -352,15 +420,30 @@ def trust_region(
                     )
                     break
 
+            if hessian is None and options.hessian_from_gradient:
+                assert gradient_function is not None
+                hessian, gradient_calls = _gradient_difference_hessian(
+                    evaluator.scalar,
+                    current,
+                    gradient,
+                    gradient_function,
+                    options.gradient_step,
+                    options.typical_x,
+                    problem.bounds,
+                )
+                gradient_count += gradient_calls
+                hessian_count += 1
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(
-                        evaluator.scalar,
+                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                         current,
                         relative_step=options.hessian_step,
                         typical_x=options.typical_x,
                         bounds=problem.bounds,
                         value_at_point=current_value,
+                        batched=options.batch_derivative_probes,
+                        two_probe_mixed=options.two_probe_mixed_derivatives,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),
@@ -499,10 +582,10 @@ def trust_region(
                 objective_value=next_value,
                 evaluation=next_record,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=displacement,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=displacement if options.retain_derivatives else np.empty(0),
                 step_size=1.0 if accepted else 0.0,
-                hessian=hessian,
+                hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
                 trial_point=trial_point,
                 trial_objective_value=trial_value,
                 trust_radius=radius,
@@ -535,6 +618,8 @@ def trust_region(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
                 gradient_count += 1
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)

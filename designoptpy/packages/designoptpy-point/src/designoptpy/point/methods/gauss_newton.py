@@ -303,7 +303,12 @@ def gauss_newton(
     options = GaussNewtonOptions() if options is None else options
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
-    evaluator = _LeastSquaresEvaluator(problem, options.jacobian_step)
+    evaluator = _LeastSquaresEvaluator(
+        problem,
+        options.jacobian_step,
+        batched=options.batch_derivative_probes,
+        stencil=options.first_derivative_stencil,
+    )
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper
     search_options = BacktrackingOptions(
@@ -398,9 +403,9 @@ def gauss_newton(
                     objective_value=endpoint_value,
                     starting_point=current,
                     residuals=residuals,
-                    jacobian=jacobian,
-                    gradient=gradient,
-                    search_direction=direction,
+                    jacobian=jacobian if options.retain_derivatives else np.empty((0, 0)),
+                    gradient=gradient if options.retain_derivatives else np.empty(0),
+                    search_direction=direction if options.retain_derivatives else np.empty(0),
                     step_size=step_size,
                     line_search=search,
                     descent_fallback=descent_fallback,

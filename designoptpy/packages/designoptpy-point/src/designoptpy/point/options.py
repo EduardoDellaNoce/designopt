@@ -19,7 +19,12 @@ from numpy.random import Generator
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
-from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
+from designoptpy.point.differentiation import (
+    DEFAULT_GRADIENT_STEP,
+    DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil,
+    InverseUpdateForm,
+)
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.line_search import GoldenSectionOptions
 from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
@@ -304,13 +309,56 @@ class LocalOptions(ImmutableArrayRecord):
         rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
         truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
         takes the gradient from the Hessian probes and saves the gradient probes.
+    hessian_from_gradient : bool
+        False (default) estimates a missing modified-Newton Hessian from objective values with
+        the second-order stencil, about ``2 n**2`` objective rows. True differences the supplied
+        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
+        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
+        includes these gradient calls. It requires ``gradient_function`` and no
+        ``hessian_function``; otherwise the solver raises ValueError. Tradeoff: the Hessian then
+        has other truncation and rounding errors, so iterates, counts, and statuses can change.
+    two_probe_mixed_derivatives : bool
+        False (default) estimates each mixed entry of the modified-Newton Hessian with four corner
+        probes per pair of central coordinates. True uses the two-probe mixed formula of
+        :func:`~designoptpy.point.differentiation.finite_difference_hessian`: an interior
+        Hessian then costs ``n**2 + n`` objective rows instead of ``2 n**2``. Tradeoff: the
+        truncation error gains ``h_i h_j f_iijj / 4`` and the worst-case rounding error is about
+        three times larger, so iterates, iteration counts, and statuses can change.
     typical_x : float | FloatArray
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller, for example near zero.
+    first_derivative_stencil : {"three-point", "two-point"}
+        Stencil of the finite-difference gradient; default ``"three-point"``.
+        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
+        numerical first derivative costs about half the rows. Tradeoff: the truncation error
+        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
+        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
+        test then uses the less accurate derivative, so iterates, counts, and statuses near a
+        tolerance can change.
+    batch_derivative_probes : bool
+        False (default) evaluates each finite-difference probe of the gradient and of the
+        modified-Newton Hessian in its own objective call, with one design row. True sends all
+        probe designs of one sweep to the objective in one call. The derivative is the same for
+        an objective that treats its rows independently, and the run makes one objective call
+        per sweep instead of up to two per free coordinate (gradient) or about ``2 * n**2``
+        (Hessian). Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run
+        near its row limit stops before it spends the remaining rows (the status stays
+        ``MAX_EVALUATIONS``), the batch counts fall, and an objective whose batch arithmetic
+        differs at rounding level gives other last bits. An objective that accepts only one
+        design per call fails.
     curvature_tolerance : float
         Finite nonnegative curvature threshold used by quasi-Newton updates;
         default ``1e-12``.
+    inverse_update_form : {"product", "rank-two"}
+        Arithmetic of the quasi-Newton inverse BFGS update; default ``"product"``, two dense
+        matrix products, ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"``
+        evaluates the equal expanded formula with one matrix-vector product, ``O(n**2)`` work
+        (see :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the
+        rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the
+        update guard and ``update_applied`` can differ. The gain matters for some hundreds of
+        variables with an analytic gradient.
     normalize_direction : bool
         Whether the search direction is rescaled to unit norm before the line search.
         Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
@@ -321,6 +369,17 @@ class LocalOptions(ImmutableArrayRecord):
         moves that trial to another design and can change the selected step.
     line_search : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
+    adaptive_initial_step : bool
+        False (default) starts every golden-section search of steepest descent and conjugate
+        gradient at the fixed ``line_search.initial_step``. True starts each search after the
+        first at ``t0 = t_previous * slope_previous / slope``, which keeps the first-order
+        change of the objective of the previous accepted step (Nocedal and Wright, section
+        3.5). A search then needs about ``log2(initial_step / accepted_step)`` fewer contraction
+        rows when the fixed start is too long. Quasi-Newton and modified Newton keep the unit
+        start, because their directions reach the model minimum at step one. Tradeoff: the
+        sampled steps, the bracket, and the selected step change, so the path, the counts, and
+        possibly the status change; on a line with several minima a shorter start can select a
+        nearer minimum, and a start that is too short costs expansion rows.
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
     stop_callback : StopCallback | None
@@ -334,12 +393,18 @@ class LocalOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
+    two_probe_mixed_derivatives: bool = False
+    hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
+    batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-12
+    inverse_update_form: InverseUpdateForm = "product"
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
     normalize_direction: bool = False
+    adaptive_initial_step: bool = False
     line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
@@ -374,11 +439,23 @@ class LocalOptions(ImmutableArrayRecord):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
+        if self.inverse_update_form not in ("product", "rank-two"):
+            raise ValueError('inverse_update_form must be "product" or "rank-two".')
         if not isinstance(self.line_search, GoldenSectionOptions):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        for name in ("retain_evaluations", "retain_line_search", "retain_derivatives"):
+        for name in (
+            "retain_evaluations",
+            "retain_line_search",
+            "retain_derivatives",
+            "batch_derivative_probes",
+            "two_probe_mixed_derivatives",
+            "adaptive_initial_step",
+            "hessian_from_gradient",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
         if not isinstance(self.normalize_direction, bool):

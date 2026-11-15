@@ -34,14 +34,18 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Protocol
 
 import numpy as np
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.point.differentiation import (
+    FirstDerivativeStencil,
     finite_difference_gradient,
+    finite_difference_jacobian,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import GoldenSectionOptions
 from designoptpy.point.problem import Bounds, OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
@@ -49,18 +53,63 @@ from designoptpy.point.results import (
     ObjectiveEvaluation,
 )
 
-LineSearch = Callable[
-    [Callable[[FloatArray], float], FloatArray, FloatArray, float], LineSearchResult
-]
-"""Line-search callback ``(scalar, point, direction, maximum_step) -> LineSearchResult``.
 
-Every local point method with a line search, unconstrained or constrained, uses this contract.
-Return a finite ``step_size`` in ``[0, maximum_step]``; ``maximum_step`` can be infinite on a ray
-without a restricting bound. ``converged=True`` accepts the step. ``converged=False`` rejects
-it: steepest descent, conjugate gradient, quasi-Newton, and modified Newton then keep the current
-design and stop with NO_FEASIBLE_STEP, whatever ``step_size`` holds. Evaluate trials through the
-supplied ``scalar``; the solver reuses the last trial when it lies exactly at the accepted design.
-"""
+class LineSearch(Protocol):
+    """Line-search callback shared by every local point method with a line search.
+
+    The call is ``line_search(scalar, point, direction, maximum_step, *, starting_value,
+    directional_derivative) -> LineSearchResult``. Steepest descent, conjugate gradient,
+    quasi-Newton, modified Newton, and the SQP merit search use this contract. The solver
+    passes the two values that it already holds at ``point``: ``starting_value`` is
+    ``scalar(point)``, and ``directional_derivative`` is the slope of ``scalar`` along
+    ``direction`` at ``point``. A search can use them instead of new evaluations; for example
+    ``functools.partial(backtracking_search, bounds=problem.bounds)`` plugs in directly and
+    evaluates only its trials. The four positional inputs can have any names.
+
+    Return a finite ``step_size`` in ``[0, maximum_step]``; ``maximum_step`` can be infinite on a
+    ray without a restricting bound. ``converged=True`` accepts the step. ``converged=False``
+    rejects it: steepest descent, conjugate gradient, quasi-Newton, and modified Newton then
+    keep the current design and stop with NO_FEASIBLE_STEP, whatever ``step_size`` holds.
+    Evaluate trials through the supplied ``scalar``; the solver reuses the last trial when it
+    lies exactly at the accepted design.
+    """
+
+    def __call__(
+        self,
+        scalar: Callable[[FloatArray], float],
+        point: FloatArray,
+        direction: FloatArray,
+        maximum_step: float,
+        /,
+        *,
+        starting_value: float,
+        directional_derivative: float,
+    ) -> LineSearchResult:
+        """Search along ``direction`` from ``point`` and return the selected step.
+
+        Parameters
+        ----------
+        scalar : Callable[[FloatArray], float]
+            Solver scalar of one design vector; every trial goes through it.
+        point : FloatArray
+            Start of the line, shape (n_variables,), read-only.
+        direction : FloatArray
+            Search direction, shape (n_variables,), read-only.
+        maximum_step : float
+            Largest admissible nonnegative multiplier; infinite on a ray without a bound.
+        starting_value : float
+            ``scalar(point)``, already evaluated by the solver.
+        directional_derivative : float
+            Slope of ``scalar`` along ``direction`` at ``point``: ``gradient @ direction`` for
+            the unconstrained methods, and the one-sided slope of the L1 merit for SQP. A
+            nonnegative value means that the solver found no first-order descent along the line.
+
+        Returns
+        -------
+        LineSearchResult
+            Selected step, acceptance flag, and the evaluated trials.
+        """
+        ...
 
 
 GradientFunction = Callable[[Callable[[FloatArray], float], FloatArray], FloatArray]
@@ -304,6 +353,8 @@ def _gradient(
     *,
     value_at_point: float | None = None,
     typical_x: float | FloatArray = 1.0,
+    objective_rows: Callable[[FloatArray], FloatArray] | None = None,
+    stencil: FirstDerivativeStencil = "three-point",
 ) -> FloatArray:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
@@ -335,6 +386,15 @@ def _gradient(
     typical_x : float | FloatArray
         Positive typical coordinate magnitude of the finite-difference step scale
         ``max(|x_i|, typical_x_i)``; default ``1.0``.
+    objective_rows : Callable[[FloatArray], FloatArray] | None
+        Batch form of ``objective``: design rows, shape ``(n_rows, n_variables)``, to one value
+        per row, for example ``ObjectiveEvaluator.values``. When supplied, the finite
+        differences evaluate all probe designs in one call (the ``batch_derivative_probes``
+        option of the solvers). None (default) evaluates one probe per ``objective`` call. A
+        ``gradient_function`` replaces both.
+    stencil : {"three-point", "two-point"}
+        Finite-difference stencil, the ``first_derivative_stencil`` option of the solvers;
+        default ``"three-point"``. Final stationarity checks keep the default.
 
     Returns
     -------
@@ -350,12 +410,14 @@ def _gradient(
 
     value = (
         finite_difference_gradient(
-            objective,
+            objective if objective_rows is None else objective_rows,
             point,
             relative_step=relative_step,
             typical_x=typical_x,
             bounds=bounds,
             value_at_point=value_at_point,
+            batched=objective_rows is not None,
+            stencil=stencil,
         )
         if gradient_function is None
         else gradient_function(objective, point.copy())
@@ -502,6 +564,122 @@ def _bounded_step_point(
         endpoint[reached_lower] = bounds.lower[reached_lower]
         endpoint[reached_upper] = bounds.upper[reached_upper]
     return endpoint
+
+
+def _first_trial_options(
+    options: GoldenSectionOptions,
+    adaptive: bool,
+    previous: tuple[float, float] | None,
+    slope: float,
+) -> GoldenSectionOptions:
+    """Return the golden-section options, with a first trial from the previous step on request.
+
+    With ``adaptive`` and a previous accepted step, the first trial ``t0`` keeps the first-order
+    change of the objective of that step: ``t0 * slope = t_previous * slope_previous``, so
+    ``t0 = t_previous * slope_previous / slope`` (Nocedal and Wright, Numerical Optimization,
+    section 3.5). A gradient direction has no natural unit step, so this start avoids the
+    contraction trials of a fixed first trial that is too long. The function keeps the fixed
+    ``initial_step`` without a previous step, or when the estimate is not positive and finite.
+
+    Parameters
+    ----------
+    options : GoldenSectionOptions
+        Configured line-search options.
+    adaptive : bool
+        True applies the rule (``LocalOptions.adaptive_initial_step``).
+    previous : tuple[float, float] | None
+        Accepted step and slope ``gradient @ direction`` of the previous iteration, or None.
+    slope : float
+        Slope ``gradient @ direction`` of the current direction, negative for descent.
+
+    Returns
+    -------
+    GoldenSectionOptions
+        ``options`` itself, or a copy with ``initial_step = t0``.
+    """
+    if not adaptive or previous is None:
+        return options
+    previous_step, previous_slope = previous
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        estimate = previous_step * (previous_slope / slope)
+    if not np.isfinite(estimate) or estimate <= 0.0:
+        return options
+    return replace(options, initial_step=float(estimate))
+
+
+def _gradient_difference_hessian(
+    objective: Callable[[FloatArray], float],
+    point: FloatArray,
+    gradient: FloatArray,
+    gradient_function: GradientFunction,
+    relative_step: float | FloatArray,
+    typical_x: float | FloatArray,
+    bounds: Bounds,
+) -> tuple[FloatArray, int]:
+    """Approximate the Hessian by bound-aware differences of a supplied gradient.
+
+    Column j is the three-point difference of the gradient along coordinate j, for example
+    ``(g(x + h e_j) - g(x - h e_j)) / (2 h)`` inside the box. The Jacobian of an exact gradient is
+    the Hessian, so this costs two gradient calls per free coordinate and no objective row. The
+    differences of rows and columns carry other truncation and rounding errors, so the matrix is
+    not exactly symmetric; the function returns its symmetric part ``0.5 * J + 0.5 * J.T``.
+    Halving before the addition keeps every finite entry finite.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Solver scalar that ``gradient_function`` differentiates.
+    point : FloatArray
+        Design inside ``bounds``, shape (n_variables,).
+    gradient : FloatArray
+        Gradient at ``point``, the base value of the stencil.
+    gradient_function : GradientFunction
+        Analytic ``(scalar, point) -> gradient`` callback.
+    relative_step, typical_x : float | FloatArray
+        Step controls of the differences, one scalar or one value per variable.
+    bounds : Bounds
+        Design box; every probe stays inside it.
+
+    Returns
+    -------
+    hessian : FloatArray
+        Symmetric matrix, shape (n_variables, n_variables).
+    gradient_calls : int
+        Number of gradient callback calls of the stencil.
+
+    Raises
+    ------
+    ValueError
+        A gradient is not one finite value per variable, or a difference is not finite.
+    """
+    calls = 0
+
+    def probe_gradient(design: FloatArray) -> FloatArray:
+        """Count one gradient call and return the validated gradient at ``design``.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Probe design, shape (n_variables,).
+
+        Returns
+        -------
+        FloatArray
+            Gradient at ``design``, shape (n_variables,).
+        """
+        nonlocal calls
+        calls += 1
+        return _gradient(objective, design, relative_step, gradient_function, bounds)
+
+    jacobian = finite_difference_jacobian(
+        probe_gradient,
+        point,
+        relative_step=relative_step,
+        typical_x=typical_x,
+        bounds=bounds,
+        value_at_point=gradient,
+    )
+    return 0.5 * jacobian + 0.5 * jacobian.T, calls
 
 
 def _evaluate_design(

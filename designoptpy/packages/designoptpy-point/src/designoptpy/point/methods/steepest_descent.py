@@ -67,6 +67,7 @@ from designoptpy.point.methods._gradient import (
     _bounded_step_point,
     _budget_message,
     _evaluate_design,
+    _first_trial_options,
     _gradient,
     _has_converged,
     _normalize_if_requested,
@@ -127,8 +128,12 @@ def steepest_descent(
         Evaluation, line-search, stop-rule, stationarity, finite-difference, and iteration
         controls; :class:`LocalOptions` defaults are used when omitted.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. The callback must treat point and direction as read-only design vectors.
+        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
+        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
+        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
+        ``directional_derivative``, so an Armijo search such as
+        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
+        trials. The callback must treat point and direction as read-only design vectors.
         It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
         on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
@@ -169,6 +174,8 @@ def steepest_descent(
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
     stagnant = False
+    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    previous_trial: tuple[float, float] | None = None
     try:
         current_value, current_record = _evaluate_design(
             evaluator, current, options.retain_evaluations
@@ -185,6 +192,8 @@ def steepest_descent(
                 problem.bounds,
                 value_at_point=current_value,
                 typical_x=options.typical_x,
+                objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                stencil=options.first_derivative_stencil,
             )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -215,18 +224,28 @@ def steepest_descent(
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
             trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            slope = float(gradient @ direction)
             search = (
                 golden_section_search(
                     trials,
                     current,
                     direction,
                     maximum_step,
-                    options=options.line_search,
+                    options=_first_trial_options(
+                        options.line_search, options.adaptive_initial_step, previous_trial, slope
+                    ),
                     starting_value=current_value,
                     bounds=problem.bounds,
                 )
                 if line_search is None
-                else line_search(trials, current, direction, maximum_step)
+                else line_search(
+                    trials,
+                    current,
+                    direction,
+                    maximum_step,
+                    starting_value=current_value,
+                    directional_derivative=slope,
+                )
             )
             search = _validated_line_search(search, maximum_step)
             rejected = not search.converged
@@ -264,6 +283,8 @@ def steepest_descent(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
+            if step_size > 0.0:
+                previous_trial = (step_size, slope)
             current, current_value, current_record = next_point, next_value, next_record
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status = OptimizationStatus.STOPPED

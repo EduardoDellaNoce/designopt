@@ -63,6 +63,13 @@ class GoldenSectionOptions:
     bracketing_update_factor : float
         Factor by which the trial step is expanded or contracted while
         searching for a bracket. Finite and greater than one.
+    reuse_bracket_point : bool
+        False (default) starts sectioning with two new interior samples at the golden
+        fractions of the interval. True keeps the interior middle sample of the bracket as one
+        of them and evaluates one new sample at the golden fraction of the larger
+        subinterval, so a search makes one objective call fewer. Tradeoff: the sampled steps
+        change, so the selected step, the iterates, and the counts of every golden-section
+        solver change; the first interval reduction is no longer exactly 0.618.
     """
 
     max_iterations: int = 20
@@ -70,6 +77,7 @@ class GoldenSectionOptions:
     initial_step: float = 1.0
     initial_step_relative_factor: float = 1e-2
     bracketing_update_factor: float = 2.0
+    reuse_bracket_point: bool = False
 
     def __post_init__(self) -> None:
         """Validate bracketing, sectioning, first-trial, and iteration controls.
@@ -110,6 +118,8 @@ class GoldenSectionOptions:
             raise ValueError("initial_step_relative_factor must lie in (0, 1].")
         if self.bracketing_update_factor <= 1.0 or not np.isfinite(self.bracketing_update_factor):
             raise ValueError("bracketing_update_factor must be finite and greater than one.")
+        if not isinstance(self.reuse_bracket_point, bool):
+            raise TypeError("reuse_bracket_point must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,6 +306,26 @@ def golden_section_search(
         trial = start + step * search_direction
         return trial if bounds is None else bounds.clip(trial)[0]
 
+    def evaluate(step: float) -> tuple[FloatArray, float]:
+        """Evaluate the design at ``step`` once and keep the design for its record.
+
+        The copy is taken before the callback, so an objective that changes its argument
+        cannot change the recorded design.
+
+        Parameters
+        ----------
+        step : float
+            Nonnegative line multiplier.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            The evaluated design, shape (n_variables,), and its objective value.
+        """
+        design = trial_point(step)
+        recorded = design.copy()
+        return recorded, _as_real_scalar(objective(design), name="objective")
+
     if maximum == 0.0 or not np.any(search_direction):
         value = (
             _as_real_scalar(objective(start), name="objective")
@@ -328,10 +358,10 @@ def golden_section_search(
         else starting_value
     )
     start_value = f_left
-    f_right = _as_real_scalar(objective(trial_point(right)), name="objective")
+    right_point, f_right = evaluate(right)
     records = [
         _line_search_record(0, "bracketing", left, trial_point(left), f_left, left, right),
-        _line_search_record(0, "bracketing", right, trial_point(right), f_right, left, right),
+        _line_search_record(0, "bracketing", right, right_point, f_right, left, right),
     ]
 
     initial_step_too_large = f_left <= f_right
@@ -348,9 +378,7 @@ def golden_section_search(
             right = middle
             f_right = f_middle
             evaluated_step = middle / options.bracketing_update_factor
-            evaluated_value = _as_real_scalar(
-                objective(trial_point(evaluated_step)), name="objective"
-            )
+            evaluated_point, evaluated_value = evaluate(evaluated_step)
             middle = evaluated_step
             f_middle = evaluated_value
         else:
@@ -365,9 +393,7 @@ def golden_section_search(
                 options.bracketing_update_factor * right,
                 maximum,
             )
-            evaluated_value = _as_real_scalar(
-                objective(trial_point(evaluated_step)), name="objective"
-            )
+            evaluated_point, evaluated_value = evaluate(evaluated_step)
             right = evaluated_step
             f_right = evaluated_value
         records.append(
@@ -375,7 +401,7 @@ def golden_section_search(
                 iteration,
                 "bracketing",
                 evaluated_step,
-                trial_point(evaluated_step),
+                evaluated_point,
                 evaluated_value,
                 left,
                 right,
@@ -386,36 +412,49 @@ def golden_section_search(
         if not initial_step_too_large and right >= maximum:
             break
 
-    intermediary_left = left + sectioning_ratio * (right - left)
-    intermediary_right = right - sectioning_ratio * (right - left)
-    f_intermediary_left = _as_real_scalar(
-        objective(trial_point(intermediary_left)), name="objective"
-    )
-    f_intermediary_right = _as_real_scalar(
-        objective(trial_point(intermediary_right)), name="objective"
-    )
-    records.extend(
-        (
-            _line_search_record(
-                0,
-                "sectioning",
-                intermediary_left,
-                trial_point(intermediary_left),
-                f_intermediary_left,
-                left,
-                right,
-            ),
-            _line_search_record(
-                0,
-                "sectioning",
-                intermediary_right,
-                trial_point(intermediary_right),
-                f_intermediary_right,
-                left,
-                right,
-            ),
+    if options.reuse_bracket_point and left < middle < right:
+        # Keep the interior bracket sample. The new sample divides the larger subinterval at the
+        # golden fraction, so the pair has the golden spacing when middle already has it.
+        if middle - left >= right - middle:
+            new_step = middle - sectioning_ratio * (middle - left)
+            new_point, f_new = evaluate(new_step)
+            intermediary_left, f_intermediary_left = new_step, f_new
+            intermediary_right, f_intermediary_right = middle, f_middle
+        else:
+            new_step = middle + sectioning_ratio * (right - middle)
+            new_point, f_new = evaluate(new_step)
+            intermediary_left, f_intermediary_left = middle, f_middle
+            intermediary_right, f_intermediary_right = new_step, f_new
+        records.append(
+            _line_search_record(0, "sectioning", new_step, new_point, f_new, left, right)
         )
-    )
+    else:
+        intermediary_left = left + sectioning_ratio * (right - left)
+        intermediary_right = right - sectioning_ratio * (right - left)
+        left_point, f_intermediary_left = evaluate(intermediary_left)
+        right_point, f_intermediary_right = evaluate(intermediary_right)
+        records.extend(
+            (
+                _line_search_record(
+                    0,
+                    "sectioning",
+                    intermediary_left,
+                    left_point,
+                    f_intermediary_left,
+                    left,
+                    right,
+                ),
+                _line_search_record(
+                    0,
+                    "sectioning",
+                    intermediary_right,
+                    right_point,
+                    f_intermediary_right,
+                    left,
+                    right,
+                ),
+            )
+        )
 
     initial_width = right - left
     sectioning_tolerance = options.sectioning_relative_tolerance * initial_width
@@ -429,9 +468,7 @@ def golden_section_search(
             intermediary_right = intermediary_left
             f_intermediary_right = f_intermediary_left
             evaluated_step = left + sectioning_ratio * (right - left)
-            evaluated_value = _as_real_scalar(
-                objective(trial_point(evaluated_step)), name="objective"
-            )
+            evaluated_point, evaluated_value = evaluate(evaluated_step)
             intermediary_left = evaluated_step
             f_intermediary_left = evaluated_value
         else:
@@ -440,9 +477,7 @@ def golden_section_search(
             intermediary_left = intermediary_right
             f_intermediary_left = f_intermediary_right
             evaluated_step = right - sectioning_ratio * (right - left)
-            evaluated_value = _as_real_scalar(
-                objective(trial_point(evaluated_step)), name="objective"
-            )
+            evaluated_point, evaluated_value = evaluate(evaluated_step)
             intermediary_right = evaluated_step
             f_intermediary_right = evaluated_value
         records.append(
@@ -450,7 +485,7 @@ def golden_section_search(
                 iteration,
                 "sectioning",
                 evaluated_step,
-                trial_point(evaluated_step),
+                evaluated_point,
                 evaluated_value,
                 left,
                 right,
@@ -472,13 +507,13 @@ def golden_section_search(
     candidate_values = np.asarray([f_left, f_middle, f_right], dtype=np.float64)
     step = float(np.clip(_quadratic_interpolation_step(candidates, candidate_values), left, right))
     # Evaluate the selected step. Its record lets a solver reuse this evaluation.
-    final_value = _as_real_scalar(objective(trial_point(step)), name="objective")
+    final_point, final_value = evaluate(step)
     records.append(
         _line_search_record(
             0,
             "quadratic_interpolation",
             step,
-            trial_point(step),
+            final_point,
             final_value,
             left,
             right,
@@ -504,10 +539,10 @@ def _line_search_record(
 ) -> LineSearchIteration:
     """Build one line-search trace record with independent data copies.
 
-    The function copies one evaluated design and its search interval into a trace record.
-    Independent storage prevents later changes from altering previous search evidence.
-    ``point`` is the evaluated design at ``step``, clipped to the bounds when the search has
-    them.
+    The function stores one evaluated design and its search interval in a trace record. The
+    record takes its own read-only snapshot of the design, so later changes cannot alter
+    previous search evidence. ``point`` is the evaluated design at ``step``, clipped to the
+    bounds when the search has them.
 
     Parameters
     ----------
@@ -536,7 +571,7 @@ def _line_search_record(
         iteration=iteration,
         search_type=search_type,
         step_size=float(step),
-        point=np.array(point, dtype=np.float64, copy=True),
+        point=point,
         objective=objective,
         working_interval=(float(left), float(right)),
     )

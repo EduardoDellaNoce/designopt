@@ -90,6 +90,7 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _gradient,
+    _gradient_difference_hessian,
     _has_converged,
     _normalize_if_requested,
     _project_direction,
@@ -255,8 +256,12 @@ def modified_newton(
         ``hessian_step``, ``typical_x``), and iteration controls; :class:`LocalOptions`
         defaults are used when omitted.
     line_search : LineSearch | None
-        Optional ``(scalar, point, direction, maximum_step) -> LineSearchResult``
-        callback. The callback must treat point and direction as read-only design vectors.
+        Optional ``(scalar, point, direction, maximum_step, *, starting_value,
+        directional_derivative) -> LineSearchResult`` callback (:class:`LineSearch`). The solver
+        passes the current scalar as ``starting_value`` and ``gradient @ direction`` as
+        ``directional_derivative``, so an Armijo search such as
+        ``functools.partial(backtracking_search, bounds=problem.bounds)`` evaluates only its
+        trials. The callback must treat point and direction as read-only design vectors.
         It returns a finite step_size within ``[0, maximum_step]``; ``maximum_step`` is infinite
         on an unbounded ray. ``converged=True`` accepts the step. ``converged=False`` rejects it:
         the solver keeps the current design and stops with NO_FEASIBLE_STEP.
@@ -296,10 +301,17 @@ def modified_newton(
     ValueError
         The Hessian callback returns a matrix with another shape, a value that is not finite, or
         an asymmetry above ``1e-8 * max|H|``, or no finite identity shift makes the
-        free-coordinate block positive definite.
+        free-coordinate block positive definite, or ``options.hessian_from_gradient`` is set
+        without ``gradient_function`` or together with ``hessian_function``.
     """
 
     options = LocalOptions() if options is None else options
+    if options.hessian_from_gradient and (
+        gradient_function is None or hessian_function is not None
+    ):
+        raise ValueError(
+            "hessian_from_gradient requires gradient_function and no hessian_function."
+        )
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -332,12 +344,14 @@ def modified_newton(
             hessian: FloatArray | None = None
             if shared_stencil:
                 gradient, hessian = finite_difference_gradient_and_hessian(
-                    evaluator.scalar,
+                    evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                     current,
                     relative_step=options.hessian_step,
                     typical_x=options.typical_x,
                     bounds=problem.bounds,
                     value_at_point=current_value,
+                    batched=options.batch_derivative_probes,
+                    two_probe_mixed=options.two_probe_mixed_derivatives,
                 )
                 hessian_evaluations += 1
             else:
@@ -349,6 +363,8 @@ def modified_newton(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -372,15 +388,30 @@ def modified_newton(
                 )
                 break
             iteration = completed_iterations + 1
+            if hessian is None and options.hessian_from_gradient:
+                assert gradient_function is not None
+                hessian, gradient_calls = _gradient_difference_hessian(
+                    evaluator.scalar,
+                    current,
+                    gradient,
+                    gradient_function,
+                    options.gradient_step,
+                    options.typical_x,
+                    problem.bounds,
+                )
+                gradient_evaluations += gradient_calls
+                hessian_evaluations += 1
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(
-                        evaluator.scalar,
+                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                         current,
                         relative_step=options.hessian_step,
                         typical_x=options.typical_x,
                         bounds=problem.bounds,
                         value_at_point=current_value,
+                        batched=options.batch_derivative_probes,
+                        two_probe_mixed=options.two_probe_mixed_derivatives,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),
@@ -421,7 +452,14 @@ def modified_newton(
                     bounds=problem.bounds,
                 )
                 if line_search is None
-                else line_search(trials, current, direction, maximum_step)
+                else line_search(
+                    trials,
+                    current,
+                    direction,
+                    maximum_step,
+                    starting_value=current_value,
+                    directional_derivative=float(gradient @ direction),
+                )
             )
             search = _validated_line_search(search, maximum_step)
             rejected = not search.converged

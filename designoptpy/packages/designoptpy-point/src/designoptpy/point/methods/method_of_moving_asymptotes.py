@@ -655,13 +655,22 @@ def method_of_moving_asymptotes(
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
+                objective_rows=evaluator.values
+                if options.derivative_policy.batch_derivative_probes
+                else None,
+                stencil=options.derivative_policy.first_derivative_stencil,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
                 initial_gradient = objective_gradient.copy()
             # The residuals of the current design are the base value of the Jacobian stencil.
             inequality_jacobian, equality_jacobian = _jacobians(
-                problem, current, current_constraints, jacobian_function, options.derivative_policy
+                problem,
+                current,
+                current_constraints,
+                jacobian_function,
+                options.derivative_policy,
+                options.derivative_policy.first_derivative_stencil,
             )
 
             # 2. Adjust the asymptotes from the signs of successive design changes, then clamp

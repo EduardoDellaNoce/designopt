@@ -328,6 +328,10 @@ Augmented Lagrangian checks:
   It keeps gradient units, so a box narrower than the tolerance cannot certify a nonstationary design, as the earlier mapping `x - clip(x - g)` could.
 - The scale costs one objective gradient at the start.
   Each outer iteration reuses its evaluation of the returned design as the base value of the stationarity stencil, so the stencil evaluates only its probe designs.
+- `AugmentedLagrangianOptions.reuse_observations` (default True) keeps the objective value and the residuals of each design that one inner solve observed, seeded with the accepted design.
+  The inner start and the returned design then need no new callback rows: one objective row and one row per nonlinear constraint callback fewer at each end of every outer iteration.
+  A batched inner request with known rows sends only the unknown rows. Each record counts the served rows in `reused_rows`.
+  The reuse assumes a deterministic model whose callbacks treat their rows independently; set False for a model that can change between calls.
 - Complementarity requires each inequality residual times its multiplier to vanish, so an inactive inequality has a zero multiplier.
 
 `penalty_barrier` setup:
@@ -408,6 +412,11 @@ SQP merit and line search:
 
 - The merit weights are `|lambda| + max(1, |lambda|)` from the QP multipliers lambda at the first iteration, and `max(w_new, (w_old + w_new) / 2)` later. Both rules keep the weights strictly above the multipliers.
 - The merit search receives the design bounds and the known merit of the current design. This saves one row per callback in each search, and a rounded trial cannot leave the box.
+- `SqpOptions.line_search_options` selects the merit search by its type: `GoldenSectionOptions` (default) or `BacktrackingOptions` (Armijo backtracking from the unit step).
+  The Armijo test uses the one-sided directional derivative of the L1 merit, `D = g @ d + sum_i w_i s_i + sum_j v_j t_j`, formed from the gradient, the Jacobians, and the residuals of the iteration, so it costs no model row.
+  Here `s_i = J_i @ d` for a violated inequality, `max(J_i @ d, 0)` for an active one, and zero for a satisfied one; `t_j = sign(h_j) (E_j @ d)`, or `|E_j @ d|` for `h_j = 0`.
+  A step that restores feasibility while the objective rises therefore has a negative slope, as it must.
+  Armijo often needs one to three merit samples instead of about nine, but it accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ.
 - A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STEP`.
   The exception is a rejected zero step where the stopping rule passes at the unchanged feasible design.
 
@@ -636,6 +645,11 @@ Bounds in the steps:
 - At active bounds both methods use an active-set step. Blocked coordinates keep a zero step, and the linear model is solved on the free Jacobian columns.
 - Gauss-Newton then projects the direction and runs `backtracking_search` inside the box. A non-descent direction falls back to the projected negative gradient and sets `descent_fallback`.
 - Levenberg-Marquardt removes outward step components, shortens the trial to the box along its ray, and computes the predicted reduction from the evaluated trial step.
+- `LevenbergMarquardtOptions.spectral_steps=True` (default False) decomposes the free Jacobian once per linearization, `J_F = U diag(s) V.T`,
+  and forms each damped step as `V diag(s / (s**2 + damping)) U.T (-r)` with the overflow-safe filters `(s / t) / t`, `t = hypot(s, sqrt(damping))`.
+  A trial after a rejection then costs matrix-vector products instead of a new `lstsq` solve. The rank rule of `lstsq` on `[J_F; sqrt(damping) I]` is kept.
+  The step is the same in exact arithmetic; rounding differs, so a borderline acceptance can change, and at extreme scales results can differ beyond rounding.
+  For a 400-by-60 Jacobian the decomposition costs about two augmented `lstsq` solves, so the option pays when linearizations see rejected trials.
 
 Budget and cost:
 
@@ -736,13 +750,14 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Gradient methods | `LocalOptions(gradient_tolerance=1e-6)`, relative to `max(1, ||pg_0||_inf)`; `LocalOptions(gradient_step=cbrt(eps), hessian_step=1e-4, typical_x=1.0)`, each one scalar or one value per variable |
 | Search-direction normalization (steepest descent, conjugate gradient, quasi-Newton, modified Newton) | `LocalOptions(normalize_direction=False)`; normalization applies after the bound projection and any fallback, and conjugate gradient keeps the unnormalized direction for its recurrence |
 | Derivative callbacks | `gradient_function=...`, `hessian_function=...`; `gradient_function(scalar, point)` receives the solver scalar; `NewtonIteration.hessian_shift` records the modified-Newton shift |
+| Finite-difference work (all default off) | `batch_derivative_probes`, `first_derivative_stencil` (`"three-point"`), `two_probe_mixed_derivatives`, `hessian_from_gradient`, `adaptive_initial_step`, `inverse_update_form` (`"product"`); see [Finite-difference derivatives](#finite-difference-derivatives) |
 | Evaluation limit | `OptimizationProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts callback rows |
 | Gauss-Newton and Levenberg-Marquardt | `gauss_newton(LeastSquaresProblem(residual=..., initial_design=x0, bounds=Bounds(lower, upper)), options=GaussNewtonOptions(...))` and `levenberg_marquardt(...)`; `bounds=None` means no bounds |
 | Least-squares limits | `LeastSquaresProblem(..., evaluation_budget=EvaluationBudget(total=...))` counts residual callback rows; Jacobian calls cost no row |
 | Least-squares derivatives | `LeastSquaresProblem(jacobian=...)`, `jacobian_step` (default the central step `eps^(1/3)`) |
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
-| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold` |
+| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
 | Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`) |
 | CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
@@ -751,7 +766,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | L-BFGS and trust-region derivatives | `gradient_tolerance` (`1e-6`), `gradient_step` (`cbrt(eps)`), `hessian_step` (`1e-4`, trust region), `typical_x` (`1.0`), `gradient_function`, `hessian_function` (trust region) |
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
 | Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
-| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update) |
+| Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
 | Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`) |
 | Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
@@ -1071,6 +1086,7 @@ The call layouts differ by method family. Keep the selected method's layout when
 | Collaborator | Call and returned value |
 | --- | --- |
 | Local `gradient_function` (steepest descent, conjugate gradient, quasi-Newton, modified Newton, trust region, L-BFGS, SLP, SQP, MMA, penalty) | `gradient_function(scalar, point)` returns a finite vector of length `n_variables`. A callback that needs a finite-difference step captures it from its own scope. |
+| Local `line_search` (steepest descent, conjugate gradient, quasi-Newton, modified Newton) and SQP `line_search_function` | `line_search(scalar, point, direction, maximum_step, *, starting_value, directional_derivative)` returns a `LineSearchResult`. The solver passes the value at `point` and the slope along `direction` that it already holds (`gradient @ direction`, or the L1 merit slope in SQP). `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly and evaluates only its trials. |
 | SLP, SQP, or MMA `jacobian_function` | `jacobian_function(problem, point)` returns `(inequality_jacobian, equality_jacobian)`. |
 | Population `convergence_function` | `convergence_function(state, **convergence_options)` returns a Boolean stopping decision. |
 | Genetic-algorithm `crossover_function` | `crossover_function(parent_one, parent_two, rng, fitness_one=..., fitness_two=..., **options)` returns two child matrices. `rng` is the Generator of the run. |
@@ -1118,6 +1134,16 @@ f''(x) ~ (f(x + h) - 2 f(x) + f(x - h)) / h**2
 Near a bound, the probes `(x, x + h, x + 2 h)` or `(x - 2 h, x - h, x)` stay inside the box, and `h` shrinks to half the available span.
 When neither side holds the central stencil, as in an interval narrower than `2 h`, the stencil uses the side with more room. Ties use the upper side.
 
+Two-point first differences:
+
+- `stencil="two-point"` of `finite_difference_gradient` and `finite_difference_jacobian` (solver option `first_derivative_stencil` of `LocalOptions`,
+  `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`, and `DerivativePolicy`, default `"three-point"`) uses `(f(x + h) - f(x)) / h`,
+  or `(f(x) - f(x - h)) / h` for a variable without room above. A numerical first derivative then costs one probe per free variable instead of two.
+- The truncation error grows from `O(h**2)` to `O(h)`. The matching step is `TWO_POINT_GRADIENT_STEP = sqrt(eps)`, with a relative error near `1e-8` instead of about `4e-11`.
+  With the default step `cbrt(eps)` the two-point error is near `6e-6`.
+- The stationarity test of a method then uses the less accurate derivative, so iterates, counts, and statuses near a tolerance can change.
+  The final stationarity check of SLP, SQP, MMA, the penalty method, and the SciPy adapter keeps the three-point stencil, and Hessians keep their three-point stencils.
+
 Weights and fixed variables:
 
 - A fixed variable has zero derivatives. Mixed Hessian entries multiply the first-derivative weights of two variables.
@@ -1129,9 +1155,26 @@ Callback cost:
 - A gradient or Jacobian evaluates the callback once at `x` and twice for each variable that is not fixed.
 - A one-sided stencil reuses the value at `x` for its probe at `x`.
 - A Hessian evaluates each distinct probe design once. The mixed probes of a one-sided stencil repeat diagonal probes of the other variable, and these repeats reuse the known values.
+- `two_probe_mixed=True` (solver option `two_probe_mixed_derivatives` of `LocalOptions`, `TrustRegionOptions`, and `DerivativePolicy`, default False) estimates the mixed entry of two central variables from two corners and the four diagonal probes:
+  `H_ij ~ [d(+i+j) + d(-i-j) - d(+i) - d(-i) - d(+j) - d(-j)] / (2 h_i h_j)` with `d(a) = f(x + a) - f(x)`.
+  An interior Hessian then costs `n**2 + n` rows instead of `2 n**2`. Both formulas are exact for quadratics.
+  The two-probe formula adds `h_i h_j f_iijj / 4` to the truncation error, and its worst-case rounding error is about three times larger, so the default keeps the four corners.
 - `finite_difference_gradient`, `finite_difference_jacobian`, and `finite_difference_hessian` take a known value at `x` as `value_at_point` and then make no callback there.
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
   Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
+
+Probe batches:
+
+- By default each probe is one callback call with one design vector.
+  Every derivative function builds all probe designs first, then evaluates them, then forms the weighted sums.
+- `batched=True` sends all probe designs of one sweep to the callback in one call, as the rows of one matrix.
+  The weights and the order of the sums do not change, so a callback that treats its rows independently gives the same derivative.
+  A gradient or Jacobian then costs one call instead of up to `2 n + 1`, and a Hessian one call instead of about `2 n**2`.
+- The solver switch is `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+  `LeastSquaresOptions`, and `DerivativePolicy` (SLP, SQP, MMA, penalty, and the SciPy stationarity check through `ScipyMinimizeOptions.derivative_policy`).
+- Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  The batch counts fall, and a callback whose batch arithmetic differs at rounding level gives other last bits, which the difference quotient amplifies by `1 / h`.
+  A callback that accepts only one design per call fails.
 
 Constrained methods:
 
@@ -1150,8 +1193,13 @@ Method options set other steps:
 - `LocalOptions` exposes `gradient_step`, `hessian_step`, and `typical_x` for the four line-search methods.
   `TrustRegionOptions` (`gradient_step`, `hessian_step`, `typical_x`) and `LimitedMemoryBFGSOptions` (`gradient_step`, `typical_x`) use the same names and defaults.
 - The trust-region Hessian stencil reuses the current objective value, as the gradient stencil does.
+- `hessian_from_gradient=True` (default False) in `LocalOptions` (modified Newton) and `TrustRegionOptions` differences a supplied `gradient_function` instead:
+  two gradient calls per free variable and no objective row, symmetrized, with `counts.gradient` including these calls.
+  It requires `gradient_function` and no `hessian_function`. The Hessian then has other truncation and rounding errors, so iterates and statuses can change.
 - The augmented Lagrangian `gradient_step` defaults to 1e-6.
 - Quasi-Newton exposes the inverse BFGS `curvature_tolerance`, default 1e-12, through `LocalOptions`. It rejects an update with too little curvature.
+  `LocalOptions.inverse_update_form="rank-two"` (default `"product"`) evaluates the same update with one matrix-vector product instead of two dense matrix products, `O(n**2)` instead of `O(n**3)` work.
+  The rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard and `update_applied` can differ.
   SQP instead damps such an update (`damped_bfgs_hessian_update`), so it has no curvature tolerance.
 
 ### Final stationarity check of constrained methods
@@ -1184,6 +1232,15 @@ Active constraints:
 
 Final verification keeps the selected analytic derivative providers.
 The check depends on derivative accuracy, so it does not certify a local minimum.
+
+Known derivatives:
+
+- SLP and SQP pass the gradient and the Jacobians of their last linearization to the check.
+  When the run ends at exactly that design, for example after a zero step, the check uses them and makes no derivative row or gradient evaluation.
+- For a deterministic model the verdict is the same, because the function, the design, the steps, and the base values are the same.
+  Under an evaluation budget, a check that a new estimate would exceed can then complete.
+- `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
+  The reuse applies only with the three-point `first_derivative_stencil` of the check.
 
 ### Numeric domain of finite differences
 
@@ -1267,10 +1324,17 @@ Starting step:
 - Both searches start at `initial_step`, default `1`, the natural Newton step.
 - Golden-section search falls back to `initial_step_relative_factor * maximum_step` when the unit step exceeds a finite limit.
 - Backtracking starts at `min(initial_step, maximum_step)`.
+- `LocalOptions.adaptive_initial_step=True` (default False) starts each later golden-section search of steepest descent and conjugate gradient at
+  `t_previous * slope_previous / slope`, the step that repeats the first-order change of the previous accepted step (Nocedal and Wright, section 3.5).
+  `LimitedMemoryBFGSOptions.adaptive_initial_step=True` starts an Armijo search with an empty memory at `min(1, 1 / ||d||_2)`.
+  Quasi-Newton, modified Newton, and a filled L-BFGS memory keep the unit start, because their directions reach the model minimum at step one.
+  Tradeoff: the sampled steps change, so paths, counts, and statuses can change; a start that is too short costs expansion rows or, for backtracking, a shorter step.
 
 Acceptance rules:
 
 - Golden-section search always evaluates its returned step and accepts it only when that value is strictly lower than the start value.
+- `GoldenSectionOptions.reuse_bracket_point=True` (default False) keeps the interior middle sample of the bracket as one sectioning point and evaluates only the other, at the golden fraction of the larger subinterval.
+  A search then makes one objective call fewer, but its sampled steps, and so the iterates, counts, and possibly the status of the solver, change.
 - Armijo backtracking accepts a step at exact equality with the sufficient-decrease threshold.
 
 Bounds:
@@ -1577,6 +1641,8 @@ pattern, sampling, and Pareto methods. Solver options take `None` or a positive 
 the exception is `BayesianOptions`, which also accepts `0` (see below).
 `n_iterations` and the counts still include every iteration.
 `LocalOptions` separately controls endpoint decompositions (`retain_evaluations`), line searches (`retain_line_search`), and derivatives (`retain_derivatives`).
+`TrustRegionOptions.retain_derivatives` and `LeastSquaresOptions.retain_derivatives` drop the gradients, steps, and Hessian or Jacobian matrices of the trial records.
+`LimitedMemoryBFGSOptions` has the same three switches as `LocalOptions`. With `retain_derivatives=False` its records also skip the copy of the curvature pairs, so the history no longer grows with `memory_size * n_variables` per iteration.
 `BayesianOptions` separately controls surrogate and trial-point records (`retain_surrogates`, `retain_trial_points`).
 With Bayesian `history_limit=0`, no acquisition records are retained; completed iteration counts and stop callbacks remain.
 `SamplingResult` retains the complete evaluated sweep separately from iteration history.

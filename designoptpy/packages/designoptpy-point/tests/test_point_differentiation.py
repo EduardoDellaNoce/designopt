@@ -22,12 +22,15 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
+    LocalOptions,
     NonlinearConstraints,
     OptimizationProblem,
+    quasi_newton,
     sequential_linear_programming,
     sequential_quadratic_programming,
 )
 from designoptpy.point.differentiation import (
+    TWO_POINT_GRADIENT_STEP,
     DerivativePolicy,
     bfgs_inverse_update,
     damped_bfgs_hessian_update,
@@ -699,6 +702,185 @@ def test_gradient_and_hessian_share_one_hessian_stencil() -> None:
     assert_allclose(hessian, [[2.0, 3.0], [3.0, 4.0]], atol=1e-6)
 
 
+def test_batched_probes_give_the_scalar_derivatives_in_one_call() -> None:
+    """The batch form evaluates the same probe rows in one call and gives the same derivatives.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The cubic model treats its rows independently. The point lies at the upper bound of
+    coordinate 1, so that coordinate uses a one-sided stencil, and coordinate 2 is fixed. The
+    weights and the summation order are the same in both forms, so the gradient, the Jacobian,
+    and the Hessian agree bit for bit. The batch form sends all rows that the scalar form sends
+    one by one, in one call.
+
+    Regression: Prevent batched finite-difference probes from changing the derivative or
+    from splitting the sweep into several calls.
+    """
+    calls: list[int] = []
+
+    def rows(points: FloatArray) -> FloatArray:
+        """Count one call and its rows, and evaluate two cubic outputs per design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 3), or one design vector, shape (3,).
+
+        Returns
+        -------
+        FloatArray
+            Outputs ``(x0**3 + x0 * x1, x1**2 * x2 - x0)``, shape (n_rows, 2).
+        """
+        x = np.atleast_2d(points)
+        calls.append(x.shape[0])
+        return np.column_stack((x[:, 0] ** 3 + x[:, 0] * x[:, 1], x[:, 1] ** 2 * x[:, 2] - x[:, 0]))
+
+    bounds = Bounds([-2.0, -2.0, 0.5], [2.0, 1.0, 0.5])
+    point = np.array([0.3, 1.0, 0.5])
+    derivatives = (
+        (finite_difference_gradient, lambda x: float(rows(x)[0, 0]), lambda x: rows(x)[:, 0]),
+        (finite_difference_jacobian, lambda x: rows(x)[0], rows),
+        (finite_difference_hessian, lambda x: float(rows(x)[0, 0]), lambda x: rows(x)[:, 0]),
+    )
+    for derivative, one_design, all_designs in derivatives:
+        calls.clear()
+        scalar_form = derivative(one_design, point, bounds=bounds)
+        scalar_rows = list(calls)
+        calls.clear()
+        batch_form = derivative(all_designs, point, bounds=bounds, batched=True)
+        assert np.array_equal(scalar_form, batch_form)
+        assert calls == [sum(scalar_rows)]
+        assert set(scalar_rows) == {1}
+
+
+def test_two_probe_mixed_formula_is_exact_for_a_quadratic_with_fewer_rows() -> None:
+    """The two-probe mixed formula recovers a quadratic Hessian with n**2 + n rows.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    For f = x0**2 + 3 x0 x1 - x1 x2 + 2 x2**2 the Hessian is [[2, 3, 0], [3, 0, -1],
+    [0, -1, 4]]. Both mixed formulas are exact for a quadratic. At an interior point the
+    product stencil costs 2 n**2 = 18 probe rows and the two-probe formula n**2 + n = 12. At
+    the upper bound of x1 the stencil of x1 is one-sided, so its pairs keep the product
+    stencil and both forms give the same Hessian bit for bit.
+
+    Regression: Prevent the two-probe option from losing exactness or from changing pairs
+    that have a one-sided stencil.
+    """
+    calls = 0
+
+    def quadratic(point: FloatArray) -> float:
+        """Count one call and evaluate the quadratic.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (3,).
+
+        Returns
+        -------
+        float
+            ``x0**2 + 3 x0 x1 - x1 x2 + 2 x2**2``.
+        """
+        nonlocal calls
+        calls += 1
+        x0, x1, x2 = point
+        return float(x0**2 + 3.0 * x0 * x1 - x1 * x2 + 2.0 * x2**2)
+
+    expected = [[2.0, 3.0, 0.0], [3.0, 0.0, -1.0], [0.0, -1.0, 4.0]]
+    interior = np.array([0.3, -0.2, 0.5])
+    known = quadratic(interior)
+    calls = 0
+    product = finite_difference_hessian(quadratic, interior, value_at_point=known)
+    assert calls == 18
+    calls = 0
+    two_probe = finite_difference_hessian(
+        quadratic, interior, value_at_point=known, two_probe_mixed=True
+    )
+    assert calls == 12
+    assert_allclose(product, expected, atol=1e-6)
+    assert_allclose(two_probe, expected, atol=1e-6)
+    bounds = Bounds([-1.0, -1.0, -1.0], [1.0, -0.2, 1.0])
+    at_bound = [
+        finite_difference_hessian(quadratic, interior, bounds=bounds, two_probe_mixed=flag)
+        for flag in (False, True)
+    ]
+    assert np.array_equal(at_bound[0][1], at_bound[1][1])
+
+
+def test_two_point_stencil_uses_one_probe_per_coordinate_inside_the_bounds() -> None:
+    """The two-point stencil differences a linear function exactly with one probe each.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A one-sided first difference is exact for a linear function, so the gradient of
+    3 x0 - 2 x1 + x2 is (3, -2, 1) up to rounding. With the known value at the point, each free
+    coordinate costs one probe. x1 lies at its upper bound, so its probe lies below the point,
+    and x2 is fixed, so it costs none. A step below the float spacing of 1 gives no two distinct
+    probes.
+
+    Regression: Prevent the two-point option from adding probes, from leaving the box, or from
+    losing the domain check of its probes.
+    """
+    probes: list[FloatArray] = []
+
+    def linear(point: FloatArray) -> float:
+        """Record the design and evaluate the linear function.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (3,).
+
+        Returns
+        -------
+        float
+            ``3 x0 - 2 x1 + x2``.
+        """
+        probes.append(point.copy())
+        return float(3.0 * point[0] - 2.0 * point[1] + point[2])
+
+    bounds = Bounds([-1.0, -1.0, 0.5], [1.0, 0.4, 0.5])
+    point = np.array([0.2, 0.4, 0.5])
+    gradient = finite_difference_gradient(
+        linear,
+        point,
+        bounds=bounds,
+        value_at_point=linear(point),
+        stencil="two-point",
+        relative_step=TWO_POINT_GRADIENT_STEP,
+    )
+    assert_allclose(gradient, [3.0, -2.0, 0.0], rtol=1e-7)
+    assert len(probes) == 1 + 2
+    assert probes[1][0] > point[0] and probes[2][1] < point[1]
+    assert all(np.all(bounds.contains(probe)) for probe in probes)
+    with pytest.raises(ValueError, match="two distinct finite probes for design variable 0"):
+        finite_difference_gradient(
+            lambda x: float(x[0]), [1.0], relative_step=1e-20, stencil="two-point"
+        )
+
+
 def test_derivative_beyond_float64_range_raises_value_error_naming_its_entry() -> None:
     """The exact derivative 2e308 exceeds the float64 maximum, about 1.8e308.
 
@@ -937,6 +1119,53 @@ def test_bfgs_updates_satisfy_secant_equations() -> None:
     assert accepted_inverse
     assert_allclose(hessian @ step, gradient_change)
     assert_allclose(inverse @ gradient_change, step)
+
+
+def test_rank_two_inverse_update_equals_the_product_form() -> None:
+    """The rank-two inverse BFGS form gives the product-form matrix up to rounding.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Expanding ``(I - rho s y.T) H (I - rho y s.T) + rho s s.T`` gives
+    ``H - rho (s (Hy).T + (Hy) s.T) + rho (1 + rho y.T H y) s s.T``, the same matrix in exact
+    arithmetic. Both forms satisfy the inverse secant relation ``H_new y = s`` and keep a
+    positive definite matrix for positive curvature. A quasi-Newton run with either form then
+    reaches the same minimizer of a quadratic.
+
+    Regression: Prevent the rank-two option from changing the BFGS update or its guard.
+    """
+    rng = np.random.default_rng(4)
+    factor = rng.normal(size=(6, 6))
+    inverse = factor @ factor.T / 6.0 + np.eye(6)
+    step = rng.normal(size=6)
+    change = step + 0.2 * rng.normal(size=6)
+    product, product_applied = bfgs_inverse_update(inverse, step, change)
+    rank_two, rank_two_applied = bfgs_inverse_update(inverse, step, change, form="rank-two")
+    assert product_applied and rank_two_applied
+    assert_allclose(rank_two, product, rtol=1e-12, atol=1e-12)
+    assert_allclose(rank_two @ change, step, rtol=1e-12, atol=1e-12)
+    assert np.all(np.linalg.eigvalsh(rank_two) > 0.0)
+    _, rejected = bfgs_inverse_update(inverse, step, -step, form="rank-two")
+    assert not rejected
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 3.0 * (x[:, 1] + 0.5) ** 2 + x[:, 0] * x[:, 1],
+        initial_design=[0.0, 0.0],
+        lower=[-3.0, -3.0],
+        upper=[3.0, 3.0],
+    )
+    runs = [
+        quasi_newton(problem, options=LocalOptions(inverse_update_form=form))
+        for form in ("product", "rank-two")
+    ]
+    assert all(run.success for run in runs)
+    assert_allclose(runs[1].point, runs[0].point, atol=1e-6)
 
 
 def test_damped_bfgs_update_keeps_negative_curvature_information() -> None:

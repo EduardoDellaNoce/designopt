@@ -129,3 +129,83 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   An empty batch calls no callback, and the polishing step still sends single designs. The adapter passes `updating="deferred"` unless `scipy_options` sets `updating`.
   Tradeoff (solution quality): SciPy then updates the population once per generation, so the search path, the result, and the generation count differ from the serial run with the same seed.
   Under an evaluation budget, the budget admits or denies a whole generation batch. In a four-variable constrained Rastrigin run, the run time fell from 1.75 s to 0.15 s.
+
+- New option `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+  `LeastSquaresOptions`, and `DerivativePolicy`, and the new keyword `batched` (default False) of `finite_difference_gradient`,
+  `finite_difference_jacobian`, `finite_difference_hessian`, and `finite_difference_gradient_and_hessian`.
+  Before, every finite-difference probe was one callback call with one design vector: `2 n` calls per gradient or Jacobian and about `2 n**2` per Hessian.
+  With the option, each sweep sends all its probe designs in one call, with the same weights and the same summation order.
+  A callback that treats its rows independently gives the same derivatives and the same run; only the batch counts fall.
+  In a 20-variable gradient through `ObjectiveEvaluator`, one sweep took 1.0 ms instead of 5.2 ms.
+  Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
+- New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
+  Before, the check always used the default steps with one probe per call. The default keeps that behavior.
+- New option `two_probe_mixed_derivatives` (default False) in `LocalOptions` (modified Newton), `TrustRegionOptions`, and `DerivativePolicy` (SQP),
+  and the new keyword `two_probe_mixed` (default False) of `finite_difference_hessian` and `finite_difference_gradient_and_hessian`.
+  Before, every mixed entry of two central variables used four corner probes, so an interior Hessian cost `2 n**2` objective rows.
+  With the option, the entry comes from two corners and the four diagonal probes, `n**2 + n` rows; a pair with a one-sided stencil keeps the corners.
+  In a 6-variable Rosenbrock run of modified Newton with an analytic gradient, the objective rows fell from 1481 to 941 with the same 18 iterations and status.
+  Tradeoff: the truncation error gains `h_i h_j f_iijj / 4` and the worst-case rounding error is about three times larger, so iterates and statuses can change.
+- Interface change: the `LineSearch` contract of steepest descent, conjugate gradient, quasi-Newton, modified Newton, and the SQP `line_search_function`
+  is now `(scalar, point, direction, maximum_step, *, starting_value, directional_derivative) -> LineSearchResult`.
+  Before, a custom search received only the four positional inputs, so an Armijo search evaluated the start again and estimated a gradient by finite differences, `2 n + 1` rows per search.
+  The solvers now pass the value and the slope that they already hold, and `functools.partial(backtracking_search, bounds=problem.bounds)` plugs in directly.
+  A custom search must accept the two keywords. Default runs do not change.
+- `SqpOptions.line_search_options` now takes `GoldenSectionOptions` (default) or `BacktrackingOptions`; its type selects the merit search.
+  The Armijo search uses the one-sided directional derivative of the L1 merit from the gradient, the Jacobians, and the residuals of the iteration, so a feasibility-restoring step that raises the objective is still a descent step.
+  With analytic derivatives and `use_bfgs=True` on a two-variable problem with a circle constraint, the objective rows fell from 72 to 16 (7 to 6 iterations, same status).
+  Tradeoff: Armijo accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ from the golden-section default.
+- New option `LocalOptions.inverse_update_form` (default `"product"`) and keyword `form` of `bfgs_inverse_update`.
+  Before, every quasi-Newton update formed `(I - rho s y.T) H (I - rho y s.T)` with two dense matrix products, `O(n**3)` work.
+  `"rank-two"` evaluates the equal expanded formula with one matrix-vector product and outer products of the scaled step `s / (s.T y)`, so no `rho**2` is formed.
+  One update of a 200-variable matrix took 0.28 ms instead of 1.6 ms.
+  Tradeoff: the rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the finiteness guard and `update_applied` can differ.
+- New options `retain_derivatives`, `retain_line_search`, and `retain_evaluations` (default True) in `LimitedMemoryBFGSOptions`, with the meaning of the `LocalOptions` switches.
+  Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
+  With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.
+  Results, counts, and statuses do not change. The working memory stays `O(m * n)`; the records still keep the designs.
+- New option `first_derivative_stencil` (default `"three-point"`) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`,
+  and `DerivativePolicy`, the new keyword `stencil` of `finite_difference_gradient` and `finite_difference_jacobian`, and the constant `TWO_POINT_GRADIENT_STEP` (`sqrt(eps)`).
+  Before, every numerical first derivative used a three-point stencil with two probes per free variable.
+  `"two-point"` uses a one-sided difference with one probe per free variable. The final stationarity checks and the Hessians keep three-point stencils.
+  With the matching step, SLP on a three-variable problem with a sphere constraint fell from 129 to 81 objective rows and from 130 to 82 constraint rows, with the same 16 iterations and status.
+  Tradeoff: the truncation error grows from `O(h**2)` to `O(h)`, so iterates, counts, and statuses near a tolerance can change.
+- New option `adaptive_initial_step` (default False) in `LocalOptions` (steepest descent and conjugate gradient) and `LimitedMemoryBFGSOptions`.
+  Before, every line search started at the fixed `initial_step`, so a search along an unscaled gradient spent contraction rows until the trial was short enough.
+  With the option, steepest descent and conjugate gradient start each later search at `t_previous * slope_previous / slope`, and L-BFGS starts a search with an empty memory at `min(1, 1 / ||d||_2)`.
+  On a three-variable scaled quadratic with a quartic term, 300 steepest-descent iterations fell from 6325 to 4814 objective rows and conjugate gradient from 221 to 207, with the same final values; L-BFGS rose from 72 to 98 rows on the same problem.
+  Tradeoff: the sampled steps and the selected steps change, so paths, counts, and statuses can change, and a start that is too short can cost rows.
+- New option `LevenbergMarquardtOptions.spectral_steps` (default False).
+  Before, every trial stacked `[J_F; sqrt(damping) I]` and solved it with `lstsq`, also after a rejected trial with the same Jacobian.
+  With the option, one singular-value decomposition per linearization gives every damped step through the filter factors `s / (s**2 + damping)`,
+  formed as `(s / t) / t` with `t = hypot(s, sqrt(damping))`, with the rank rule of `lstsq`.
+  For a 400-by-60 Jacobian a trial after a rejection took 0.02 ms instead of 2.3 ms; the decomposition costs about 5 ms, two augmented solves.
+  Tradeoff: the step is the same in exact arithmetic only, so a borderline acceptance or damping update can change, and results at extreme scales can differ beyond rounding.
+- New option `hessian_from_gradient` (default False) in `LocalOptions` (modified Newton) and `TrustRegionOptions`.
+  Before, a missing Hessian always came from the objective stencil, about `2 n**2` objective rows, also when the caller supplied an analytic gradient.
+  With the option, the Hessian is the symmetrized three-point difference of `gradient_function`: two gradient calls per free variable and no objective row.
+  `counts.gradient` then includes these gradient calls. The option without `gradient_function`, or with `hessian_function`, raises `ValueError`.
+  Modified Newton on 6-variable Rosenbrock with an analytic gradient fell from 1481 to 185 objective rows with the same 18 iterations and status.
+  Tradeoff: the Hessian has other truncation and rounding errors, so iterates, counts, and statuses can change.
+- Result-signal change: the final stationarity check of SLP and SQP reuses the objective gradient and the constraint Jacobians of the last iteration
+  when the run ends at exactly that design, for example after a zero step (decision LEV-18).
+  Before, the check estimated them again: two objective rows and two rows of each constraint callback per free variable, or one analytic gradient and Jacobian call.
+  Now such a run makes no derivative rows in the check, and `counts.gradient` is one lower; on a two-variable problem with two constraint callbacks the rows fell by 4 objective and 8 constraint rows.
+  For a deterministic model the verdict is the same. Under an evaluation budget, a check that a new estimate would exceed can now complete.
+  The new options `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
+  The reuse needs the three-point `first_derivative_stencil`, the stencil of the check.
+- New option `retain_derivatives` (default True) in `TrustRegionOptions` and `LeastSquaresOptions` (Gauss-Newton and Levenberg-Marquardt).
+  Before, every trial record copied the Hessian or the Jacobian, also a rejected trial that reused the matrix of the previous record.
+  With the option off, the records keep empty gradient, step, and Hessian or Jacobian arrays. Results, counts, and statuses do not change.
+- New option `GoldenSectionOptions.reuse_bracket_point` (default False).
+  Before, sectioning always evaluated two new interior samples and ignored the interior middle sample of the bracket.
+  With the option, the middle sample is one sectioning point and one new sample divides the larger subinterval at the golden fraction, one objective call fewer per search.
+  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1076 objective rows and quasi-Newton from 564 to 532.
+  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change; in the same comparison, modified Newton ended with `STALLED` instead of `CONVERGED`.
+- Result-signal change: `augmented_lagrangian` reuses known observations (decision LEV-17), with the new option `AugmentedLagrangianOptions.reuse_observations` (default True).
+  Before, every inner solve evaluated its start, the accepted design whose values the outer loop held, and the outer loop evaluated the returned design again after the inner solver had evaluated it.
+  Now an observation memo of each inner solve answers both, and any repeated design, without a callback; a batched request sends only its unknown rows.
+  `AugmentedLagrangianIteration.reused_rows` counts the served rows. On a two-variable problem with a circle constraint, the objective rows fell from 223 to 213 and the constraint rows from 220 to 210 over 5 outer iterations, with the same result.
+  Under an evaluation budget a run can stop later. The reuse assumes a deterministic model with row-independent callbacks; set the option False for a model that can change between calls.
+  `penalty_barrier` does not reuse observations yet; its subproblems evaluate every request.
