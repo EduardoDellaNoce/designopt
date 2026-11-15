@@ -369,7 +369,8 @@ pub struct GaussianProcessOptions {
     /// its scoring fits serially, so the thread count stays at most `workers` (a nested-region rule).
     /// Every loop item depends only on its own input and on read-only fitted data, and the outputs are merged
     /// in the serial order. Values, statuses, scores, counters, histories, and errors are therefore the same
-    /// for every worker count. Only the elapsed times change.
+    /// for every worker count. Only the elapsed times change. Every positive count is valid: a loop starts
+    /// no more threads than it has items.
     ///
     /// The fits stay serial when they would call a callback of the caller: a custom covariance, trend, or
     /// optimizer keeps the family search and the starts on the calling thread. A selection loss always runs on
@@ -1035,12 +1036,16 @@ const MINIMUM_CHUNK_WORK: usize = 1 << 19;
 /// (none for no rows), which `try_map_ordered` runs on the calling thread. Otherwise each chunk holds at least
 /// `MINIMUM_CHUNK_WORK` operations, and about four chunks per worker balance the load when threads run at
 /// different speeds. The chunks change only the schedule, never a value.
+/// The sizes use at most one worker per row, so every accepted worker count, also `usize::MAX`, gives
+/// valid chunks; the arithmetic saturates instead of overflowing.
 fn row_chunks(rows: usize, row_work: usize, workers: WorkerCount) -> Vec<Range<usize>> {
     let minimum = MINIMUM_CHUNK_WORK.div_ceil(row_work.max(1));
-    let size = if workers.is_serial() || rows < 2 * minimum {
+    // A chunk holds at least one row, so more workers than rows cannot take work.
+    let threads = workers.get().min(rows);
+    let size = if threads <= 1 || rows < minimum.saturating_mul(2) {
         rows
     } else {
-        minimum.max(rows.div_ceil(4 * workers.get()))
+        minimum.max(rows.div_ceil(threads.saturating_mul(4)))
     };
     (0..rows)
         .step_by(size.max(1))

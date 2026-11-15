@@ -16,7 +16,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use designopt_core::parallel::try_map_ordered;
+use designopt_core::parallel::map_ordered;
 
 /// Thread-safe cost on the packed family design and its canonical assignment.
 pub type ParallelFamilyCost<'a> =
@@ -69,7 +69,11 @@ const CHUNK_ENTRIES: usize = 1024;
 /// Theory: the evaluation budget counts requested entries, so it admits a fixed prefix of the traversal.
 /// The function reads the stream in chunks, solves the first request of every admitted assignment of a
 /// chunk on the worker threads, and then records the entries of the chunk in traversal order with the
-/// bookkeeping of the serial traversal. An error stops the call with the first failure in traversal order.
+/// bookkeeping of the serial traversal. An error stops the call with the first failure in traversal order,
+/// for every worker count. A failed solve is kept as a stored result, and its error applies only when the
+/// traversal reaches its entry. So an earlier entry that fails first, for example a new solve of a repeated
+/// search miss, gives its own error, as in the serial traversal. After a failure, the other solves of the
+/// chunk still run; the call drops their results.
 pub fn optimize_box_product_family_parallel(
     boxes: &[DesignBox],
     coordinates: &[usize],
@@ -132,8 +136,9 @@ pub fn optimize_box_product_family_parallel(
             .map(|(offset, assignment)| (result.processed_assignments + offset, assignment))
             .collect();
         // Each solve reads only shared, immutable inputs and its own generator, so the solves are
-        // independent and can run in any order.
-        let solved = try_map_ordered(options.workers, &requests, |_, &(position, assignment)| {
+        // independent and can run in any order. A failed solve stays a stored result: an entry
+        // between two requests, such as a new solve of a repeated search miss, can fail first.
+        let solved = map_ordered(options.workers, &requests, |_, &(position, assignment)| {
             solve_box_assignment(
                 boxes,
                 coordinates,
@@ -144,8 +149,8 @@ pub fn optimize_box_product_family_parallel(
                 constraint,
                 execution,
             )
-        })?;
-        let mut solved: BTreeMap<usize, FamilyOptimizationCandidate> = requests
+        });
+        let mut solved: BTreeMap<usize, Result<FamilyOptimizationCandidate>> = requests
             .iter()
             .map(|(position, _)| *position)
             .zip(solved)
@@ -164,9 +169,10 @@ pub fn optimize_box_product_family_parallel(
             let candidate = if let Some(reused) = answers.reuse(assignment) {
                 reused
             } else {
+                // A stored error applies only now, at its entry, so the first failing entry wins.
                 // A repeat of a search miss that is not reused is solved again, as in the serial traversal.
                 let candidate = match solved.remove(&position) {
-                    Some(candidate) => candidate,
+                    Some(solved) => solved?,
                     None => solve_box_assignment(
                         boxes,
                         coordinates,

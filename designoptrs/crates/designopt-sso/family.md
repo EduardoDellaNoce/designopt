@@ -299,6 +299,9 @@ The solves are independent. The function reads the traversal in chunks.
 It solves the first request of each admitted assignment of a chunk on the threads.
 Then it records the entries of the chunk in traversal order, with the bookkeeping of the serial traversal.
 The budget counts requested entries, so it admits a fixed prefix of the traversal and stops at the same entry.
+A failed solve is kept as a stored result. Its error applies only when the traversal reaches its entry,
+so the call returns the first failure in traversal order, as the serial traversal does, for every worker count.
+For example, a new solve of a repeated search miss that fails stops the call before a later failing assignment.
 The result equals that of `optimize_product_family_with_execution` with box geometry and the same options and models,
 for any worker count, when the models are deterministic. Elapsed times can change.
 Each solve receives a new optimizer from the factory. An optimizer that keeps state between solves breaks the equality.

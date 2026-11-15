@@ -6,7 +6,8 @@
 use crate::{
     EvaluatorRegistry, OptimizationResult, ProjectionResult, RelabelScope, Result,
     SamplingDiagnostics, SamplingOutcome, StoredTrimResult, XRayDomain, XRayError,
-    compute_optimization, compute_projections_in_parallel, relabel_projections,
+    compute_optimization, compute_projections_in_parallel, compute_projections_with_sampler,
+    relabel_projections,
 };
 use designopt_core::parallel::WorkerCount;
 use std::{
@@ -30,14 +31,20 @@ pub struct JobProgress {
     pub sampling: SamplingDiagnostics,
 }
 
-/// Shared cancellation and progress state with a cooperative elapsed-time limit.
-/// Checks cannot interrupt an evaluator call or native code already running in that call.
+/// A caller function that receives a copy of the progress counts after each change of them.
+/// `JobControl::with_progress_observer` attaches one.
+pub type ProgressObserver = Arc<dyn Fn(&JobProgress) + Send + Sync>;
+
+/// Shared cancellation and progress state with a cooperative elapsed-time limit and an optional
+/// progress observer. Checks cannot interrupt an evaluator call or native code already running in that call.
 #[derive(Clone)]
 pub struct JobControl {
     cancel: Arc<AtomicBool>,
     progress: Arc<Mutex<JobProgress>>,
     start: Instant,
     limit: Duration,
+    /// Called after each change of the progress counts. Default: none.
+    observer: Option<ProgressObserver>,
 }
 
 impl JobControl {
@@ -58,7 +65,23 @@ impl JobControl {
             progress: Arc::new(Mutex::new(JobProgress::default())),
             start: Instant::now(),
             limit,
+            observer: None,
         })
+    }
+    /// Return this control with a progress observer.
+    ///
+    /// Input: `observer`, a caller function. Output: the same control, which calls `observer` with a
+    /// copy of the progress counts and the elapsed seconds after each change of the counts: a
+    /// returned sampler call, returned evaluator rows, a completed pair, or a completed iteration.
+    /// The call runs on the thread that changes the counts, before that thread checks the control
+    /// again. So an observer that cancels a clone of this control stops the calculation at its next
+    /// check. A projection run makes the same changes and checks in the same order for every worker
+    /// count, so such a stop gives the same error and counts for every worker count. The calculation
+    /// waits for the observer, so the observer must return quickly. Clones made after this call keep
+    /// the observer; clones made before it do not get it.
+    pub fn with_progress_observer(mut self, observer: ProgressObserver) -> Self {
+        self.observer = Some(observer);
+        self
     }
     /// Request cancellation. The worker observes this request at the next cooperative check.
     pub fn cancel(&self) {
@@ -89,26 +112,45 @@ impl JobControl {
         Ok(progress)
     }
     /// Increment returned evaluator work or a completed algorithm stage, including returned work discarded after cancellation.
+    /// Then pass the new counts to the progress observer, if any.
     pub(crate) fn advance(&self, rows: usize, pairs: usize, iterations: usize) -> Result<()> {
-        let mut p = self
-            .progress
-            .lock()
-            .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?;
-        p.evaluated_rows = p
-            .evaluated_rows
-            .checked_add(rows)
-            .ok_or_else(|| XRayError::Worker("row count overflow".into()))?;
-        p.completed_pairs += pairs;
-        p.completed_iterations += iterations;
+        let changed = {
+            let mut p = self
+                .progress
+                .lock()
+                .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?;
+            p.evaluated_rows = p
+                .evaluated_rows
+                .checked_add(rows)
+                .ok_or_else(|| XRayError::Worker("row count overflow".into()))?;
+            p.completed_pairs += pairs;
+            p.completed_iterations += iterations;
+            self.observer.as_ref().map(|_| p.clone())
+        };
+        self.notify(changed);
         Ok(())
     }
     /// Record one returned sampler call, including work later discarded after cancellation or invalid output.
+    /// Then pass the new counts to the progress observer, if any.
     pub(crate) fn record_sampling(&self, outcome: &SamplingOutcome) -> Result<()> {
-        self.progress
-            .lock()
-            .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?
-            .sampling
-            .record(outcome)
+        let changed = {
+            let mut p = self
+                .progress
+                .lock()
+                .map_err(|_| XRayError::Worker("progress lock poisoned".into()))?;
+            p.sampling.record(outcome)?;
+            self.observer.as_ref().map(|_| p.clone())
+        };
+        self.notify(changed);
+        Ok(())
+    }
+    /// Pass `changed`, a copy of the new counts, with the elapsed seconds to the observer.
+    /// The progress lock is free during the call, so the observer can read `progress`.
+    fn notify(&self, changed: Option<JobProgress>) {
+        if let (Some(observer), Some(mut progress)) = (&self.observer, changed) {
+            progress.elapsed_seconds = self.start.elapsed().as_secs_f64();
+            observer(&progress);
+        }
     }
 }
 
@@ -167,11 +209,14 @@ impl XRayWorker {
     ///
     /// Input: `workers`, the largest number of threads. Default: `WorkerCount::ONE`, the serial loop
     /// of `compute_projections_with_sampler` on the job thread. With more workers, a later model
-    /// projection job runs `compute_projections_in_parallel`, which makes one more model instance per
-    /// further thread with the registry factory of the model. Its result equals the serial result
-    /// when the factory makes independent instances; see that function for the conditions. The Random
-    /// marker criterion then gives an input error. Optimization, relabel, and stored-data jobs stay
-    /// serial. A running job keeps the count that it started with.
+    /// projection job with a built-in sampler runs `compute_projections_in_parallel`, which makes one
+    /// more model instance per further thread with the registry factory of the model. Its result
+    /// equals the serial result when the factory makes independent instances; see that function for
+    /// the conditions. When its threads run, the Random marker criterion gives an input error.
+    /// That function stays serial for a domain with a live evaluator or sampler input observer.
+    /// A job with a custom sampler always runs the serial loop, because the sampler receives the
+    /// job control and can cancel the job or use up its deadline between two pairs. Optimization,
+    /// relabel, and stored-data jobs stay serial. A running job keeps the count that it started with.
     pub fn set_workers(&mut self, workers: WorkerCount) {
         self.workers = workers;
     }
@@ -201,7 +246,7 @@ impl XRayWorker {
         }
     }
     /// Start one job against a copied domain using a fresh registered Rust model instance.
-    /// A model projection job uses the thread count of `set_workers`, with one more instance per further thread.
+    /// A model projection job with a built-in sampler uses the thread count of `set_workers`, with one more instance per further thread.
     /// Reject concurrent starts. Factory construction runs in the worker and its panic becomes a typed failure.
     /// A model projection job is admitted here with `XRayConfig::plan_workload`. A stored projection
     /// job is planned by the worker: after `validate`, its plan has no other error, and the worker
@@ -321,19 +366,31 @@ impl XRayWorker {
                     }
                     let mut evaluator = registry.create_for_domain(&domain)?;
                     match kind {
-                        JobKind::Projections | JobKind::Relabel => {
-                            let mut sampler = registry.samplers.create_for_domain(&domain)?;
-                            // With one worker, this is `compute_projections_with_sampler`. Each
-                            // further worker gets its own instance from the registry factory.
+                        JobKind::Projections | JobKind::Relabel
+                            if domain.config().projection_sampling.is_builtin() =>
+                        {
+                            // With one worker, this is `compute_projections`. Each further worker
+                            // gets its own instance from the registry factory.
                             let more_evaluators = || registry.create_for_domain(&domain);
                             projections(compute_projections_in_parallel(
                                 &domain,
                                 evaluator.as_mut(),
                                 &more_evaluators,
-                                sampler.as_mut(),
                                 seed,
                                 &worker_control,
                                 workers,
+                            ))
+                        }
+                        JobKind::Projections | JobKind::Relabel => {
+                            // A custom sampler can cancel the job or use up its deadline between
+                            // two pairs, so it stays in the serial loop for every worker count.
+                            let mut sampler = registry.samplers.create_for_domain(&domain)?;
+                            projections(compute_projections_with_sampler(
+                                &domain,
+                                evaluator.as_mut(),
+                                sampler.as_mut(),
+                                seed,
+                                &worker_control,
                             ))
                         }
                         JobKind::Optimization => {

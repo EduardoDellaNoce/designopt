@@ -23,7 +23,7 @@ use std::{
     panic::AssertUnwindSafe,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
     time::Instant,
 };
@@ -224,53 +224,81 @@ pub fn compute_projections_with_sampler<
     })
 }
 
-/// Compute projections as `compute_projections_with_sampler` does, with the model work of the
-/// drawn pairs spread over `workers` threads.
+/// Compute projections as `compute_projections` does, with the model work of the drawn pairs
+/// spread over `workers` threads.
 ///
 /// Inputs: `domain`; `evaluator`, the model instance of the first worker; `more_evaluators`, which
-/// makes one more independent model instance for each further worker; `sampler`; `seed`;
-/// `control`; and `workers`, the largest number of threads. Output: the result of
-/// `compute_projections_with_sampler` with `evaluator`, or the same first error.
+/// makes one more independent model instance for each further worker; `seed`; `control`; and
+/// `workers`, the largest number of threads. Output: the result of `compute_projections` with
+/// `evaluator`, or the same first error. As in `compute_projections`, the samples come from
+/// `BuiltinProjectionSampler`. A custom sampler runs only in the serial loop of
+/// `compute_projections_with_sampler` (see "Serial cases" below).
 ///
-/// Behavior: with one worker, or for stored observations, this function is
-/// `compute_projections_with_sampler` with `evaluator`, and `more_evaluators` is never called.
-/// With more workers, the run has three phases.
+/// Behavior: this function is `compute_projections` with `evaluator`, and `more_evaluators` is never
+/// called, in three cases: one worker, stored observations, and a live evaluator or sampler input
+/// observer on `domain`. In every other case, the run has three phases.
 /// 1. The calling thread makes one model instance per thread, at most one per drawn pair. Then it
 ///    draws and checks the samples of every drawn pair, in pair order, from the one seeded stream.
 /// 2. Worker threads evaluate the drawn pairs. Each item is one whole pair, evaluated batch by
-///    batch with one model instance. Each worker checks cancellation, the deadline, and the inputs
-///    before every batch, as the serial loop does. After a failed pair, no worker starts a new pair.
-/// 3. The calling thread joins the batches, labels the pairs, copies the reused pairs, and reports
-///    the progress, in pair order. It returns the first error of that order.
+///    batch with one model instance. Before every batch, a worker checks cancellation, the
+///    deadline, and the inputs, as the serial loop does. After a pair fails, every pair with a
+///    higher index stops before it borrows a model instance and before its next batch. A pair with
+///    a lower index always continues.
+/// 3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs,
+///    copies the reused pairs, and reports the progress. Between two changes of the progress
+///    counts, it checks cancellation and the deadline wherever the serial loop checks them. It
+///    returns the first error of that order.
 ///
 /// Theory: after its samples exist, a drawn pair depends on no other pair. Its model instance gives
 /// outputs that depend only on its input rows, so the pairs are independent work items. The Worst
 /// marker criterion draws no random value, so phase 1 takes the values of the stream in the order
 /// of the serial loop. So the samples, labels, markers, records, and counts equal those of one
 /// worker. The Random criterion draws its markers from the same stream between the samples of two
-/// pairs, so the samples of a later pair depend on the labels of an earlier one. With the Random
-/// criterion, more than one worker is therefore an input error.
-/// Phase 3 reports the progress counts of the serial order: on an error, `control` holds the counts
-/// that the serial loop holds at that error. Work that a worker did on a later pair before the stop
-/// is not counted, and its output is dropped. A panic of model, sampler, or observer code is held
-/// with its pair, and phase 3 continues it on the calling thread at the place of the serial loop.
+/// pairs, so the samples of a later pair depend on the labels of an earlier one. When the three
+/// phases run, the Random criterion is therefore an input error.
+///
+/// Stops: phase 3 changes the progress counts in the order of the serial loop, so on an error
+/// `control` holds the counts that the serial loop holds at that error. Every pair below the first
+/// failed pair runs to its end, because only pairs with a higher index stop early. So a model error
+/// or panic gives the error and the counts of one worker. Phase 3 also makes the control checks of
+/// the serial loop at the same points, before it records or counts the work that follows them.
+/// So a cancellation or a deadline that phase 3 sees stops it at the same pair and batch as one
+/// worker, with the same error and counts. A caller sees only the progress that phase 3 reports.
+/// For example, an observer of `JobControl::with_progress_observer` that cancels after the first
+/// completed pair stops both runs before the second pair, with the counts of that one pair. A stop
+/// in phases 1 or 2, before any progress is reported, stops phase 3 at its first check, as the
+/// serial loop stops before its first pair. The work that the workers did for the pairs after the
+/// stop, sampler calls included, is not counted, and its output is dropped. A panic of model or
+/// sampler code is held with its pair, and phase 3 continues it on the calling thread at the place
+/// of the serial loop.
+///
+/// Serial cases: a live input observer is caller code that the serial loop calls before every
+/// batch. On worker threads it would run at the same time as other calls and out of pair order, so
+/// it runs only in the serial loop. A custom sampler receives `control`. It can cancel the run or
+/// use up the deadline, and the moment of that stop then depends on the sampler, not on timing.
+/// Phase 1 draws all samples before the first model call, so that stop would come before the
+/// evaluation of the earlier pairs, which the serial loop evaluates first. This function therefore
+/// draws only with `BuiltinProjectionSampler`, which never cancels `control`.
 ///
 /// Requirements and limits: `evaluator` and every instance of `more_evaluators` must be
-/// independent: no shared hidden state and no dependence on earlier calls. Then the result does not
-/// depend on the worker count. A factory failure of `more_evaluators` stops the run before the first
-/// sample. The sampler runs only on the calling thread. The progress counts advance only in
-/// phase 3, so a live progress display stays still while the workers evaluate.
-pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
+/// independent: no shared hidden state, no dependence on earlier calls, and no call of
+/// `JobControl::cancel`. A model that cancels `control` stops the earlier pairs on other workers,
+/// so the run can stop at an earlier pair than the serial loop. With independent instances, the
+/// result does not depend on the worker count. A factory failure of `more_evaluators` stops the run
+/// before the first sample. The progress counts advance only in phase 3, so a live progress display
+/// stays still while the workers evaluate.
+pub fn compute_projections_in_parallel(
     domain: &XRayDomain,
     evaluator: &mut (dyn XRayEvaluator + Send),
     more_evaluators: &(dyn Fn() -> Result<Box<dyn XRayEvaluator + Send>> + Sync),
-    sampler: &mut S,
     seed: u64,
     control: &JobControl,
     workers: WorkerCount,
 ) -> Result<ProjectionResult> {
-    if workers.is_serial() || domain.config().sample_data.is_some() {
-        return compute_projections_with_sampler(domain, evaluator, sampler, seed, control);
+    let live_observer =
+        domain.evaluator_input_observer_live() || domain.sampler_input_observer_live();
+    if workers.is_serial() || domain.config().sample_data.is_some() || live_observer {
+        return compute_projections(domain, evaluator, seed, control);
     }
     let config = domain.config();
     config.validate()?;
@@ -299,6 +327,7 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
         instances.push(instance.as_mut());
     }
     let instances = Mutex::new(instances);
+    let mut sampler = BuiltinProjectionSampler;
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let mut sampling = SamplingDiagnostics::default();
     let solution = config.solution_box()?;
@@ -309,14 +338,14 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
         if source.is_some() {
             continue;
         }
-        // A panic of sampler or observer code stops phase 1 like an error. Phase 3 raises it again
-        // after the earlier pairs, where the serial loop raises it.
+        // A panic of sampler code stops phase 1 like an error. Phase 3 raises it again after the
+        // earlier pairs, where the serial loop raises it.
         let draw = std::panic::catch_unwind(AssertUnwindSafe(|| {
             draw_pair(
                 domain,
                 [&solution, &design],
                 pair,
-                sampler,
+                &mut sampler,
                 &mut rng,
                 &mut sampling,
                 &producing_configuration,
@@ -339,32 +368,37 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
 
     // Phase 2: each drawn pair reads only its own samples and uses one model instance at a time,
     // so the pairs are independent and the order in which the workers finish changes no output.
-    let stop = AtomicBool::new(false);
-    let evaluations = map_ordered(workers, &drawn, |_, outcome| {
-        if stop.load(Ordering::Acquire) {
-            return None;
-        }
+    // `first_failure` holds the lowest index of a failed pair. Phase 3 stops at that pair, so a
+    // pair above it can stop early, and every pair below it must run to its end.
+    let first_failure = AtomicUsize::new(usize::MAX);
+    let evaluations = map_ordered(workers, &drawn, |index, outcome| {
         let evaluation = evaluate_drawn_pair(
             &instances,
+            index,
+            &first_failure,
             &outcome.samples,
             domain,
             &producing_configuration,
             control,
         );
         if evaluation.failure.is_some() {
-            stop.store(true, Ordering::Release);
+            // A pair that stopped early has a higher index, so this leaves the minimum unchanged.
+            first_failure.fetch_min(index, Ordering::AcqRel);
         }
-        Some(evaluation)
+        evaluation
     });
 
-    // Phase 3: join, label, and report in pair order, as the serial loop does.
+    // Phase 3: join, label, and report in pair order, as the serial loop does. Between two changes
+    // of the counts, this loop checks the control wherever the serial loop checks it, so a stop
+    // seen here returns at the step of the serial loop, with its counts.
     let mut evaluated = drawn.into_iter().zip(evaluations);
     let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
     let mut batches = 0;
     let mut expected_schema = None;
     for (&pair, source) in pairs.iter().zip(&sources) {
+        // The serial check before every pair, and the check of the built-in sampler.
+        control.check()?;
         if let Some(&source) = source.as_ref() {
-            control.check()?;
             let mut copy = projections[source].clone();
             copy.pair = pair;
             projections.push(copy);
@@ -373,24 +407,30 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
         }
         let Some((outcome, evaluation)) = evaluated.next() else {
             // Phase 1 stopped at this pair. The serial loop records a returned sampler call
-            // before it checks the samples.
+            // and checks the control before it checks the samples.
             let failure = draw_failure.take().ok_or_else(|| {
                 XRayError::Worker("a drawn pair has neither samples nor a sampling failure".into())
             })?;
             if let Some(outcome) = &failure.recorded {
                 control.record_sampling(outcome)?;
+                control.check()?;
             }
             return Err(failure.cause.raise());
         };
         control.record_sampling(&outcome)?;
-        // Workers skip only pairs after a failed pair, and phase 3 returns at that failure first.
-        let evaluation = evaluation.ok_or_else(|| {
-            XRayError::Worker("a pair before the first failure was not evaluated".into())
-        })?;
+        // The serial checks after the sampler call, around the input check, and before batch one.
+        control.check()?;
         let samples = outcome.samples;
         let mut arrays = PairArrays::new(samples.nrows(), config);
         for batch in evaluation.batches {
+            // The serial check before every evaluator batch: after the pair arrays exist, and after
+            // the join of the previous batch. A stop there leaves this batch uncounted, as in the
+            // serial loop. Checks with no counted work between them act as one check, because a
+            // cancellation or a passed deadline stays in effect.
+            control.check()?;
             control.advance(batch.rows.len(), 0, 0)?;
+            // The serial check after the evaluator return.
+            control.check()?;
             arrays.join_batch(
                 batch.output,
                 batch.rows,
@@ -400,9 +440,14 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
             )?;
             batches += 1;
         }
+        // Only a pair above the first failed pair stops early. This loop returns at the first
+        // failed pair, so it never reaches a pair that stopped early.
         if let Some(failure) = evaluation.failure {
+            // The serial loop checks the control before it calls the evaluator for the failed batch.
+            control.check()?;
             if let Some(rows) = failure.returned_rows {
                 control.advance(rows, 0, 0)?;
+                control.check()?;
             }
             return Err(failure.cause.raise());
         }
@@ -429,8 +474,8 @@ pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
     })
 }
 
-/// Why a pair stops `compute_projections_in_parallel`: an error, or a panic of model, sampler, or
-/// observer code. Phase 3 returns the error, or continues the panic, at the place of the serial loop.
+/// Why a pair stops `compute_projections_in_parallel`: an error, or a panic of model or sampler
+/// code. Phase 3 returns the error, or continues the panic, at the place of the serial loop.
 enum Stop {
     Error(XRayError),
     Panic(Box<dyn std::any::Any + Send>),
@@ -455,17 +500,17 @@ struct DrawFailure {
 
 /// Draw and check the samples of one pair, with the steps and checks of the serial loop.
 ///
-/// Inputs: the domain, the solution box and the design space, the pair, the sampler, the shared
-/// stream, the sampling record of the result, the producing stamp, and the job control.
+/// Inputs: the domain, the solution box and the design space, the pair, the built-in sampler, the
+/// shared stream, the sampling record of the result, the producing stamp, and the job control.
 /// Output: the sampler return, or the failure. Unlike the serial loop, this function does not
 /// record the call in `control`; phase 3 of `compute_projections_in_parallel` records it in pair
 /// order, so the progress counts on an error equal those of the serial loop.
 #[allow(clippy::too_many_arguments)]
-fn draw_pair<S: ProjectionSampler + ?Sized>(
+fn draw_pair(
     domain: &XRayDomain,
     [solution, design]: [&DesignBox; 2],
     pair: [usize; 2],
-    sampler: &mut S,
+    sampler: &mut BuiltinProjectionSampler,
     rng: &mut ChaCha8Rng,
     sampling: &mut SamplingDiagnostics,
     stamp: &ConfigurationStamp,
@@ -522,18 +567,45 @@ struct PairEvaluation {
     failure: Option<BatchFailure>,
 }
 
+/// The failure of a pair that stopped because a pair with a lower index failed. Phase 3 returns at
+/// that lower pair first, so this error is never returned while the stop rule holds.
+fn stopped_early() -> BatchFailure {
+    BatchFailure {
+        returned_rows: None,
+        cause: Stop::Error(XRayError::Worker(
+            "a projection pair after a failed pair stopped early".into(),
+        )),
+    }
+}
+
 /// Evaluate one drawn pair with a free model instance of `instances`, and return the instance.
 ///
-/// `compute_projections_in_parallel` makes one instance per thread, and a thread holds at most one
-/// instance at a time, so a free instance always exists. A panic of model or observer code becomes
-/// the failure of this pair, and the instance that panicked is not used again.
+/// Inputs: the model instances, the index of the pair among the drawn pairs, the lowest index of a
+/// failed pair (`usize::MAX` for none), the samples, the domain, the producing stamp, and the job
+/// control. Output: the accepted batches and the first failure, as `evaluate_pair_batches` gives.
+/// A panic of model code becomes the failure of this pair, and the instance that panicked is not
+/// used again.
+///
+/// A pair above a failed pair stops before it borrows an instance. So a pair below every failure
+/// always finds a free instance. `compute_projections_in_parallel` makes one instance per thread,
+/// and a thread holds at most one instance at a time. A thread whose pair panicked loses its
+/// instance, but it borrows no other: its later pairs lie above its own failure, which it records
+/// before it takes a new pair. So the lost instances never exceed the threads that borrow no more.
 fn evaluate_drawn_pair(
     instances: &Mutex<Vec<&mut (dyn XRayEvaluator + Send)>>,
+    index: usize,
+    first_failure: &AtomicUsize,
     samples: &Array2<f64>,
     domain: &XRayDomain,
     stamp: &ConfigurationStamp,
     control: &JobControl,
 ) -> PairEvaluation {
+    if index > first_failure.load(Ordering::Acquire) {
+        return PairEvaluation {
+            batches: Vec::new(),
+            failure: Some(stopped_early()),
+        };
+    }
     let taken = instances
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -553,6 +625,8 @@ fn evaluate_drawn_pair(
     let finished = std::panic::catch_unwind(AssertUnwindSafe(|| {
         evaluate_pair_batches(
             &mut *evaluator,
+            index,
+            first_failure,
             samples,
             domain,
             stamp,
@@ -578,11 +652,21 @@ fn evaluate_drawn_pair(
 
 /// Evaluate the batches of one pair with the checks of the serial loop, up to the first failure.
 ///
-/// Before each batch: cancellation, the deadline, and the inputs. After each evaluator return: the
-/// deadline and `validate_batch`. Output: the accepted batches in `batches`, and the failure, if any.
-/// The schema check across batches and pairs needs the earlier pairs, so phase 3 does it.
+/// Inputs: the model instance, the index of the pair among the drawn pairs, the lowest index of a
+/// failed pair, the samples, the domain, the producing stamp, the job control, and the list that
+/// receives the accepted batches. Before each batch: the failed pairs, cancellation, the deadline,
+/// and the inputs. After each evaluator return: the deadline and `validate_batch`. Output: the
+/// accepted batches in `batches`, and the failure, if any. The schema check across batches and
+/// pairs needs the earlier pairs, so phase 3 does it.
+///
+/// A pair stops before its next batch when a pair with a lower index has failed. Phase 3 returns
+/// at that lower pair, so it never reads the stopped pair, and the stop saves model work. A failed
+/// pair with a higher index never stops this pair, because phase 3 needs this pair first.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_pair_batches(
     evaluator: &mut dyn XRayEvaluator,
+    index: usize,
+    first_failure: &AtomicUsize,
     samples: &Array2<f64>,
     domain: &XRayDomain,
     stamp: &ConfigurationStamp,
@@ -592,6 +676,9 @@ fn evaluate_pair_batches(
     let config = domain.config();
     let n = samples.nrows();
     for offset in (0..n).step_by(config.batch_size) {
+        if index > first_failure.load(Ordering::Acquire) {
+            return Some(stopped_early());
+        }
         let end = (offset + config.batch_size.min(n - offset)).min(n);
         let returned = control
             .check()

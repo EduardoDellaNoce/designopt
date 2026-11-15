@@ -357,18 +357,25 @@ Closing the application requests cancellation and detaches the worker without wa
 The operating system ends remaining process threads when the application exits.
 No partial, cancelled, or over-deadline candidate is committed.
 
+`JobControl::with_progress_observer` attaches a caller function that receives a copy of the progress counts after each change of them.
+It runs on the calculation thread, before the next check. So an observer that cancels the control stops the calculation at that check.
+
 ## Threads for model pairs and plot meshes
 
 Both thread options are off by default. One thread runs the serial loops, and every output stays as before.
 
 `compute_projections_in_parallel` evaluates the drawn pairs of a model projection on several threads.
 It takes the model instance of the first thread, a factory for one more instance per further thread, and a `WorkerCount`.
-With one worker, it is `compute_projections_with_sampler`. With more workers, it runs three phases:
+It draws with the built-in sampler, as `compute_projections` does.
+With one worker, it is `compute_projections`. With more workers, it runs three phases:
 
 1. The calling thread draws the samples of every drawn pair, in pair order, from the one seeded stream.
 2. Worker threads evaluate the pairs. Each pair is one work item with its own model instance.
    Each worker checks cancellation, the deadline, and the declared inputs before every batch.
-3. The calling thread joins the batches, labels the pairs, and reports the progress, in pair order.
+   After a pair fails, every pair with a higher index stops before it borrows a model instance and before its next batch.
+   Every pair with a lower index runs to its end.
+3. The calling thread replays the pairs in pair order: it joins the batches, labels the pairs, and reports the progress.
+   Between two changes of the progress counts, it checks cancellation and the deadline wherever the serial loop checks them.
 
 After its samples exist, a pair depends on no other pair. So, with independent model instances, the samples, labels,
 markers, records, and progress counts equal those of one thread, also at the first error.
@@ -376,14 +383,28 @@ Work of later pairs that ran before an error is not counted.
 The Worst marker criterion draws no random value, so the stream keeps its serial order.
 The Random criterion draws markers from the same stream between the samples of two pairs.
 More than one worker with the Random criterion is therefore an input error.
-The model instances must not share hidden state or depend on earlier calls.
-The sampler runs on the calling thread only.
+The model instances must not share hidden state, depend on earlier calls, or cancel the job control.
 The progress counts advance only in phase 3, so a progress bar stays still while the workers evaluate.
 The gain is largest for a model that dominates the run: the time falls by up to the number of threads or drawn pairs.
 A cheap model gains little.
 
-`XRayWorker::set_workers` selects this function for later model projection jobs; the registry factory makes the extra instances.
-Optimization, relabel, and stored-data jobs stay serial. The Python binding keeps one thread, because its models are Python callables.
+A cancellation or a deadline that phase 3 sees stops it at the same pair and batch as one thread, with the same error and progress counts.
+A caller sees only the progress that phase 3 reports. For example, a progress observer that cancels after the first completed pair
+stops both runs before the second pair, with the counts of that one pair.
+A stop during phases 1 or 2, before any progress is reported, stops phase 3 at its first check, as one thread stops before its first pair.
+The work that the workers did for pairs after the stop is not counted.
+
+Two cases keep the serial loop for every thread count:
+
+- A live evaluator or sampler input observer. It is caller code that runs before every batch.
+  On worker threads it would run at the same time as other calls and out of pair order.
+- A custom sampler. It receives the job control, so it can cancel the run or use up the deadline.
+  Phase 1 draws all samples before the first model call, so that stop would come before the evaluation of the earlier pairs.
+  The serial loop evaluates those pairs first. A custom sampler therefore runs only through `compute_projections_with_sampler`.
+
+`XRayWorker::set_workers` selects this function for later model projection jobs with a built-in sampler; the registry factory makes the extra instances.
+A job with a custom sampler, and optimization, relabel, and stored-data jobs, stay serial.
+The Python binding keeps one thread, because its models are Python callables.
 
 `XRayApp::set_mesh_workers` builds the changed sample meshes of one frame on several threads.
 A frame rebuilds the meshes after a change of the evidence, the plot size, the colors, the hidden classes,

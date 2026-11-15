@@ -1,10 +1,12 @@
 //! Protect the study budget of the UAV product-family example, the fixed shared family of the
-//! compensation step, the unavailable family total, and the equal results of the parallel steps.
+//! compensation step, the unavailable family total, the equal results of the parallel steps, and
+//! the region kinds that step 6 accepts.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use designopt_core::DesignBox;
 use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
     IndependentStart, UavStudyOptions, compensation_study, component_columns, cost_summary,
@@ -13,6 +15,7 @@ use designopt_examples::uav_product_family::{
 use designopt_examples::uav_seed_search::{
     UavProblem, UavSeedEvaluator, uav_problem, uav_variant_evaluator,
 };
+use designopt_regions::{BoundingBoxRegion, Region};
 use designopt_sso::TrimmingPasses;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
@@ -379,5 +382,67 @@ fn parallel_study_steps_match_the_serial_steps() {
                 .map(|search| (search.n_iterations, format!("{:?}", search.counts)))
         };
         assert_eq!(counts(one), counts(three));
+    }
+}
+
+/// Step 6 accepts box component regions with one worker and gives the same GA runs with three workers.
+///
+/// Each region is the box of the design bounds of its component. The budgets are tiny.
+/// Regression: step 6 converted every region to a planar copy for every worker count, so a box,
+/// convex hull, corner, or dynamic region failed before the first GA run, also with the default
+/// single worker.
+#[test]
+fn metaheuristic_study_accepts_box_regions_with_one_and_three_workers() {
+    let problem = uav_problem().unwrap();
+    let catalogues = bound_box_catalogues(&problem);
+    let regions: Vec<Vec<Region>> = (0..problem.variant_names.len())
+        .map(|_| {
+            QuadrotorComponent::all()
+                .iter()
+                .map(|component| {
+                    let columns = component_columns(*component);
+                    let bounds = DesignBox::new(
+                        problem.design_space.lower().select(Axis(0), &columns),
+                        problem.design_space.upper().select(Axis(0), &columns),
+                    )
+                    .unwrap();
+                    Region::BoundingBox(BoundingBoxRegion::new(bounds).unwrap())
+                })
+                .collect()
+        })
+        .collect();
+    let run = |workers: usize| {
+        let options = UavStudyOptions {
+            family_maximum_evaluations: Some(60),
+            number_metaheuristic_runs: 1,
+            metaheuristic_population_size: 2,
+            metaheuristic_generations: 1,
+            workers: WorkerCount::new(workers).unwrap(),
+            ..Default::default()
+        };
+        metaheuristic_study(
+            &problem,
+            &catalogues,
+            &regions,
+            &[None; 5],
+            &options,
+            &mut |_| {},
+        )
+        .unwrap()
+    };
+    let (one, three) = (run(1), run(3));
+    assert_eq!(one.len(), 5);
+    for (one, three) in one.iter().zip(&three) {
+        assert_eq!(one.statistics.ranked_runs, three.statistics.ranked_runs);
+        for (run_one, run_three) in one.runs.iter().zip(&three.runs) {
+            assert_eq!(
+                (&run_one.assignment, &run_one.design, run_one.cost),
+                (&run_three.assignment, &run_three.design, run_three.cost)
+            );
+            assert_eq!(
+                format!("{:?}", run_one.result.assignment_results),
+                format!("{:?}", run_three.result.assignment_results)
+            );
+        }
     }
 }

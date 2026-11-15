@@ -378,3 +378,25 @@ fn threaded_row_blocks_keep_every_distance_bit_and_the_first_error() {
         );
     }
 }
+
+/// The largest accepted worker count gives the one-worker distances on a one-row output and on an
+/// output that is large enough for several row blocks.
+///
+/// Regression: the block sizing multiplied the worker count by four before it bounded the count by
+/// the rows. A very large count then overflowed, which panicked in a debug build and divided by zero
+/// in a release build, even for a single pair.
+#[test]
+fn an_oversized_worker_count_gives_the_one_worker_distances() {
+    let oversized = WorkerCount::new(usize::MAX).unwrap();
+    let prepared = PreparedDistanceMetric::new(DistanceMetric::Euclidean, 6).unwrap();
+    for (first, second) in [
+        (spread_points(1, 6, 0), spread_points(1, 6, 5)),
+        (spread_points(600, 6, 0), spread_points(300, 6, 5)),
+    ] {
+        let serial = pairwise_distances(first.view(), second.view(), &prepared).unwrap();
+        let parallel =
+            pairwise_distances_with_workers(first.view(), second.view(), &prepared, oversized)
+                .unwrap();
+        assert_eq!(matrix_bits(&serial), matrix_bits(&parallel));
+    }
+}

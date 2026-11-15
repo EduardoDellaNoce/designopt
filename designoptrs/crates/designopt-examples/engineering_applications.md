@@ -243,7 +243,10 @@ depends only on its own inputs. `UavStudyOptions::workers` (`--threads N`, defau
 and the GA runs of step 6 on up to N scoped threads with the same results as one thread. With one thread, each progress
 line prints as it occurs. With more threads, the lines of one product or GA run print together when it and every earlier
 one have ended, so the lines keep their order and text. A printed time then includes the wait for a processor, so it
-no longer measures one product or run alone. Steps 1, 3, 4, and 5 run on one thread.
+no longer measures one product or run alone. Steps 1, 3, 4, and 5 run on one thread. With one thread,
+`metaheuristic_study` accepts component regions of every kind. With more threads, its regions must be native (box,
+convex hull, planar, or corner removal); a dynamic region is then an input error, because it cannot cross threads.
+The study itself makes planar regions.
 
 Why the box budget matters. Each box search starts from the zero-volume box at the seed. With the generic box defaults
 (initial growth rate 0.1, 100 samples, 40 iterations), the first grown racer box held almost no valid design. Each such

@@ -187,10 +187,10 @@ impl SvmClassifier {
     /// `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again.
     ///
     /// With `options.workers` above one, the folds are prepared in parallel and the trials run on several threads
-    /// ([`run_search_trial`]). A trial skips folds with the scores of the earlier trials that have finished
-    /// ([`SearchRound`]). This is a lower bound of the best score that the serial search uses, so the trial fits
+    /// (`run_search_trial`). A trial skips folds with the scores of the earlier trials that have finished
+    /// (`SearchRound`). This is a lower bound of the best score that the serial search uses, so the trial fits
     /// every fold that the serial search fits for it, and possibly more. The trial results are then applied in trial
-    /// order with the exact serial bound ([`SearchTrial::replay`]). The selection, the score, the counts, and the
+    /// order with the exact serial bound (`SearchTrial::replay`). The selection, the score, the counts, and the
     /// first error are therefore those of the serial search.
     pub fn fit(
         &mut self,

@@ -75,7 +75,8 @@ use designopt_point::{
     PatternSearchOptions, PointBounds, pattern_search_with_constraints,
 };
 use designopt_regions::{
-    CandidateRegion, PlanarRegion, PlanarRegionOptions, Region, RegionResult, ShapeDefinition,
+    BoundingBoxRegion, CandidateRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion,
+    PlanarRegionOptions, Region, RegionResult, ShapeDefinition,
 };
 use designopt_sso::components::{
     ComponentIterationRecord, ComponentLayout, ComponentOptimizationResult, ComponentSsoCallbacks,
@@ -924,27 +925,62 @@ fn product_solution_spaces(
     })
 }
 
-/// Planar copies of the component regions of every product, for the units of a parallel step.
+/// A native component region, in a form that can move to another thread.
 ///
 /// A `Region` cannot cross threads, because its dynamic variant holds reference-counted data.
-/// A `PlanarRegion` can move to another thread, but its caches allow no shared use. A mutex makes
+/// The four native variants hold owned data and single-thread caches only, so they can move.
+#[derive(Clone)]
+enum NativeRegion {
+    BoundingBox(BoundingBoxRegion),
+    ConvexHull(ConvexHullRegion),
+    Planar(PlanarRegion),
+    CornerRemoval(CornerRemovalRegion),
+}
+
+impl NativeRegion {
+    /// Return the native form of `region`, or `None` for a dynamic region.
+    fn from_region(region: &Region) -> Option<Self> {
+        match region {
+            Region::BoundingBox(region) => Some(Self::BoundingBox(region.clone())),
+            Region::ConvexHull(region) => Some(Self::ConvexHull(region.clone())),
+            Region::Planar(region) => Some(Self::Planar(region.clone())),
+            Region::CornerRemoval(region) => Some(Self::CornerRemoval(region.clone())),
+            Region::Dynamic(_) => None,
+        }
+    }
+
+    /// Return the same region as a `Region` value.
+    fn into_region(self) -> Region {
+        match self {
+            Self::BoundingBox(region) => Region::BoundingBox(region),
+            Self::ConvexHull(region) => Region::ConvexHull(region),
+            Self::Planar(region) => Region::Planar(region),
+            Self::CornerRemoval(region) => Region::CornerRemoval(region),
+        }
+    }
+}
+
+/// Native copies of the component regions of every product, for the GA runs of a parallel step 6.
+///
+/// A native region can move to another thread, but its caches allow no shared use. A mutex makes
 /// the copies shareable: a unit locks them only to clone the regions it reads, then works on its
 /// own clones. A clone keeps the caches of its source, so it behaves as the source does.
-struct PlanarCopies(Mutex<Vec<Vec<PlanarRegion>>>);
+struct NativeCopies(Mutex<Vec<Vec<NativeRegion>>>);
 
-impl PlanarCopies {
-    /// Copy `regions[product][component]`. Return an evaluation error when a region is not planar.
+impl NativeCopies {
+    /// Copy `regions[product][component]`. Return an input error for a dynamic region.
     fn new(regions: &[Vec<Region>]) -> Result<Self> {
         let copies = regions
             .iter()
             .map(|product| {
                 product
                     .iter()
-                    .map(|region| match region {
-                        Region::Planar(planar) => Ok(planar.clone()),
-                        _ => Err(DesignOptError::Evaluation(
-                            "the parallel study steps need planar component regions".into(),
-                        )),
+                    .map(|region| {
+                        NativeRegion::from_region(region).ok_or_else(|| {
+                            DesignOptError::InvalidInput(
+                                "step 6 with more than one worker needs native component regions: a dynamic region cannot cross threads, so use one worker".into(),
+                            )
+                        })
                     })
                     .collect::<Result<Vec<_>>>()
             })
@@ -958,7 +994,7 @@ impl PlanarCopies {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .iter()
-            .map(|product| Region::Planar(product[index].clone()))
+            .map(|product| product[index].clone().into_region())
             .collect()
     }
 }
@@ -2295,8 +2331,10 @@ pub fn run_statistics(runs: &[MetaheuristicRun], exhaustive_cost: Option<f64>) -
 /// prove no global optimum. The commonality checks of the GA use the study constraint tolerance
 /// and the family allowance; the checks of step 3 use the library tolerance and the commonality
 /// allowance. The two searches can therefore judge one pattern differently.
-/// `regions[product][k]` holds the planar region of each product for component `k`; another
-/// region kind returns an evaluation error.
+/// `regions[product][k]` holds the region of each product for component `k`. The study makes
+/// planar regions; with one worker, every region kind works. With more than one worker, the regions
+/// must be native (box, convex hull, planar, or corner removal). A dynamic region then returns an
+/// input error, because it holds reference-counted data that cannot cross threads.
 /// `exhaustive_costs` holds the cheapest finite cost of step 3 per component, or None.
 ///
 /// Run `k` of the step (component order, then run order) draws from its own stream
@@ -2315,27 +2353,45 @@ pub fn metaheuristic_study(
 ) -> Result<Vec<ComponentMetaheuristic>> {
     let components = QuadrotorComponent::all();
     let runs_per_component = options.number_metaheuristic_runs;
+    let units = components.len() * runs_per_component;
     let settings = UnitSettings::new(options);
-    let copies = PlanarCopies::new(regions)?;
     // The runs share only read-only inputs, and each has its own stream and region clones.
-    let mut runs = map_with_progress(
-        options.workers,
-        components.len() * runs_per_component,
-        |unit, progress| {
+    let runs = if options.workers.is_serial() {
+        // The serial loop on the calling thread clones the regions of any kind for each run.
+        let mut runs = Vec::with_capacity(units);
+        for unit in 0..units {
             let component = components[unit / runs_per_component];
-            metaheuristic_run(
-                problem,
-                catalogues,
-                &copies.component(component.output_column()),
-                component,
-                unit,
-                &settings,
-                progress,
-            )
-        },
-        progress,
-    )?
-    .into_iter();
+            let clones: Vec<Region> = regions
+                .iter()
+                .map(|product| product[component.output_column()].clone())
+                .collect();
+            runs.push(metaheuristic_run(
+                problem, catalogues, &clones, component, unit, &settings, progress,
+            )?);
+        }
+        runs
+    } else {
+        // A `Region` cannot cross threads, so the threads clone the regions from native copies.
+        let copies = NativeCopies::new(regions)?;
+        map_with_progress(
+            options.workers,
+            units,
+            |unit, progress| {
+                let component = components[unit / runs_per_component];
+                metaheuristic_run(
+                    problem,
+                    catalogues,
+                    &copies.component(component.output_column()),
+                    component,
+                    unit,
+                    &settings,
+                    progress,
+                )
+            },
+            progress,
+        )?
+    };
+    let mut runs = runs.into_iter();
     let mut study = Vec::new();
     for component in components {
         let runs: Vec<MetaheuristicRun> = runs.by_ref().take(runs_per_component).collect();

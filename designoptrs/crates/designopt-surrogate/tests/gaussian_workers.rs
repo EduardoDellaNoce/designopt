@@ -151,3 +151,30 @@ fn large_prediction_batches_keep_their_values_with_three_workers() {
     model.options.workers = WorkerCount::new(3).unwrap();
     assert_eq!(serial, predict(&model));
 }
+
+/// The largest accepted worker count, set after the fit, predicts a batch that is large enough to be split
+/// with the bits of one worker.
+/// Protects against row-chunk sizing that multiplied the worker count by four before it bounded the count by
+/// the rows: the product overflowed, which panicked in a debug build and divided by zero in a release build.
+#[test]
+fn an_oversized_worker_count_predicts_with_the_one_worker_bits() {
+    let (x, y) = observations(40);
+    let mut model = GaussianProcessSurrogate::new(GaussianProcessOptions {
+        kernel_candidates: None,
+        basis_candidates: None,
+        optimize_hyperparameters: false,
+        ..Default::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    let rows = queries(9_000);
+    let predict = |model: &GaussianProcessSurrogate| {
+        let response = model.predict(rows.view()).unwrap();
+        [
+            bits(&response.mean),
+            bits(response.standard_deviation.as_ref().unwrap()),
+        ]
+    };
+    let serial = predict(&model);
+    model.options.workers = WorkerCount::new(usize::MAX).unwrap();
+    assert_eq!(serial, predict(&model));
+}

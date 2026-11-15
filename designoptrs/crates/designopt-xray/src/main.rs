@@ -6,8 +6,8 @@
 
 use designopt_core::parallel::WorkerCount;
 use designopt_xray::{
-    BuiltinProjectionSampler, JobControl, Result, XRayDomain, XRayError, XRaySession,
-    compute_optimization, compute_projections_in_parallel, demo,
+    JobControl, Result, XRayDomain, XRayError, XRaySession, compute_optimization,
+    compute_projections_in_parallel, demo,
 };
 use std::path::PathBuf;
 
@@ -191,7 +191,6 @@ fn run() -> Result<()> {
             &session.domain,
             evaluator.as_mut(),
             &more_evaluators,
-            &mut BuiltinProjectionSampler,
             args.seed,
             &control,
             args.workers,

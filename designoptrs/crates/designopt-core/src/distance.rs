@@ -352,7 +352,8 @@ pub fn pairwise_distances(
 ///
 /// Behavior: the output rows are cut into contiguous blocks of whole rows. Each block fills its
 /// rows with the kernel that `pairwise_distances` selects. An output with too little work for a
-/// thread start, about `2^18` coordinate operations per block, stays serial.
+/// thread start, about `2^18` coordinate operations per block, stays serial. Every accepted worker
+/// count is valid: the fill uses at most one thread per output row.
 ///
 /// Theory: an output row depends only on its own first-input row and on read-only data that all
 /// rows share, such as packed second rows. Each pair keeps its arithmetic order, so every value
@@ -468,11 +469,13 @@ fn fill_row_blocks<F>(
 /// Inputs: as for `fill_row_blocks`; here `fill` fills its rows in row-major order and returns
 /// its first error. Output: `Ok(())`, or the error of the lowest failing block.
 ///
-/// Behavior: with one worker, or when one block would hold all rows, `fill` receives all rows on
-/// the calling thread. Otherwise the rows form contiguous blocks with at least
+/// Behavior: with one worker, one output row, or when one block would hold all rows, `fill`
+/// receives all rows on the calling thread. Otherwise the rows form contiguous blocks with at least
 /// `MINIMUM_BLOCK_WORK` coordinate operations each, about four blocks per thread, so that
 /// threads that finish early take more blocks. Each block owns its output rows; the mutex only
 /// hands that exclusive borrow to the worker that takes the block.
+/// The block sizes use at most one thread per row, so every accepted worker count, also
+/// `usize::MAX`, gives a valid size; the arithmetic saturates instead of overflowing.
 ///
 /// Theory: a block reads only shared read-only data and writes only its own rows, so the blocks
 /// are independent. A serial fill stops at the first row-major error. That error lies in the
@@ -489,12 +492,14 @@ where
     E: Send,
     F: Fn(Range<usize>, &mut [f64]) -> std::result::Result<(), E> + Sync,
 {
-    if workers.is_serial() || output.is_empty() {
+    // A block holds at least one row, so more threads than rows cannot take work.
+    let threads = workers.get().min(rows);
+    if threads <= 1 || output.is_empty() {
         return fill(0..rows, output);
     }
     let columns = output.len() / rows;
-    let minimum_rows = MINIMUM_BLOCK_WORK.div_ceil(columns * dimension.max(1));
-    let block_rows = rows.div_ceil(4 * workers.get()).max(minimum_rows);
+    let minimum_rows = MINIMUM_BLOCK_WORK.div_ceil(columns.saturating_mul(dimension.max(1)));
+    let block_rows = rows.div_ceil(threads.saturating_mul(4)).max(minimum_rows);
     if block_rows >= rows {
         return fill(0..rows, output);
     }

@@ -1485,9 +1485,10 @@ impl XRayApp {
     /// Choose the number of threads that evaluate the model over the projection pairs of Update Plot.
     ///
     /// Default: `WorkerCount::ONE`, the serial loop on the job thread. With more threads, a model
-    /// projection job uses `compute_projections_in_parallel`: the result is the same when the
-    /// registry factory makes independent model instances, and the Random marker criterion gives an
-    /// error. The progress bar then advances only after all pairs are evaluated. See
+    /// projection job with a built-in sampler uses `compute_projections_in_parallel`: the result is
+    /// the same when the registry factory makes independent model instances, and the Random marker
+    /// criterion gives an error. The progress bar then advances only after all pairs are evaluated.
+    /// A custom sampler or a live input observer keeps the serial loop. See
     /// `XRayWorker::set_workers`. A running job keeps its count.
     pub fn set_model_workers(&mut self, workers: WorkerCount) {
         self.worker.set_workers(workers);
