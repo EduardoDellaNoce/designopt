@@ -831,6 +831,8 @@ The three-dimensional default scores 68,921 designs.
 Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
 `plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
 It returns one new figure per measure and iteration that has a fitted model.
+The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset; None, the default, plots all.
+A selection skips the grid predictions and isosurface extractions of the other figures. The figures keep the order by measure, then by iteration.
 Functions that create figures close them if rendering fails. The caller owns and closes returned figures.
 
 ## Regression metric behavior

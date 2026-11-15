@@ -205,3 +205,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   0.59 s -> 0.26 s, `sample_exploration_optimal_acquisition` 0.57 s -> 0.22 s. Tradeoff: a batched prediction can round
   differently from a one-row prediction, so designs, iteration counts, and a marginal convergence flag can change in the
   last digits. With the option, the L-BFGS-B limit `maxfun` counts calls instead of rows.
+- `plot_top_down_iteration_progress` options `measure_indices` and `iterations` (default None, all). Before, the function
+  always drew one figure per output and retained snapshot, up to 30 rounds times the output count, and every 3-D figure
+  extracted its isosurfaces. Now a caller can select zero-based outputs and iteration numbers; the other figures, their
+  grid predictions, and their isosurface extractions are skipped. The figures keep the order by output, then by
+  iteration. An iteration number without a record, an output index outside the outputs, or a selection without any
+  model snapshot raises `ValueError`.

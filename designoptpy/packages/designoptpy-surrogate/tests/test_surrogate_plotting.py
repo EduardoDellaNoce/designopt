@@ -1383,6 +1383,38 @@ def test_three_dimensional_progress_plot_renders_multi_output_histories() -> Non
     assert {(0.5, 1.5), (0.4, 1.25)} <= observed_pairs
 
 
+def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None:
+    """Output 2 at iterations 3 and 1 gives two figures, in measure and record order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixture has two outputs and three rounds with snapshots, so the default draws six
+    figures. The selection keeps one output and two rounds. The figure order follows the
+    records, not the order of the selection. An iteration number that no record holds is an
+    input error, not an empty selection.
+
+    Regression: Prevent the progress selections from drawing unselected figures, losing the
+    documented order, or silently ignoring a mistyped iteration number.
+    """
+    result = multi_output_result(2)
+    figures = plot_top_down_iteration_progress(
+        result, interpolation_points=4, measure_indices=[1], iterations=[3, 1]
+    )
+    titles = [figure.axes[0].get_title() for figure in figures]
+    assert titles == ["Iteration 1; Measure 2", "Iteration 3; Measure 2"]
+    with pytest.raises(ValueError, match="iterations"):
+        plot_top_down_iteration_progress(result, interpolation_points=4, iterations=[4])
+    with pytest.raises(ValueError, match="measure_indices"):
+        plot_top_down_iteration_progress(result, interpolation_points=4, measure_indices=[2])
+
+
 def test_isosurface_points_are_validated() -> None:
     """A degenerate isosurface grid is rejected before any prediction.
 
