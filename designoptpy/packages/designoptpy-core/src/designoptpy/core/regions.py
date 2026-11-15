@@ -607,8 +607,10 @@ def sort_min_distance(
     The default tries every input row. Reduce ``n_initial_points`` to bound traversal work at a
     possible cost in path quality. The effective count is clipped to the available rows, which
     are tried in their given order. Equal longest segments keep the earlier start, and equal
-    nearest distances choose the lower row index. The full pairwise distance matrix is kept in
-    memory, so memory grows with the square of the row count.
+    nearest distances choose the lower row index. A start therefore stops as soon as one of
+    its segments reaches the longest segment of the best earlier path, because it can no
+    longer replace that path. The full pairwise distance matrix is kept in memory, so memory
+    grows with the square of the row count.
 
     Examples
     --------
@@ -641,22 +643,28 @@ def sort_min_distance(
     best_order = np.empty(0, dtype=np.int64)
     best_path = np.empty(0, dtype=np.float64)
     for start in range(n_initial):
-        available = np.ones(n_sample, dtype=np.bool_)
-        available[start] = False
+        # 0 for an unvisited row and +inf for a visited row. Adding it to a row of finite
+        # nonnegative distances leaves the unvisited distances unchanged, so argmin selects
+        # the nearest unvisited row; a tie selects the lower row index.
+        blocked = np.zeros(n_sample, dtype=np.float64)
+        blocked[start] = np.inf
         order = np.empty(n_sample, dtype=np.int64)
         path = np.empty(n_sample, dtype=np.float64)
         order[0], path[0] = start, 0.0
         current = start
+        rejected = False
         for step in range(1, n_sample):
-            candidates = np.flatnonzero(available)
-            local = int(np.argmin(distances[current, candidates]))
-            current = int(candidates[local])
+            current = int(np.argmin(distances[current] + blocked))
             order[step] = current
             path[step] = distances[order[step - 1], current]
-            available[current] = False
-        maximum = float(np.max(path))
-        if maximum < best_max:
-            best_max, best_order, best_path = maximum, order.copy(), path.copy()
+            blocked[current] = np.inf
+            # The comparison below keeps only a strictly smaller longest segment. A segment
+            # that reaches the best longest segment therefore rejects this start already.
+            if path[step] >= best_max:
+                rejected = True
+                break
+        if not rejected:
+            best_max, best_order, best_path = float(np.max(path)), order.copy(), path.copy()
     return best_order, best_path
 
 
