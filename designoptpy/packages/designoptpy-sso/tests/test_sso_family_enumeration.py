@@ -726,6 +726,33 @@ def test_vectorization_supports_multiple_inputs_and_automatic_schemes() -> None:
     )
 
 
+def test_vector_packing_reads_the_logical_value_of_boolean_patterns() -> None:
+    """A true pattern entry stored as a byte other than 1 matches and repeats by its value.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A NumPy Boolean array can hold any nonzero byte as true, for example after a view of
+    ``uint8`` data. The pattern ``[[255]]`` viewed as Booleans is ``[[True]]``, and the
+    patterns ``[[1], [2]]`` viewed as Booleans are one pattern listed twice.
+
+    Regression: Prevents pattern lookup by raw storage bytes from rejecting a listed membership
+    as absent and from accepting a repeated pattern row as unique.
+    """
+    true_byte = np.array([[255]], dtype=np.uint8).view(np.bool_)
+    single = vectors_for_assignment_scheme(true_byte, AssignmentScheme((0,)), np.array([[7.0]]))
+    np.testing.assert_array_equal(single[0], [7.0])
+    repeated = np.array([[1], [2]], dtype=np.uint8).view(np.bool_)
+    with pytest.raises(ValueError, match="patterns must be unique"):
+        vectors_for_assignment_scheme(repeated, AssignmentScheme((0,)), np.array([[7.0], [8.0]]))
+
+
 def test_vector_packing_supports_multiple_components_and_inputs() -> None:
     """Packed bounds preserve component, scheme, and input dimensions.
 

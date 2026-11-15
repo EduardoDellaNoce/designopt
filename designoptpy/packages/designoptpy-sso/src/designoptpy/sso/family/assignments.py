@@ -1674,8 +1674,8 @@ def _pattern_rows(binary: BoolArray) -> dict[bytes, int]:
     Returns
     -------
     dict[bytes, int]
-        Row index of each pattern. The key of a row is ``row.tobytes()``: one byte, 0 or 1,
-        per variant.
+        Row index of each pattern. The key of a row is ``row.tobytes()`` of the canonical
+        Boolean row: one byte, 0 or 1, per variant.
 
     Raises
     ------
@@ -1683,7 +1683,9 @@ def _pattern_rows(binary: BoolArray) -> dict[bytes, int]:
         If a pattern row repeats.
     """
     row_by_pattern: dict[bytes, int] = {}
-    for row, pattern in enumerate(np.ascontiguousarray(binary)):
+    # A NumPy Boolean can store any nonzero byte as true. The comparison stores every true
+    # value as byte 1, so equal patterns have equal keys, also for the lookup of a membership.
+    for row, pattern in enumerate(np.ascontiguousarray(binary != 0)):
         key = pattern.tobytes()
         if key in row_by_pattern:
             raise ValueError("patterns must be unique")
