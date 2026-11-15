@@ -17,6 +17,7 @@ from typing import Never, cast
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from scipy.interpolate import PchipInterpolator
 
 from designoptpy.core import (
     CallableMapping,
@@ -551,6 +552,77 @@ def test_continuous_mapping_interpolates_each_design_row_independently(
     mapping = ContinuousVariableMapping(consumer, (np.array([0.0, 1.0]),))
     result = mapping.response(np.array([[0.0, 2.0], [2.0, 6.0]]))
     assert_allclose(result.performance, [[1.0], [4.0]], rtol=1e-12, atol=1e-14)
+
+
+def test_default_pchip_curves_equal_separate_constructions_bit_for_bit() -> None:
+    """Check that the default PCHIP curves equal one SciPy construction per design row.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The reference factory builds one ``PchipInterpolator`` per row and variable. The variables
+    have five free nodes with a fixed point inside, two free nodes with a fixed point outside,
+    and one free node. The queries include extrapolation on both sides.
+
+    Regression: The default interpolator must give the same curve values as separate per-row
+    PCHIP constructions.
+    """
+    query = np.linspace(-0.5, 1.5, 33)
+
+    def curve_values(designs: FunctionalDesignBatch) -> FloatArray:
+        """Return every curve of every design at the query locations.
+
+        Parameters
+        ----------
+        designs : FunctionalDesignBatch
+            Designs with one interpolation callable per functional variable.
+
+        Returns
+        -------
+        FloatArray
+            One row per design with the concatenated curve values at ``query``.
+        """
+        return np.array([np.concatenate([curve(query) for curve in design]) for design in designs])
+
+    def separate_pchip(
+        x: FloatArray, y: FloatArray, **options: object
+    ) -> Callable[[object], object]:
+        """Build one PCHIP curve or one constant curve, as the default factory does.
+
+        Parameters
+        ----------
+        x, y : FloatArray
+            Strictly increasing support locations and their values.
+        **options : object
+            PCHIP keyword options.
+
+        Returns
+        -------
+        Callable[[object], object]
+            PCHIP curve for two or more points, or a constant curve for one point.
+        """
+        if x.size == 1:
+            return lambda location: np.full(np.shape(location), float(y[0]))
+        return cast(Callable[[object], object], PchipInterpolator(x, y, **options))
+
+    points = (np.linspace(0.0, 1.0, 5), np.array([0.0, 1.0]), np.array([0.5]))
+    fixed = (
+        (np.array([0.3]), np.array([2.0])),
+        (np.array([1.2]), np.array([-1.0])),
+        (np.empty(0), np.empty(0)),
+    )
+    samples = np.random.default_rng(5).normal(size=(12, 8))
+    batch = ContinuousVariableMapping(curve_values, points, fixed).response(samples)
+    reference = ContinuousVariableMapping(
+        curve_values, points, fixed, interpolator_factory=separate_pchip
+    ).response(samples)
+    assert_array_equal(batch.performance, reference.performance)
 
 
 def test_continuous_mapping_setup_expands_nodes_and_components() -> None:

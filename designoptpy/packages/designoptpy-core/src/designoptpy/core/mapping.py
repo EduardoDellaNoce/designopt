@@ -18,7 +18,7 @@ from typing import Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import PchipInterpolator, PPoly
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -1536,6 +1536,11 @@ class ContinuousVariableMapping:
         columns holds the free values of the first variable, and so on. Fixed and free points
         are sorted by location before the interpolator is built. Stable sorting keeps input
         order for equal sorting values.
+
+        The default factory with no option other than ``extrapolate`` builds the PCHIP curves
+        of all rows of one variable in one SciPy construction. The curves are bit-identical to
+        separate constructions, as :func:`_pchip_curves_by_row` explains. Any other factory or
+        option is called once per row and variable, in row order.
         """
         samples = as_samples(design_sample)
         if samples.shape[1] != self.n_discrete_values:
@@ -1553,22 +1558,38 @@ class ContinuousVariableMapping:
             prepared.append((points.size, x, as_vector(fixed_y, name="fixed_y"), order))
         interpolation_options = dict(self.interpolation_options)
         functional_samples: list[tuple[Callable[[object], FloatArray], ...]] = []
-        for row in samples:
-            functions: list[Callable[[object], FloatArray]] = []
+        if self.interpolator_factory is _default_interpolator_factory and set(
+            interpolation_options
+        ) <= {"extrapolate"}:
+            curves_by_variable: list[list[Interpolator]] = []
             start = 0
             for count, x, fixed_y, order in prepared:
-                values = row[start : start + count]
+                # Node values of this variable for every row: free values, then the fixed
+                # values, reordered by location.
+                values = samples[:, start : start + count]
                 start += count
-                y = np.concatenate((values, fixed_y))[order]
-                interpolator = self.interpolator_factory(
-                    x.copy(),
-                    y,
-                    **interpolation_options,
-                )
-                if not callable(interpolator):
-                    raise TypeError("interpolator_factory must return a callable")
-                functions.append(_wrap_interpolator(interpolator))
-            functional_samples.append(tuple(functions))
+                fixed = np.broadcast_to(fixed_y, (samples.shape[0], fixed_y.size))
+                y = np.concatenate((values, fixed), axis=1)[:, order]
+                curves_by_variable.append(_pchip_curves_by_row(x, y, interpolation_options))
+            for row_curves in zip(*curves_by_variable, strict=True):
+                functional_samples.append(tuple(_wrap_interpolator(curve) for curve in row_curves))
+        else:
+            for row in samples:
+                functions: list[Callable[[object], FloatArray]] = []
+                start = 0
+                for count, x, fixed_y, order in prepared:
+                    values = row[start : start + count]
+                    start += count
+                    y = np.concatenate((values, fixed_y))[order]
+                    interpolator = self.interpolator_factory(
+                        x.copy(),
+                        y,
+                        **interpolation_options,
+                    )
+                    if not callable(interpolator):
+                        raise TypeError("interpolator_factory must return a callable")
+                    functions.append(_wrap_interpolator(interpolator))
+                functional_samples.append(tuple(functions))
         raw: object
         if hasattr(self.system_function, "response"):
             raw = cast(FunctionalDesignMapping, self.system_function).response(functional_samples)
@@ -1718,6 +1739,51 @@ class ContinuousVariableMapping:
             expanded_initial,
             tuple(expanded_components),
         )
+
+
+def _pchip_curves_by_row(
+    x: FloatArray,
+    y: FloatArray,
+    options: Mapping[str, object],
+) -> list[Interpolator]:
+    """Build the default interpolator of every row of a node-value matrix at once.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        Strictly increasing finite support locations, at least one, shared by all rows.
+    y : numpy.ndarray
+        Finite support values with shape ``(n_rows, x.size)``, one curve per row.
+    options : mapping
+        Options of the default factory. Only ``extrapolate`` is supported.
+
+    Returns
+    -------
+    list of callable
+        One interpolator per row. Row ``i`` gives the same values as
+        ``_default_interpolator_factory(x, y[i], **options)``.
+
+    Notes
+    -----
+    The piecewise cubic Hermite interpolating polynomial (PCHIP) computes each node slope and
+    each cubic coefficient of one curve from that curve's node values only, with elementwise
+    operations. One :class:`scipy.interpolate.PchipInterpolator` over the node-by-row matrix
+    ``y.T`` therefore holds the coefficients of every row, with shape
+    ``(4, n_intervals, n_rows)``. They equal the coefficients of separate constructions bit
+    for bit. Each row then gets a light piecewise polynomial (PPoly) over its own coefficient
+    slice. This skips a second input validation and slope computation per row. One support
+    point keeps the constant curve of the default factory.
+    """
+
+    if x.size == 1 or y.shape[0] == 0:
+        return [_default_interpolator_factory(x, row, **options) for row in y]
+    batch = PchipInterpolator(x, y.T, axis=0, **options)
+    # Move the row axis first and copy once, so that each row's coefficients are contiguous.
+    coefficients = np.ascontiguousarray(np.moveaxis(batch.c, 2, 0))
+    return [
+        cast(Interpolator, PPoly.construct_fast(row_coefficients, batch.x, batch.extrapolate))
+        for row_coefficients in coefficients
+    ]
 
 
 def _wrap_interpolator(
