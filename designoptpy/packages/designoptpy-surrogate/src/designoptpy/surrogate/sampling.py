@@ -27,7 +27,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from scipy.optimize import minimize
 
-from designoptpy.core import measure_normalization_factor, measure_to_deficit
+from designoptpy.core import DeficitConversionPolicy, measure_normalization_factor
 from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
@@ -1092,7 +1092,8 @@ def sample_limit_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -1209,7 +1210,8 @@ def sample_exploration_random(
     region = _grown_training_box(region_points, design_space, region_growth_rate)
     generator = np.random.default_rng(rng)
     candidates = _draw_box_sample(sampling_function, region, count, generator, sampling_options)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates, used_region_fallback=False)
     candidate_measure = _predict_measure(model, candidates, measure_index)
@@ -1558,7 +1560,8 @@ def sample_limit_line_search(
         design_space.lower,
         design_space.upper,
     )
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates)
     margin = _margin_to_limits(_predict_measure(model, candidates, measure_index), lower, upper)
@@ -1764,7 +1767,8 @@ def sample_exploration_line_search(
         )
     # Rounding can put a chord point one unit in the last place past a box face.
     candidates = np.clip(candidates, design_space.lower, design_space.upper)
-    candidates = candidates[_novel(candidates, known)]
+    if known is not None:
+        candidates = candidates[_novel(candidates, known)]
     if not candidates.shape[0]:
         return CandidateSelection(candidates, used_region_fallback=False)
     valid, margin = _region_membership_and_margin(
@@ -2133,6 +2137,7 @@ def sample_limit_optimal_acquisition(
     known = _excluded_rows(evaluation_ledger, design_space, allow_repeated_evaluations)
     generator = np.random.default_rng(rng)
     starts = _draw_box_sample(sampling_function, design_space, count, generator, sampling_options)
+    options = dict(acquisition_options or {})
 
     def acquisition(designs: FloatArray) -> FloatArray:
         """Evaluate limit acquisition for the selected predicted measure.
@@ -2153,7 +2158,7 @@ def sample_limit_optimal_acquisition(
                 np.array([lower]),
                 np.array([upper]),
                 factor,
-                **dict(acquisition_options or {}),
+                **options,
             ),
             "acquisition_function",
         ).reshape(-1)
@@ -2325,6 +2330,7 @@ def sample_exploration_optimal_acquisition(
     shared = _is_builtin_gaussian_process(model)
     memo_size = 2 * (design_space.dimension + 2)
     memo: dict[tuple[tuple[int, ...], bytes], Prediction] = {}
+    options = dict(acquisition_options or {})
 
     def prediction_of(designs: FloatArray) -> Prediction:
         """Return the latent prediction of the requested output, shared for the built-in GP.
@@ -2389,10 +2395,16 @@ def sample_exploration_optimal_acquisition(
                 np.array([-np.inf]),
                 np.array([np.inf]),
                 np.inf,
-                **dict(acquisition_options or {}),
+                **options,
             ),
             "acquisition_function",
         ).reshape(-1)
+
+    # The region limits are fixed for the call, so the deficit settings are prepared once.
+    region_deficit = DeficitConversionPolicy(
+        lower_limit=-np.inf if lower is None else lower,
+        upper_limit=np.inf if upper is None else upper,
+    )
 
     def constraint(designs: FloatArray) -> FloatArray:
         """Return predicted-region constraint residuals.
@@ -2407,10 +2419,7 @@ def sample_exploration_optimal_acquisition(
         ndarray of shape (n_samples,)
             Residuals using the optimizer convention ``<= 0`` for feasibility.
         """
-        predicted = predicted_mean(designs)
-        effective_lower = -np.inf if lower is None else lower
-        effective_upper = np.inf if upper is None else upper
-        deficit = measure_to_deficit(predicted[:, None], effective_lower, effective_upper)[0][:, 0]
+        deficit = region_deficit.convert(predicted_mean(designs)[:, None])[0][:, 0]
         if lower is None or upper is None:
             deficit = -deficit
         return deficit
