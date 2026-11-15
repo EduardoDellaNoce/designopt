@@ -1578,7 +1578,8 @@ class PlanarRegion(ImmutableArrayRecord):
             The samples are not a finite matrix with one column per coordinate, the tolerance
             is negative or not finite, or the region has a definition but no envelope.
         GeometryUnavailableError
-            A tested projection or its rounding allowance is not finite. Its status is
+            The projection or its rounding allowance is not finite for a row inside the
+            selected box and a cut up to the first removing cut of that row. Its status is
             ``arithmetic-unavailable``.
 
         Notes
@@ -1600,11 +1601,17 @@ class PlanarRegion(ImmutableArrayRecord):
         Each deficit sums its coordinate terms in a fixed order, so it has the same bits in any
         chunk, and the labels equal those of :meth:`classify` bit for bit.
 
-        The label path raises only the errors of the label arithmetic that it runs. Errors that
-        only the scores or the skipped pairs raise do not occur here: the score-range error of
-        :meth:`~designoptpy.core.geometry.Box.classify` for a row far outside the box, the
-        errors of ``variant_score_policy``, and a projection that is not finite for a row
-        outside the box or for a cut after the first removing chunk of a row. Such a row is
+        A chunk test fails as a whole when one of its projections is not finite. That
+        projection can belong to a cut after the first removing cut of a row, which the label
+        does not need. The method then retests that chunk one cut at a time, and each cut tests
+        only the rows that every earlier cut kept. So the early stop holds at the first
+        removing cut of each row, and only a cut that some row still needs can raise.
+
+        The label path raises only the errors of the label arithmetic that it needs. Errors
+        that only the scores or the skipped pairs raise do not occur here: the score-range
+        error of :meth:`~designoptpy.core.geometry.Box.classify` for a row far outside the box,
+        the errors of ``variant_score_policy``, and a projection that is not finite for a row
+        outside the box or for a cut after the first removing cut of a row. Such a row is
         labeled outside.
         """
         points = _points(samples, self.bounds.dimension)
@@ -1618,12 +1625,26 @@ class PlanarRegion(ImmutableArrayRecord):
         remaining = np.flatnonzero(inside)
         start, width = 0, _FIRST_LABEL_CHUNK_CUTS
         while remaining.size and start < anchors.shape[0]:
-            stop = start + max(width, _LABEL_CHUNK_PAIRS // remaining.size)
-            deficits = stacked_planar_deficits(
-                anchors[start:stop], directions[start:stop], points[remaining], tolerance
-            )
-            # A row stays a candidate only when no cut of this chunk removes it.
-            remaining = remaining[np.all(deficits <= 0.0, axis=1)]
+            stop = min(start + max(width, _LABEL_CHUNK_PAIRS // remaining.size), anchors.shape[0])
+            try:
+                deficits = stacked_planar_deficits(
+                    anchors[start:stop], directions[start:stop], points[remaining], tolerance
+                )
+                # A row stays a candidate only when no cut of this chunk removes it.
+                remaining = remaining[np.all(deficits <= 0.0, axis=1)]
+            except GeometryUnavailableError:
+                # The failed projection can belong to a cut after the first removing cut of
+                # a row. Retest the chunk one cut at a time, so only a needed cut can raise.
+                for cut in range(start, stop):
+                    if not remaining.size:
+                        break
+                    deficits = stacked_planar_deficits(
+                        anchors[cut : cut + 1],
+                        directions[cut : cut + 1],
+                        points[remaining],
+                        tolerance,
+                    )
+                    remaining = remaining[deficits[:, 0] <= 0.0]
             start, width = stop, 2 * width
         inside[:] = False
         inside[remaining] = True

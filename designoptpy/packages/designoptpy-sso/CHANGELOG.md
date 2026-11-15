@@ -536,14 +536,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   It returns the labels of `classify(...).is_inside` without any score, and the label readers of the regions package now
   use it for planar regions too. It tests the cuts only on the rows inside the selected box. It then tests the cuts in
   stored order, in chunks, and drops each row at the first chunk that removes it (an early stop). The first chunk holds
-  32 cuts, each later chunk twice as many, and every chunk at least 8,192 row-cut pairs. Labels do not change, because
+  32 cuts, each later chunk twice as many, and every chunk at least 8,192 row-cut pairs. A chunk with a projection that
+  is not finite is retested one cut at a time, so each row stops at its first removing cut. Labels do not change, because
   each deficit has the same bits in any chunk. Measured (median, uniform rows in the unit cube, tangent cuts of a ball):
   one row with 20 cuts in 3 coordinates, 218 to 22 microseconds; 200 rows with 100 cuts in 4 coordinates, 834 to
   300 microseconds; 4,000 rows with 100 cuts in 4 coordinates, 16.4 to 4.1 ms.
   Result-signal change: on this label path, errors that only the score arithmetic or skipped projections raise no longer
   occur. A row far outside the envelope no longer raises the score-range error of `Box.classify`, the errors of a
   `variant_score_policy` no longer occur, and a cut projection that is not finite no longer raises
-  `GeometryUnavailableError` for a row outside the selected box or for a cut after the first removing chunk of a row.
+  `GeometryUnavailableError` for a row outside the selected box or for a cut after the first removing cut of a row.
   Such a row is labeled outside.
 - Add `batch_chains: bool = False` to `sample_set_hit_and_run`. Before, the chains of a component advanced one after
   the other, and every attempt made its own one-row direction draw, box-ray search, membership calls, and proposal box.
@@ -551,7 +552,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   membership call per bisection round, and one proposal test serve every chain that still needs its current transition.
   Each chain keeps its transition and retry rule, so the sampling distribution is the same; `attempted_count` still
   counts drawn directions, and `batches` counts chains. It requires the default chord locator, because a
-  `boundary_locator` takes one point per call; the combination raises `ValueError`. Measured (median, 200 chains of
+  `boundary_locator` takes one point per call; the combination raises `ValueError`. Only the exact built-in box, hull,
+  corner, and planar regions receive grouped membership calls. Every other region, also a subclass, can label a row by
+  the other rows of a call, so its chord search and proposal test still query one row per call, and the chains stay
+  independent. Measured (median, 200 chains of
   three steps): planar region with 20 cuts in 3 coordinates, 2,077 to 23 ms; planar region with 60 cuts in
   5 coordinates, 2,315 to 59 ms; corner region, 894 to 16 ms; fitted hull in 3 coordinates, 2,660 to 79 ms.
   Tradeoff: the generator is read in another order (all directions of a round, then all chord positions), so the same

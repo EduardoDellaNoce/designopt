@@ -380,7 +380,8 @@ Subclasses and custom regions keep `classify`, because a subclass can change it.
 The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
 The cut and facet tests run only on the rows inside the selected box.
 A planar query tests its cuts in chunks, in stored order, and stops testing a row after the first chunk that removes it.
-So a cut projection that is not finite raises `GeometryUnavailableError` only for a row and a cut that the query tests.
+When a chunk holds a projection that is not finite, the query retests that chunk one cut at a time, so each row stops at its first removing cut.
+So a cut projection that is not finite raises `GeometryUnavailableError` only for a row inside the selected box and a cut up to the first removing cut of that row.
 
 Planar and corner scores:
 
@@ -558,6 +559,8 @@ A chord is the segment of a random line that lies inside the region. This walk i
   `batch_chains=True` advances all chains of a component together in rounds.
   One round draws a direction for every pending chain, locates all chords with one membership call per bisection round, and tests all proposals in one call.
   Each chain keeps its transition and retry rule, so the sampling distribution is the same.
+  Only the exact built-in box, hull, corner, and planar regions receive these grouped membership calls.
+  Every other region, also a subclass, can label a row by the other rows of a call, so it still receives one row per membership call.
   The generator is read in another order, so the same seed gives other samples, and a custom direction sampler receives one call with many rows.
   The option requires the default chord locator. In a measurement with 200 chains of three steps, a planar region with 20 cuts in three coordinates took 23 ms instead of 2.1 s.
   The default is `False`.
