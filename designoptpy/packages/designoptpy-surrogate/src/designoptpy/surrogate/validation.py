@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import Executor, Future
 from dataclasses import dataclass, replace
 from typing import Literal
 
@@ -118,8 +119,9 @@ class CrossValidationResult(ImmutableArrayRecord):
         Zero-based fold of each row.
     metrics : RegressionMetrics
         Metrics of all out-of-fold predictions.
-    model : TrainableModel
-        Model refitted to all rows after validation.
+    model : TrainableModel or None
+        Model refitted to all rows after validation. None when the call skipped this
+        fit (``refit_all_rows=False``).
     fold_metrics : tuple of RegressionMetrics
         Metrics of each fold, in fold order.
     folds : tuple of CrossValidationFold
@@ -140,7 +142,7 @@ class CrossValidationResult(ImmutableArrayRecord):
     true_measures: FloatArray
     fold_index: NDArray[np.int64]
     metrics: RegressionMetrics
-    model: TrainableModel
+    model: TrainableModel | None
     fold_metrics: tuple[RegressionMetrics, ...] = ()
     folds: tuple[CrossValidationFold, ...] = ()
     save_only_performance_metrics: bool = False
@@ -307,6 +309,56 @@ class UncertaintyScoreSearchResult(ImmutableArrayRecord):
     scoring_policy: DeficitScoringPolicy | None = None
 
 
+def _fit_rows(
+    model_factory: ModelFactory,
+    designs: FloatArray,
+    measures: FloatArray,
+    weights: FloatArray | None,
+    metadata: FitMetadataPolicy,
+    fit_adapter: FitAdapter | None,
+) -> TrainableModel:
+    """Fit a fresh model to selected training rows.
+
+    Parameters
+    ----------
+    model_factory : callable
+        Zero-argument factory of a fresh unfitted model.
+    designs, measures : ndarray
+        Selected sample-major (one row per sample) training designs and measures.
+    weights : ndarray or None
+        Selected training weights: a vector, or a covariance matrix subset on both row
+        axes. None fits without weights.
+    metadata : FitMetadataPolicy
+        Fit metadata selected for the same rows.
+    fit_adapter : callable or None
+        Caller fit function. None calls the model's ``fit``.
+
+    Returns
+    -------
+    TrainableModel
+        A new model from ``model_factory``, fitted to the rows.
+
+    Notes
+    -----
+    An adapter is a function supplied by the caller to fit the model with its selected
+    data. Without one, the model's ``fit`` receives the weights as ``sample_weight`` and
+    the metadata as ``fit_metadata``, and only when they exist.
+
+    The function is defined at module level and depends only on its arguments. A process
+    pool can therefore send it with its arguments to a worker process by pickling
+    (serializing) them; a local function cannot be pickled.
+    """
+    model = model_factory()
+    if fit_adapter is not None:
+        return fit_adapter(model, designs, measures, weights, metadata)
+    keywords: dict[str, object] = {}
+    if weights is not None:
+        keywords["sample_weight"] = weights
+    if metadata.static_options or metadata.row_metadata:
+        keywords["fit_metadata"] = metadata
+    return model.fit(designs, measures, **keywords)
+
+
 def cross_validate(
     model_factory: ModelFactory,
     design_samples: FloatArray,
@@ -322,6 +374,8 @@ def cross_validate(
     diagnostic_weights: FloatArray | None = None,
     fit_metadata: FitMetadataPolicy | None = None,
     fit_adapter: FitAdapter | None = None,
+    refit_all_rows: bool = True,
+    executor: Executor | None = None,
 ) -> CrossValidationResult:
     """Estimate out-of-fold prediction error with reproducible folds.
 
@@ -377,14 +431,27 @@ def cross_validate(
     n_predictors : int, optional
         Predictor count excluding the intercept. Omission uses the fitted
         model's ``n_predictors`` when available; otherwise adjusted R-squared
-        remains unavailable while ordinary R-squared is still reported.
+        remains unavailable while ordinary R-squared is still reported. Without the
+        all-rows fit, the aggregate metrics use the count that every fold model
+        reports; adjusted R-squared is unavailable when the fold counts differ or one
+        is missing.
+    refit_all_rows : bool, default=True
+        True fits a final model to all rows after the folds and returns it as
+        ``model``. False skips this fit, the largest of the ``number_folds + 1`` fits,
+        for a caller that needs only the metrics; ``model`` is then None.
+    executor : concurrent.futures.Executor, optional
+        Executor that runs the fold fits and the all-rows fit concurrently. None (the
+        default) fits them one after another on the calling thread. The caller creates
+        and shuts down the executor. For a process pool, ``model_factory`` and
+        ``fit_adapter`` must be picklable, for example a model class or a module-level
+        function, not a lambda. See Notes.
 
     Returns
     -------
     CrossValidationResult
         Out-of-fold predictions in original sample order, normalized zero-based
         (first index is 0) fold indices, aggregate and fold metrics, optional fold
-        records, and a model refitted to all supplied data.
+        records, and a model refitted to all supplied data (None without the refit).
 
     Raises
     ------
@@ -393,14 +460,36 @@ def cross_validate(
         weights are misaligned or invalid. If a fold has no positive diagnostic weight.
         If ``logging_level`` is invalid. If a fold prediction is malformed.
     TypeError
-        If ``save_only_performance_metrics`` is not Boolean.
+        If ``save_only_performance_metrics`` or ``refit_all_rows`` is not Boolean.
 
     Notes
     -----
     The function assigns or validates folds, fits each training subset, and writes
     held-out predictions back to their original rows. It subsets training weights and
     diagnostic weights independently. After validation, it fits a final model to all
-    observations.
+    observations, unless ``refit_all_rows`` is False.
+
+    The out-of-fold predictions and all metrics come from the fold models. The final
+    model serves only as the returned model, and its predictor count sets the adjusted
+    R-squared of the aggregate metrics when ``n_predictors`` is omitted. Without the
+    final fit, the fold models give that count instead. They agree for a model whose
+    predictor count does not depend on the training rows, such as a fixed polynomial
+    basis. A model that selects its terms from the data can report different counts;
+    then no single count describes the aggregate, so adjusted R-squared is unavailable.
+
+    The fits are independent: each one uses a fresh model and its own rows, and the
+    partition is fixed before the first fit. With ``executor``, the function submits
+    every fit first and then collects the models in fold order. The predictions,
+    metrics, and records therefore keep their order and their values for a
+    deterministic model. A model factory that draws from a shared random generator
+    gives order-dependent models under concurrency. A fold progress message then marks
+    the collection of its model, not the start of its fit. A failed fit raises its error
+    at collection, and the function first cancels the fits that have not started.
+    A process pool (``concurrent.futures.ProcessPoolExecutor``) runs Python-heavy fits
+    in parallel. A thread pool helps only when the fit releases the interpreter lock for
+    most of its work. In a measurement with five Gaussian-process fold fits (48 rows,
+    3 design variables, 2 outputs), five processes took 18 s instead of 66 s, while five
+    threads took 83 s.
 
     A scalar partition specification creates that many balanced folds. A
     one-dimensional integer specification assigns each sample to a fold;
@@ -426,6 +515,8 @@ def cross_validate(
         raise ValueError("measures must have one row for each design sample")
     if not isinstance(save_only_performance_metrics, (bool, np.bool_)):
         raise TypeError("save_only_performance_metrics must be boolean")
+    if not isinstance(refit_all_rows, (bool, np.bool_)):
+        raise TypeError("refit_all_rows must be boolean")
     partition = data_validation_partition
     if isinstance(partition, (int, np.integer)) and not isinstance(partition, (bool, np.bool_)):
         number_folds = int(partition)
@@ -482,8 +573,17 @@ def cross_validate(
                 raise ValueError(f"diagnostic_weights must have positive mass in fold {fold + 1}")
     metadata = (fit_metadata or FitMetadataPolicy()).subset(np.arange(x.shape[0]), x.shape[0])
 
-    def fit_rows(indices: np.ndarray) -> TrainableModel:
-        """Fit a fresh model with metadata selected on both covariance axes.
+    def fit_arguments(
+        indices: np.ndarray,
+    ) -> tuple[
+        ModelFactory,
+        FloatArray,
+        FloatArray,
+        FloatArray | None,
+        FitMetadataPolicy,
+        FitAdapter | None,
+    ]:
+        """Select the arguments of ``_fit_rows`` for one set of training rows.
 
         Parameters
         ----------
@@ -492,16 +592,10 @@ def cross_validate(
 
         Returns
         -------
-        TrainableModel
-            A new model from ``model_factory``, fitted to the selected rows.
-
-        Notes
-        -----
-        An adapter is a function supplied by the caller to fit the model with its
-        selected data. Without one, the model's ``fit`` receives the weights as
-        ``sample_weight`` and the metadata as ``fit_metadata``, and only when they exist.
-        Matrix weights require selection on both row axes to preserve observation
-        pairing.
+        tuple
+            The factory, the selected designs, measures, weights, and metadata, and the
+            fit adapter. Matrix weights are selected on both row axes to preserve the
+            observation pairing.
         """
         weights = (
             None
@@ -509,51 +603,78 @@ def cross_validate(
             else (training[indices] if training.ndim == 1 else training[np.ix_(indices, indices)])
         )
         selected_metadata = metadata.subset(indices, x.shape[0])
-        model = model_factory()
-        if fit_adapter is not None:
-            return fit_adapter(model, x[indices], y[indices], weights, selected_metadata)
-        keywords: dict[str, object] = {}
-        if weights is not None:
-            keywords["sample_weight"] = weights
-        if selected_metadata.static_options or selected_metadata.row_metadata:
-            keywords["fit_metadata"] = selected_metadata
-        return model.fit(x[indices], y[indices], **keywords)
+        return model_factory, x[indices], y[indices], weights, selected_metadata, fit_adapter
 
+    # With an executor, every fit is submitted before the first result is used, so the
+    # fits run concurrently. The all-rows fit, when requested, is the last entry.
+    submitted: list[Future[TrainableModel]] = []
+    if executor is not None:
+        training_rows = [np.flatnonzero(folds != fold) for fold in range(number_folds)]
+        if refit_all_rows:
+            training_rows.append(np.arange(x.shape[0]))
+        submitted = [executor.submit(_fit_rows, *fit_arguments(rows)) for rows in training_rows]
     predictions = np.empty_like(y)
     fold_records: list[CrossValidationFold] = []
     fold_metrics: list[RegressionMetrics] = []
-    for fold in range(number_folds):
-        held_out = folds == fold
-        progress.report("Training cross-validation fold %d/%d", fold + 1, number_folds)
-        model = fit_rows(np.flatnonzero(~held_out))
-        fold_prediction = validate_prediction_batch(
-            _mean_prediction(model, x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
-        ).mean
-        predictions[held_out] = fold_prediction
-        predictors = (
-            n_predictors if n_predictors is not None else getattr(model, "n_predictors", None)
-        )
-        metrics = regression_metrics(
-            y[held_out],
-            fold_prediction,
-            sample_weight=None if diagnostics is None else diagnostics[held_out],
-            n_predictors=predictors,
-        )
-        fold_metrics.append(metrics)
-        if not save_only_performance_metrics:
-            fold_records.append(
-                CrossValidationFold(
-                    fold=fold,
-                    design_training=x[~held_out],
-                    measure_training=y[~held_out],
-                    design_validation=x[held_out],
-                    measure_validation=y[held_out],
-                    model=model,
-                    predicted_measure_validation=fold_prediction,
-                    metrics=metrics,
-                )
+    fold_predictor_counts: set[int | None] = set()
+    try:
+        for fold in range(number_folds):
+            held_out = folds == fold
+            progress.report("Training cross-validation fold %d/%d", fold + 1, number_folds)
+            model = (
+                submitted[fold].result()
+                if submitted
+                else _fit_rows(*fit_arguments(np.flatnonzero(~held_out)))
             )
-    fitted = fit_rows(np.arange(x.shape[0]))
+            fold_prediction = validate_prediction_batch(
+                _mean_prediction(model, x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
+            ).mean
+            predictions[held_out] = fold_prediction
+            predictors = (
+                n_predictors if n_predictors is not None else getattr(model, "n_predictors", None)
+            )
+            fold_predictor_counts.add(predictors)
+            metrics = regression_metrics(
+                y[held_out],
+                fold_prediction,
+                sample_weight=None if diagnostics is None else diagnostics[held_out],
+                n_predictors=predictors,
+            )
+            fold_metrics.append(metrics)
+            if not save_only_performance_metrics:
+                fold_records.append(
+                    CrossValidationFold(
+                        fold=fold,
+                        design_training=x[~held_out],
+                        measure_training=y[~held_out],
+                        design_validation=x[held_out],
+                        measure_validation=y[held_out],
+                        model=model,
+                        predicted_measure_validation=fold_prediction,
+                        metrics=metrics,
+                    )
+                )
+        fitted: TrainableModel | None = None
+        if refit_all_rows:
+            fitted = (
+                submitted[-1].result()
+                if submitted
+                else _fit_rows(*fit_arguments(np.arange(x.shape[0])))
+            )
+    except BaseException:
+        for future in submitted:
+            future.cancel()
+        raise
+    aggregate_predictors: int | None
+    if n_predictors is not None:
+        aggregate_predictors = n_predictors
+    elif fitted is not None:
+        aggregate_predictors = getattr(fitted, "n_predictors", None)
+    else:
+        # The common fold count; differing or missing counts leave adjusted R-squared unavailable.
+        aggregate_predictors = (
+            next(iter(fold_predictor_counts)) if len(fold_predictor_counts) == 1 else None
+        )
     return CrossValidationResult(
         predictions=predictions,
         true_measures=y,
@@ -562,9 +683,7 @@ def cross_validate(
             y,
             predictions,
             sample_weight=diagnostics,
-            n_predictors=n_predictors
-            if n_predictors is not None
-            else getattr(fitted, "n_predictors", None),
+            n_predictors=aggregate_predictors,
         ),
         model=fitted,
         fold_metrics=tuple(fold_metrics),

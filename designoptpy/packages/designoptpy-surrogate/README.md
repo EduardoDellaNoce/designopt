@@ -766,7 +766,11 @@ A training-weight covariance matrix is subset on both training-row axes.
 Every held-out fold needs positive diagnostic weight. The check runs before any model is created or fitted.
 `fit_metadata` follows each training fold, and `fit_adapter` supports other fitting interfaces.
 Each `CrossValidationFold` retains its data, fitted model, predictions, and metrics; `save_only_performance_metrics=True` omits these records.
-The result model is always refitted to all observations.
+By default, the result model is refitted to all observations, the largest of the `folds + 1` fits.
+`refit_all_rows=False` skips that fit for metrics-only callers and returns `model=None`.
+The aggregate adjusted R-squared then uses the predictor count of the fold models; it is unavailable when the fold counts differ.
+`executor` (default None, sequential) runs the fold fits and the all-rows fit concurrently; results are collected in fold order.
+Use a process pool for Python-heavy fits, such as the Gaussian process; its `model_factory` and `fit_adapter` must be picklable.
 `logging_level` reports one progress record per fold. `None`, the default, or `"off"` reports none.
 
 `ModelSelectionPolicy` configures GP validation partitions and scoring.

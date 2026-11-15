@@ -10,6 +10,7 @@ give hand-calculated weighted means and losses.
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from typing import Never
 
 import numpy as np
@@ -165,6 +166,51 @@ def test_cross_validation_logging_level_controls_fold_progress_records(
     assert bool(records) is emits
 
 
+@pytest.mark.parametrize("pool", ["thread", "process"])
+def test_cross_validation_with_an_executor_matches_the_sequential_folds(pool: str) -> None:
+    """Concurrent fold fits give the sequential predictions, metrics, and fold order.
+
+    Parameters
+    ----------
+    pool : str
+        Case value: ``'thread'`` or ``'process'``, the executor kind.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The linear model is deterministic, and the partition is fixed before any fit, so the
+    executor changes only where the fits run. A process pool also proves that the fit job
+    and the model class can be sent to a worker process.
+
+    Regression: Prevent the executor path from reordering folds, losing the all-rows fit,
+    or failing to send fits to a process pool.
+    """
+    # Positive responses keep the logarithmic metrics available.
+    x = np.column_stack((np.arange(6.0), [0.0, 3.0, 1.0, 4.0, 2.0, 5.0]))
+    y = np.column_stack((x[:, 0] + 2.0 * x[:, 1] + 1.0, x[:, 0] ** 2 + 30.0))
+    partition = [1, 2, 3, 1, 2, 3]
+    sequential = cross_validate(LinearSurrogate, x, y, data_validation_partition=partition)
+    executor_type = ThreadPoolExecutor if pool == "thread" else ProcessPoolExecutor
+    with executor_type(max_workers=2) as executor:
+        concurrent = cross_validate(
+            LinearSurrogate, x, y, data_validation_partition=partition, executor=executor
+        )
+    np.testing.assert_array_equal(concurrent.predictions, sequential.predictions)
+    np.testing.assert_array_equal(concurrent.fold_index, sequential.fold_index)
+    for left, right in zip(concurrent.folds, sequential.folds, strict=True):
+        assert left.fold == right.fold
+        np.testing.assert_array_equal(left.design_validation, right.design_validation)
+        np.testing.assert_array_equal(left.metrics.mae, right.metrics.mae)
+    assert concurrent.model is not None and sequential.model is not None
+    np.testing.assert_array_equal(
+        concurrent.model.predict(x).mean, sequential.model.predict(x).mean
+    )
+
+
 def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
     """Linear adjusted R-squared agrees with its formula-based one-predictor value.
 
@@ -199,6 +245,71 @@ def test_cross_validation_uses_model_or_caller_predictor_count() -> None:
     assert_allclose(
         explicit.fold_metrics[0].adjusted_r_squared, explicit.fold_metrics[0].r_squared, atol=1e-12
     )
+
+
+def test_cross_validation_without_refit_uses_the_common_fold_predictor_count() -> None:
+    """Without the all-rows fit, no model returns and the fold count sets adjusted R-squared.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every fold of the one-input linear model reports one predictor, as the all-rows model
+    does, so the aggregate metrics equal those of the default call. With 6 rows, a single
+    count of 2 or 4 would give a finite adjusted R-squared. A model whose count
+    equals its training row count reports 4 and 2 on folds with 4 and 2 training rows; no
+    single count describes the aggregate, so its adjusted R-squared is unavailable (NaN).
+
+    Regression: Prevent the metrics-only mode from fitting the final model, or from inventing
+    an adjusted R-squared from disagreeing fold predictor counts.
+    """
+
+    class RowCountLinear(LinearSurrogate):
+        """Linear test model that reports its training row count as its predictor count."""
+
+        @property
+        def n_predictors(self) -> int:  # type: ignore[override]
+            """Report the training row count, which differs between unequal folds.
+
+            No inputs beyond the instance.
+
+            Returns
+            -------
+            int
+                Number of training rows.
+            """
+            assert self.design_samples is not None
+            return int(self.design_samples.shape[0])
+
+    # The offset 40 keeps every response and held-out prediction positive.
+    x = np.arange(8.0)[:, None]
+    partition = [1, 1, 1, 1, 2, 2, 2, 2]
+    default = cross_validate(LinearSurrogate, x, x * x + 40.0, data_validation_partition=partition)
+    metrics_only = cross_validate(
+        LinearSurrogate,
+        x,
+        x * x + 40.0,
+        data_validation_partition=partition,
+        refit_all_rows=False,
+    )
+    assert metrics_only.model is None
+    assert_allclose(
+        metrics_only.metrics.adjusted_r_squared, default.metrics.adjusted_r_squared, atol=0.0
+    )
+    unequal = cross_validate(
+        RowCountLinear,
+        np.arange(6.0)[:, None],
+        np.arange(6.0)[:, None] ** 2 + 40.0,
+        data_validation_partition=[1, 1, 2, 2, 2, 2],
+        refit_all_rows=False,
+    )
+    assert np.isnan(unequal.metrics.adjusted_r_squared).all()
+    assert np.isfinite(unequal.metrics.r_squared).all()
 
 
 def test_unknown_cv_predictor_count_keeps_adjusted_metric_unavailable() -> None:

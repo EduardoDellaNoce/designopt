@@ -217,3 +217,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   same pixel for pixel. Reason: the hidden axes were created and laid out but never drawn. With 9 data columns, the
   default grid creates 36 instead of 64 axes, and creation plus drawing of a 12 x 12 inch figure took 3.3 s instead of
   3.9 s.
+- `cross_validate` option `refit_all_rows` (default True). Interface change: `CrossValidationResult.model` is now
+  `TrainableModel | None`. Before, every call ended with a fit on all rows, the largest of the `folds + 1` fits. With
+  `refit_all_rows=False`, the call skips that fit and returns `model=None`; the predictions and the fold metrics do not
+  change. When `n_predictors` is omitted, the aggregate adjusted R-squared then uses the predictor count of the fold
+  models, and it is unavailable (NaN) when the fold counts differ or one is missing.
+- `cross_validate` option `executor` (default None). With None, the fits run one after another on the calling thread,
+  as before. With a `concurrent.futures.Executor`, the function submits every fold fit and the all-rows fit first and
+  then collects the models in fold order, so the results do not change for a deterministic model. The fit job is a
+  module-level function, so a process pool can run it with a picklable model factory. A fold progress message then
+  marks the collection of its model. Measured with five Gaussian-process fold fits (48 rows, 3 design variables):
+  sequential 66 s, five processes 18 s, five threads 83 s. Tradeoff: a factory that draws from a shared random
+  generator gives order-dependent models under concurrency.
