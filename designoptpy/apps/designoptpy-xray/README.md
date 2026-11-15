@@ -257,6 +257,8 @@ The projection panel holds, from top to bottom:
   **Show explanations**, the layout (**Auto (scrolls)**, **All at once**, **1 per row** to **N per row**, and **Matrix view**), the marker size (**Auto**, **Small**, **Normal**, **Large**),
   and, after a thin divider, **View:** with the projection selector and ◀ and ▶.
   Choosing one pair opens a single-projection view with one large plot that fills the panel width. **Show All Projections** returns to the grid.
+  The canvas of this view holds one tile, so its pixels and each full draw cover one projection, whatever the number of projections.
+  ◀, ▶, and the mouse wheel therefore draw the next projection instead of scrolling to it. A save still writes every projection.
   On a narrow panel, the choices from **Layout** to ▶ move to a second header line.
 - A guidance line that states what the plots show and what a click does on the current tab.
   Every tab states that samples are evidence and not a proof that every design in the box is good.

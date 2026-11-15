@@ -1224,9 +1224,11 @@ class _ProjectionArea(QScrollArea):
 
     Notes
     -----
-    In the single-projection view, the area shows one projection and no scroll bar. The mouse
-    wheel then steps to the previous or the next projection and emits ``focus_step``, so the
-    shown projection always matches the projection selector.
+    In the single-projection view, the area shows one projection and no scroll bar. The canvas
+    then has the size of one tile, and the grid has one row and one column; the controller
+    shows only the chosen projection on it. The mouse wheel steps to the previous or the next
+    projection and emits ``focus_step``, so the shown projection always matches the projection
+    selector.
     """
 
     focus_step = Signal(int)
@@ -1315,9 +1317,12 @@ class _ProjectionArea(QScrollArea):
 
         Notes
         -----
-        The single-projection view uses one column, and a tile is never taller than the panel,
-        so the chosen projection shows completely. The tile takes the full panel width, so the
-        projection is wider than tall. The rule of the grid stays stored.
+        The single-projection view sizes the canvas for one tile. The tile takes the full panel
+        width and is never taller than the panel, so the chosen projection shows completely and
+        is wider than tall. The canvas memory and each full draw therefore cover one projection,
+        whatever the number of projections. A step to another projection changes which
+        projection the controller shows and draws that projection; it does not scroll. The rule
+        of the grid stays stored.
         """
         self._focus = tile
         if self._sized:
@@ -1410,26 +1415,26 @@ class _ProjectionArea(QScrollArea):
         A scrollbar takes width from the canvas, and a narrower canvas needs a smaller height. A
         layout that reacts to the scrollbar can therefore alternate between two sizes. This method
         decides once from the full panel size, so it cannot alternate.
+
+        The single-projection view lays out one tile in one column; see :meth:`set_focus`.
         """
         width, height = self.width(), self.height()
-        rule: str | int = 1 if self._focus is not None else self._rule
-        maximum_columns = min(self._largest_columns, self._tiles)
-        rows, columns, side, scrolls = projection_grid(
-            self._tiles, maximum_columns, width, height, rule
-        )
+        focused = self._focus is not None
+        tiles = 1 if focused else self._tiles
+        rule: str | int = 1 if focused else self._rule
+        maximum_columns = min(self._largest_columns, tiles)
+        rows, columns, side, scrolls = projection_grid(tiles, maximum_columns, width, height, rule)
         if scrolls:
             usable = max(width - self.verticalScrollBar().sizeHint().width(), 1)
-            rows, columns, side, _ = projection_grid(
-                self._tiles, maximum_columns, usable, height, rule
-            )
+            rows, columns, side, _ = projection_grid(tiles, maximum_columns, usable, height, rule)
         self.setVerticalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOn
-            if scrolls and self._focus is None
+            if scrolls and not focused
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self._columns, self._side = columns, side
         canvas_width = side * columns
-        if self._focus is not None:
+        if focused:
             # The single-projection view fills the panel width, so its tile is wider than tall.
             canvas_width = max(width, side)
         size = QSize(max(int(canvas_width), 1), max(int(side * rows), 1))
@@ -1437,8 +1442,6 @@ class _ProjectionArea(QScrollArea):
         resized = self._canvas.isVisible() and size != self._canvas.size()
         self._report_grid(rows, columns, resized)
         self._canvas.setFixedSize(size)
-        if self._focus is not None:
-            self.verticalScrollBar().setValue(int(self._focus // max(columns, 1) * side))
 
 
 class XRayWindow(QMainWindow):
@@ -3185,17 +3188,19 @@ class XRayWindow(QMainWindow):
         for key, command in shortcuts.items():
             QShortcut(key, self).activated.connect(command)
 
-    def single_projection_view(self) -> bool:
-        """Return whether the window shows one projection large instead of the grid.
+    def focused_projection(self) -> int | None:
+        """Return the projection that the single-projection view shows, or None for the grid.
 
         No explicit inputs.
 
         Returns
         -------
-        bool
-            True in the single-projection view.
+        int or None
+            Zero-based projection index in grid order in the single-projection view, or None
+            while the window shows the grid of all projections.
         """
-        return self.go_to_box.currentIndex() > 0
+        index = self.go_to_box.currentIndex()
+        return index - 1 if index > 0 else None
 
     def values_tab_active(self) -> bool:
         """Return whether the Inspect tab is the current tab.

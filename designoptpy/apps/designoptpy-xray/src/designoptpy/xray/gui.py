@@ -3085,8 +3085,11 @@ class XRayController:
         Notes
         -----
         Each projection is a square, so the grid compares the projections at one scale. The
-        single-projection view is the exception: its one projection takes the full width of its
-        wide tile.
+        single-projection view is the exception: the canvas then holds one wide tile, and its
+        one projection takes the full width of it. Every projection takes this tile, so each
+        keeps the tile size for its ticks and markers, but only the chosen projection is
+        visible. A draw therefore renders one projection, and a step to another projection
+        changes only which axes are visible. An export shows every projection again.
 
         The margins have fixed physical sizes, because tick labels and axis labels keep their font
         size when the canvas changes. A proportional margin would crop the labels on a small
@@ -3108,14 +3111,17 @@ class XRayController:
         side = max(min(horizontal, vertical), 0.1)
         # The single-projection view shows one large projection in a wide tile, so its plot
         # takes the full tile width instead of a square. An export keeps square plots.
-        wide = not legend_tile and self._wide_projection()
+        focus = None if legend_tile else self._focused_tile()
+        wide = focus is not None
         plot_width = max(horizontal, 0.1) if wide else side
         plot_height = max(vertical, 0.1) if wide else side
         tiles: list[Axes | None] = list(self.axes.values())
         if legend_tile and self.legend_axes is not None:
             tiles[:0] = [self.legend_axes] + [None] * (lead - 1)
         for index, axes in enumerate(tiles):
-            row, column = divmod(index, columns)
+            if axes is not None and axes is not self.legend_axes:
+                axes.set_visible(focus is None or index == focus)
+            row, column = divmod(0 if wide else index, columns)
             if axes is None:
                 continue
             if axes is self.legend_axes:
@@ -3152,17 +3158,18 @@ class XRayController:
         """
         return self._grid_shape[1] if self._matrix_view else 1
 
-    def _wide_projection(self) -> bool:
-        """Return whether the window shows one wide projection instead of square tiles.
+    def _focused_tile(self) -> int | None:
+        """Return the projection that the single-projection view shows, or None for the grid.
 
         No explicit inputs.
 
         Returns
         -------
-        bool
-            True in the single-projection view of an open window.
+        int or None
+            Zero-based index into :attr:`axes` in the single-projection view of an open window,
+            else None.
         """
-        return self._window is not None and self._window.single_projection_view()
+        return None if self._window is None else self._window.focused_projection()
 
     def _on_grid_changed(self, rows: int, columns: int, resized: bool) -> None:
         """Place the tiles on the grid that a shown window chose for its panel size.
@@ -3170,7 +3177,8 @@ class XRayController:
         Parameters
         ----------
         rows, columns : int
-            Positive grid shape. The grid holds every projection.
+            Positive grid shape. The grid holds every projection, or the one tile of the
+            single-projection view.
         resized : bool
             True when the visible canvas changes size right after this report. Its resize
             event then places the tiles at the new size.
@@ -3188,8 +3196,12 @@ class XRayController:
         shape. For an unchanged size, or a hidden canvas, the method places the tiles and
         requests a redraw itself. One layout pass therefore runs per grid change, at the final
         size. Until that draw finishes, the render stamp stays suspended, as after any resize.
+
+        In the single-projection view, a report with the same one-tile grid can still show
+        another projection, so the method then always places the tiles. A step between two
+        projections therefore costs one draw of the new projection.
         """
-        if self._closed or (rows, columns) == self._grid_shape:
+        if self._closed or ((rows, columns) == self._grid_shape and self._focused_tile() is None):
             return
         self._grid_shape = (rows, columns)
         if resized:
@@ -3613,7 +3625,7 @@ class XRayController:
             _axis_label(variables[y].display_name, variables[y].unit),
             **cast(dict[str, Any], label_options),
         )
-        axes.set_box_aspect(None if self._wide_projection() else 1)
+        axes.set_box_aspect(None if self._focused_tile() is not None else 1)
         for spine in axes.spines.values():
             spine.set_visible(False)
         axes.tick_params(direction="out", length=3, labelsize=9, pad=3, color="0.5")
@@ -3949,9 +3961,12 @@ class XRayController:
         -----
         Each projection keeps its overlays in draw order, so the method visits only the
         overlays of the requested projections. Every overlay is clipped to its axes, so the
-        order between projections does not change a pixel.
+        order between projections does not change a pixel. Hidden axes, such as the other
+        projections of the single-projection view, draw nothing.
         """
         for axes in self._overlays if only is None else only:
+            if not axes.get_visible():
+                continue
             for artist in self._overlays.get(axes, ()):
                 axes.draw_artist(artist)
 
@@ -3978,7 +3993,9 @@ class XRayController:
         counts rows from the bottom of the canvas, and the kept pixel buffer counts them from
         the top, so the method converts the rows of each area before it restores the area.
         Matplotlib places a partial area relative to the origin of the kept buffer, so the
-        method passes that origin as the destination.
+        method passes that origin as the destination. A hidden projection shares the tile of the
+        single-projection view, so restoring its area would erase the overlays of the shown
+        projection; the method skips it.
         """
         if self._figure is None:
             return
@@ -3994,6 +4011,8 @@ class XRayController:
         height = self.figure.bbox.height
         origin = self._background.get_extents()[:2]
         for axes in only:
+            if not axes.get_visible():
+                continue
             # One pixel of margin keeps the antialiased edge of a line at the axes border.
             area = Bbox.intersection(axes.bbox.padded(1.0), self.figure.bbox)
             if area is None:
