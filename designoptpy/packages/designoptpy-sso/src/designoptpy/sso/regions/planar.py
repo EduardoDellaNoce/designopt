@@ -16,7 +16,7 @@ formulas. The package README section "Supported numeric domain" lists the errors
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import dataclass, field, replace
 from itertools import chain, combinations, islice
 from math import comb
 from typing import Literal
@@ -1769,13 +1769,11 @@ class PlanarRegion(ImmutableArrayRecord):
             Removal-mask columns and corresponding geometry description. Each mask replays the
             region's membership test of its cut with this region's ``tolerance``.
         """
-        # The option fields are the keyword settings of planar_trimming_candidates.
-        return planar_trimming_candidates(
-            samples,
-            remove_index,
-            is_keep,
-            membership_tolerance=self.tolerance,
-            **asdict(self.trimming_options),
+        # The region validated its options record at construction, so the proposal uses it
+        # directly. The rows come from the caller and are checked on every call.
+        points, keep = _proposal_inputs(samples, remove_index, is_keep)
+        return _planar_trimming_candidates(
+            points, remove_index, keep, self.trimming_options, self.tolerance
         )
 
     def apply_trimming(
@@ -2498,13 +2496,60 @@ def planar_trimming_candidates(
 
     points, keep = _proposal_inputs(samples, remove_index, is_keep)
     # The options record validates every keyword setting and normalizes the reference mode.
-    mode = PlanarTrimmingOptions(
+    options = PlanarTrimmingOptions(
         reference_designs,
         trimming_slack,
         consider_only_keep_in_slack,
         normalize_variables,
         tolerance,
-    ).reference_designs
+    )
+    return _planar_trimming_candidates(points, remove_index, keep, options, membership_tolerance)
+
+
+def _planar_trimming_candidates(
+    points: FloatArray,
+    remove_index: int,
+    keep: BoolArray,
+    options: PlanarTrimmingOptions,
+    membership_tolerance: float | None,
+) -> tuple[BoolArray, tuple[PlanarCut, ...]]:
+    """Construct planar removal masks and cuts from checked rows and a validated record.
+
+    :func:`planar_trimming_candidates` checks its rows and builds the options record from its
+    keywords; :meth:`PlanarRegion.propose_trimming` checks its rows and passes the record that
+    the region validated at construction. Both then run this function, so the record is not
+    unpacked and built again for every proposal.
+
+    Parameters
+    ----------
+    points : FloatArray, shape (n_samples, dimension)
+        Nonempty finite sample rows.
+    remove_index : int
+        Checked zero-based index of the target row.
+    keep : BoolArray, shape (n_samples,)
+        Preferred keep rows.
+    options : PlanarTrimmingOptions
+        Validated proposal settings; see :func:`planar_trimming_candidates`.
+    membership_tolerance : float or None
+        Membership tolerance that replays the removal masks.
+
+    Returns
+    -------
+    tuple[BoolArray, tuple[PlanarCut, ...]]
+        Removal matrix and aligned cuts, as :func:`planar_trimming_candidates` returns them.
+
+    Raises
+    ------
+    TrimmingGeometryUnavailableError
+        Proposal arithmetic is outside the floating-point range.
+    ValueError
+        ``membership_tolerance`` is a Boolean, negative, or not finite.
+    """
+    mode = options.reference_designs
+    trimming_slack = options.trimming_slack
+    consider_only_keep_in_slack = options.consider_only_keep_in_slack
+    normalize_variables = options.normalize_variables
+    tolerance = options.tolerance
     if membership_tolerance is not None and (
         isinstance(membership_tolerance, bool)
         or not np.isfinite(membership_tolerance)
