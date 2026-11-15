@@ -1538,8 +1538,12 @@ The constrained methods `sequential_linear_programming`, `sequential_quadratic_p
 
 SciPy adapters count actual calls of supplied analytic derivatives.
 Without supplied derivatives, they use SciPy's derivative counts, or `None` when SciPy reports none.
-The SciPy differential-evolution adapter evaluates serial sample-major callbacks.
-Its options record rejects `vectorized=True` and `workers != 1` before model evaluation.
+By default, the SciPy differential-evolution adapter calls the objective once per population member, with one design row.
+With `scipy_options={"vectorized": True}`, it sends the members of each generation to the objective and to each constraint group as one batch of design rows.
+SciPy then updates the population once per generation (`updating="deferred"`), so the search path and the result differ from the serial run with the same seed: a solution-quality tradeoff that the caller selects.
+The counters keep one row per member and one batch per call; an empty batch (no feasible trial) calls no callback, and the polishing step still sends single designs.
+In a four-variable constrained Rastrigin run (population 60, 100 generations), the run time fell from 1.75 s to 0.15 s with about the same number of objective rows.
+The options record rejects `workers != 1` before model evaluation, because the callbacks run on the calling thread.
 Adapters retain the native `backend_result` for multipliers, derivatives, and population diagnostics.
 Set `retain_backend_result=False` in the options record to omit that record; work counters and termination do not change.
 

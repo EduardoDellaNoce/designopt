@@ -607,23 +607,20 @@ def test_scipy_preflight_rejects_bounds_ignoring_method_before_callback() -> Non
 
 @pytest.mark.parametrize(
     "scipy_options,token",
-    [({"vectorized": True}, "vectorized"), ({"workers": 2}, "workers"), ({"seed": 1}, "seed")],
+    [({"workers": 2}, "workers"), ({"seed": 1}, "seed")],
 )
 def test_unsupported_de_controls_reject_before_any_objective_work(
     scipy_options: dict[str, bool | int], token: str
 ) -> None:
-    """Parallel or vectorized modes and adapter-owned keywords fail before model
-    evaluation.
+    """Parallel workers and adapter-owned keywords fail before model evaluation.
 
     Parameters
     ----------
     scipy_options : dict[str, bool | int]
-        Backend controls for the selected work-limit case or intentionally
-        unsupported execution mode. Cases: ``{'vectorized': True}``, ``{'workers':
-        2}``, ``{'seed': 1}``.
+        Backend controls of an unsupported execution mode or an adapter-owned keyword.
+        Cases: ``{'workers': 2}``, ``{'seed': 1}``.
     token : str
-        Option name expected in the validation error. Cases: ``'vectorized'``,
-        ``'workers'``, ``'seed'``.
+        Option name expected in the validation error. Cases: ``'workers'``, ``'seed'``.
 
     Returns
     -------
@@ -632,11 +629,10 @@ def test_unsupported_de_controls_reject_before_any_objective_work(
 
     Notes
     -----
-    The adapter owns execution and random-generator accounting. Unsupported
-    parallel/vectorized modes or a competing backend seed would bypass that
-    contract.
+    The adapter owns execution and random-generator accounting. Parallel workers or a
+    competing backend seed would bypass that contract.
 
-    Regression: Prevent unsupported parallel, vectorized, or adapter-owned backend controls.
+    Regression: Prevent unsupported parallel or adapter-owned backend controls.
     """
     with pytest.raises(ValueError, match=token):
         ScipyDifferentialEvolutionOptions(scipy_options=scipy_options)
@@ -704,6 +700,67 @@ def test_scipy_de_projects_integer_start_before_all_callbacks(maxiter: int) -> N
     assert result.initial_objective_value == pytest.approx(0.0, abs=1e-9)
     assert result.n_iterations <= maxiter
     assert result.counts.objective == len(seen)
+
+
+def test_scipy_de_vectorized_mode_sends_each_generation_as_one_batch() -> None:
+    """Vectorized differential evolution evaluates nonempty generation batches of design rows.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective (x - 0.3)**2 + (y - 0.4)**2 on [-1, 1]**2 with the inequality x <= -0.9 has
+    its constrained minimum at (-0.9, 0.4). The feasible strip is 5 % of the box, so some
+    generations have no feasible trial; SciPy then asks for the objective of an empty batch,
+    which must not reach the callback. In vectorized mode SciPy evaluates the objective of all
+    feasible trials of a generation together, so the batches are fewer than the rows. The
+    polishing step sends single designs and must still work; it moves the design onto the
+    constrained minimum. The counters must equal the observed callback rows and calls.
+
+    Regression: The adapter rejected vectorized mode, sent an empty batch to the objective,
+    failed on the single designs of the polishing step, or miscounted batch rows.
+    """
+    batches: list[int] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the batch size and return the squared distance to (0.3, 0.4).
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Squared distances, shape (n_rows,).
+        """
+        batches.append(len(points))
+        return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
+
+    problem = OptimizationProblem(
+        objective,
+        [[-0.95, 0.0]],
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda points: points[:, :1] + 0.9),
+    )
+    result = scipy_differential_evolution(
+        problem,
+        options=ScipyDifferentialEvolutionOptions(
+            rng=3, scipy_options={"vectorized": True, "maxiter": 30, "popsize": 5}
+        ),
+    )
+    assert result.feasible is True
+    assert_allclose(result.point, [-0.9, 0.4], atol=1e-5)
+    assert min(batches) >= 1
+    assert result.counts.objective == sum(batches)
+    assert result.counts.objective_batches == len(batches)
+    assert result.counts.objective_batches < result.counts.objective
 
 
 def test_scipy_de_polish_is_explicit_and_generation_budget_remains_honest() -> None:
