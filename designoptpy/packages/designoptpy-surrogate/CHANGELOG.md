@@ -100,3 +100,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `predict_selected` predicts only the plotted output: for a 60-row, 3-output GP on a 60**3 grid the prediction takes
   0.59 s instead of 1.08 s. Tightened validation: a negative `measure_index` now raises `IndexError`; before, NumPy
   indexing selected an output from the end.
+- Result-signal change: the `CascadeForwardSurrogate` training objective skips the squared-weight penalty and its
+  gradient when `l2_regularization` is 0 (the default). Before, finite weights whose squares overflowed gave the NaN
+  loss `0 * inf`, so the fit failed; now the loss is the data term alone. The backward pass also no longer computes the
+  gradient product of the input columns, which no layer uses. Fitted networks keep their bits. One objective
+  evaluation on 200 rows of 10 inputs takes 156 us instead of 192 us with one hidden layer of 10 units.

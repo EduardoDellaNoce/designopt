@@ -595,38 +595,41 @@ class CascadeForwardSurrogate:
                 output_weights,
                 output_bias,
             )
+            n_inputs = normalized_x.shape[1]
+            penalty = self.l2_regularization
             residual = prediction - normalized_y
-            weight_norm = sum(float(np.sum(weights**2)) for weights in hidden_weights)
-            weight_norm += float(np.sum(output_weights**2))
             loss = 0.5 * float(np.sum(residual**2)) / x.shape[0]
-            loss += 0.5 * self.l2_regularization * weight_norm
             output_gradient = residual / x.shape[0]
             gradient_output_weights = output_features.T @ output_gradient
-            gradient_output_weights += self.l2_regularization * output_weights
             gradient_output_bias = np.sum(output_gradient, axis=0)
+            if penalty != 0.0:
+                # The penalty term and its gradient are skipped when they have zero weight.
+                weight_norm = sum(float(np.sum(weights**2)) for weights in hidden_weights)
+                weight_norm += float(np.sum(output_weights**2))
+                loss += 0.5 * penalty * weight_norm
+                gradient_output_weights += penalty * output_weights
             hidden_gradients: list[FloatArray] = []
-            offset = normalized_x.shape[1]
+            offset = n_inputs
             for activation in activations:
                 width = activation.shape[1]
                 hidden_gradients.append(output_gradient @ output_weights[offset : offset + width].T)
                 offset += width
-            gradient_hidden_weights: list[FloatArray] = [
-                np.empty_like(weights) for weights in hidden_weights
-            ]
-            gradient_hidden_biases: list[FloatArray] = [
-                np.empty_like(bias) for bias in hidden_biases
-            ]
+            # Backpropagation from the last hidden layer to the first; reversed at the end.
+            reversed_parts: list[tuple[FloatArray, FloatArray]] = []
             for index in range(len(hidden_weights) - 1, -1, -1):
                 preactivation_gradient = hidden_gradients[index] * self._activation_derivative(
                     preactivations[index], activations[index]
                 )
-                gradient_hidden_weights[index] = (
-                    layer_inputs[index].T @ preactivation_gradient
-                    + self.l2_regularization * hidden_weights[index]
-                )
-                gradient_hidden_biases[index] = np.sum(preactivation_gradient, axis=0)
-                propagated = preactivation_gradient @ hidden_weights[index].T
-                previous_offset = normalized_x.shape[1]
+                gradient_weights = layer_inputs[index].T @ preactivation_gradient
+                if penalty != 0.0:
+                    gradient_weights += penalty * hidden_weights[index]
+                reversed_parts.append((gradient_weights, np.sum(preactivation_gradient, axis=0)))
+                if index == 0:
+                    continue
+                # The inputs need no gradient, so only the weight rows of the earlier
+                # activations, after the first ``n_inputs`` rows, pass the gradient back.
+                propagated = preactivation_gradient @ hidden_weights[index][n_inputs:].T
+                previous_offset = 0
                 for previous in range(index):
                     width = activations[previous].shape[1]
                     hidden_gradients[previous] += propagated[
@@ -634,7 +637,7 @@ class CascadeForwardSurrogate:
                     ]
                     previous_offset += width
             gradient_parts: list[FloatArray] = []
-            for weights, bias in zip(gradient_hidden_weights, gradient_hidden_biases, strict=True):
+            for weights, bias in reversed(reversed_parts):
                 gradient_parts.extend((weights.reshape(-1), bias))
             gradient_parts.extend((gradient_output_weights.reshape(-1), gradient_output_bias))
             return loss, np.concatenate(gradient_parts)
