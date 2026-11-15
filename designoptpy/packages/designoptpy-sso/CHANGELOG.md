@@ -248,3 +248,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: on this label path, errors that only the score arithmetic raises no longer occur. A row far
   outside a box no longer raises the score-range error of `Box.classify` (a normalized violation that is not finite);
   it is labeled outside. The errors of a hull `variant_score_policy` no longer occur when only labels are read.
+- Add `keep_only_defining_evidence: bool = False` to `BoundingBoxRegion` and `ConvexHullRegion` (fields and `fit`
+  keywords). Before, a full update of these regions kept every earlier evidence row, so the merge, the refit, and the
+  record grew with every iteration. With the option, a full update keeps only the rows that define the fit: the inside
+  coordinate extrema and the face-support rows of a box, and the vertices of a hull. In a 30-update example with
+  200 rows per update, the evidence fell from 6040 rows to 12 (box) and 42 (hull), and one update from 2.5 ms to
+  0.8 ms (box) and from 32 ms to 5 ms (hull). Tradeoff (solution quality): a later mixed-label update can no longer
+  keep an earlier interior row, so a box can shrink and hull facets can move, and the relaxed sampling box of a
+  positive `sampling_box_slack` and `plot_envelope` see fewer outside rows. The default keeps every row.

@@ -1355,3 +1355,44 @@ def test_label_query_returns_classify_labels_without_score_errors() -> None:
     with pytest.raises(ValueError, match="not finite"):
         box_region.classify(far)
     np.testing.assert_array_equal(box_region.contains(far), [False])
+
+
+@pytest.mark.parametrize("region_type", [BoundingBoxRegion, ConvexHullRegion])
+def test_defining_evidence_option_bounds_evidence_and_keeps_the_fit(
+    region_type: type[BoundingBoxRegion] | type[ConvexHullRegion],
+) -> None:
+    """Check that the box and hull option keeps only defining rows and the same fitted region.
+
+    Regression: ``keep_only_defining_evidence`` changes the default growth of the evidence, keeps
+    rows that do not define the fit, or drops a row that the next fit needs.
+
+    Parameters
+    ----------
+    region_type : type
+        Box or hull region class under test.
+
+    Notes
+    -----
+    Every update adds 50 rows of the unit square and labels inside the rows in the disk of
+    radius 0.3 around the center. The new inside rows lie inside the earlier fit, so a mixed
+    update restricts no earlier vertex or extremum that defines the fit. Without the option the
+    evidence holds every distinct row. With the option it holds the rows that define the fit,
+    and the measure stays that of the default within rounding.
+    """
+    rng = np.random.default_rng(5)
+    bounds = Box(np.zeros(2), np.ones(2))
+    start = np.array([[0.2, 0.5], [0.8, 0.5], [0.5, 0.2], [0.5, 0.8]])
+    regions = [
+        region_type.fit(bounds, start, np.ones(4, dtype=bool), keep_only_defining_evidence=flag)
+        for flag in (False, True)
+    ]
+    for _ in range(5):
+        rows = rng.uniform(0.0, 1.0, (50, 2))
+        labels = np.linalg.norm(rows - 0.5, axis=1) < 0.3
+        regions = [region.apply_trimming(rows, labels, ()) for region in regions]
+    full, compact = regions
+    assert full.definition is not None and compact.definition is not None
+    assert full.definition.samples.shape[0] == 4 + 5 * 50
+    assert compact.definition.samples.shape[0] < 30
+    assert full.measure is not None and compact.measure is not None
+    assert compact.measure == pytest.approx(full.measure, rel=1e-12)

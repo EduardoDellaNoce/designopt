@@ -314,6 +314,15 @@ class ConvexHullRegion(ImmutableArrayRecord):
         are exact. If true, :meth:`shortcut_trial_membership` first tries two shortcuts that
         skip part of that work. They are faster, but a search can then report complete when
         the full trials would make it incomplete. That method states the tradeoff.
+    keep_only_defining_evidence : bool
+        If false, the default, a full update keeps every earlier evidence row. If true, a full
+        update (:meth:`update_candidate_space`, or :meth:`apply_trimming` without ``trial``)
+        keeps only the hull vertices, the rows that define the hull. The next merge and fit
+        then work on a bounded row set. Tradeoff (solution quality): an earlier inside row
+        that is not a vertex can no longer restrict or join a later fit, so facets can move,
+        at rounding level for the same inside set and more after a mixed-label restriction;
+        the relaxed box of a positive ``sampling_box_slack`` and :attr:`plot_envelope` see
+        no outside rows. Growth refits from the vertices in both settings.
     """
 
     bounds: Box
@@ -330,6 +339,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
     compute_variant_score: bool = False
     variant_score_policy: DeficitScoringPolicy | None = None
     fast_trial_membership: bool = False
+    keep_only_defining_evidence: bool = False
     _classification_hull: ConvexPolytope | None = field(
         init=False,
         default=None,
@@ -385,6 +395,11 @@ class ConvexHullRegion(ImmutableArrayRecord):
             self,
             "fast_trial_membership",
             _strict_logical(self.fast_trial_membership, "fast_trial_membership"),
+        )
+        object.__setattr__(
+            self,
+            "keep_only_defining_evidence",
+            _strict_logical(self.keep_only_defining_evidence, "keep_only_defining_evidence"),
         )
         if self.variant_score_policy is not None and not isinstance(
             self.variant_score_policy, DeficitScoringPolicy
@@ -448,6 +463,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         compute_variant_score: bool = False,
         variant_score_policy: DeficitScoringPolicy | None = None,
         fast_trial_membership: bool = False,
+        keep_only_defining_evidence: bool = False,
     ) -> ConvexHullRegion:
         """Fit a full-dimensional convex hull to labeled inside samples.
 
@@ -482,6 +498,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         fast_trial_membership : bool, default=False
             Let component trimming use the trial shortcuts of
             :meth:`shortcut_trial_membership`. False uses the full trial update.
+        keep_only_defining_evidence : bool, default=False
+            Keep only the hull vertices after each later full update (see the class
+            attribute). The fit itself keeps every supplied row.
 
         Returns
         -------
@@ -592,6 +611,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
                 compute_variant_score=compute_variant_score,
                 variant_score_policy=variant_score_policy,
                 fast_trial_membership=fast_trial_membership,
+                keep_only_defining_evidence=keep_only_defining_evidence,
             )
         except HullConsistencyError as error:
             raise GeometryUnavailableError(
@@ -764,6 +784,34 @@ class ConvexHullRegion(ImmutableArrayRecord):
             compute_variant_score=self.compute_variant_score,
             variant_score_policy=self.variant_score_policy,
             fast_trial_membership=self.fast_trial_membership,
+            keep_only_defining_evidence=self.keep_only_defining_evidence,
+        )
+
+    def _with_defining_evidence(self) -> ConvexHullRegion:
+        """Return this region with only its hull vertices as evidence when the option is set.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        ConvexHullRegion
+            This region when ``keep_only_defining_evidence`` is false, or when the region has
+            no evidence or no shape mask. Otherwise the same hull with the evidence rows of its
+            vertices, the shape rows of :meth:`fit`, in their stored order.
+        """
+        definition = self.definition
+        if (
+            not self.keep_only_defining_evidence
+            or definition is None
+            or definition.is_shape is None
+        ):
+            return self
+        keep = definition.is_shape
+        return replace(
+            self,
+            definition=RegionDefinition(
+                definition.samples[keep], definition.is_inside[keep], keep[keep]
+            ),
         )
 
     def _with_pending_box_evidence(self) -> ConvexHullRegion:
@@ -842,7 +890,7 @@ class ConvexHullRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(
             self._with_pending_box_evidence(), samples, is_inside
         )
-        return self.generated(points, labels)
+        return self.generated(points, labels)._with_defining_evidence()
 
     def _fitted_membership(
         self, samples: FloatArray, is_inside: BoolArray, queries: FloatArray
@@ -1065,7 +1113,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
             Accepted but unused proposal descriptions. The supplied labels determine the refit.
         trial : bool, default=False
             Accepted for the :class:`TrimmableCandidateRegion` contract. A hull fit has no
-            cheaper trial form, so the result does not depend on it.
+            cheaper trial form, so the hull and its membership do not depend on it. Only with
+            ``keep_only_defining_evidence`` does a full update (``trial=False``) keep fewer
+            evidence rows.
 
         Returns
         -------
@@ -1116,7 +1166,9 @@ class ConvexHullRegion(ImmutableArrayRecord):
         points, labels = _merge_labeled_evidence(prior, points, labels)
         if not _spans_every_coordinate(points[labels], fit_scale):
             raise RankDeficientEvidenceError("hull trimming needs full-dimensional inside evidence")
-        return self.generated(points, labels)
+        result = self.generated(points, labels)
+        # A trial only ranks a proposal, and its membership does not depend on the evidence.
+        return result if trial else result._with_defining_evidence()
 
     def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
         """Return the exact membership of the trial region that the trial labels give.

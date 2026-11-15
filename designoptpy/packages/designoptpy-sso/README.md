@@ -353,6 +353,13 @@ Retained labels and geometry determine membership within that domain.
 Zero uses the tight box around inside evidence. One uses the relaxed evidence box, which need not reach the full domain.
 Without evidence, one uses the outer bounds. A different proposal box can change sampling work and later trimming evidence.
 
+Bounding-box and hull regions keep every evidence row by default, so their evidence grows with every update.
+`keep_only_defining_evidence=True` makes each full update keep only the rows that define the fit:
+the inside coordinate extrema and face-support rows of a box, and the vertices of a hull.
+The cost of an update then stops growing with the iteration count; in a 30-update example with 200 rows per update, a box update fell from 2.5 ms to 0.8 ms and a hull update from 32 ms to 5 ms.
+The option trades solution quality for speed: a later mixed-label update can no longer keep an earlier interior row, so a box can shrink and hull facets can move,
+and the relaxed box of a positive `sampling_box_slack` sees fewer outside rows. It is off by default.
+
 A `CornerCut` with direction `True` removes points strictly above its anchor in that coordinate; `False` removes points strictly below.
 A point is removed only when every coordinate condition holds. A point equal to an anchor coordinate stays.
 This set is an open orthant: one direction from the anchor on every axis.

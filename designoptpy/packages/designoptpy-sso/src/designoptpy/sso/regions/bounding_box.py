@@ -27,6 +27,7 @@ from .base import (
     _definition_boxes,
     _merge_labeled_evidence,
     _points,
+    _strict_logical,
     _validate_contained_box,
     _validate_region_fields,
 )
@@ -230,6 +231,16 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         This changes sampling proposals, not candidate membership.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+    keep_only_defining_evidence : bool
+        If false, the default, a full update keeps every earlier evidence row, so the evidence
+        grows with every update. If true, a full update (:meth:`update_candidate_space`, or
+        :meth:`apply_trimming` without ``trial``) keeps only the rows that define the box:
+        the coordinate extrema of the inside rows and the face-support rows of the shape mask.
+        The merge and the refit then work on a bounded row set, so the cost of an update
+        stops growing with the iteration count. Tradeoff (solution quality): a later
+        mixed-label update can restrict the kept extrema without an interior row to keep, so
+        the box can become smaller, and the relaxed box of a positive ``sampling_box_slack``
+        and :attr:`plot_envelope` see fewer outside rows. Growth keeps its rows.
     """
 
     bounds: Box
@@ -237,6 +248,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
     definition: RegionDefinition | None = None
     sampling_box_slack: float = 0.0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
+    keep_only_defining_evidence: bool = False
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -261,6 +273,11 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             raise ValueError("sampling_box_slack must lie in [0, 1]")
         if self.box is not None:
             _validate_contained_box(self.bounds, self.box, "box")
+        object.__setattr__(
+            self,
+            "keep_only_defining_evidence",
+            _strict_logical(self.keep_only_defining_evidence, "keep_only_defining_evidence"),
+        )
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -388,6 +405,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
         *,
         sampling_box_slack: float = 0.0,
         trimming_options: PlanarTrimmingOptions | None = None,
+        keep_only_defining_evidence: bool = False,
     ) -> BoundingBoxRegion:
         """Fit the tight bounding box of labeled inside samples.
 
@@ -408,6 +426,9 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             set its faces, so one need not reach the outer design bounds.
         trimming_options : PlanarTrimmingOptions | None
             Owned proposal settings; None selects the default read-only record.
+        keep_only_defining_evidence : bool, default=False
+            Keep only the box-defining rows after each later full update (see the class
+            attribute). The fit itself keeps every supplied row.
 
         Returns
         -------
@@ -426,6 +447,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             RegionDefinition(points, labels, shape),
             sampling_box_slack,
             PlanarTrimmingOptions() if trimming_options is None else trimming_options,
+            keep_only_defining_evidence,
         )
 
     def generated(
@@ -456,6 +478,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             np.ones(points.shape[0], dtype=bool) if is_inside is None else is_inside,
             sampling_box_slack=self.sampling_box_slack,
             trimming_options=self.trimming_options,
+            keep_only_defining_evidence=self.keep_only_defining_evidence,
         )
 
     def update_candidate_space(
@@ -488,7 +511,7 @@ class BoundingBoxRegion(ImmutableArrayRecord):
 
         del trimming_information
         points, labels = _merge_labeled_evidence(self, samples, is_inside)
-        return self.generated(points, labels)
+        return self.generated(points, labels)._with_defining_evidence()
 
     def trial_membership(self, samples: ArrayLike, is_inside: ArrayLike) -> BoolArray | None:
         """Return the membership of a trimming trial without building the trial region.
@@ -720,7 +743,46 @@ class BoundingBoxRegion(ImmutableArrayRecord):
             raise TrimmingGeometryUnavailableError("box trimming needs inside sample evidence")
         if trial and type(self) is BoundingBoxRegion:
             return replace(self, box=_fitted_box(self.bounds, points, labels), definition=None)
-        return self.generated(points, labels)
+        result = self.generated(points, labels)
+        return result if trial else result._with_defining_evidence()
+
+    def _with_defining_evidence(self) -> BoundingBoxRegion:
+        """Return this region with only its box-defining evidence rows when the option is set.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        BoundingBoxRegion
+            This region when ``keep_only_defining_evidence`` is false or no evidence exists.
+            Otherwise the same box with the evidence rows that hold a coordinate extremum of
+            the inside rows or a face-support row of the shape mask, in their stored order.
+
+        Notes
+        -----
+        The kept inside extrema span the box, so a refit from the kept rows alone gives the
+        same box. The face-support rows keep the nearest evidence on both sides of each face.
+        """
+        if not self.keep_only_defining_evidence or self.definition is None:
+            return self
+        definition = self.definition
+        shape = (
+            np.zeros(definition.samples.shape[0], dtype=bool)
+            if definition.is_shape is None
+            else definition.is_shape
+        )
+        keep = shape.copy()
+        inside_rows = np.flatnonzero(definition.is_inside)
+        if inside_rows.size:
+            inside = definition.samples[inside_rows]
+            keep[inside_rows[np.argmin(inside, axis=0)]] = True
+            keep[inside_rows[np.argmax(inside, axis=0)]] = True
+        return replace(
+            self,
+            definition=RegionDefinition(
+                definition.samples[keep], definition.is_inside[keep], shape[keep]
+            ),
+        )
 
     def expanded(self, growth_rate: float) -> BoundingBoxRegion:
         """Grow the fitted box by a fraction of full design-domain widths.
