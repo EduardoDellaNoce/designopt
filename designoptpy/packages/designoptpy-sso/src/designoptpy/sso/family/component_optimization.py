@@ -55,7 +55,6 @@ from designoptpy.sso.family.common_design import (
     _membership_signed,
     _memberships_and_scores,
     _SubsetSearch,
-    common_bounds,
     component_cumulative_score,
 )
 from designoptpy.sso.family.search_adapters import (
@@ -736,7 +735,7 @@ class _ComponentFamilyProblem:
             initial_parts: list[FloatArray] = []
             for members in assignment.memberships:
                 common = search.evaluate(members)
-                bounds = common_bounds([regions[index] for index in members])
+                bounds = search.group_bounds(members)
                 if common.certified_infeasible or bounds is None:
                     result = SubproblemResult(
                         None,

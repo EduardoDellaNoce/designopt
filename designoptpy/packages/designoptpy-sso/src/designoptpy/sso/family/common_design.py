@@ -1190,8 +1190,10 @@ def _find_common_design(
             return stopped(str(stop))
         # A signed score at or below zero means that every region accepts the row.
         valid = (signed <= 0.0) & np.all((pool >= lower) & (pool <= upper), axis=1)
-        for row in np.flatnonzero(valid):
-            valid[row] = bool(np.all(physical(pool[row]) <= tolerance))
+        # Without a physical constraint, every membership-valid row passes this check.
+        if constraint_function is not None:
+            for row in np.flatnonzero(valid):
+                valid[row] = bool(np.all(physical(pool[row]) <= tolerance))
         if settings.existing_sample_ranking == "worst-case":
             ranking = np.max(region_scores, axis=1)
         else:
@@ -1454,6 +1456,8 @@ class _SubsetSearch:
         Missed results of this call, kept only with ``reuse_search_misses``.
     linear_programs : dict[PatternKey, PolyhedralIntersection]
         Linear-program tests of the missed subsets of this call.
+    bounds_by_members : dict[PatternKey, tuple[FloatArray, FloatArray] | None]
+        Common bounds of the member sets that :meth:`group_bounds` returned in this call.
     """
 
     regions: tuple[RegionQuery, ...]
@@ -1468,6 +1472,9 @@ class _SubsetSearch:
     reuse_search_misses: bool = False
     search_misses: dict[PatternKey, CommonDesignResult] = field(default_factory=dict)
     linear_programs: dict[PatternKey, PolyhedralIntersection] = field(default_factory=dict)
+    bounds_by_members: dict[PatternKey, tuple[FloatArray, FloatArray] | None] = field(
+        default_factory=dict
+    )
 
     @classmethod
     def start(
@@ -1522,6 +1529,30 @@ class _SubsetSearch:
         return cls(
             tuple(regions), _SearchMemo(), options, finder, reuse_search_misses=reuse_search_misses
         )
+
+    def group_bounds(self, members: tuple[int, ...]) -> tuple[FloatArray, FloatArray] | None:
+        """Return the common bounds of a member set, computed once per call.
+
+        The bounds are the intersection of the declared bounds and membership boxes of the
+        members (see :func:`common_bounds`). They depend on the regions only, so one member set
+        has one answer within the call; :meth:`start` validated the regions.
+
+        Parameters
+        ----------
+        members : tuple[int, ...]
+            Zero-based variant indices.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray] | None
+            Lower and upper bounds, or ``None`` when the intersection is empty.
+        """
+        key = _pattern_key(members)
+        if key not in self.bounds_by_members:
+            self.bounds_by_members[key] = _bound_intersection(
+                [self.regions[index] for index in key]
+            )
+        return self.bounds_by_members[key]
 
     def _check_stop(self, *, before_search: bool) -> None:
         """Raise GroupingLimitReachedError on cancellation or an exhausted evaluation budget.
