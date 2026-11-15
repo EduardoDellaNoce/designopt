@@ -980,6 +980,126 @@ def test_jacobian_with_supplied_value_never_calls_the_callback_at_the_point() ->
     assert_allclose(jacobian, [[0.0, 0.0], [1.0, 3.0]], atol=1e-6)
 
 
+def test_bounded_probes_take_the_clipped_zero_sign_of_the_bounds() -> None:
+    """Every probe at zero bounds equals its own ``Bounds.clip``, bit for bit.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    ``numpy.clip`` returns the bound when a value equals it, so a zero coordinate at a zero
+    bound takes the sign of the bound. In the first check, coordinate 0 is fixed at the bound
+    0.0 and the point holds -0.0; every probe moves only coordinate 1, and its coordinate 0 is
+    +0.0. The callback ``(2 + signbit(x0)) * x1`` then has the slope 2 in x1. In the second
+    check, coordinate 1 holds +0.0 at the lower bound -0.0, so its forward stencil and the mixed
+    probes that keep it at offset zero give -0.0. Both supplied base values avoid the
+    unclipped call at the point itself.
+
+    Regression: Prevent the probe construction from keeping the zero sign of the point where
+    the whole-design clip of the probe gives the sign of the bound.
+    """
+    probes: list[FloatArray] = []
+
+    def signed(x: FloatArray) -> FloatArray:
+        """Record the design and return ``(2 + signbit(x0)) * x1``.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design vector, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            One output, shape (1,).
+        """
+        probes.append(x.copy())
+        return np.array([(2.0 + float(np.signbit(x[0]))) * x[1]])
+
+    fixed_zero = Bounds([0.0, -2.0], [0.0, 2.0])
+    jacobian = finite_difference_jacobian(
+        signed, [-0.0, 1.0], bounds=fixed_zero, value_at_point=[3.0]
+    )
+    assert_allclose(jacobian, [[0.0, 2.0]], rtol=1e-9)
+    assert probes
+    for design in probes:
+        clipped = fixed_zero.clip(design)[0]
+        assert np.array_equal(design.view(np.int64), clipped.view(np.int64))
+
+    probes.clear()
+
+    def quadratic(x: FloatArray) -> float:
+        """Record the design and return a quadratic with one mixed term.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design vector, shape (3,).
+
+        Returns
+        -------
+        float
+            ``x1**2 + x1 * x2 + x2**2``.
+        """
+        probes.append(x.copy())
+        return float(x[1] ** 2 + x[1] * x[2] + x[2] ** 2)
+
+    zero_bounds = Bounds([0.0, -0.0, 0.0], [0.0, 1.0, 1.0])
+    finite_difference_hessian(quadratic, [-0.0, 0.0, 0.5], bounds=zero_bounds, value_at_point=0.25)
+    assert any(np.signbit(design[1]) for design in probes)
+    for design in probes:
+        clipped = zero_bounds.clip(design)[0]
+        assert np.array_equal(design.view(np.int64), clipped.view(np.int64))
+
+
+def test_jacobian_of_a_callback_with_one_reused_output_buffer_is_correct() -> None:
+    """A callback that writes every output into one array gives the Jacobian [[2, 3]].
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The callback returns the same array object at every call, with ``2 x0 + 3 x1`` written in
+    place. The central differences of this linear function are exact up to rounding. The base
+    value comes from the callback or from ``value_at_point``; both forms must keep each probe
+    value before the next call overwrites the array.
+
+    Regression: Prevent the probe sweep from keeping views of a reused callback output, which
+    made every probe show the last value and gave a zero Jacobian.
+    """
+    buffer = np.empty(1)
+
+    def linear(x: FloatArray) -> FloatArray:
+        """Write ``2 x0 + 3 x1`` into the shared buffer and return the buffer.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design vector, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            The shared buffer, shape (1,), holding the value of this call.
+        """
+        buffer[0] = 2.0 * x[0] + 3.0 * x[1]
+        return buffer
+
+    for value_at_point in (None, [0.0]):
+        jacobian = finite_difference_jacobian(linear, [0.0, 0.0], value_at_point=value_at_point)
+        assert_allclose(jacobian, [[2.0, 3.0]], rtol=1e-9)
+
+
 def test_jacobian_rejects_changed_width_and_nonfinite_outputs() -> None:
     """Numerical probes require the same output width and finite values.
 

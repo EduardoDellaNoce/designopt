@@ -67,9 +67,14 @@ class GoldenSectionOptions:
         False (default) starts sectioning with two new interior samples at the golden
         fractions of the interval. True keeps the interior middle sample of the bracket as one
         of them and evaluates one new sample at the golden fraction of the larger
-        subinterval, so a search makes one objective call fewer. Tradeoff: the sampled steps
-        change, so the selected step, the iterates, and the counts of every golden-section
-        solver change; the first interval reduction is no longer exactly 0.618.
+        subinterval, so a search makes one objective call fewer. The middle can sit anywhere
+        inside the bracket, so every later reduction also places its new sample at the golden
+        fraction of the larger subinterval beside the retained sample. This rule keeps the
+        minimizer of a unimodal line inside the interval for any spacing, and the spacing tends
+        to the golden one. A middle that is not interior keeps the default sectioning.
+        Tradeoff: the sampled steps change, so the selected step, the iterates, and the counts
+        of every golden-section solver change; the interval reductions are not exactly 0.618
+        until the spacing is golden.
     """
 
     max_iterations: int = 20
@@ -412,17 +417,43 @@ def golden_section_search(
         if not initial_step_too_large and right >= maximum:
             break
 
-    if options.reuse_bracket_point and left < middle < right:
-        # Keep the interior bracket sample. The new sample divides the larger subinterval at the
-        # golden fraction, so the pair has the golden spacing when middle already has it.
-        if middle - left >= right - middle:
-            new_step = middle - sectioning_ratio * (middle - left)
-            new_point, f_new = evaluate(new_step)
+    def golden_step_beside(kept: float) -> float:
+        """Return the step at the golden fraction of the larger subinterval beside ``kept``.
+
+        The kept sample splits the interval ``[left, right]`` into two subintervals. The new
+        step lies in the larger one, ``sectioning_ratio`` of its width away from ``kept``. For a
+        kept sample at a golden position this is the other golden position of the interval.
+        For any other position the two samples are still two ordered interior steps, and their
+        spacing tends to the golden one in later reductions.
+
+        Parameters
+        ----------
+        kept : float
+            Interior step whose value is known, ``left < kept < right``.
+
+        Returns
+        -------
+        float
+            New interior step.
+        """
+        if kept - left >= right - kept:
+            return float(kept - sectioning_ratio * (kept - left))
+        return float(kept + sectioning_ratio * (right - kept))
+
+    # With the option, sectioning keeps the interior bracket sample. Its position is arbitrary,
+    # so every reduction places the new sample beside the kept one, as the golden-section
+    # routine of Numerical Recipes (Press et al.) does, instead of at the fixed golden positions
+    # of the interval. The fixed positions assume a golden pair; with another pair the new
+    # sample can land on the wrong side of the kept one and discard the minimizer. A middle
+    # that is not interior keeps the default sectioning.
+    reuse_middle = options.reuse_bracket_point and left < middle < right
+    if reuse_middle:
+        new_step = golden_step_beside(middle)
+        new_point, f_new = evaluate(new_step)
+        if new_step < middle:
             intermediary_left, f_intermediary_left = new_step, f_new
             intermediary_right, f_intermediary_right = middle, f_middle
         else:
-            new_step = middle + sectioning_ratio * (right - middle)
-            new_point, f_new = evaluate(new_step)
             intermediary_left, f_intermediary_left = middle, f_middle
             intermediary_right, f_intermediary_right = new_step, f_new
         records.append(
@@ -462,7 +493,24 @@ def golden_section_search(
     for iteration in range(1, options.max_iterations + 1):
         if right - left <= sectioning_tolerance:
             break
-        if f_intermediary_left <= f_intermediary_right:
+        if reuse_middle:
+            # Discard the side beyond the higher sample. The lower sample stays interior and the
+            # new sample goes beside it, so the minimizer of a unimodal line stays bracketed.
+            if f_intermediary_left <= f_intermediary_right:
+                right, f_right = intermediary_right, f_intermediary_right
+                kept, f_kept = intermediary_left, f_intermediary_left
+            else:
+                left, f_left = intermediary_left, f_intermediary_left
+                kept, f_kept = intermediary_right, f_intermediary_right
+            evaluated_step = golden_step_beside(kept)
+            evaluated_point, evaluated_value = evaluate(evaluated_step)
+            if evaluated_step < kept:
+                intermediary_left, f_intermediary_left = evaluated_step, evaluated_value
+                intermediary_right, f_intermediary_right = kept, f_kept
+            else:
+                intermediary_left, f_intermediary_left = kept, f_kept
+                intermediary_right, f_intermediary_right = evaluated_step, evaluated_value
+        elif f_intermediary_left <= f_intermediary_right:
             right = intermediary_right
             f_right = f_intermediary_right
             intermediary_right = intermediary_left

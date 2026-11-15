@@ -1191,6 +1191,56 @@ def _keep_start(subproblem: OptimizationProblem) -> OptimizationResult:
 _keep_start.supports_infinite_objective = True  # type: ignore[attr-defined]
 
 
+def test_stationarity_simplex_controls_reach_the_verification_lp() -> None:
+    """The simplex controls of StationarityOptions set the pivot budget of the check LP.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective ``6e-7 * (x0 + x1)`` at the interior design (0, 0) has the gradient
+    infinity norm 6e-7, below the tolerance 1e-6, so the check passes. Its LP still needs
+    pivots to reach the direction of steepest descent, because the reduced costs ``-6e-7``
+    are material relative to the largest reduced cost. A pivot budget of zero therefore ends
+    the LP before an optimum, and the claim becomes STALLED. Invalid controls raise before
+    any solve.
+
+    Regression: Prevent the stationarity LP from ignoring the simplex controls of its options,
+    or from accepting an invalid pivot budget or pivot rule.
+    """
+    problem = OptimizationProblem(
+        lambda x: 6e-7 * (x[:, 0] + x[:, 1]),
+        [[0.0, 0.0]],
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=lambda x: np.full((len(x), 1), -1.0)),
+    )
+    statuses = {}
+    for budget in (100, 0):
+        result = penalty_barrier(
+            problem,
+            base_optimizer=_keep_start,
+            options=PenaltyOptions(
+                max_iterations=2,
+                stationarity=StationarityOptions(tolerance=1e-6, simplex_max_iterations=budget),
+            ),
+        )
+        statuses[budget] = result.status
+    assert statuses[100] is OptimizationStatus.CONVERGED
+    assert statuses[0] is OptimizationStatus.STALLED
+    assert "instead of an optimum" in result.message
+    with pytest.raises(ValueError, match="simplex_max_iterations"):
+        StationarityOptions(simplex_max_iterations=-1)
+    with pytest.raises(ValueError, match="simplex_tolerance"):
+        StationarityOptions(simplex_tolerance=0.0)
+    with pytest.raises(ValueError, match="simplex_pivot_rule"):
+        StationarityOptions(simplex_pivot_rule="steepest")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("design", "objective", "lower", "upper", "status"),
     [
@@ -3416,3 +3466,88 @@ def test_augmented_lagrangian_reuses_the_inner_start_and_endpoint_observations()
     assert all(record.reused_rows == 0 for record in fresh.history)
     assert fresh.counts.objective - reused.counts.objective == saved
     assert fresh.counts.constraints - reused.counts.constraints == saved
+
+
+def test_augmented_lagrangian_observation_reuse_answers_an_empty_inner_request() -> None:
+    """An inner request without rows gets an empty answer, with or without observation reuse.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A custom inner optimizer first asks the subproblem objective for zero design rows, a valid
+    batch, and then runs one quasi-Newton iteration. The problem has one inequality and one
+    equality, so the empty residual blocks need their known widths. The memo knows the answer
+    without a callback: no row is unknown. Both runs then agree bit for bit, because the empty
+    request changes no evaluated value.
+
+    Regression: Prevent the observation memo from failing on a zero-row request that the run
+    without reuse accepts.
+    """
+    empty_calls: list[str] = []
+
+    def objective(x: FloatArray) -> FloatArray:
+        """Return x0**2 + x1**2 per row and record an empty call.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            One value per row, shape (n_rows,).
+        """
+        if x.shape[0] == 0:
+            empty_calls.append("objective")
+        return x[:, 0] ** 2 + x[:, 1] ** 2
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.2, 0.3]],
+        Bounds([-2.0, -2.0], [2.0, 2.0]),
+        NonlinearConstraints(
+            inequality=lambda x: x[:, :1] - 0.8,
+            equality=lambda x: x[:, :1] + x[:, 1:] - 1.0,
+        ),
+    )
+    answers: list[tuple[int, ...]] = []
+
+    def inner(subproblem: OptimizationProblem) -> OptimizationResult:
+        """Ask for zero rows, then run one quasi-Newton iteration.
+
+        Parameters
+        ----------
+        subproblem : OptimizationProblem
+            Augmented-Lagrangian subproblem of one outer iteration.
+
+        Returns
+        -------
+        OptimizationResult
+            Result of the quasi-Newton iteration.
+        """
+        answers.append(np.asarray(subproblem.objective(np.empty((0, 2)))).shape)
+        return quasi_newton(subproblem, options=LocalOptions(max_iterations=1))
+
+    results = []
+    for reuse in (True, False):
+        empty_calls.clear()
+        results.append(
+            augmented_lagrangian(
+                problem,
+                inner_optimizer=inner,
+                options=AugmentedLagrangianOptions(max_iterations=2, reuse_observations=reuse),
+            )
+        )
+        if reuse:
+            assert not empty_calls
+    reused, fresh = results
+    assert answers and all(shape == (0,) for shape in answers)
+    assert reused.status is fresh.status
+    assert_array_equal(reused.point, fresh.point)

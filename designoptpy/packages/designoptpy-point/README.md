@@ -792,7 +792,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
 | Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
 | Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
-| Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
+| Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_max_iterations` (`100`), `simplex_tolerance` (`1e-10`), `simplex_pivot_rule` (`"dantzig"`) |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
 
 For Nelder-Mead and CMA-ES, the evaluation cap counts the objective rows plus the nonlinear constraint callback rows.
@@ -922,8 +922,9 @@ An affine function is a weighted sum of variables plus a constant.
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
 `SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), and `save_tableau` (default `True`).
 `save_tableau=False` retains no pivot records: `history` is empty, `n_iterations` still counts every pivot, and the pivots and the result do not change.
-SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too (`StationarityOptions.simplex_options`).
+SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too.
 The stationarity check exposes no pivot history, so it always solves its LP with `save_tableau=False`.
+`StationarityOptions` therefore takes only the three other controls, as `simplex_max_iterations`, `simplex_tolerance`, and `simplex_pivot_rule`, with the `SimplexOptions` defaults.
 `optimization_linear_programming` solves its recovered model with this simplex and accepts `SimplexOptions` as `options`.
 By default the simplex retains every pivot. It certifies its status with relative checks.
 HiGHS uses absolute tolerances, so at a small objective scale it can report a suboptimal vertex as optimal; for example, it returns x = 0 for `min -1e-8 * x` on [0, 1].
@@ -1195,7 +1196,7 @@ Callback cost:
   The two-probe formula adds `h_i h_j f_iijj / 4` to the truncation error, and its worst-case rounding error is about three times larger, so the default keeps the four corners.
 - `finite_difference_gradient`, `finite_difference_jacobian`, and `finite_difference_hessian` take a known value at `x` as `value_at_point` and then make no callback there.
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
-  Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
+  Modified Newton uses it when no derivative callback is supplied, `gradient_step` equals `hessian_step`, and `first_derivative_stencil` is `"three-point"`.
 
 Probe batches:
 
@@ -1242,7 +1243,7 @@ SLP, SQP, MMA, and penalty options also take `StationarityOptions` for the final
 
 How the check works:
 
-- The check solves a small LP with the Python `simplex` (`simplex_options`).
+- The check solves a small LP with the Python `simplex` (`simplex_max_iterations`, `simplex_tolerance`, `simplex_pivot_rule`).
   The LP minimizes `g @ d` over the directions with `norm(d, 1) <= radius` (default 1) that keep the active linearized constraints and do not leave the box at an active bound.
 - Inactive bounds do not truncate the direction, so a box narrower than the tolerance cannot certify a nonstationary design.
 - The claim passes when the descent rate `-(g @ d) / radius` of the LP direction is at most `tolerance * max(1, ||pg_0||_inf)`, with the projected gradient `pg_0` at the initial design.
@@ -1392,6 +1393,7 @@ Acceptance rules:
 
 - Golden-section search always evaluates its returned step and accepts it only when that value is strictly lower than the start value.
 - `GoldenSectionOptions.reuse_bracket_point=True` (default False) keeps the interior middle sample of the bracket as one sectioning point and evaluates only the other, at the golden fraction of the larger subinterval.
+  Each later reduction places its new sample the same way, beside the retained sample, so a middle at any position keeps the minimizer of a unimodal line inside the interval.
   A search then makes one objective call fewer, but its sampled steps, and so the iterates, counts, and possibly the status of the solver, change.
 - Armijo backtracking accepts a step at exact equality with the sufficient-decrease threshold.
 

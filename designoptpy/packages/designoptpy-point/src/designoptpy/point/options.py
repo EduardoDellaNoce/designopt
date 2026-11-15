@@ -322,8 +322,9 @@ class LocalOptions(ImmutableArrayRecord):
         Positive finite relative finite-difference step of the modified-Newton Hessian, one
         scalar or one value per design variable; default ``1e-4``. A second difference has
         rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
-        truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
-        takes the gradient from the Hessian probes and saves the gradient probes.
+        truncation error. When ``gradient_step`` and ``hessian_step`` are equal and
+        ``first_derivative_stencil`` is ``"three-point"``, modified Newton takes the gradient from
+        the Hessian probes and saves the gradient probes.
     hessian_from_gradient : bool
         False (default) estimates a missing modified-Newton Hessian from objective values with
         the second-order stencil, about ``2 n**2`` objective rows. True differences the supplied

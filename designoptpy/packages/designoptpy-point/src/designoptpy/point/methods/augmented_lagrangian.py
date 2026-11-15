@@ -48,7 +48,8 @@ objective value and the residuals of every design that one inner solve observed,
 accepted design. The inner start, which is the accepted design, and the returned design, which
 the inner solver evaluated, then need no new callback rows: up to one objective row and one row
 per nonlinear constraint callback fewer at each end of every outer iteration. A batched inner
-request with some known rows sends only the unknown rows. The reuse assumes a deterministic model
+request with some known rows sends only the unknown rows; a request without rows makes no
+callback. The reuse assumes a deterministic model
 whose callbacks treat their rows independently. Each record states the served rows in
 ``reused_rows``.
 
@@ -702,8 +703,18 @@ class _ObservationMemo:
         values, inequality, equality : FloatArray
             Objective values, shape (n_samples,), and residual rows, shapes
             (n_samples, n_inequalities) and (n_samples, n_equalities), in the order of the rows.
+            A request without rows gives these empty shapes without a callback.
         """
         rows = as_points(points, dimension=evaluator.problem.bounds.dimension)
+        if rows.shape[0] == 0:
+            # No row is unknown, so no callback runs. The residual widths come from the seeded
+            # observation of the accepted design, which every memo holds before its first use.
+            _, inequality_row, equality_row = next(iter(self.entries.values()))
+            return (
+                np.empty(0),
+                np.empty((0, inequality_row.size)),
+                np.empty((0, equality_row.size)),
+            )
         keys = [self.key(row) for row in rows]
         unknown = [index for index, key in enumerate(keys) if key not in self.entries]
         self.reused_rows += len(keys) - len(unknown)

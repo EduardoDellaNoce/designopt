@@ -1021,3 +1021,43 @@ def test_reused_bracket_point_saves_one_sectioning_sample() -> None:
     ]
     assert len(setup) == 1
     assert 1.0 < setup[0].step_size < 4.0 and setup[0].step_size != 2.0
+
+
+def test_reused_bracket_point_keeps_the_minimizer_of_an_unequal_bracket() -> None:
+    """Sectioning from a bracket middle at the interval center still finds the minimizer 1.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Along the parabola (t - 1)**2 from t = 0 with the maximum step 2, bracketing ends at
+    (0, 1, 2): the middle sits at the center of the interval, not at a golden position. A
+    tight sectioning tolerance runs many reductions. Each reduction must keep the retained
+    sample interior and place the new one beside it; the fixed golden positions put a new
+    sample on the wrong side of the retained one and discarded the minimizer near step 1.146.
+    Every sectioning interval must contain the minimizer, and both forms return step 1.
+
+    Regression: Prevent the bracket-reuse option from discarding the minimizer of a strictly
+    convex line when the bracket middle has no golden spacing.
+    """
+    for reuse in (False, True):
+        result = golden_section_search(
+            lambda point: float((point[0] - 1.0) ** 2),
+            [0.0],
+            [1.0],
+            2.0,
+            options=GoldenSectionOptions(
+                reuse_bracket_point=reuse, sectioning_relative_tolerance=1e-8, max_iterations=100
+            ),
+        )
+        assert result.converged
+        assert result.step_size == pytest.approx(1.0, abs=1e-7)
+        for record in result.iterations:
+            if record.search_type == "sectioning":
+                left, right = record.working_interval
+                assert left <= 1.0 <= right

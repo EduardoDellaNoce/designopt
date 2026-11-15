@@ -770,7 +770,8 @@ def _probe_outputs(
         [factor for descriptor in descriptors for _, factor in descriptor], dtype=np.float64
     )
     parts: list[list[FloatArray]] | None = None
-    retained_points: list[FloatArray] = []
+    # The retained probe rows of all batches, filled batch by batch.
+    retained_points = np.empty((count, center.size)) if options.retain_probes else None
     retained_metadata: list[object] = []
     for start in range(0, count, options.batch_size):
         stop = min(start + options.batch_size, count)
@@ -795,17 +796,18 @@ def _probe_outputs(
             if part and part[0].shape[1] != values.shape[1]:
                 raise ValueError("function output widths must remain stable between probe batches")
             part.append(values)
-        if options.retain_probes:
-            # Snapshot the metadata now: an adapter can reuse one mutable object per batch.
-            retained_points.append(points)
+        if retained_points is not None:
+            # Copy the batch rows and snapshot the metadata now: the callback can keep its input
+            # array and change it in a later call, and an adapter can reuse one mutable object.
+            retained_points[start:stop] = points
             retained_metadata.append(snapshot_value(metadata))
     assert parts is not None
     combined = tuple(np.vstack(part) for part in parts)
     evaluation = None
-    if options.retain_probes:
-        # One record holds the stacked probe rows; one batch keeps its metadata unwrapped.
+    if retained_points is not None:
+        # One record holds the probe rows; one batch keeps its metadata unwrapped.
         evaluation = CoefficientEvaluation(
-            np.vstack(retained_points),
+            retained_points,
             combined,
             retained_metadata[0] if len(retained_metadata) == 1 else tuple(retained_metadata),
         )

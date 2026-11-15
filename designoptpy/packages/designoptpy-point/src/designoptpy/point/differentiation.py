@@ -388,14 +388,18 @@ def _probe_design(
 ) -> FloatArray:
     """Return a copy of ``point`` with each listed coordinate moved by its offset.
 
-    Clipping of each moved coordinate removes a last-bit rounding of ``x_i + offset`` past a
-    bound. The other coordinates are inside the bounds already, so this gives the same design as
-    a clip of the whole vector at a constant cost per probe.
+    The probe equals ``bounds.clip`` of the whole moved design, bit for bit, at a constant cost
+    per probe. The caller passes ``point`` after one ``bounds.clip``, so the coordinates that the
+    probe does not move already hold their clipped values. The clip of a design inside the bounds
+    changes only the sign of a zero coordinate at a zero bound: ``numpy.clip`` returns the bound
+    when a value equals it, so ``-0.0`` at the bound ``0.0`` becomes ``0.0``. The function clips
+    each moved coordinate with the same rule. This clip also removes a last-bit rounding of
+    ``x_i + offset`` past a bound.
 
     Parameters
     ----------
     point : FloatArray
-        Design vector inside ``bounds``, shape (n_variables,).
+        Design vector inside ``bounds`` after ``bounds.clip``, shape (n_variables,).
     moves : tuple[tuple[int, float], ...]
         Pairs (coordinate, offset) of the probe; a Hessian mixed probe moves two coordinates.
     bounds : Bounds | None
@@ -410,7 +414,10 @@ def _probe_design(
     for index, offset in moves:
         value = design[index] + offset
         if bounds is not None:
-            value = min(max(value, bounds.lower[index]), bounds.upper[index])
+            # The comparisons of numpy.clip: a tie keeps the bound, also its zero sign.
+            lower, upper = bounds.lower[index], bounds.upper[index]
+            value = value if value > lower else lower
+            value = value if value < upper else upper
         design[index] = value
     return design
 
@@ -610,7 +617,8 @@ def finite_difference_jacobian(
         Scalar- or vector-valued callback to differentiate or evaluate, called with one design
         vector. With ``batched=True``, a callback that maps design rows, shape
         ``(n_rows, n_variables)``, to one output row per design, shape ``(n_rows, n_outputs)``,
-        or shape ``(n_rows,)`` for one output.
+        or shape ``(n_rows,)`` for one output. The function copies each output before its next
+        call, so the callback can return one reused output array.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -680,7 +688,9 @@ def finite_difference_jacobian(
 
     # Step 1: build one probe design per nonzero weight. A fixed coordinate has no probe and
     # keeps a zero derivative. The probe at offset 0 is the point itself; its difference from
-    # the base value is zero, so it needs no evaluation.
+    # the base value is zero, so it needs no evaluation. Each probe is a clipped design, so its
+    # unmoved coordinates come from the clipped point.
+    clipped_point = evaluation_point if bounds is None else bounds.clip(evaluation_point)[0]
     probes: list[tuple[int, float, FloatArray]] = []
     for index, (offsets, weights, _, step) in enumerate(stencils):
         if step == 0.0:
@@ -688,12 +698,14 @@ def finite_difference_jacobian(
         for offset, weight in zip(offsets, weights, strict=True):
             if weight != 0.0 and offset != 0.0:
                 probes.append(
-                    (index, weight, _probe_design(evaluation_point, ((index, offset),), bounds))
+                    (index, weight, _probe_design(clipped_point, ((index, offset),), bounds))
                 )
 
     # Step 2: evaluate the base value and the probes, one call per design or one call for all.
+    # Step 3 reads the values after all calls. A callback can return one reused output buffer,
+    # so each kept value is a copy taken before the next call.
     if batched:
-        known = None if value_at_point is None else _finite_vector(value_at_point)
+        known = None if value_at_point is None else _finite_vector(value_at_point).copy()
         rows = [design for _, _, design in probes]
         if known is None:
             rows.insert(0, evaluation_point)
@@ -707,8 +719,8 @@ def finite_difference_jacobian(
     else:
         initial = _finite_vector(
             function(evaluation_point) if value_at_point is None else value_at_point
-        )
-        values = [_finite_vector(function(design), initial.size) for _, _, design in probes]
+        ).copy()
+        values = [_finite_vector(function(design), initial.size).copy() for _, _, design in probes]
 
     # Step 3: form sum(w * (f - f0)) per column, then divide by h after the summation, so no
     # product of steps is formed. Overflow gives a derivative that is not finite; the check
@@ -1005,6 +1017,8 @@ def _second_order_sweep(
     # Step 1: build the distinct probe designs. Each design is keyed by its float64 bytes; adding
     # 0.0 maps -0.0 to 0.0, so equal coordinates give equal keys. The point itself has the
     # position -1. Each term holds the position of its design and its weights.
+    # Each probe is a clipped design, so its unmoved coordinates come from the clipped point.
+    clipped_point = evaluation_point if bounds is None else bounds.clip(evaluation_point)[0]
     designs: list[FloatArray] = []
     positions: dict[bytes, int] = {
         np.ascontiguousarray(evaluation_point + 0.0, dtype=np.float64).tobytes(): -1
@@ -1023,7 +1037,7 @@ def _second_order_sweep(
         int
             Index into the distinct designs, or -1 for the point itself.
         """
-        design = _probe_design(evaluation_point, moves, bounds)
+        design = _probe_design(clipped_point, moves, bounds)
         key = np.ascontiguousarray(design + 0.0, dtype=np.float64).tobytes()
         if key not in positions:
             positions[key] = len(designs)

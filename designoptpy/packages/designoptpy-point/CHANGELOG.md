@@ -139,6 +139,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   In a 20-variable gradient through `ObjectiveEvaluator`, one sweep took 1.0 ms instead of 5.2 ms.
   Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
   A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
+- `finite_difference_jacobian` copies the base value and each probe output before its next callback call.
+  Before, a callback that wrote every output into one reused array overwrote the earlier probe values, and the Jacobian came out zero.
+  Callbacks that return a new array for each call give the same derivatives as before.
 - New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
   Before, the check always used the default steps with one probe per call. The default keeps that behavior.
 - New option `two_probe_mixed_derivatives` (default False) in `LocalOptions` (modified Newton), `TrustRegionOptions`, and `DerivativePolicy` (SQP),
@@ -169,6 +172,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and `DerivativePolicy`, the new keyword `stencil` of `finite_difference_gradient` and `finite_difference_jacobian`, and the constant `TWO_POINT_GRADIENT_STEP` (`sqrt(eps)`).
   Before, every numerical first derivative used a three-point stencil with two probes per free variable.
   `"two-point"` uses a one-sided difference with one probe per free variable. The final stationarity checks and the Hessians keep three-point stencils.
+  Modified Newton takes the gradient from its Hessian stencil, at equal `gradient_step` and `hessian_step`, only for `"three-point"`; with `"two-point"` it makes its own gradient sweep.
   With the matching step, SLP on a three-variable problem with a sphere constraint fell from 129 to 81 objective rows and from 130 to 82 constraint rows, with the same 16 iterations and status.
   Tradeoff: the truncation error grows from `O(h**2)` to `O(h)`, so iterates, counts, and statuses near a tolerance can change.
 - New option `adaptive_initial_step` (default False) in `LocalOptions` (steepest descent and conjugate gradient) and `LimitedMemoryBFGSOptions`.
@@ -201,11 +205,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - New option `GoldenSectionOptions.reuse_bracket_point` (default False).
   Before, sectioning always evaluated two new interior samples and ignored the interior middle sample of the bracket.
   With the option, the middle sample is one sectioning point and one new sample divides the larger subinterval at the golden fraction, one objective call fewer per search.
-  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1076 objective rows and quasi-Newton from 564 to 532.
-  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change; in the same comparison, modified Newton ended with `STALLED` instead of `CONVERGED`.
+  Each later reduction places its new sample beside the retained sample in the same way, so a middle at any position keeps the minimizer inside the interval.
+  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1041 objective rows, quasi-Newton from 564 to 544, and modified Newton from 765 to 759, with the same statuses.
+  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change.
 - Result-signal change: `augmented_lagrangian` reuses known observations (decision LEV-17), with the new option `AugmentedLagrangianOptions.reuse_observations` (default True).
   Before, every inner solve evaluated its start, the accepted design whose values the outer loop held, and the outer loop evaluated the returned design again after the inner solver had evaluated it.
-  Now an observation memo of each inner solve answers both, and any repeated design, without a callback; a batched request sends only its unknown rows.
+  Now an observation memo of each inner solve answers both, and any repeated design, without a callback; a batched request sends only its unknown rows, and a request without rows gets empty values without a callback.
   `AugmentedLagrangianIteration.reused_rows` counts the served rows. On a two-variable problem with a circle constraint, the objective rows fell from 223 to 213 and the constraint rows from 220 to 210 over 5 outer iterations, with the same result.
   Under an evaluation budget a run can stop later. The reuse assumes a deterministic model with row-independent callbacks; set the option False for a model that can change between calls.
   `penalty_barrier` does not reuse observations yet; its subproblems evaluate every request.
@@ -230,6 +235,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   False retains no pivot records: `history` is empty, while `n_iterations` and the shared pivot budget still count every pivot. The pivots, the result, and every status do not change.
   With False, 10 programs with 30 variables and 20 rows took 0.140 s instead of 0.219 s, and 4 programs with 60 variables and 40 rows took 0.069 s instead of 0.184 s.
   The final stationarity check of the constrained methods exposes no pivot history, so it now always solves its LP with `save_tableau=False`; its statuses and values do not change.
+  Interface change: `StationarityOptions.simplex_options` is replaced by `simplex_max_iterations` (default 100), `simplex_tolerance` (default `1e-10`), and `simplex_pivot_rule` (default `"dantzig"`), the `SimplexOptions` defaults.
+  A `SimplexOptions` record carried `save_tableau`, which the check could not use. The default check does not change.
   Each pivot also no longer copies the tableau once more for its internal snapshot.
 - `PatternSearchOptions.batch_poll` (default False) evaluates each complete poll in one callback batch. It requires `complete_poll=True`.
   Before, every poll row was one callback call, also when the complete poll evaluated all rows anyway.
