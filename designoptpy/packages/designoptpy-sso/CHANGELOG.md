@@ -599,7 +599,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Component trimming reuses the full trial of a selected built-in hull proposal as its update. Before, the search read
   the trial membership through `ConvexHullRegion.trial_membership`, which discards its trial region, and the update of the
   selected proposal fitted the same rows and labels again. Now the search builds the trial region once, reads its labels
-  with `contains`, and keeps it with the best offers; a selected offer with a built trial needs no second fit. With
+  with `contains`, and keeps it with the best offers; a selected offer with a built trial needs no second fit. Every
+  other trial region is released as soon as the counts show that another built trial of its anchor class wins under the
+  first-tie rule, so at most two trial regions of a component stay in memory, whatever the number of proposals. With
   `keep_only_defining_evidence`, after a membership-cache hit, and after a shortcut membership, the full update runs as
   before. Regions, memberships, rankings, and counters do not change; only `apply_seconds` falls. In a hull trimming of
   150 rows in two 2-D components with reduced passes, the hull updates fall from 243 to 224 and the median run from 3.2 s
@@ -668,4 +670,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   For deterministic callbacks, optimizer, and witness search, the genetic decisions, designs, and costs are those of separate calls.
   Tradeoff: the run times and the work counters of the later runs no longer describe independent runs, and a run with fewer own group
   searches can report an assignment with an infeasible group as a search miss instead of certified infeasible (its cost is infinite either way).
+  The `cancellation` predicate of `CommonDesignOptions` is checked before each read of a stored answer. After a cancellation request, a run
+  reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
   In the drone family study (five runs per component), step 6 made 226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.

@@ -553,7 +553,8 @@ def optimize_component_product_family_metaheuristic_runs(
     rngs : Sequence[numpy.random.Generator | int | None]
         Generator of each run, in run order; the number of entries is the number of runs.
         Each entry is converted once with ``numpy.random.default_rng``. An empty sequence
-        validates the inputs and returns an empty tuple.
+        validates the inputs, the outer-search options included, calls no callback, and
+        returns an empty tuple.
     share_solved_assignments : bool, default=False
         Whether the runs share their solved assignments (see Notes). The genetic decisions,
         the selected assignments, the designs, and the costs stay the same for deterministic
@@ -633,6 +634,15 @@ def optimize_component_product_family_metaheuristic_runs(
     key is memoization. An optimizer or finder that draws random numbers, or a model that
     changes between calls, breaks this equality; keep the store off for them.
 
+    Cancellation is external control state, so the equality does not cover a run that receives
+    a cancellation request. The ``cancellation`` predicate of a :class:`CommonDesignOptions`
+    record is checked before each read of a stored answer. When it returns True, the request
+    reads no stored answer and continues as in an independent run: each group search that the
+    memo of the run does not hold returns its cancelled search miss. A run that read stored
+    answers before the request searched fewer groups itself, so it can then report a search
+    miss for an assignment that a separate call would still solve from its memo. A caller
+    finder that stops on its own cancellation is not deterministic; keep the store off for it.
+
     Tradeoff: the work records of later runs show fewer assignment evaluations, more cache
     hits, fewer common-design searches and ``subset_results``, and a smaller
     ``elapsed_seconds``, so the run times no longer describe independent runs. A run that reads
@@ -679,7 +689,9 @@ def optimize_component_product_family_metaheuristic_runs(
         return problem
 
     if not generators:
-        start_run()  # Validate the inputs; no run follows.
+        # Validate the inputs as a run does, without a callback call; no run follows.
+        start_run()
+        _genetic_options(metaheuristic, metaheuristic_options)
         return ()
     results: list[MetaheuristicFamilyResult] = []
     for run, generator in enumerate(generators):
@@ -696,6 +708,47 @@ def optimize_component_product_family_metaheuristic_runs(
             )
         )
     return tuple(results)
+
+
+def _genetic_options(
+    metaheuristic: AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None,
+    metaheuristic_options: AssignmentGeneticOptions | Mapping[str, object] | None,
+) -> AssignmentGeneticOptions | None:
+    """Resolve and validate the options of the outer search before any search starts.
+
+    Parameters
+    ----------
+    metaheuristic : AssignmentMetaheuristic | Callable[..., AssignmentMetaheuristicResult] | None
+        Outer search, or ``None`` for :func:`genetic_assignment_metaheuristic`.
+    metaheuristic_options : AssignmentGeneticOptions | Mapping[str, object] | None
+        Options of the built-in genetic algorithm, or keyword arguments of ``metaheuristic``.
+
+    Returns
+    -------
+    AssignmentGeneticOptions | None
+        Validated options of the built-in genetic algorithm when ``metaheuristic`` is ``None``.
+        ``None`` for a supplied metaheuristic, which receives ``metaheuristic_options`` as
+        keyword arguments.
+
+    Raises
+    ------
+    TypeError
+        If typed genetic options go to a supplied metaheuristic, or a mapping names an unknown
+        genetic option.
+    ValueError
+        If a built-in genetic option is invalid.
+    """
+    if metaheuristic is not None:
+        if isinstance(metaheuristic_options, AssignmentGeneticOptions):
+            raise TypeError(
+                "typed AssignmentGeneticOptions apply only to the default metaheuristic"
+            )
+        return None
+    if metaheuristic_options is None:
+        return AssignmentGeneticOptions()
+    if isinstance(metaheuristic_options, AssignmentGeneticOptions):
+        return metaheuristic_options
+    return AssignmentGeneticOptions(**cast(Any, dict(metaheuristic_options)))
 
 
 def _metaheuristic_run(
@@ -756,24 +809,17 @@ def _metaheuristic_run(
         """
         return problem.optimize(_assignment_from_labels(values, number_variants, lower, upper)).cost
 
-    if metaheuristic is None:
-        if metaheuristic_options is None:
-            genetic_options = AssignmentGeneticOptions()
-        elif isinstance(metaheuristic_options, AssignmentGeneticOptions):
-            genetic_options = metaheuristic_options
-        else:
-            genetic_options = AssignmentGeneticOptions(**cast(Any, dict(metaheuristic_options)))
+    genetic_options = _genetic_options(metaheuristic, metaheuristic_options)
+    if genetic_options is not None:
         outer_result = genetic_assignment_metaheuristic(
             objective, lower.copy(), upper.copy(), options=genetic_options, rng=generator
         )
     else:
-        if isinstance(metaheuristic_options, AssignmentGeneticOptions):
-            raise TypeError(
-                "typed AssignmentGeneticOptions apply only to the default metaheuristic"
-            )
         configurable_metaheuristic = cast(Callable[..., object], metaheuristic)
+        # _genetic_options rejected typed genetic options for a supplied metaheuristic.
+        keywords = cast(Mapping[str, object] | None, metaheuristic_options)
         raw_outer_result = configurable_metaheuristic(
-            objective, lower.copy(), upper.copy(), **dict(metaheuristic_options or {})
+            objective, lower.copy(), upper.copy(), **dict(keywords or {})
         )
         if not isinstance(raw_outer_result, AssignmentMetaheuristicResult):
             raise TypeError("metaheuristic must return AssignmentMetaheuristicResult")
@@ -957,7 +1003,9 @@ class _ComponentFamilyProblem:
         search miss can be retried. With :attr:`shared_subproblems`, a result that an earlier
         run of the same call stored there is reused next. It counts as one cache hit, and the
         memo of this run stores it, so ``assignment_results`` lists every conclusive
-        assignment that this run requested.
+        assignment that this run requested. The ``cancellation`` predicate of the witness-search
+        options is checked before that read. When it returns True, the request does not read the
+        store and continues as in an independent run.
 
         Parameters
         ----------
@@ -995,8 +1043,15 @@ class _ComponentFamilyProblem:
         if stored is not None:
             return stored
         shared = self.shared_subproblems
-        if shared is not None and assignment.groups in shared:
-            # An earlier run of this call solved the same problem for this assignment.
+        cancellation = None if search.options is None else search.options.cancellation
+        if (
+            shared is not None
+            and assignment.groups in shared
+            and not (cancellation is not None and cancellation())
+        ):
+            # An earlier run of this call solved the same problem for this assignment. After a
+            # cancellation request, the request takes the path of an independent run instead, so
+            # a group search that this run has not stored returns its cancelled search miss.
             memo.diagnostics.cache_hits += 1
             memo.store_subproblem(assignment, shared[assignment.groups])
             return shared[assignment.groups]

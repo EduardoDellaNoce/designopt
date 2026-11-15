@@ -1816,6 +1816,14 @@ def _component_trim_pass(
     the first lexicographic maximum of those five columns (:func:`_first_lexicographic_maximum`).
     This is the proposal that a loop over the proposals keeps under the first-tie rule, so the
     offers are the same. Only these at most two offers get a :class:`CutDiagnostics` record.
+    Only these offers read the region of their trial: the update of a selected offer reuses it,
+    and a measure of its record builds on it. So a trial that built its region (a hull trial)
+    keeps it only while no earlier built trial of its anchor class ranks at least as high and
+    no later one ranks higher. The counts of such a trial are computed
+    right after it for this test; they equal its row of the matrix. A selected offer with a
+    built region is therefore the trial that kept it, and the other trials release their
+    regions at once. At most two trial regions of a component stay in memory, whatever the
+    number of proposals.
     Every proposal still adds one to ``work.completed``. The built-in ranking records no
     unavailable geometry, so the reasons keep the order of the trials. A custom ``cut_cost``
     can read measures, so it keeps the loop that ranks each proposal right after its trial.
@@ -1995,6 +2003,9 @@ def _component_trim_pass(
                     stated = [None] * len(payloads)
                     trials = [None] * len(payloads)
                 else:
+                    # Position and ranking of the best kept trial with a built region, per anchor
+                    # class. Only this trial keeps its region (see Notes).
+                    best_built: dict[bool, tuple[int, tuple[int, ...]]] = {}
                     for candidate_index, cut in enumerate(payloads):
                         trial = _TrialRegion(
                             region,
@@ -2014,11 +2025,38 @@ def _component_trim_pass(
                             work,
                             proposal_cache,
                         )
-                        if decided is not None:
-                            kept.append(candidate_index)
-                            columns.append(decided[0])
-                            stated.append(decided[1])
-                            trials.append(trial)
+                        if decided is None:
+                            continue
+                        kept.append(candidate_index)
+                        columns.append(decided[0])
+                        stated.append(decided[1])
+                        trials.append(trial)
+                        if trial.result is None:
+                            continue
+                        # Release the region of a built trial as soon as a built trial of the
+                        # same anchor class ranks at least as high before it, or strictly
+                        # higher after it (first-tie rule of the selection below).
+                        keeps_anchor = (
+                            anchor is None
+                            or not inside_component[anchor, component]
+                            or bool(decided[0][anchor])
+                        )
+                        rank = tuple(
+                            _cut_counts(
+                                decided[0][:, None],
+                                combined_inside,
+                                viable,
+                                exclude,
+                                inside_component[:, component],
+                            )[0, _DEFAULT_CUT_RANKING_COLUMNS].tolist()
+                        )
+                        leader = best_built.get(keeps_anchor)
+                        if leader is not None and rank <= leader[1]:
+                            trials[-1] = None
+                        else:
+                            if leader is not None:
+                                trials[leader[0]] = None
+                            best_built[keeps_anchor] = (len(trials) - 1, rank)
                     memberships = (
                         np.column_stack(columns)
                         if columns
