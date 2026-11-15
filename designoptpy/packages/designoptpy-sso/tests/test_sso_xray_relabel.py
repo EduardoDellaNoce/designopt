@@ -141,3 +141,37 @@ def test_relabel_accepts_only_limit_and_activation_edits(edit: str) -> None:
         )
     with pytest.raises(ValueError):
         session.compute_relabeled_projections(rng=2)
+
+
+def test_activation_relabel_after_a_limit_relabel_keeps_the_limit_scope() -> None:
+    """Keep the scope ``"labels_and_limits"`` when a later relabel changes only the activation.
+
+    Returns
+    -------
+    None
+        Assertions protect the scope of the second relabel, its session record, the retained
+        deficits of the new limit, and the named model run.
+
+    Regression: an activation-only relabel of a limit relabel that reports the scope
+    ``"labels"``, which states that the deficits come from the model run, although they come
+    from the conversion with the edited limit.
+    """
+    domain = _domain(None, [0])
+    session = XRaySession(domain)
+    first = session.compute_projections(rng=1)
+    session.commit_result(first)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], upper=0.3)])
+    second = session.compute_relabeled_projections(rng=2)
+    session.commit_result(second)
+    domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], active=False)])
+
+    third = session.compute_relabeled_projections(rng=3)
+
+    assert third.relabel is not None and third.relabel.scope == "labels_and_limits"
+    assert third.relabel.model_configuration == first.producing_configuration
+    assert_array_equal(
+        third.projections[0].performance_deficit, second.projections[0].performance_deficit
+    )
+    session.commit_result(third)
+    relabel = session.session_record()["projection_relabel"]
+    assert isinstance(relabel, dict) and relabel["scope"] == "labels_and_limits"

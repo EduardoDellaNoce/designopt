@@ -635,7 +635,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change for a relabeled result: the new `XRayProjectionResult.relabel` record holds the scope (`"labels"`
   or `"labels_and_limits"`), the relabel generator state, and the inputs of the model run; `initial_rng_state`,
   `work_plan`, and the sample count and batch size of `evaluation_options` then describe that model run; the
-  performance normalization factor of the metadata is the factor of the new deficits. `session_record()` gains
+  performance normalization factor of the metadata is the factor of the new deficits. A relabel of a relabeled result
+  names the same model run, and once a relabel of the chain converted the deficits, the scope stays
+  `"labels_and_limits"`, also after a later activation-only edit. `session_record()` gains
   `projection_relabel`. Every result now records `producing_quantities`, the quantity records of its labels. A relabeled
   result is never copied by `reuse_unchanged_projections`. With the `"random"` marker criterion, a relabel draws new
   markers from `rng`. For 8 variables, 28 pairs, and 84,000 samples, a relabel after a limit edit takes 0.084 s and no

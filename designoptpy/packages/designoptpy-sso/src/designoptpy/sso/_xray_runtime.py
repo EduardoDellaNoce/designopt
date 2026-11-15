@@ -265,7 +265,9 @@ class XRayRelabelRecord(ImmutableArrayRecord):
         ``"labels"``: the performance deficits of the model run are labeled again with the
         current activation, requirement space, and marker criterion. ``"labels_and_limits"``:
         the retained raw performance measures are first converted again with the current
-        quantity limits.
+        quantity limits, by this relabel or by an earlier relabel of the same chain. A later
+        activation-only relabel keeps this scope, because its deficits are no longer those of
+        the model run.
     initial_rng_state : Mapping[str, object]
         State of the relabel generator before its first draw. Only the ``"random"`` marker
         criterion draws from it.
@@ -1375,6 +1377,10 @@ class XRaySession:
         and stays unverifiable, as in every freshness check. Update Plot draws new samples; a
         relabel keeps the earlier samples and their generator state. The ``"random"`` marker
         criterion draws new markers from ``rng``.
+
+        A relabel of a relabeled result names the same model run. Once a relabel of the chain
+        converted the deficits, the scope stays ``"labels_and_limits"``, also after a later
+        activation edit only, because the retained deficits then come from that conversion.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
@@ -1487,7 +1493,11 @@ class XRaySession:
             producing_configuration=producing_configuration,
             producing_quantities=current,
             relabel=XRayRelabelRecord(
-                "labels_and_limits" if conversion is not None else "labels",
+                # Deficits converted by an earlier relabel of the chain stay converted.
+                "labels_and_limits"
+                if conversion is not None
+                or (retained.relabel is not None and retained.relabel.scope == "labels_and_limits")
+                else "labels",
                 relabel_state,
                 retained.producing_configuration
                 if retained.relabel is None
