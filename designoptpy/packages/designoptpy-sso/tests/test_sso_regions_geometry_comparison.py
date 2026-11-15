@@ -14,6 +14,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
 from designoptpy.sso import (
     BoundingBoxRegion,
@@ -644,6 +645,82 @@ def test_equal_hull_descriptions_compare_as_exact_zero_within_the_solve_limit() 
         first, second, policy=GeometryWorkPolicy(maximum_linear_programs=6)
     )
     assert allowed == GeometryEvidence(0.0, True, "complete")
+
+
+def test_shared_hull_vertices_need_no_distance_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solver failure at a shared vertex cannot make a partly shared comparison unavailable.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Fixture that replaces SciPy's ``linprog`` for this test and restores it afterwards.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the distance proof from solving a program for a source vertex that
+    equals a target vertex, so that its solver failure reports ``arithmetic-unavailable``, and
+    prevents the skip from relaxing the planned-vertex work limit.
+
+    The two triangles share the vertices ``(0.2, 0.2)`` and ``(0.8, 0.2)``. Their apexes are
+    ``(0.5, 0.9)`` and ``(0.5, 0.7)``. The lower apex lies inside the higher triangle, and the
+    higher apex has the L-infinity distance 0.2 from the lower triangle, so the change is 0.2.
+    The injected solver fails every program of the source vertex ``(0.2, 0.2)``. The third
+    triangle, ``other``, does not hold that vertex, so its comparison needs the failing program
+    and reports ``arithmetic-unavailable``. The symmetric comparison plans six programs and the
+    containment test plans three, also for the skipped vertices, so the budgets five and two
+    bind.
+    """
+    from scipy import optimize
+
+    solve = optimize.linprog
+
+    def fail_at_shared_vertex(
+        *args: object, b_ub: FloatArray, **kwargs: object
+    ) -> optimize.OptimizeResult:
+        """Fail the program of the source vertex ``(0.2, 0.2)``; solve every other program.
+
+        Parameters
+        ----------
+        *args : object
+            Positional arguments of ``linprog``.
+        b_ub : FloatArray
+            Inequality right-hand side, the source vertex followed by its negation.
+        **kwargs : object
+            Other keyword arguments of ``linprog``.
+
+        Returns
+        -------
+        scipy.optimize.OptimizeResult
+            A failed result for the shared vertex, else the result of ``linprog``.
+        """
+        if np.array_equal(b_ub[: b_ub.size // 2], [0.2, 0.2]):
+            return optimize.OptimizeResult(success=False, fun=np.nan)
+        return solve(*args, b_ub=b_ub, **kwargs)
+
+    monkeypatch.setattr(optimize, "linprog", fail_at_shared_vertex)
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    high = ConvexHullRegion.fit(domain, [[0.2, 0.2], [0.8, 0.2], [0.5, 0.9]], [True] * 3)
+    low = ConvexHullRegion.fit(domain, [[0.2, 0.2], [0.8, 0.2], [0.5, 0.7]], [True] * 3)
+    other = ConvexHullRegion.fit(domain, [[0.1, 0.1], [0.8, 0.2], [0.5, 0.7]], [True] * 3)
+
+    evidence = geometry_change_evidence(high, low)
+    assert evidence.status == "complete"
+    assert evidence.change == pytest.approx(0.2, abs=1e-9)
+    assert geometry_is_subset(low, high)
+    assert geometry_change_evidence(high, other).status == "arithmetic-unavailable"
+
+    limited = geometry_change_evidence(
+        high, low, policy=GeometryWorkPolicy(maximum_linear_programs=5)
+    )
+    assert limited.status == "work-limit"
+    with pytest.raises(GeometryUnavailableError, match="maximum_linear_programs"):
+        geometry_is_subset(low, high, policy=GeometryWorkPolicy(maximum_linear_programs=2))
+    assert geometry_is_subset(low, high, policy=GeometryWorkPolicy(maximum_linear_programs=3))
 
 
 def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() -> None:
