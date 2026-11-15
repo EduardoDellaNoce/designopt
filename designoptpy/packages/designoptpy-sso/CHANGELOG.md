@@ -393,11 +393,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The 2-D and 3-D renderers now run as two private steps, grid classification and drawing.
 - Add `batch_across_pairs` (default `False`) to `evaluate_selective_projection` and `plot_selective_projection`.
   Before, every pair made at least one evaluator call. Now `True` draws the rows of all pairs first, in pair order,
-  evaluates them in batches that span pairs, classifies them once, and splits them by pair.
+  evaluates them in batches that span pairs, splits the evaluated rows by pair, and classifies each pair by itself,
+  so a scoring policy receives the rows of one pair. An empty pair selection returns an empty tuple, as in the default.
   The default keeps one pair at a time. The option requires a row-independent evaluator. Tradeoffs: with the
   `"random"` marker criterion the random stream and the markers change; the metadata of a pair becomes a row slice of
-  the combined evaluation; the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of 3,000
-  rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains nothing.
+  the combined evaluation, and every pair refers to one shared read-only record of the combined metadata
+  (`source_evaluation_metadata`); the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of
+  3,000 rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains
+  nothing.
   The X-Ray session keeps its per-pair loop.
 - Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
   `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every

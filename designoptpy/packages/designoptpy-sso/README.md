@@ -1465,8 +1465,8 @@ Projection records:
 - `maximum_total_samples`, default 2,000,000, caps the pairs times `number_samples` and raises `ValueError` before any sample is drawn. `None` removes the cap.
 - `retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics. The raw measures and deficits are then unavailable.
 - `plot_selective_projection` draws them and returns a `SelectiveProjectionPlotResult`: the figure, its axes, the records, the effective options, and the generator's initial state.
-- `batch_across_pairs=True` (default `False`) draws the rows of all pairs first, evaluates them in batches that span pairs, and splits the classified rows by pair. It needs fewer evaluator calls, which helps a model with a fixed cost per call.
-  It requires a row-independent evaluator. The samples stay the same with the default `"worst"` marker; the `"random"` marker draws then follow all sample draws, so they change. The metadata of a pair is then a row slice of the combined evaluation.
+- `batch_across_pairs=True` (default `False`) draws the rows of all pairs first, evaluates them in batches that span pairs, splits the evaluated rows by pair, and classifies each pair by itself. It needs fewer evaluator calls, which helps a model with a fixed cost per call.
+  It requires a row-independent evaluator. The samples stay the same with the default `"worst"` marker; the `"random"` marker draws then follow all sample draws, so they change. The metadata of a pair is then a row slice of the combined evaluation. Every pair refers to one shared read-only record of the combined metadata, so it is retained once.
 
 Projection colors show performance, physical feasibility, and model rejection separately. They are not the Omega acceptance set.
 For the same rows, changing Omega does not change these masks or performance scores.

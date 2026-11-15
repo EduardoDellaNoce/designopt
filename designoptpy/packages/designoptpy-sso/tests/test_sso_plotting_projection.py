@@ -256,6 +256,155 @@ def test_cross_pair_batches_keep_the_projection_evidence_with_fewer_calls() -> N
         np.testing.assert_array_equal(batched.requirement_violated, single.requirement_violated)
 
 
+@pytest.mark.parametrize("dimension", [3, 4])
+def test_cross_pair_batches_retain_the_combined_metadata_once(dimension: int) -> None:
+    """All pairs share one snapshot of the combined metadata, so its rows are kept once.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables. Three and four variables give three and six pairs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents every pair from keeping its own copy of the combined metadata,
+    which made the retained metadata rows grow with the square of the pair count.
+
+    The model metadata has one ``performance_measure`` row per evaluated design. The
+    distinct retained source snapshots must hold each evaluated row once. Each pair must
+    also keep the measure rows of its own samples.
+    """
+    box = Box(np.zeros(dimension), np.ones(dimension))
+    projections = evaluate_selective_projection(
+        _analytic, box, box, number_samples=4, rng=3, batch_across_pairs=True
+    )
+    sources = {
+        id(source): source
+        for source in (
+            projection.evaluation_metadata["source_evaluation_metadata"]
+            for projection in projections
+        )
+    }
+    retained_rows = sum(len(source.metadata["performance_measure"]) for source in sources.values())
+    assert retained_rows == 4 * len(projections)
+    for projection in projections:
+        np.testing.assert_array_equal(
+            projection.performance_measure, 2 * projection.samples[:, :1] + 3
+        )
+
+
+def test_cross_pair_batches_score_each_pair_with_its_own_rows() -> None:
+    """A scorer that depends on the rows it receives gives the same scores in both modes.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents cross-pair batching from passing the rows of all pairs to one
+    scorer call, which changes the scores of a custom scorer.
+
+    Every row violates its one requirement by 1. The scorer divides each violation by the
+    sum over its rows. Two rows per pair therefore give the score 0.5 for each row.
+    """
+
+    def violated(samples: np.ndarray) -> DesignEvaluation:
+        """Return a violation of 1 and no physical requirements for each row.
+
+        Parameters
+        ----------
+        samples : numpy.ndarray
+            Finite design rows.
+
+        Returns
+        -------
+        DesignEvaluation
+            One performance column of ones and an empty physical matrix.
+        """
+        return DesignEvaluation(np.ones((len(samples), 1)), np.empty((len(samples), 0)))
+
+    def share_of_rows(deficits: np.ndarray, weights: np.ndarray) -> np.ndarray:
+        """Return each violation divided by the sum of the violations of the received rows.
+
+        Parameters
+        ----------
+        deficits : numpy.ndarray
+            Nonnegative violations of the bad rows, one row per design.
+        weights : numpy.ndarray
+            One weight per requirement. Unused by this scorer.
+
+        Returns
+        -------
+        numpy.ndarray
+            One score per received row.
+        """
+        del weights
+        return deficits[:, 0] / deficits[:, 0].sum()
+
+    box = Box(np.zeros(3), np.ones(3))
+    for batch in (False, True):
+        projections = evaluate_selective_projection(
+            violated,
+            box,
+            box,
+            number_samples=2,
+            rng=1,
+            performance_scoring=DeficitScoringPolicy(score_bad=share_of_rows),
+            batch_across_pairs=batch,
+        )
+        assert len(projections) == 3
+        for projection in projections:
+            np.testing.assert_array_equal(projection.score, [0.5, 0.5])
+
+
+@pytest.mark.parametrize("batch_across_pairs", [False, True])
+@pytest.mark.parametrize("dimension, desired_pairs", [(3, ()), (1, None)])
+def test_empty_pair_selection_returns_no_projections(
+    batch_across_pairs: bool, dimension: int, desired_pairs: tuple[tuple[int, int], ...] | None
+) -> None:
+    """An empty pair selection returns an empty tuple in both batching modes.
+
+    Parameters
+    ----------
+    batch_across_pairs : bool
+        Whether evaluator batches can span pairs.
+    dimension : int
+        Number of design variables.
+    desired_pairs : tuple of tuple of int or None
+        An explicit empty selection, or ``None`` for all pairs of one variable, which are none.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents cross-pair batching from raising ``ValueError`` when it evaluates
+    an empty combined sample matrix.
+    """
+    box = Box(np.zeros(dimension), np.ones(dimension))
+    assert (
+        evaluate_selective_projection(
+            BatchEvaluator(),
+            box,
+            box,
+            desired_pairs=desired_pairs,
+            batch_across_pairs=batch_across_pairs,
+        )
+        == ()
+    )
+
+
 def test_invalid_projection_layout_fails_before_evaluation() -> None:
     """Invalid layout controls never trigger expensive model work.
 
