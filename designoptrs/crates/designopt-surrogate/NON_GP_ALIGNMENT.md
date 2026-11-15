@@ -53,8 +53,8 @@ Fit validates mutable options again. Solver, bound, loss, and recovery semantics
 
 ## Hierarchical stepwise regression
 
-`StepwiseLinearOptions` contains `p_enter`, `p_remove`, `upper`, and `retain_history`.
-Defaults are 0.05, 0.10, interactions, and false.
+`StepwiseLinearOptions` contains `p_enter`, `p_remove`, `upper`, `retain_history`, `workers`, and `screening`.
+Defaults are 0.05, 0.10, interactions, false, one worker, and `StepwiseScreening::Refit`.
 Require `0 < p_enter < p_remove < 1`.
 The former feature-count, direction, cross-validation, and tolerance controls are removed.
 
@@ -74,10 +74,19 @@ Skip tests without positive q or residual degrees of freedom. Undefined tests do
 The F survival probability uses the regularized incomplete beta function with a converged continued fraction.
 A numerical probability failure raises an error rather than changing the selection decision.
 
+With `StepwiseScreening::Projection`, a step does not fit every trial model.
+It factors the current weighted design `X = QR` once and keeps the residual `e` of the current fit.
+An addition of column `c` scores the reduction `(q'e)^2`, where `q` is the normalized part of `c` orthogonal to `Q`.
+A removal of column `j` scores the increase `beta_j^2 / [(X'X)^-1]_jj`.
+For a full-rank design, these are the exact squared-error changes, so only rounding separates them from refits.
+The best scored candidate is then fit by SVD, and that fit's p-value decides the move and enters the history.
+A candidate whose orthogonal part is at most `sqrt(EPSILON)` times its column norm is fit by SVD instead.
+
 `selected_terms(output)` lists zero-based coordinate indices per selected term.
 `coefficients(output)` gives the intercept followed by coefficients in selected-term order.
 `term_names(output)` supplies names such as x1 and x1:x2.
 Diagnostics retain actual least-squares counts and optional accepted-step p-values.
+`screening_projections` counts the candidates that projection screening scored without an SVD fit.
 Greedy F-tests do not guarantee a globally best subset. Noise-free data can admit roundoff-level coefficients.
 
 ## Random-feature epsilon-insensitive regression

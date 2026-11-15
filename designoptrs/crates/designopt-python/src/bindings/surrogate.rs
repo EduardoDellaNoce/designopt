@@ -9,9 +9,9 @@ use designopt_surrogate::{
     NeuralNetworkSurrogate, NonlinearOptions, NonlinearSurrogate, PolynomialOptions,
     PolynomialSurrogate, Prediction, PredictionModel, RadialBasis, RadialBasisOptions,
     RadialBasisSurrogate, RadialTail, RegressionKernel, RegressionTreeOptions,
-    RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate, StepwiseUpper,
-    SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel, TrainableModel,
-    TrainingData, UncertaintyKind,
+    RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate, StepwiseScreening,
+    StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
+    TrainableModel, TrainingData, UncertaintyKind,
 };
 use designopt_surrogate::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
@@ -464,6 +464,17 @@ pub(super) fn construct(
                                 _ => {
                                     return Err(PyValueError::new_err(
                                         "upper must be linear or interactions",
+                                    ));
+                                }
+                            }
+                        }
+                        "screening" => {
+                            settings.screening = match value.extract::<String>()?.as_str() {
+                                "refit" => StepwiseScreening::Refit,
+                                "projection" => StepwiseScreening::Projection,
+                                _ => {
+                                    return Err(PyValueError::new_err(
+                                        "screening must be refit or projection",
                                     ));
                                 }
                             }

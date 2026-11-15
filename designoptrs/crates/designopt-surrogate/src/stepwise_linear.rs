@@ -2,13 +2,18 @@
 //!
 //! Start with an intercept. Add significant terms before considering removals.
 //! Fit on raw coordinates by weighted minimum-norm least squares. Interactions require both main effects.
+//!
+//! Each step scores every eligible candidate term by a partial F-test and then decides one move.
+//! The default screening fits every trial model by singular value decomposition (SVD).
+//! Projection screening scores the candidates from a QR basis of the current design and refits only the
+//! best candidate by SVD; see [`StepwiseScreening`].
 
 use crate::linalg::least_squares;
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
 use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
-use nalgebra::DMatrix;
+use nalgebra::{DMatrix, DVector};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +27,48 @@ pub enum StepwiseUpper {
     Interactions,
 }
 
+/// How one stepwise step scores its candidate terms before it decides a move.
+///
+/// Behavior: both modes compare the same partial F-tests in the same candidate order. In both modes, a move is
+/// accepted only on the p-value of a singular value decomposition (SVD) least-squares fit of the new model.
+/// The modes differ in how they score the candidates that rank the moves.
+///
+/// - `Refit` (the default) fits every trial model by SVD. One trial costs about `n * t^2` operations for `n`
+///   rows and `t` terms. `least_squares_fits` counts every trial.
+/// - `Projection` keeps a thin QR basis `Q` of the current weighted design `X = QR`, the current residual `e`,
+///   and the diagonal of `(X'X)^-1`. It scores the addition of a column `c` by the squared-error reduction
+///   `(q'e)^2`, where `q` is the normalized part of `c` that is orthogonal to `Q`. It scores the removal of
+///   column `j` by the squared-error increase `beta_j^2 / [(X'X)^-1]_jj`, the downdate formula. One score costs
+///   about `n * t` operations. The best scored candidate is then refit by SVD, and the refit p-value decides
+///   the move, on either side of `p_enter` or `p_remove`. `screening_projections` counts the scored candidates,
+///   and `least_squares_fits` counts the SVD fits.
+///
+/// A candidate column is nearly dependent when its part orthogonal to the other columns of its model is at most
+/// `sqrt(f64::EPSILON)` times its column norm. For a removal, that part has the squared norm
+/// `1 / [(X'X)^-1]_jj`. Projection screening refits a nearly dependent candidate by SVD, as `Refit` does,
+/// because rounding dominates its projection. It also refits every candidate of a step whose current design
+/// has no QR basis: an SVD rank below the column count or a nonfinite factor.
+///
+/// Theory: for a design of full column rank, the squared error of the model with one more or one less column
+/// differs from the current squared error by exactly these two terms, so screened and refit p-values are equal
+/// in exact arithmetic. The rank of a screened model is the current rank plus or minus one. In floating point,
+/// the screened p-values differ from the refit ones by rounding.
+///
+/// Tradeoff: the screening needs much less work, but its selection is not guaranteed to be the `Refit` selection.
+/// When two candidates have nearly equal p-values, the screening can rank the other one first. When that
+/// near tie lies at `p_enter` or `p_remove`, the selected terms can differ from `Refit`. When the current model
+/// already fits the response to rounding, every p-value is rounding noise, and the two modes can add different
+/// spurious terms. Every accepted coefficient, rank, squared error, and history p-value still comes from an SVD
+/// fit, so a selection that matches `Refit` has bit-identical coefficients and history.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StepwiseScreening {
+    /// Fit every trial model by SVD least squares.
+    #[default]
+    Refit,
+    /// Score candidates from a QR basis of the current design, and refit only the best candidate by SVD.
+    Projection,
+}
+
 /// Strict entry/removal thresholds. Require `0 < p_enter < p_remove < 1`.
 #[derive(Debug, Clone)]
 pub struct StepwiseLinearOptions {
@@ -30,12 +77,18 @@ pub struct StepwiseLinearOptions {
     pub upper: StepwiseUpper,
     /// Retain accepted add/remove terms and their partial F-test p-values.
     pub retain_history: bool,
-    /// Threads for the trial fits of one step. Default: one, the serial fits on the calling thread.
+    /// Threads for the trial scores of one step. Default: one, the serial scores on the calling thread.
     ///
     /// The selected terms, the coefficients, the counts, and the first error do not depend on the worker count,
-    /// because the probabilities are compared in candidate order after the fits. A trial fit is one small least
-    /// squares, so several workers pay only for many rows or many candidate terms.
+    /// because the probabilities are compared in candidate order after the scores. A trial fit is one small least
+    /// squares, so several workers pay only for many rows or many candidate terms. A projection score is
+    /// smaller still.
     pub workers: WorkerCount,
+    /// How each step scores its candidates. Default: [`StepwiseScreening::Refit`], one SVD fit per candidate.
+    ///
+    /// [`StepwiseScreening::Projection`] scores the candidates from a QR basis and refits only the best one.
+    /// Its selection can differ from the default at a near tie at a threshold; see [`StepwiseScreening`].
+    pub screening: StepwiseScreening,
 }
 
 impl Default for StepwiseLinearOptions {
@@ -46,6 +99,7 @@ impl Default for StepwiseLinearOptions {
             upper: StepwiseUpper::Interactions,
             retain_history: false,
             workers: WorkerCount::ONE,
+            screening: StepwiseScreening::Refit,
         }
     }
 }
@@ -59,6 +113,7 @@ pub enum StepwiseAction {
 }
 
 /// Accepted partial F-test evidence. A term contains one or two zero-based coordinate indices.
+/// The p-value comes from the SVD fit of the accepted model, with either screening.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseTrial {
     pub action: StepwiseAction,
@@ -71,18 +126,28 @@ pub struct StepwiseTrial {
 pub struct StepwiseOutputDiagnostics {
     pub selected_terms: Vec<Vec<usize>>,
     pub accepted_moves: usize,
+    /// SVD least-squares fits: the intercept fit, every trial that was fit by SVD, and with
+    /// [`StepwiseScreening::Projection`] each refit of a best scored candidate.
     pub least_squares_fits: usize,
+    /// Candidates scored from the QR basis of [`StepwiseScreening::Projection`]: additions by projection and
+    /// removals by the downdate formula. A candidate that falls back to an SVD fit counts only as a fit.
+    /// Always zero with [`StepwiseScreening::Refit`].
+    pub screening_projections: usize,
+    /// Numerical rank of the final SVD fit.
     pub rank: usize,
+    /// Weighted squared residual of the final SVD fit.
     pub squared_error: f64,
     pub history: Option<Vec<StepwiseTrial>>,
 }
 
-/// Actual scalar least-squares fits, finite-row counts, and elapsed time from a complete fit.
+/// Actual scalar least-squares fits, screening projections, finite-row counts, and elapsed time from a complete fit.
+/// The two work counts are the sums of the per-output counts.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct StepwiseLinearDiagnostics {
     pub accepted_rows: usize,
     pub discarded_rows: usize,
     pub least_squares_fits: usize,
+    pub screening_projections: usize,
     pub outputs: Vec<StepwiseOutputDiagnostics>,
     pub elapsed_seconds: f64,
 }
@@ -93,15 +158,41 @@ struct StepwiseFit {
     coefficients: Array1<f64>,
 }
 
+/// Squared error and numerical rank of one weighted least-squares model: the inputs of a partial F-test.
+#[derive(Debug, Clone, Copy)]
+struct ModelEvidence {
+    squared_error: f64,
+    rank: usize,
+}
+
 struct LeastSquaresFit {
     squared_error: f64,
     rank: usize,
     coefficients: Array1<f64>,
 }
 
+impl LeastSquaresFit {
+    /// Return the squared error and the rank of this fit.
+    fn evidence(&self) -> ModelEvidence {
+        ModelEvidence {
+            squared_error: self.squared_error,
+            rank: self.rank,
+        }
+    }
+}
+
+/// Partial F-test score of one candidate move in one step.
+struct Trial {
+    /// Upper-tail probability of the partial F-test, or NaN for an untestable comparison.
+    probability: f64,
+    /// The SVD fit of the trial model, or None for a candidate that projection screening scored.
+    fit: Option<LeastSquaresFit>,
+}
+
 /// Per-output hierarchical stepwise regression on finite sample-major designs and responses.
 /// Partial F-tests compare nested weighted least-squares models. The intercept always remains.
 /// Positive-weight observations determine residual degrees of freedom. Rank-deficient additions are skipped.
+/// `options.screening` chooses SVD refits or projection scores for the candidates of each step.
 /// Greedy significant-term selection need not identify the globally best model. Uncertainty is unavailable.
 #[derive(Debug, Clone, Default)]
 pub struct StepwiseLinearSurrogate {
@@ -169,8 +260,10 @@ impl TrainableModel for StepwiseLinearSurrogate {
 
     /// Scale each raw design/response row by sqrt(weight), then compare nested models by partial F-tests.
     /// Zero-weight rows do not supply residual degrees of freedom. Errors preserve the last complete fitted state.
-    /// Each step fits every eligible trial model first, on `options.workers` threads, and then compares the
+    /// Each step scores every eligible trial model first, on `options.workers` threads, and then compares the
     /// probabilities in candidate order. Ties keep the first candidate, and the first error in candidate order returns.
+    /// With `options.screening` set to Projection, the best scored candidate is refit by SVD, and its refit
+    /// p-value decides the move.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -205,6 +298,7 @@ impl TrainableModel for StepwiseLinearSurrogate {
             accepted_rows: data.samples.nrows(),
             discarded_rows: data.discarded_rows,
             least_squares_fits: 0,
+            screening_projections: 0,
             outputs: Vec::new(),
             elapsed_seconds: 0.0,
         };
@@ -215,11 +309,20 @@ impl TrainableModel for StepwiseLinearSurrogate {
             let target = DMatrix::from_fn(response.len(), 1, |i, _| roots[i] * response[i]);
             let mut terms: Vec<Vec<usize>> = Vec::new();
             let mut fits = 1;
+            let mut projections = 0;
             let mut current = fit_terms(&columns, &target, &terms)?;
             let mut visited = BTreeSet::from([Vec::<Vec<usize>>::new()]);
             let mut history = self.options.retain_history.then(Vec::new);
             let mut accepted_moves = 0;
             loop {
+                // Projection screening scores the candidates of this step from a QR basis of the current design.
+                // Without a basis, every candidate is fit by SVD.
+                let basis = match self.options.screening {
+                    StepwiseScreening::Refit => None,
+                    StepwiseScreening::Projection => {
+                        ProjectionBasis::new(&columns, &target, &terms, &current)
+                    }
+                };
                 // Add the first smallest significant term. Interactions require both linear parents.
                 let additions: Vec<&Vec<usize>> = candidates
                     .iter()
@@ -228,96 +331,138 @@ impl TrainableModel for StepwiseLinearSurrogate {
                             && (term.len() <= 1 || term.iter().all(|&j| terms.contains(&vec![j])))
                     })
                     .collect();
-                // Each trial fit reads only the weighted columns and the current terms, so the fits are independent.
+                // Each trial reads only the weighted columns, the current model, and the basis, so the trials are
+                // independent.
                 let trials = try_map_ordered(workers, &additions, |_, term| {
-                    let mut expanded = terms.clone();
-                    expanded.push((*term).clone());
-                    let trial = fit_terms(&columns, &target, &expanded)?;
-                    let probability = partial_f_probability(&current, &trial, observations)?;
-                    Ok::<_, DesignOptError>((probability, trial))
+                    let basis = basis.as_ref();
+                    score_addition(
+                        &columns,
+                        &target,
+                        &terms,
+                        &current,
+                        basis,
+                        term,
+                        observations,
+                    )
                 })?;
-                fits += additions.len();
-                let mut best_add: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
-                for (term, (probability, trial)) in additions.into_iter().zip(trials) {
-                    if probability.is_finite()
+                count_trials(&trials, &mut fits, &mut projections);
+                let mut best_add: Option<(&Vec<usize>, Trial)> = None;
+                for (term, trial) in additions.into_iter().zip(trials) {
+                    if trial.probability.is_finite()
                         && best_add
                             .as_ref()
-                            .is_none_or(|(best, _, _)| probability < *best)
+                            .is_none_or(|(_, best)| trial.probability < best.probability)
                     {
-                        best_add = Some((probability, term.clone(), trial));
+                        best_add = Some((term, trial));
                     }
                 }
-                if let Some((probability, term, trial)) = best_add
-                    && probability < self.options.p_enter
-                {
-                    terms.push(term.clone());
-                    current = trial;
-                    accepted_moves += 1;
-                    record_step(
-                        &terms,
-                        &mut visited,
-                        &mut history,
-                        StepwiseAction::Add,
-                        term,
-                        probability,
-                    )?;
-                    continue;
+                if let Some((term, trial)) = best_add {
+                    let mut expanded = terms.clone();
+                    expanded.push(term.clone());
+                    // A best candidate that projection screening scored is refit by SVD; the refit decides.
+                    let (probability, fit) = match trial.fit {
+                        Some(fit) => (trial.probability, fit),
+                        None => {
+                            fits += 1;
+                            let fit = fit_terms(&columns, &target, &expanded)?;
+                            let probability = partial_f_probability(
+                                current.evidence(),
+                                fit.evidence(),
+                                observations,
+                            )?;
+                            (probability, fit)
+                        }
+                    };
+                    if probability < self.options.p_enter {
+                        terms = expanded;
+                        current = fit;
+                        accepted_moves += 1;
+                        record_step(
+                            &terms,
+                            &mut visited,
+                            &mut history,
+                            StepwiseAction::Add,
+                            term.clone(),
+                            probability,
+                        )?;
+                        continue;
+                    }
                 }
                 // Only after additions stop, remove the first largest insignificant eligible term.
-                // A linear term stays while an interaction contains it.
-                let removals: Vec<&Vec<usize>> = terms
-                    .iter()
-                    .filter(|term| {
+                // A linear term stays while an interaction contains it. Each removal is a position in `terms`.
+                let removals: Vec<usize> = (0..terms.len())
+                    .filter(|&index| {
+                        let term = &terms[index];
                         term.len() != 1
                             || !terms
                                 .iter()
                                 .any(|other| other.len() > 1 && other.contains(&term[0]))
                     })
                     .collect();
-                let trials = try_map_ordered(workers, &removals, |_, term| {
-                    let reduced: Vec<Vec<usize>> = terms
-                        .iter()
-                        .filter(|other| other != term)
-                        .cloned()
-                        .collect();
-                    let trial = fit_terms(&columns, &target, &reduced)?;
-                    let probability = partial_f_probability(&trial, &current, observations)?;
-                    Ok::<_, DesignOptError>((probability, trial))
+                let trials = try_map_ordered(workers, &removals, |_, &index| {
+                    let basis = basis.as_ref();
+                    score_removal(
+                        &columns,
+                        &target,
+                        &terms,
+                        &current,
+                        basis,
+                        index,
+                        observations,
+                    )
                 })?;
-                fits += removals.len();
-                let mut best_remove: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
-                for (term, (probability, trial)) in removals.into_iter().zip(trials) {
-                    if probability.is_finite()
+                count_trials(&trials, &mut fits, &mut projections);
+                let mut best_remove: Option<(usize, Trial)> = None;
+                for (index, trial) in removals.into_iter().zip(trials) {
+                    if trial.probability.is_finite()
                         && best_remove
                             .as_ref()
-                            .is_none_or(|(best, _, _)| probability > *best)
+                            .is_none_or(|(_, best)| trial.probability > best.probability)
                     {
-                        best_remove = Some((probability, term.clone(), trial));
+                        best_remove = Some((index, trial));
                     }
                 }
-                if let Some((probability, term, trial)) = best_remove
-                    && probability > self.options.p_remove
-                {
-                    terms.retain(|other| other != &term);
-                    current = trial;
-                    accepted_moves += 1;
-                    record_step(
-                        &terms,
-                        &mut visited,
-                        &mut history,
-                        StepwiseAction::Remove,
-                        term,
-                        probability,
-                    )?;
-                    continue;
+                if let Some((index, trial)) = best_remove {
+                    let reduced = without_term(&terms, index);
+                    // A best candidate that projection screening scored is refit by SVD; the refit decides.
+                    let (probability, fit) = match trial.fit {
+                        Some(fit) => (trial.probability, fit),
+                        None => {
+                            fits += 1;
+                            let fit = fit_terms(&columns, &target, &reduced)?;
+                            let probability = partial_f_probability(
+                                fit.evidence(),
+                                current.evidence(),
+                                observations,
+                            )?;
+                            (probability, fit)
+                        }
+                    };
+                    if probability > self.options.p_remove {
+                        let term = terms[index].clone();
+                        terms = reduced;
+                        current = fit;
+                        accepted_moves += 1;
+                        record_step(
+                            &terms,
+                            &mut visited,
+                            &mut history,
+                            StepwiseAction::Remove,
+                            term,
+                            probability,
+                        )?;
+                        continue;
+                    }
                 }
                 break;
             }
             diagnostics.least_squares_fits += fits;
+            diagnostics.screening_projections += projections;
             diagnostics.outputs.push(StepwiseOutputDiagnostics {
                 selected_terms: terms.clone(),
                 accepted_moves,
                 least_squares_fits: fits,
+                screening_projections: projections,
                 rank: current.rank,
                 squared_error: current.squared_error,
                 history,
@@ -433,32 +578,44 @@ impl<'a> WeightedColumns<'a> {
             None => weighted_column(self.samples, self.roots, term).map(Cow::Owned),
         }
     }
+
+    /// Return the weighted column of one term, or the overflow error of [`features`].
+    fn checked_column(&self, term: &[usize]) -> Result<Cow<'_, [f64]>> {
+        self.column(term).ok_or_else(|| {
+            DesignOptError::Numerical(
+                "stepwise interaction features overflow float64; scale the design coordinates"
+                    .into(),
+            )
+        })
+    }
 }
 
-/// Fit raw-coordinate weighted minimum-norm least squares and return SSE, numerical rank, and coefficients.
-///
-/// Inputs: the weighted candidate columns, the weighted target `sqrt(w) y`, and the ordered terms.
-/// The design is the weighted intercept column `sqrt(w)` followed by one weighted column per term, as
-/// `sqrt(w_i)` times [`features`] gives it. Output: the fit, or an error for an overflowing product or residual.
-fn fit_terms(
-    columns: &WeightedColumns<'_>,
-    target: &DMatrix<f64>,
-    terms: &[Vec<usize>],
-) -> Result<LeastSquaresFit> {
+/// Return the weighted design of the ordered terms: the weighted intercept column `sqrt(w)` followed by one
+/// weighted column per term, as `sqrt(w_i)` times [`features`] gives it. Return an error for an overflowing product.
+fn weighted_design(columns: &WeightedColumns<'_>, terms: &[Vec<usize>]) -> Result<DMatrix<f64>> {
     let rows = columns.samples.nrows();
     let mut design = DMatrix::zeros(rows, 1 + terms.len());
     for i in 0..rows {
         design[(i, 0)] = columns.roots[i];
     }
     for (j, term) in terms.iter().enumerate() {
-        let column = columns.column(term).ok_or_else(|| {
-            DesignOptError::Numerical(
-                "stepwise interaction features overflow float64; scale the design coordinates"
-                    .into(),
-            )
-        })?;
-        design.column_mut(j + 1).copy_from_slice(&column);
+        design
+            .column_mut(j + 1)
+            .copy_from_slice(&columns.checked_column(term)?);
     }
+    Ok(design)
+}
+
+/// Fit raw-coordinate weighted minimum-norm least squares and return SSE, numerical rank, and coefficients.
+///
+/// Inputs: the weighted candidate columns, the weighted target `sqrt(w) y`, and the ordered terms.
+/// The design is [`weighted_design`]. Output: the fit, or an error for an overflowing product or residual.
+fn fit_terms(
+    columns: &WeightedColumns<'_>,
+    target: &DMatrix<f64>,
+    terms: &[Vec<usize>],
+) -> Result<LeastSquaresFit> {
+    let design = weighted_design(columns, terms)?;
     let (coefficients, rank) = least_squares(&design, target, None)?;
     let squared_error = (target - &design * &coefficients).norm_squared();
     if !squared_error.is_finite() {
@@ -473,10 +630,199 @@ fn fit_terms(
     })
 }
 
+/// Relative size at or below which the orthogonal part of a column makes it nearly dependent:
+/// `2^-26 = sqrt(f64::EPSILON)`, about `1.5e-8`.
+///
+/// Theory: rounding in the projection of a column of norm `|c|` leaves an error of about `EPSILON * |c|` in its
+/// orthogonal part. At this tolerance, that error is still about `sqrt(EPSILON)` times the orthogonal part, so
+/// about half of the significant digits remain. Closer to dependence, the SVD rank decides testability.
+const DEPENDENCE_TOLERANCE: f64 = 1.0 / 67_108_864.0;
+
+/// Thin QR basis of the current weighted design, for projection screening.
+///
+/// The current design `X` has `n` rows and `m = 1 + terms` columns, full column rank, and the Householder
+/// factorization `X = QR`. Then `(X'X)^-1 = R^-1 R^-T`, so `[(X'X)^-1]_jj` is the squared norm of row `j` of
+/// `R^-1`. Its reciprocal is the squared norm of the part of column `j` that is orthogonal to the other columns.
+struct ProjectionBasis {
+    /// Orthonormal `n x m` columns that span the current design.
+    q: DMatrix<f64>,
+    /// Current weighted residual `e = sqrt(w) y - X beta` of the SVD coefficients `beta`.
+    residual: DVector<f64>,
+    /// `[(X'X)^-1]_jj` of each current column `j`, the intercept first.
+    inverse_diagonal: Vec<f64>,
+    /// Euclidean norm of each current column.
+    column_norms: Vec<f64>,
+}
+
+impl ProjectionBasis {
+    /// Factor the current weighted design. Inputs: the weighted columns, the weighted target, the current terms,
+    /// and their SVD fit. Output: the basis, or None when the SVD rank is below the column count or a factor is
+    /// not finite; then every candidate of the step is fit by SVD.
+    fn new(
+        columns: &WeightedColumns<'_>,
+        target: &DMatrix<f64>,
+        terms: &[Vec<usize>],
+        current: &LeastSquaresFit,
+    ) -> Option<Self> {
+        let width = 1 + terms.len();
+        if current.rank != width {
+            return None;
+        }
+        let design = weighted_design(columns, terms).ok()?;
+        let beta = DVector::from_iterator(width, current.coefficients.iter().copied());
+        let residual = target.column(0) - &design * beta;
+        let column_norms: Vec<f64> = design.column_iter().map(|column| column.norm()).collect();
+        let factors = design.qr();
+        let inverse = factors
+            .r()
+            .solve_upper_triangular(&DMatrix::identity(width, width))?;
+        let inverse_diagonal: Vec<f64> = inverse.row_iter().map(|row| row.norm_squared()).collect();
+        let q = factors.q();
+        let finite = q.iter().chain(residual.iter()).all(|v| v.is_finite())
+            && inverse_diagonal.iter().all(|v| v.is_finite() && *v > 0.0);
+        finite.then_some(Self {
+            q,
+            residual,
+            inverse_diagonal,
+            column_norms,
+        })
+    }
+
+    /// Return the squared-error reduction `(q'e)^2` of adding the weighted column `c`, or None when `c` is nearly
+    /// dependent on the current columns or the result is not finite.
+    ///
+    /// The part of `c` orthogonal to the basis is `r = c - Q(Q'c)`, and `q = r / |r|`. A second projection pass
+    /// removes the rounding that the first pass leaves in `r`; this is classical Gram-Schmidt with
+    /// reorthogonalization, for which two passes are enough.
+    fn addition_reduction(&self, column: &[f64]) -> Option<f64> {
+        let mut orthogonal = DVector::from_column_slice(column);
+        let norm = orthogonal.norm();
+        for _ in 0..2 {
+            let along = self.q.tr_mul(&orthogonal);
+            orthogonal.gemv(-1.0, &self.q, &along, 1.0);
+        }
+        let length = orthogonal.norm();
+        // A NaN length also fails this test, so it falls back to an SVD fit.
+        let independent = length > DEPENDENCE_TOLERANCE * norm;
+        if !independent {
+            return None;
+        }
+        let reduction = (orthogonal.dot(&self.residual) / length).powi(2);
+        reduction.is_finite().then_some(reduction)
+    }
+
+    /// Return the squared-error increase `beta_j^2 / [(X'X)^-1]_jj` of removing current column `j` (the intercept
+    /// is column zero), or None when that column is nearly dependent on the others or the result is not finite.
+    fn removal_increase(&self, column: usize, coefficients: &Array1<f64>) -> Option<f64> {
+        let diagonal = self.inverse_diagonal[column];
+        let orthogonal = diagonal.sqrt().recip();
+        let independent = orthogonal > DEPENDENCE_TOLERANCE * self.column_norms[column];
+        if !independent {
+            return None;
+        }
+        let increase = coefficients[column].powi(2) / diagonal;
+        increase.is_finite().then_some(increase)
+    }
+}
+
+/// Score the addition of `term` to the current model by a partial F-test.
+///
+/// Inputs: the weighted columns and target, the current terms and their SVD fit, the projection basis of
+/// [`StepwiseScreening::Projection`] or None, the candidate term, and the positive-weight observation count.
+/// Output: the screened probability without a fit, or the probability of an SVD fit with that fit. A missing
+/// basis, a nearly dependent column, or a nonfinite projection gives the SVD fit.
+fn score_addition(
+    columns: &WeightedColumns<'_>,
+    target: &DMatrix<f64>,
+    terms: &[Vec<usize>],
+    current: &LeastSquaresFit,
+    basis: Option<&ProjectionBasis>,
+    term: &[usize],
+    observations: usize,
+) -> Result<Trial> {
+    if let Some(basis) = basis
+        && let Some(reduction) = basis.addition_reduction(&columns.checked_column(term)?)
+    {
+        // The screened model has one more independent column, so its rank is one higher.
+        let larger = ModelEvidence {
+            squared_error: (current.squared_error - reduction).max(0.0),
+            rank: current.rank + 1,
+        };
+        let probability = partial_f_probability(current.evidence(), larger, observations)?;
+        return Ok(Trial {
+            probability,
+            fit: None,
+        });
+    }
+    let mut expanded = terms.to_vec();
+    expanded.push(term.to_vec());
+    let fit = fit_terms(columns, target, &expanded)?;
+    let probability = partial_f_probability(current.evidence(), fit.evidence(), observations)?;
+    Ok(Trial {
+        probability,
+        fit: Some(fit),
+    })
+}
+
+/// Score the removal of `terms[index]` from the current model by a partial F-test.
+///
+/// Inputs: as for [`score_addition`], with the position of the removed term instead of a candidate term.
+/// Output: the screened probability without a fit, or the probability of an SVD fit with that fit. A missing
+/// basis, a nearly dependent column, or a nonfinite downdate gives the SVD fit.
+fn score_removal(
+    columns: &WeightedColumns<'_>,
+    target: &DMatrix<f64>,
+    terms: &[Vec<usize>],
+    current: &LeastSquaresFit,
+    basis: Option<&ProjectionBasis>,
+    index: usize,
+    observations: usize,
+) -> Result<Trial> {
+    // Column zero of the design is the intercept, so term `index` is column `index + 1`.
+    if let Some(increase) =
+        basis.and_then(|basis| basis.removal_increase(index + 1, &current.coefficients))
+    {
+        // The screened model has one independent column less, so its rank is one lower.
+        let smaller = ModelEvidence {
+            squared_error: current.squared_error + increase,
+            rank: current.rank - 1,
+        };
+        let probability = partial_f_probability(smaller, current.evidence(), observations)?;
+        return Ok(Trial {
+            probability,
+            fit: None,
+        });
+    }
+    let fit = fit_terms(columns, target, &without_term(terms, index))?;
+    let probability = partial_f_probability(fit.evidence(), current.evidence(), observations)?;
+    Ok(Trial {
+        probability,
+        fit: Some(fit),
+    })
+}
+
+/// Return the terms without the term at `index`, in the same order.
+fn without_term(terms: &[Vec<usize>], index: usize) -> Vec<Vec<usize>> {
+    let mut reduced = terms.to_vec();
+    reduced.remove(index);
+    reduced
+}
+
+/// Add the SVD fits of one step's trials to `fits` and its projection scores to `projections`.
+fn count_trials(trials: &[Trial], fits: &mut usize, projections: &mut usize) {
+    let refits = trials.iter().filter(|trial| trial.fit.is_some()).count();
+    *fits += refits;
+    *projections += trials.len() - refits;
+}
+
 /// Compute the upper-tail probability of an estimable partial F-test. Untestable comparisons return NaN.
+///
+/// Inputs: the squared errors and numerical ranks of the smaller and the larger nested model, and the
+/// positive-weight observation count `n`. The test uses `q = rank_large - rank_small` and `n - rank_large`
+/// degrees of freedom.
 fn partial_f_probability(
-    smaller: &LeastSquaresFit,
-    larger: &LeastSquaresFit,
+    smaller: ModelEvidence,
+    larger: ModelEvidence,
     observations: usize,
 ) -> Result<f64> {
     let Some(extra) = larger.rank.checked_sub(smaller.rank).filter(|q| *q > 0) else {

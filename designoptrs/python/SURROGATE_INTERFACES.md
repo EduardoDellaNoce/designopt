@@ -1046,6 +1046,20 @@ Interactions require their main effects. Positive-weight rows and numerical rank
 Selected terms, names, coefficients, fit counts, and optional p-value history replace removed feature-count/CV interfaces.
 Stepwise `workers` (default 1) runs the trial fits of one step on native threads. The selection does not depend on it.
 A trial fit is one small least-squares solve, so several workers pay only for many rows or many candidate terms.
+Stepwise `screening` selects how each step scores its candidate terms. The default `"refit"` fits every trial model
+by singular value decomposition (SVD) least squares, as before.
+`"projection"` keeps a thin QR basis `Q` of the current weighted design `X`. It scores an addition by the squared
+projection of the current residual on the normalized part of the candidate column that is orthogonal to `Q`.
+It scores a removal of column `j` by the downdate `beta_j^2 / [(X'X)^-1]_jj`.
+Each score costs about `n * t` operations instead of the `n * t^2` of an SVD fit, for `n` rows and `t` terms.
+The best scored candidate is then refit by SVD, and the refit p-value decides the move.
+A candidate whose orthogonal part is at most `sqrt(EPSILON)` times its column norm is nearly dependent and is fit by SVD.
+`least_squares_fits` counts the SVD fits. `screening_projections` counts the candidates scored from the basis;
+it is 0 with `"refit"`.
+Tradeoff: screened p-values differ from refit p-values by rounding. A near tie of two candidates can rank the other
+one first, so a selection at `p_enter` or `p_remove` can differ from `"refit"`. Accepted coefficients, ranks,
+squared errors, and history p-values still come from SVD fits.
+On 500 rows of 20 variables with interactions, a fit took about 1/30 of the `"refit"` time and selected the same terms.
 Ensemble `workers` (default 1) builds the trees of each output on native threads. The forest does not depend on it.
 With `streams="shared"` (default), one random stream supplies every tree, as before.
 Several workers then draw all bootstrap weights first and need `tree.maximum_features=None`; otherwise the fit is a ValueError.
@@ -1137,6 +1151,7 @@ class StepwiseLinearOptions(TypedDict, total=False):
     upper: Literal['linear', 'interactions']
     retain_history: bool
     workers: int
+    screening: Literal['refit', 'projection']
 
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
@@ -1206,6 +1221,7 @@ class StepwiseOutputDiagnostics(TypedDict):
     selected_terms: list[list[int]]
     accepted_moves: int
     least_squares_fits: int
+    screening_projections: int
     rank: int
     squared_error: float
     history: list[StepwiseTrial] | None
@@ -1215,6 +1231,7 @@ class StepwiseFitDiagnostics(TypedDict):
     accepted_rows: int
     discarded_rows: int
     least_squares_fits: int
+    screening_projections: int
     outputs: list[StepwiseOutputDiagnostics]
     elapsed_seconds: float
 

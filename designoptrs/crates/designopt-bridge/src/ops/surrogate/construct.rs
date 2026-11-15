@@ -389,6 +389,17 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                                 }
                             }
                         }
+                        "screening" => {
+                            settings.screening = match checked_extract::<String>(value)?.as_str() {
+                                "refit" => StepwiseScreening::Refit,
+                                "projection" => StepwiseScreening::Projection,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        "screening must be refit or projection",
+                                    ));
+                                }
+                            }
+                        }
                         _ => {
                             return Err(BridgeError::invalid(format!(
                                 "unknown stepwise_linear option: {name}"

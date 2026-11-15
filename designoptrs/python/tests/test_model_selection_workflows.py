@@ -605,6 +605,38 @@ class ModelSelectionWorkflows(unittest.TestCase):
         self.assertGreater(diagnostics["least_squares_fits"], 2)
         self.assertTrue(all(output["history"] for output in diagnostics["outputs"]))
 
+    def test_stepwise_projection_screening_keeps_the_refit_selection(self) -> None:
+        """Projection screening selects the refit terms and coefficients and reports its screening work.
+
+        Regression: a projection score that changed a clear selection, an accepted move without its SVD refit,
+        or a screening count missing from the diagnostics would make the option unsafe to use. An unknown
+        screening name is an input error, not a silent default.
+        """
+        rows = np.arange(40.0)
+        x = np.column_stack([(rows * 3.0 % 40.0) / 39.0, (rows * 5.0 % 40.0) / 39.0, (rows * 7.0 % 40.0) / 39.0])
+        noise = 0.05 * np.cos(7.0 * rows)
+        y = np.column_stack([1.0 + 2.0 * x[:, 0] - x[:, 1] + 3.0 * x[:, 0] * x[:, 2] + noise, np.sin(3.0 * x[:, 1]) + noise])
+        refit = Surrogate("stepwise-linear", options={"retain_history": True})
+        projection = Surrogate("stepwise-linear", options={"retain_history": True, "screening": "projection"})
+        refit.fit(x, y)
+        projection.fit(x, y)
+        assert refit.selected_terms is not None and refit.term_coefficients is not None
+        self.assertIn([0, 2], refit.selected_terms[0])
+        self.assertEqual(projection.selected_terms, refit.selected_terms)
+        assert projection.term_coefficients is not None
+        for screened, fitted in zip(projection.term_coefficients, refit.term_coefficients, strict=True):
+            np.testing.assert_array_equal(screened, fitted)
+        refit_evidence, projection_evidence = refit.diagnostics, projection.diagnostics
+        assert refit_evidence is not None and refit_evidence["kind"] == "stepwise-linear"
+        assert projection_evidence is not None and projection_evidence["kind"] == "stepwise-linear"
+        self.assertEqual(refit_evidence["screening_projections"], 0)
+        self.assertGreater(projection_evidence["screening_projections"], 0)
+        self.assertLess(projection_evidence["least_squares_fits"], refit_evidence["least_squares_fits"])
+        for screened_output, fitted_output in zip(projection_evidence["outputs"], refit_evidence["outputs"], strict=True):
+            self.assertEqual(screened_output["history"], fitted_output["history"])
+        with self.assertRaisesRegex(ValueError, "screening must be refit or projection"):
+            Surrogate("stepwise-linear", options={"screening": "qr"})  # type: ignore[typeddict-item]
+
     def test_metrics_keep_undefined_mathematics_and_invalid_logarithms_visible(self) -> None:
         """A constant response has undefined R-squared; negative positive-weight values make logarithmic metrics unavailable."""
         result = regression_metrics([[1.0, -1.0], [1.0, 2.0]], [[1.0, -1.0], [1.0, 1.0]])

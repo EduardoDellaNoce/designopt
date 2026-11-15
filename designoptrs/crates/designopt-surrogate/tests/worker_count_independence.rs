@@ -143,6 +143,36 @@ fn stepwise_trial_fits_on_three_workers_match_the_serial_selection() {
     assert_eq!(fit(3), serial);
 }
 
+/// Projection screening on three workers selects the one-worker terms with the same evidence and counts.
+/// Protects against a parallel projection step that changes a score, a tie, or the screening counts.
+#[test]
+fn stepwise_projection_screening_on_three_workers_matches_one_worker() {
+    let (x, y) = regression_fixture();
+    let fit = |count: usize| {
+        let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+            retain_history: true,
+            workers: workers(count),
+            screening: StepwiseScreening::Projection,
+            ..Default::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        let evidence = model.diagnostics.clone().unwrap();
+        (
+            format!(
+                "{:?} {} {}",
+                evidence.outputs, evidence.least_squares_fits, evidence.screening_projections
+            ),
+            model.predict(x.view()).unwrap().mean,
+        )
+    };
+    let serial = fit(1);
+    assert!(
+        serial.0.contains("[0, 2]"),
+        "the fixture selects the interaction"
+    );
+    assert_eq!(fit(3), serial);
+}
+
 /// A linear model that fails numerically when its training rows contain the first coordinate value zero.
 struct FailsWithOrigin(LinearSurrogate);
 

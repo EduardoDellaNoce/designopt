@@ -161,3 +161,99 @@ fn constant_and_tiny_responses_keep_finite_predictions_and_transactional_updates
         assert_eq!(model.predict(x.view()).unwrap(), previous);
     }
 }
+
+/// Return 40 rows of three coordinates and two responses with an interaction and a fixed deterministic noise.
+/// The noise keeps every partial F-test away from the rounding of an exact fit.
+fn noisy_fixture() -> (Array2<f64>, Array2<f64>) {
+    let x = Array2::from_shape_fn((40, 3), |(i, j)| ((i * (2 * j + 3) + j) % 40) as f64 / 39.0);
+    let y = Array2::from_shape_fn((40, 2), |(i, j)| {
+        let noise = 0.05 * (7.0 * i as f64).cos();
+        if j == 0 {
+            1.0 + 2.0 * x[[i, 0]] - x[[i, 1]] + 3.0 * x[[i, 0]] * x[[i, 2]] + noise
+        } else {
+            (3.0 * x[[i, 1]]).sin() + noise
+        }
+    });
+    (x, y)
+}
+
+/// Projection screening selects the refit terms with the same SVD evidence, from fewer least-squares fits.
+/// Protects against screened scores that change a clear selection, a move accepted without its SVD refit,
+/// and screening work that is counted as least-squares fits or not counted at all.
+#[test]
+fn projection_screening_keeps_the_refit_selection_with_fewer_least_squares_fits() {
+    let (x, y) = noisy_fixture();
+    let fit = |screening| {
+        let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+            retain_history: true,
+            screening,
+            ..Default::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        model
+    };
+    let refit = fit(StepwiseScreening::Refit);
+    let projection = fit(StepwiseScreening::Projection);
+    assert!(refit.selected_terms(0).unwrap().contains(&vec![0, 2]));
+    for output in 0..2 {
+        assert_eq!(
+            projection.selected_terms(output),
+            refit.selected_terms(output)
+        );
+        assert_eq!(projection.coefficients(output), refit.coefficients(output));
+    }
+    let refit = refit.diagnostics.unwrap();
+    let projection = projection.diagnostics.unwrap();
+    for (serial, screened) in refit.outputs.iter().zip(&projection.outputs) {
+        assert_eq!(
+            format!("{:?}", screened.history),
+            format!("{:?}", serial.history)
+        );
+        assert_eq!(
+            (screened.rank, screened.squared_error),
+            (serial.rank, serial.squared_error)
+        );
+        assert_eq!(serial.screening_projections, 0);
+        assert!(screened.screening_projections > 0);
+        assert!(screened.least_squares_fits < serial.least_squares_fits);
+    }
+    assert_eq!(
+        projection.screening_projections,
+        projection
+            .outputs
+            .iter()
+            .map(|o| o.screening_projections)
+            .sum::<usize>()
+    );
+}
+
+/// Projection screening fits a duplicate column by SVD, so the duplicate stays untestable and is not selected.
+/// Protects against a projection score of a dependent column, whose orthogonal part is only rounding.
+#[test]
+fn projection_screening_fits_a_nearly_dependent_candidate_by_svd() {
+    let x = array![[0.0, 0.0], [1.0, 1.0], [2.0, 2.0], [3.0, 3.0]];
+    let y = array![[1.0], [3.0], [5.0], [7.0]];
+    let mut model = StepwiseLinearSurrogate::new(StepwiseLinearOptions {
+        upper: StepwiseUpper::Linear,
+        screening: StepwiseScreening::Projection,
+        ..Default::default()
+    });
+    model.fit(x.view(), y.view()).unwrap();
+    assert_eq!(model.selected_terms(0).unwrap(), [vec![0]].as_slice());
+    assert!(
+        model
+            .predict(x.view())
+            .unwrap()
+            .mean
+            .iter()
+            .zip(y.iter())
+            .all(|(a, b)| (a - b).abs() < 1e-11)
+    );
+    // SVD fits: the intercept model, the refit of the first addition, the duplicate column, and the refit of the
+    // best removal. Projections: the two first additions and the one removal.
+    let output = &model.diagnostics.as_ref().unwrap().outputs[0];
+    assert_eq!(
+        (output.least_squares_fits, output.screening_projections),
+        (4, 3)
+    );
+}

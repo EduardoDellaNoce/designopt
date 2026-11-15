@@ -4113,12 +4113,13 @@ class NonlinearOptions(TypedDict, total=False):
     retain_history: bool
 
 class StepwiseLinearOptions(TypedDict, total=False):
-    """Control hierarchical partial F-tests with 0 < p_enter < p_remove < 1."""
+    """Control hierarchical partial F-tests with 0 < p_enter < p_remove < 1 and how each step scores candidates."""
     p_enter: float
     p_remove: float
     upper: Literal['linear', 'interactions']
     retain_history: bool
     workers: int
+    screening: Literal['refit', 'projection']
 
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
@@ -4195,20 +4196,22 @@ class StepwiseTrial(TypedDict):
     p_value: float
 
 class StepwiseOutputDiagnostics(TypedDict):
-    """Describe one output's selected terms, least-squares work, and optional accepted changes."""
+    """Describe one output's selected terms, least-squares and screening work, and optional accepted changes."""
     selected_terms: list[list[int]]
     accepted_moves: int
     least_squares_fits: int
+    screening_projections: int
     rank: int
     squared_error: float
     history: list[StepwiseTrial] | None
 
 class StepwiseFitDiagnostics(TypedDict):
-    """Count retained rows and all actual scalar least-squares fits across independent outputs."""
+    """Count retained rows, all actual scalar least-squares fits, and all screening projections across independent outputs."""
     kind: Literal['stepwise-linear']
     accepted_rows: int
     discarded_rows: int
     least_squares_fits: int
+    screening_projections: int
     outputs: list[StepwiseOutputDiagnostics]
     elapsed_seconds: float
 
