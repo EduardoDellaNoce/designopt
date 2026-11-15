@@ -280,7 +280,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (the corner query also takes `include_bounding_box`). It returns the labels of `classify(samples).is_inside` without
   any score. The rejection samplers, the hit-and-run sampler, the Monte Carlo measure, the evidence labels of cut
   regions, the hull evidence merge, and the geometry descriptions now read labels through it for these three exact
-  classes. Planar regions, subclasses, and custom regions keep `classify`. Labels do not change. A one-row corner query
+  classes, and for planar regions (see the `PlanarRegion.contains` entry below). Subclasses and custom regions keep
+  `classify`. Labels do not change. A one-row corner query
   takes about one sixth of the time of `classify`.
   Result-signal change: on this label path, errors that only the score arithmetic raises no longer occur. A row far
   outside a box no longer raises the score-range error of `Box.classify` (a normalized violation that is not finite);
@@ -517,3 +518,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   with itself, 314 ms to 1.9 ms; compared with a hull that shares most of its vertices, 343 ms to 19 ms, with the same value.
   Result-signal change: the change of equal descriptions is exactly 0.0 instead of a solver-noise value, and a solver
   failure on a skipped program can no longer make the comparison report `arithmetic-unavailable`.
+- Add the label-only query `PlanarRegion.contains(samples, include_bounding_box=True, *, distance_to_plane_tolerance=None)`.
+  It returns the labels of `classify(...).is_inside` without any score, and the label readers of the regions package now
+  use it for planar regions too. It tests the cuts only on the rows inside the selected box. It then tests the cuts in
+  stored order, in chunks, and drops each row at the first chunk that removes it (an early stop). The first chunk holds
+  32 cuts, each later chunk twice as many, and every chunk at least 8,192 row-cut pairs. Labels do not change, because
+  each deficit has the same bits in any chunk. Measured (median, uniform rows in the unit cube, tangent cuts of a ball):
+  one row with 20 cuts in 3 coordinates, 218 to 22 microseconds; 200 rows with 100 cuts in 4 coordinates, 834 to
+  300 microseconds; 4,000 rows with 100 cuts in 4 coordinates, 16.4 to 4.1 ms.
+  Result-signal change: on this label path, errors that only the score arithmetic or skipped projections raise no longer
+  occur. A row far outside the envelope no longer raises the score-range error of `Box.classify`, the errors of a
+  `variant_score_policy` no longer occur, and a cut projection that is not finite no longer raises
+  `GeometryUnavailableError` for a row outside the selected box or for a cut after the first removing chunk of a row.
+  Such a row is labeled outside.

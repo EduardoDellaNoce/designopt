@@ -372,10 +372,13 @@ This set is an open orthant: one direction from the anchor on every axis.
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
 
-`BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion` also have `contains`, which returns the mask of `classify` without any score.
-The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these three classes.
-Planar regions, subclasses, and custom regions keep `classify`, because a subclass can change it.
+`BoundingBoxRegion`, `ConvexHullRegion`, `CornerRemovalRegion`, and `PlanarRegion` also have `contains`, which returns the mask of `classify` without any score.
+The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these four classes.
+Subclasses and custom regions keep `classify`, because a subclass can change it.
 The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
+The cut and facet tests run only on the rows inside the selected box.
+A planar query tests its cuts in chunks, in stored order, and stops testing a row after the first chunk that removes it.
+So a cut projection that is not finite raises `GeometryUnavailableError` only for a row and a cut that the query tests.
 
 Planar and corner scores:
 

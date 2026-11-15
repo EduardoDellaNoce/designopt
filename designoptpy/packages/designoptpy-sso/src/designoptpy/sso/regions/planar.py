@@ -70,6 +70,14 @@ from .base import (
 )
 from .trimming import PlanarTrimmingOptions, _proposal_inputs
 
+#: Cut count of the first chunk of :meth:`PlanarRegion.contains`; each later chunk doubles it.
+#: A chunk of cuts tests only the rows that the earlier chunks kept. The chunk sizes set only
+#: the work, not a label.
+_FIRST_LABEL_CHUNK_CUTS = 32
+#: Smallest row-cut pair count of one chunk of :meth:`PlanarRegion.contains`, so a query with
+#: few rows tests many cuts in one chunk.
+_LABEL_CHUNK_PAIRS = 2**13
+
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PlanarHullEvidence(ImmutableArrayRecord):
@@ -1489,29 +1497,18 @@ class PlanarRegion(ImmutableArrayRecord):
         it would reject points that a larger ``distance_to_plane_tolerance`` accepts. For
         example, with envelope ``[0, 1]``, the cut ``x >= 0.5``, and ``tolerance=0``, the
         query tolerance 0.1 accepts ``x = 0.45``, although ``sampling_box`` is ``[0.5, 1]``.
+
+        :meth:`contains` returns the same labels without the scores, for a caller that reads
+        only the membership mask.
         """
         points = _points(samples, self.bounds.dimension)
         include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
-        tolerance = self.tolerance
-        if distance_to_plane_tolerance is not None:
-            tolerance = float(distance_to_plane_tolerance)
-            if not np.isfinite(tolerance) or tolerance < 0:
-                raise ValueError("distance_to_plane_tolerance must be finite and nonnegative")
+        tolerance = self._query_tolerance(distance_to_plane_tolerance)
         # A pending region, without evidence and cuts, is its envelope; false selects the domain.
         bounding_box = self._envelope_box() if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
-        # The region is immutable, so its cut matrices are stacked once, at the first query.
-        stacked = self._cut_arrays
-        if stacked is None:
-            stacked = (
-                np.stack([cut.anchor for cut in self.cuts]),
-                np.stack([cut.direction for cut in self.cuts]),
-            )
-            stacked[0].setflags(write=False)
-            stacked[1].setflags(write=False)
-            object.__setattr__(self, "_cut_arrays", stacked)
-        distances = stacked_planar_deficits(*stacked, points, tolerance)
+        distances = stacked_planar_deficits(*self._cut_matrices(), points, tolerance)
         if self.compute_variant_score:
             policy = (
                 DeficitScoringPolicy()
@@ -1526,6 +1523,143 @@ class PlanarRegion(ImmutableArrayRecord):
         inside &= bounds_inside
         score = np.maximum(score, bounds_score)
         return RegionClassification(inside, score)
+
+    def contains(
+        self,
+        samples: ArrayLike,
+        include_bounding_box: bool = True,
+        *,
+        distance_to_plane_tolerance: float | None = None,
+    ) -> BoolArray:
+        """Return the membership labels of :meth:`classify`, without the scores.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite values with samples on the first axis and one column per coordinate.
+        include_bounding_box : bool
+            If true, the default membership, also restrict membership to the envelope; if
+            false, apply only outer bounds and cuts. The selected box is that of
+            :meth:`classify`.
+        distance_to_plane_tolerance : float | None
+            Nonnegative additive tolerance in projected plane coordinates, as in
+            :meth:`classify`. ``None`` uses the configured tolerance or the pairwise rounding
+            allowance.
+
+        Returns
+        -------
+        BoolArray, shape (n_samples,)
+            True for a member row. The labels equal ``classify(samples, include_bounding_box,
+            distance_to_plane_tolerance=...).is_inside`` for every row, also with
+            ``compute_variant_score``.
+
+        Raises
+        ------
+        ValueError
+            The samples are not a finite matrix with one column per coordinate, the tolerance
+            is negative or not finite, or the region has a definition but no envelope.
+        GeometryUnavailableError
+            A tested projection or its rounding allowance is not finite. Its status is
+            ``arithmetic-unavailable``.
+
+        Notes
+        -----
+        A row is a member when it lies in the selected box and every cut deficit of
+        :func:`~designoptpy.sso.regions._planar_geometry.planar_deficits` is zero or negative.
+        This is the label rule of :meth:`classify` for both scores. The method computes no
+        score: no deficit maximum, no variant score, no box violation score, and no score
+        combination.
+
+        The method tests the cuts only on the rows inside the box. It then tests the cuts in
+        stored order, in chunks, and each chunk tests only the rows that every earlier chunk
+        kept. A row therefore leaves the test at the first chunk that holds a removing cut
+        (an early stop). The first chunk holds 32 cuts, and each later chunk holds twice as
+        many as the chunk before it. A chunk also holds at least 8,192 row-cut pairs, so a
+        query with few rows tests many cuts in one chunk. An outside row often violates several
+        cuts, so the small first chunks remove most outside rows at low cost. The doubling
+        keeps the number of chunks small for the inside rows, which need every cut.
+        Each deficit sums its coordinate terms in a fixed order, so it has the same bits in any
+        chunk, and the labels equal those of :meth:`classify` bit for bit.
+
+        The label path raises only the errors of the label arithmetic that it runs. Errors that
+        only the scores or the skipped pairs raise do not occur here: the score-range error of
+        :meth:`~designoptpy.core.geometry.Box.classify` for a row far outside the box, the
+        errors of ``variant_score_policy``, and a projection that is not finite for a row
+        outside the box or for a cut after the first removing chunk of a row. Such a row is
+        labeled outside.
+        """
+        points = _points(samples, self.bounds.dimension)
+        include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
+        tolerance = self._query_tolerance(distance_to_plane_tolerance)
+        bounding_box = self._envelope_box() if include_bounding_box else self.bounds
+        inside = bounding_box.contains(points)
+        if not self.cuts:
+            return inside
+        anchors, directions = self._cut_matrices()
+        remaining = np.flatnonzero(inside)
+        start, width = 0, _FIRST_LABEL_CHUNK_CUTS
+        while remaining.size and start < anchors.shape[0]:
+            stop = start + max(width, _LABEL_CHUNK_PAIRS // remaining.size)
+            deficits = stacked_planar_deficits(
+                anchors[start:stop], directions[start:stop], points[remaining], tolerance
+            )
+            # A row stays a candidate only when no cut of this chunk removes it.
+            remaining = remaining[np.all(deficits <= 0.0, axis=1)]
+            start, width = stop, 2 * width
+        inside[:] = False
+        inside[remaining] = True
+        return inside
+
+    def _query_tolerance(self, distance_to_plane_tolerance: float | None) -> float | None:
+        """Return the membership tolerance of one query.
+
+        Parameters
+        ----------
+        distance_to_plane_tolerance : float | None
+            Query tolerance of :meth:`classify` or :meth:`contains`, or ``None``.
+
+        Returns
+        -------
+        float | None
+            The finite nonnegative query tolerance, else the configured :attr:`tolerance`.
+            ``None`` selects the pairwise rounding allowance.
+
+        Raises
+        ------
+        ValueError
+            The query tolerance is negative or not finite.
+        """
+        if distance_to_plane_tolerance is None:
+            return self.tolerance
+        tolerance = float(distance_to_plane_tolerance)
+        if not np.isfinite(tolerance) or tolerance < 0:
+            raise ValueError("distance_to_plane_tolerance must be finite and nonnegative")
+        return tolerance
+
+    def _cut_matrices(self) -> tuple[FloatArray, FloatArray]:
+        """Return the stacked anchors and directions of the cuts, cached.
+
+        No call-time inputs. The region has at least one cut.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Read-only anchors and directions, each of shape ``(n_cuts, dimension)``.
+
+        Notes
+        -----
+        The region is immutable, so its cut matrices are stacked once, at the first query.
+        """
+        stacked = self._cut_arrays
+        if stacked is None:
+            stacked = (
+                np.stack([cut.anchor for cut in self.cuts]),
+                np.stack([cut.direction for cut in self.cuts]),
+            )
+            stacked[0].setflags(write=False)
+            stacked[1].setflags(write=False)
+            object.__setattr__(self, "_cut_arrays", stacked)
+        return stacked
 
     def generated(
         self,

@@ -421,20 +421,22 @@ def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
 
     Notes
     -----
-    Most callers read only the labels. A built-in box, hull, or corner region answers with
-    its label-only ``contains`` method, which gives the labels of ``classify`` without the
-    score arithmetic. Errors that only that score arithmetic raises therefore do not occur
-    for these regions. Every other region answers with ``classify``. This includes a
-    subclass of a built-in class, because a subclass can change ``classify``.
+    Most callers read only the labels. A built-in box, hull, corner, or planar region answers
+    with its label-only ``contains`` method, which gives the labels of ``classify`` without
+    the score arithmetic. Errors that only that score arithmetic, or a skipped cut of a planar
+    region, raises therefore do not occur for these regions. Every other region answers with
+    ``classify``. This includes a subclass of a built-in class, because a subclass can change
+    ``classify``.
     """
     from .bounding_box import BoundingBoxRegion
     from .convex_hull import ConvexHullRegion
     from .corner import CornerRemovalRegion
+    from .planar import PlanarRegion
 
-    if type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion):
-        return cast("BoundingBoxRegion | ConvexHullRegion | CornerRemovalRegion", region).contains(
-            samples
-        )
+    if type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion):
+        return cast(
+            "BoundingBoxRegion | ConvexHullRegion | CornerRemovalRegion | PlanarRegion", region
+        ).contains(samples)
     return region.classify(samples).is_inside
 
 
