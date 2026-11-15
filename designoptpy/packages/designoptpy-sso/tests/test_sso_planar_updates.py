@@ -197,7 +197,7 @@ def test_stored_optimum_stays_when_it_satisfies_the_cuts_added_since_its_solve(
         """
         raise AssertionError("a stored optimum that satisfies the new cut needs no solve")
 
-    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
+    monkeypatch.setattr("scipy.optimize.linprog", no_solve)
     updated = region.updated((PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),))
     np.testing.assert_array_equal(updated.sampling_box.as_array(), solved)
 
@@ -396,7 +396,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
         grown = region.updated(_octagon_cuts(0.3)).expanded(0.02)
         rows.clear()
         with monkeypatch.context() as patch:
-            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            patch.setattr("scipy.optimize.linprog", counted)
             checked = grown.updated((added,))
         retained[move] = np.stack([cut.anchor for cut in checked.cuts])
         solver_rows[move] = sum(rows)
@@ -464,7 +464,7 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
         calls.append(1)
         return solver(*args, **kwargs)
 
-    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+    monkeypatch.setattr("scipy.optimize.linprog", counted)
     screened, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
     assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
     assert len(screened) == 60
@@ -563,7 +563,7 @@ def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
         region = region.updated(_octagon_cuts(0.3))
         rows.clear()
         with monkeypatch.context() as patch:
-            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            patch.setattr("scipy.optimize.linprog", counted)
             checked = region.updated((added,))
         retained[reuse] = np.stack([cut.anchor for cut in checked.cuts])
         solver_rows[reuse] = sum(rows)
@@ -629,7 +629,7 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
                 """
                 raise AssertionError("optima that satisfy the chain cuts need no solve")
 
-            monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
+            monkeypatch.setattr("scipy.optimize.linprog", no_solve)
         boxes[reuse] = chained.sampling_box.as_array()
     np.testing.assert_allclose(boxes[True], boxes[False], rtol=0.0, atol=1e-12)
 

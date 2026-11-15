@@ -528,3 +528,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   passed as `skip_worksheets`, as the X-Ray workbook reader does, so a workbook whose unread sheet exceeds a limit is
   accepted. The archive check, the shared-string check, and the check of the first worksheet stay. The cases do not change.
   For 10 cases with a second sheet of 100,000 numeric cells, a read falls from about 700 ms to about 10 ms.
+- `designoptpy.sso` imports SciPy inside the functions that use it: the planar, hull, and geometry region code, the
+  polyhedral intersection test and the bounded local solver of the family search, and the compensation optimizer and the
+  distance functions of the evaluation module. `designoptpy.core.sampling` also imports `pdist` at its first maximin score.
+  Before, `import designoptpy.sso` loaded `scipy.optimize`, `scipy.sparse`, and `scipy.spatial`. Now it loads no SciPy module,
+  and a fresh import falls from about 1.5 s to 0.7 s on the development machine (median of 9 processes). Tradeoff: an import
+  error of SciPy now appears at the first call of a function that needs it. Results do not change.

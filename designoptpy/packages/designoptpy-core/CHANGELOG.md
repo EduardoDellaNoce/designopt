@@ -137,3 +137,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   checked them at construction. `deficit_to_label_score` still checks them on every call. Both compute the
   violations only for the violating rows. Labels, scores, and errors are unchanged. Measured: one-row
   `DeficitScoringPolicy.score` 88 us -> 70 us; 2,000 rows x 6 requirements 601 us -> 510 us.
+- `designoptpy.core.sampling` imports `scipy.spatial.distance.pdist` at the first maximin score of a Latin hypercube design.
+  Before, the module-level import loaded `scipy.spatial` with every import of `designoptpy.sso`, which reaches this module.
+  Tradeoff: an import error of SciPy now appears at the first maximin score. Results do not change.

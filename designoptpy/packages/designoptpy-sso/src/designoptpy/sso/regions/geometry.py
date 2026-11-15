@@ -15,8 +15,6 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
-from scipy.optimize import linprog
-from scipy.spatial import ConvexHull, QhullError
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.geometry import Box
@@ -456,6 +454,10 @@ def _convex_vertices(region: CandidateRegion, policy: GeometryWorkPolicy) -> Flo
         if np.count_nonzero(active) > 1:
             reduced = normalized[:, active]
             if np.linalg.matrix_rank(reduced - reduced[0]) == reduced.shape[1]:
+                # SciPy loads at the first hull, so importing designoptpy.sso stays light.
+                # The except clause below needs QhullError in this scope.
+                from scipy.spatial import ConvexHull, QhullError
+
                 try:
                     hull = ConvexHull(reduced)
                 except QhullError as error:
@@ -504,6 +506,9 @@ def _directed_convex_distance(source: FloatArray, target: FloatArray) -> float:
     weights_sum = np.r_[np.ones(n), 0.0][None, :]
     variable_bounds = [(0.0, None)] * (n + 1)
     solver_options = {"primal_feasibility_tolerance": 1e-9, "dual_feasibility_tolerance": 1e-9}
+    # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
+    from scipy.optimize import linprog
+
     distance = 0.0
     for point in source:
         result = linprog(

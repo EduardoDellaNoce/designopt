@@ -23,8 +23,6 @@ from typing import Literal, Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import Bounds, minimize
-from scipy.spatial.distance import cdist
 
 from designoptpy.core import (
     BottomUpMapping,
@@ -1633,6 +1631,9 @@ def scipy_compensation_optimizer(
     if np.all(lower_bound == upper_bound):
         final, score = evaluated(lower_bound)
         return CompensationOptimizationStep(lower_bound, final, score)
+    # SciPy loads at the first optimization, so importing designoptpy.sso stays light.
+    from scipy.optimize import Bounds, minimize
+
     optimized = minimize(
         objective,
         initial_design,
@@ -1729,6 +1730,9 @@ def _minimum_distance_path(
     if normalize_dimensions and points.shape[1]:
         # Divide by the observed interval widths. Constant coordinates stay zero.
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
+    # SciPy loads at the first path search, so importing designoptpy.sso stays light.
+    from scipy.spatial.distance import cdist
+
     metric_options = dict(distance_options or {})
     # A named SciPy metric computes each pair by itself, so one matrix holds the same values
     # as the row queries. Every tested start then reads its rows. A callable metric keeps the
@@ -1959,6 +1963,9 @@ class _WitnessStore:
         options = dict(distance_options)
         if isinstance(metric, str):
             metric, options = prepare_distance_metric(points, metric, options)
+        # SciPy loads at the first distance query, so importing designoptpy.sso stays light.
+        from scipy.spatial.distance import cdist
+
         distances = cdist(target, points, metric=metric, **options)[0]
         if count == number_witnesses or np.any(np.isnan(distances)):
             # A stable sort keeps the earlier witness row for equal distances.

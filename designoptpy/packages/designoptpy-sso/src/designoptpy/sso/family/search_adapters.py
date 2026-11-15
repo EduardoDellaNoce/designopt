@@ -50,7 +50,6 @@ from collections.abc import Callable, Mapping
 from typing import Protocol, cast
 
 import numpy as np
-from scipy.optimize import minimize
 
 from designoptpy.core.arrays import FloatArray, as_float_array, as_vector
 from designoptpy.core.evaluation import finite_solver_residuals
@@ -249,6 +248,9 @@ def scipy_bounded_optimizer(
             return np.asarray(equality_constraint(design), dtype=np.float64)
 
         scipy_constraints.append({"type": "eq", "fun": scipy_equality})
+    # SciPy loads at the first solve, so importing designoptpy.sso stays light.
+    from scipy.optimize import minimize
+
     result = minimize(
         objective,
         initial,

@@ -29,7 +29,6 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
-from scipy.optimize import linprog
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.sso.regions import BoundingBoxRegion, PlanarRegion, RegionQuery
@@ -224,6 +223,9 @@ def polyhedral_intersection(
     constraint_rhs = np.concatenate((normalized_rhs, np.zeros(free_count), np.ones(free_count)))
     objective = np.zeros(free_count + 1)
     objective[-1] = 1.0
+    # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
+    from scipy.optimize import linprog
+
     result = linprog(
         objective,
         A_ub=constraint_matrix,

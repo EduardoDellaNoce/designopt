@@ -27,7 +27,6 @@ from typing import Literal, cast
 import numpy as np
 from numpy.random.bit_generator import ISeedSequence
 from numpy.typing import DTypeLike
-from scipy.spatial.distance import pdist
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
 from designoptpy.core.geometry import Box
@@ -613,6 +612,10 @@ def _latin_hypercube_quality(
     """
 
     if criterion == "maximin" and samples.shape[0] > 1:
+        # SciPy loads at the first maximin score, so importing this module stays light:
+        # every import of designoptpy.sso reaches it.
+        from scipy.spatial.distance import pdist
+
         return float(np.min(pdist(samples)))
     if criterion == "correlation" and samples.shape[0] > 1 and samples.shape[1] > 1:
         correlation = np.atleast_2d(

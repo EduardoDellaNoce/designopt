@@ -17,6 +17,8 @@ Evaluators and mappings return the result forms of the [core result contract](..
 `designoptpy.sso` does not repeat these core names, so each object has one import path.
 
 Importing `designoptpy.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+It also loads no SciPy module: a function that needs SciPy, such as a linear program, a hull, a distance, or a local solve, imports it on its first call.
+SciPy is a required dependency, so this changes only when its import cost is paid.
 Python imports a package before its submodules, so an import of any `designoptpy.sso` submodule, such as `designoptpy.sso.xray`, also runs this eager import.
 Import plots from `designoptpy.sso.plotting` and `designoptpy.sso.batch_plotting`, and the Box X-Ray engine from `designoptpy.sso.xray`.
 `GeometryWorkPolicy` is defined in `designoptpy.sso.geometry_policy`; the package root also lists it.
