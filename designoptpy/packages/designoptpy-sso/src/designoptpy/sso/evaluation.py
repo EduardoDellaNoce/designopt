@@ -2219,11 +2219,14 @@ class CompensationEvaluator:
                     f"so set the CompensationEvaluator field {name!r}"
                 )
         self.a_space_distance_options = dict(self.a_space_distance_options)
+        b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
         for starts in (self.b_space_initial_design, self.additional_initial_designs):
             if starts is not None:
-                self._validate_b_design(starts)
+                self._validate_b_design(starts, b_lower, b_upper)
         if self.precomputed_optimal_sample is not None:
-            self._validate_b_design(self.precomputed_optimal_sample[:, self._b_indices])
+            self._validate_b_design(
+                self.precomputed_optimal_sample[:, self._b_indices], b_lower, b_upper
+            )
 
     @property
     def a_space_lower_bound(self) -> FloatArray | None:
@@ -2387,13 +2390,18 @@ class CompensationEvaluator:
         self._observed_requirement_widths = widths
         return result
 
-    def _validate_b_design(self, design: FloatArray) -> None:
+    @staticmethod
+    def _validate_b_design(design: FloatArray, lower: FloatArray, upper: FloatArray) -> None:
         """Reject a compensation design that is not finite or lies outside the B-space bounds.
 
         Parameters
         ----------
-        design : FloatArray, shape (n_b,)
-            Compensation design returned by an optimizer or a start source.
+        design : FloatArray, shape (n_b,) or (n_designs, n_b)
+            One compensation design, or one design per row, from an optimizer or a start
+            source. A matrix is checked with one array comparison.
+        lower, upper : FloatArray, shape (n_b,)
+            B-space bounds, read once per evaluation call from ``b_space_lower_bound`` and
+            ``b_space_upper_bound``.
 
         Returns
         -------
@@ -2403,14 +2411,9 @@ class CompensationEvaluator:
         Raises
         ------
         ValueError
-            If a coordinate is NaN, infinite, or outside ``[b_space_lower_bound,
-            b_space_upper_bound]``.
+            If a coordinate is NaN, infinite, or outside ``[lower, upper]``.
         """
-        if (
-            not np.all(np.isfinite(design))
-            or np.any(design < self.b_space_lower_bound)
-            or np.any(design > self.b_space_upper_bound)
-        ):
+        if not np.all(np.isfinite(design)) or np.any(design < lower) or np.any(design > upper):
             raise ValueError("B-space design must lie within B-space bounds")
 
     @staticmethod
@@ -2573,17 +2576,16 @@ class CompensationEvaluator:
             else:
                 pooled_a = np.vstack((a_samples, initial_cached[:, self._a_indices]))
                 witness_box = Box(np.min(pooled_a, axis=0), np.max(pooled_a, axis=0))
+        # Read the B-space bounds once for this call.
+        b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
         # Halving a normal float64 bound is exact, so the sum rounds once: this is the
         # correctly rounded midpoint, and it cannot overflow.
-        b_space_center = (
-            self.b_space_lower_bound / 2.0 + self.b_space_upper_bound / 2.0
-            if self.use_b_space_center
-            else None
-        )
+        b_space_center = b_lower / 2.0 + b_upper / 2.0 if self.use_b_space_center else None
 
         for original_index in path_order:
             a_current = a_samples[original_index]
-            starts: list[FloatArray] = []
+            witness_starts = np.empty((0, self._b_indices.size), dtype=float)
+            other_starts: list[FloatArray] = []
             # Gather the enabled start sources in their defined priority order.
             if self.use_closest_evaluated and cached_designs:
                 cached = np.vstack(cached_designs)
@@ -2595,24 +2597,33 @@ class CompensationEvaluator:
                     metric=self.a_space_distance_metric,
                     distance_options=self.a_space_distance_options,
                 )
-                starts.extend(cached[indices][:, self._b_indices])
+                witness_starts = cached[indices][:, self._b_indices]
+                # One array comparison checks every selected witness start.
+                self._validate_b_design(witness_starts, b_lower, b_upper)
             if current_b is not None and self.use_sample_current:
-                starts.append(current_b[original_index])
+                other_starts.append(current_b[original_index])
             if self.use_given_initial and self.b_space_initial_design is not None:
-                starts.append(self.b_space_initial_design)
+                other_starts.append(self.b_space_initial_design)
             if self.use_additional_initial and self.additional_initial_designs is not None:
-                starts.extend(self.additional_initial_designs)
+                other_starts.extend(self.additional_initial_designs)
             # The generic bound center is the last fallback after every specific start.
             if b_space_center is not None:
-                starts.append(b_space_center)
+                other_starts.append(b_space_center)
+            for start in other_starts:
+                self._validate_b_design(np.asarray(start, dtype=float), b_lower, b_upper)
+            # Keep the first of equal starts, unless noisy repeats keep every start.
+            # Starts are finite here, so equal value keys mean np.array_equal. Python floats
+            # also compare -0.0 and 0.0 as equal. A set of keys replaces the pairwise test.
             unique_starts: list[FloatArray] = []
-            for start in starts:
+            seen_starts: set[tuple[tuple[int, ...], tuple[float, ...]]] = set()
+            for start in [*witness_starts, *other_starts]:
                 start = np.asarray(start, dtype=float)
-                self._validate_b_design(start)
-                if self.noisy_repeats or not any(
-                    np.array_equal(start, existing) for existing in unique_starts
-                ):
-                    unique_starts.append(start.copy())
+                if not self.noisy_repeats:
+                    key = (start.shape, tuple(start.ravel().tolist()))
+                    if key in seen_starts:
+                        continue
+                    seen_starts.add(key)
+                unique_starts.append(start.copy())
             if not unique_starts:
                 raise ValueError("no B-space initial design is available")
 
@@ -2656,7 +2667,7 @@ class CompensationEvaluator:
                 point = np.asarray(b_design, dtype=float)
                 if point.shape != (self._b_indices.size,):
                     raise ValueError("compensation evaluation requires one B-space vector")
-                self._validate_b_design(point)
+                self._validate_b_design(point, b_lower, b_upper)
                 key = tuple(float(value) for value in point)
                 if not self.noisy_repeats and key in owned_cache:
                     return owned_cache[key]
@@ -2714,8 +2725,8 @@ class CompensationEvaluator:
                         )
                     if (
                         np.any(~np.isfinite(optimized.design))
-                        or np.any(optimized.design < self.b_space_lower_bound)
-                        or np.any(optimized.design > self.b_space_upper_bound)
+                        or np.any(optimized.design < b_lower)
+                        or np.any(optimized.design > b_upper)
                     ):
                         raise ValueError(
                             "compensation optimizer design must lie within B-space bounds"
