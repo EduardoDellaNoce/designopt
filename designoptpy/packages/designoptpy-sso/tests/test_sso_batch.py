@@ -2852,6 +2852,42 @@ def test_workbook_table_reads_its_first_sheet_not_the_saved_active_sheet(tmp_pat
     assert [case.id for case in read_batch_cases(path)] == ["first"]
 
 
+def test_workbook_table_applies_the_sheet_limits_to_its_first_sheet_only(tmp_path: Path) -> None:
+    """A large unread sheet does not block the table; the read sheet keeps its limits.
+
+    Parameters
+    ----------
+    tmp_path : pathlib.Path
+        Temporary folder of the workbook.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The first sheet holds 2 rows and the unread second sheet 20 rows. A limit of 5 rows
+    accepts the first sheet, so the table reads. A limit of 1 row rejects the first sheet.
+
+    Regression: Prevents a sheet that the batch reader never reads from rejecting the table,
+    and the first sheet from losing its limits.
+    """
+    workbook = openpyxl.Workbook()
+    workbook.active.append(["id", "reference_id"])
+    workbook.active.append(["first", ""])
+    notes = workbook.create_sheet("Notes")
+    for row in range(20):
+        notes.append([row])
+    path = tmp_path / "batch.xlsx"
+    workbook.save(path)
+    assert [case.id for case in read_batch_cases(path, limits=InputLimits(maximum_rows=5))] == [
+        "first"
+    ]
+    with pytest.raises(ValueError, match="maximum_rows"):
+        read_batch_cases(path, limits=InputLimits(maximum_rows=1))
+
+
 def test_parsed_table_cases_run_like_a_table_path(tmp_path: Path) -> None:
     """Cases from ``read_batch_cases`` run with the table cell rules, as a table path does.
 

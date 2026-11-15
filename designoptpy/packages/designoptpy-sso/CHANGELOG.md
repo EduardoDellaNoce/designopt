@@ -522,3 +522,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or tuple return on a row that
   ranks after the witness no longer raises. In a commonality validation of 6 planar regions, the calls fall from 2,563 to 494;
   in a metaheuristic family optimization of 5 regions, from 2,148 to 1,076.
+- Result-signal change: `read_batch_cases` checks the XML of the first worksheet of an `.xlsx` or `.xlsm` table only.
+  Before, the preflight parsed every worksheet cell by cell and raised `ValueError` when any sheet exceeded a row, column,
+  cell, or text limit of `InputLimits`, although the reader reads the first worksheet only. Now the other sheets are
+  passed as `skip_worksheets`, as the X-Ray workbook reader does, so a workbook whose unread sheet exceeds a limit is
+  accepted. The archive check, the shared-string check, and the check of the first worksheet stay. The cases do not change.
+  For 10 cases with a second sheet of 100,000 numeric cells, a read falls from about 700 ms to about 10 ms.

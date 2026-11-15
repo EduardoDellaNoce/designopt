@@ -1169,6 +1169,8 @@ A numeric identifier cell of a workbook gives the shortest decimal text that rea
 A Boolean identifier cell fails. A workbook cell that holds an Excel error value, such as `#N/A`, or a date fails in every column. DesignOptRs applies the same rules.
 A blank or repeated `id` fails when the batch starts. A nonblank `reference_id` must name an `id` of the same table.
 A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
+The row, column, cell, and text limits of `InputLimits` apply to that sheet, to the shared text of the workbook, and to the archive.
+The reader does not check the other sheets, because it never loads them.
 
 An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
 `<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.

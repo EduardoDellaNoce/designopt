@@ -35,6 +35,7 @@ from functools import wraps
 from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol, cast
+from zipfile import ZipFile
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -47,6 +48,7 @@ from designoptpy.core.io import (
     iter_bounded_worksheet_rows,
     parse_spreadsheet_value,
     preflight_workbook_worksheets,
+    validate_workbook_archive,
 )
 from designoptpy.core.sampling import copy_generator
 from designoptpy.core.validation import validate_integer
@@ -514,6 +516,70 @@ def _csv_rows(
         return headers, rows
 
 
+def _unread_sheet_titles(path: Path, limits: InputLimits) -> tuple[str, ...]:
+    """Return the titles of the workbook sheets that the batch reader does not read.
+
+    The batch reader reads the first worksheet of OpenPyXL, ``worksheets[0]``. OpenPyXL lists
+    the sheets in workbook order and leaves out chart sheets, which hold no cells. The function
+    reads the sheet titles and their relationship types from ``xl/workbook.xml`` and
+    ``xl/_rels/workbook.xml.rels``. It keeps the first sheet that is not a chart sheet and
+    returns the titles of the other sheets. The archive limits are checked first, so that no
+    member expands beyond them.
+
+    Parameters
+    ----------
+    path : Path
+        Existing ``.xlsx`` or ``.xlsm`` file.
+    limits : InputLimits
+        Archive member, expanded-byte, and compression-ratio limits.
+
+    Returns
+    -------
+    tuple[str, ...]
+        Titles of the other sheets, in workbook order. A title equal to the kept title is not
+        listed. An empty tuple when the archive or its workbook metadata cannot be read; the
+        complete preflight then raises its own error for that workbook.
+
+    Notes
+    -----
+    OpenPyXL also leaves out a sheet without a relationship or without its XML member. Such a
+    sheet is kept here when it comes first, and the preflight then raises the same error as a
+    preflight of every sheet. So the kept sheet is either the sheet that the reader reads, or a
+    sheet whose check fails in both cases.
+    """
+    relationship_id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+    try:
+        validate_workbook_archive(path, limits)
+        from defusedxml.ElementTree import parse
+
+        with ZipFile(path) as archive:
+            with archive.open("xl/_rels/workbook.xml.rels") as stream:
+                relationship_types = {
+                    node.attrib.get("Id", ""): node.attrib.get("Type", "")
+                    for node in parse(stream).getroot()
+                }
+            with archive.open("xl/workbook.xml") as stream:
+                sheets = [
+                    node
+                    for node in parse(stream).getroot().iter()
+                    if node.tag.rsplit("}", 1)[-1] == "sheet"
+                ]
+    except (ImportError, OSError, KeyError, ValueError, SyntaxError):
+        # The complete preflight reads the same parts first and reports the error.
+        return ()
+    kept = next(
+        (
+            sheet.attrib.get("name", "")
+            for sheet in sheets
+            if "chartsheet" not in relationship_types.get(sheet.attrib.get(relationship_id, ""), "")
+        ),
+        None,
+    )
+    return tuple(
+        title for sheet in sheets if (title := sheet.attrib.get("name", "")) != kept
+    )
+
+
 def _workbook_rows(
     path: Path,
     limits: InputLimits,
@@ -521,7 +587,9 @@ def _workbook_rows(
     """Read the first sheet of an Excel batch table and close the workbook.
 
     The reader uses the cached result of each formula and never evaluates a formula. It reads
-    cell objects, so that the cell type identifies Excel error cells.
+    cell objects, so that the cell type identifies Excel error cells. Before OpenPyXL loads the
+    workbook, the preflight checks the archive, the shared strings, and the XML of the first
+    worksheet. It does not check the other sheets, because the reader never loads them.
 
     Parameters
     ----------
@@ -541,8 +609,9 @@ def _workbook_rows(
     ImportError
         If the optional ``openpyxl`` dependency is absent.
     ValueError
-        If a limit is exceeded, a row width differs from the header width, a header cell is
-        not text, or a cell holds an Excel error value or a date.
+        If a limit of the archive or of the first worksheet is exceeded, a row width differs
+        from the header width, a header cell is not text, or a cell holds an Excel error value
+        or a date.
     """
     try:
         from openpyxl import load_workbook
@@ -550,7 +619,10 @@ def _workbook_rows(
         raise ImportError(
             "Excel batch input requires the optional dependency: pip install 'designoptpy-core[io]'"
         ) from error
-    worksheet_info = preflight_workbook_worksheets(path, limits)
+    # Only the first worksheet is read, so the XML of the other sheets is not checked.
+    worksheet_info = preflight_workbook_worksheets(
+        path, limits, skip_worksheets=_unread_sheet_titles(path, limits)
+    )
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         # A saved window state must not choose the study cases, so the first sheet is read.
