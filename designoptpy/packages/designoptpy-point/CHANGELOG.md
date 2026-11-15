@@ -334,3 +334,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and with 120 variables 2.2 ms instead of 5.9 ms; SQP builds one program per iteration. The two norms agree to rounding
   (largest relative difference 1.8e-15 over 20,000 random matrices near the threshold, with no changed verdict),
   so the "not positive semidefinite" `ValueError` can change only for a matrix whose smallest eigenvalue lies within rounding of the threshold.
+- Result-signal change: SLP solves the violation-only LP of a steered trial lazily (decision POINT-33).
+  Before, every trial at an infeasible design solved a second elastic LP without the objective, the largest possible violation
+  reduction, also when the first step already removed the linearized violation. Such a step passes the steering feasibility test
+  for every value of that reduction, so the LP result was not used. Now SLP solves it only when a step keeps a linearized violation
+  above the constraint tolerance. The steps, penalty weights, iterates, and statuses do not change: nine runs with 4 to 30 variables
+  kept identical iterates, while their LP counts fell by 38 to 47 percent (for example 58 to 32 with 12 variables) and their run time
+  by about 20 percent. `counts.subproblems` is therefore smaller, and a failure of the unneeded LP no longer stops the run with `NUMERICAL_ERROR`.
+  An injected `linear_solver` receives fewer programs.
