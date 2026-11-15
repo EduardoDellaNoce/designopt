@@ -515,3 +515,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `design_point_evaluations` do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or
   tuple return on a sample of a lower level no longer raises. With 6 planar regions and 10,000 samples per attempt, the calls
   fall from 19,252 to 7,327 and the median run time from 0.62 s to 0.16 s.
+- Result-signal change: step 2 of `find_common_design` checks the physical constraint of the pooled known designs and
+  retained samples in ranking order and stops at the first passing row. Before, `constraint_function` ran on every
+  membership-valid pooled row, although only the first best-ranked passing row becomes the retained witness. The stable
+  ranking order keeps the first pooled row among equal rankings, so the retained witness, its score, and the diagnostic row
+  do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or tuple return on a row that
+  ranks after the witness no longer raises. In a commonality validation of 6 planar regions, the calls fall from 2,563 to 494;
+  in a metaheuristic family optimization of 5 regions, from 2,148 to 1,076.

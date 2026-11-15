@@ -1302,6 +1302,8 @@ Start and objective:
 
 - The default solver is `scipy_bounded_optimizer` (SLSQP). It starts from `initial_design`, else from the selected pooled row clipped to the box, else from the box midpoint.
 - The selected pooled row is the best verified known design or retained sample. When no row passes, it is the first pooled row.
+  The physical check of the pooled rows visits the membership-valid rows in ranking order and stops at the first pass,
+  because no later row can be selected. `constraint_function` therefore does not run on the later rows, and their errors do not surface.
 - The objective is the membership-signed cumulative score: `-|s|` inside every region and `max(|s|, tiny)` outside.
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.

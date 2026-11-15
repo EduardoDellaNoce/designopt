@@ -601,7 +601,9 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Physical inequality residuals of one design: an array that is feasible at or below
         ``feasibility_tolerance``. Negative infinity is inactive; positive infinity rejects the
         design; NaN is an error. A tuple raises ``TypeError``: equalities belong to the
-        ``family_constraint_function`` of the cost workflows.
+        ``family_constraint_function`` of the cost workflows. For pooled rows, the function
+        runs in ranking order up to the first passing row (step 2 of
+        :func:`find_common_design`), so a NaN or tuple on a later row does not raise.
     constraint_options : Mapping[str, object] | None
         Keyword arguments of ``constraint_function``.
     membership_residual_function : Callable[..., object] | None
@@ -790,12 +792,14 @@ def find_common_design(
     1. It intersects the declared bounds and the membership boxes of the regions (see
        :func:`common_bounds`). An empty intersection returns ``CERTIFIED_INFEASIBLE`` with
        reason ``"disjoint-bounds"``.
-    2. It pools ``known_designs`` and, optionally, the retained inside samples. It verifies
-       every row: the row lies in the exact common bounds, every region accepts it, and its
-       physical inequalities are at most ``feasibility_tolerance``. It ranks the verified rows
-       by ``existing_sample_ranking`` and keeps the first best row as the retained witness.
-       When no row passes, it keeps the first pooled row as an unverified diagnostic row.
-       With ``stop_when_existing_feasible``, a retained witness ends the search.
+    2. It pools ``known_designs`` and, optionally, the retained inside samples. It keeps the
+       first best-ranked verified row as the retained witness. A verified row lies in the exact
+       common bounds, every region accepts it, and its physical inequalities are at most
+       ``feasibility_tolerance``. The ranking is ``existing_sample_ranking``. The physical
+       check visits the membership-valid rows in ranking order and stops at the first pass,
+       because no later row can be selected. When no row passes, it keeps the first pooled row
+       as an unverified diagnostic row. With ``stop_when_existing_feasible``, a retained
+       witness ends the search.
     3. Unless disabled, it runs the score search through the shared solve-and-verify step of
        :mod:`.search_adapters`. The start is ``initial_design``, else the retained witness or
        the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
@@ -1190,15 +1194,23 @@ def _find_common_design(
             return stopped(str(stop))
         # A signed score at or below zero means that every region accepts the row.
         valid = (signed <= 0.0) & np.all((pool >= lower) & (pool <= upper), axis=1)
-        # Without a physical constraint, every membership-valid row passes this check.
-        if constraint_function is not None:
-            for row in np.flatnonzero(valid):
-                valid[row] = bool(np.all(physical(pool[row]) <= tolerance))
         if settings.existing_sample_ranking == "worst-case":
             ranking = np.max(region_scores, axis=1)
         else:
             ranking = signed
         ranking = np.where(valid, -np.abs(ranking), np.inf)
+        # Without a physical constraint, every membership-valid row passes the physical check.
+        # With one, the check visits the membership-valid rows in stable ranking order: the
+        # lowest ranking first, and the first pooled row among equal rankings. A failing row
+        # loses its ranking. The check stops at the first passing row, because the selection
+        # below then picks that row and no row after it (a rank-ordered early stop).
+        if constraint_function is not None:
+            members = np.flatnonzero(valid)
+            for row in members[np.argsort(ranking[members], kind="stable")]:
+                if np.all(physical(pool[row]) <= tolerance):
+                    break
+                valid[row] = False
+                ranking[row] = np.inf
         # The first lowest ranking selects the row. Without a verified row, every ranking is
         # infinite, so the first pooled row becomes the diagnostic row.
         best = int(np.argmin(ranking))
