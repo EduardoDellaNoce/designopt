@@ -410,6 +410,14 @@ def solve_quadratic_program(
     message = "Maximum iterations reached."
     # An iteration counts when it completes its step; an unbounded or failed direction does not.
     completed_iterations = 0
+    # Magnitudes of the fixed program data, for the relative KKT tests and the step guard.
+    absolute_hessian = np.abs(hessian)
+    absolute_linear = np.abs(linear)
+    hessian_diagonal = np.diag(hessian)
+    absolute_inequality_matrix = np.abs(inequality_matrix)
+    absolute_inequality_rhs = np.abs(inequality_rhs)
+    absolute_equality_matrix = np.abs(equality_matrix)
+    absolute_equality_rhs = np.abs(equality_rhs)
     for iteration in range(1, options.max_iterations + 1):
         # The working set of the current point; a rejected step restores it.
         current_active = active.copy()
@@ -429,24 +437,32 @@ def solve_quadratic_program(
         inequality_multipliers[:] = 0.0
         inequality_multipliers[active] = multipliers[equality_count:]
         step_size = np.inf if null_descent else 1.0
-        if _satisfies_stationarity(
-            hessian,
-            linear,
-            current,
-            direction,
-            constraints,
-            multipliers,
-            null_descent,
-            options.tolerance,
-        ):
+        # A flat descent ray is never stationary. Otherwise both KKT tests compare with the
+        # arithmetic terms of the stationarity residual.
+        stationary = False
+        if not null_descent:
+            residual_scale = (
+                absolute_hessian @ np.abs(current)
+                + absolute_linear
+                + np.abs(constraints.T) @ np.abs(multipliers)
+            )
+            stationary = _satisfies_stationarity(
+                gradient,
+                direction,
+                constraints,
+                multipliers,
+                np.abs(current),
+                residual_scale,
+                hessian_diagonal,
+                options.tolerance,
+            )
+        if stationary:
             # Release the active inequality with the largest scaled negative-multiplier
             # contribution. Scaled contributions compare effects on stationarity, not raw sizes.
             release = _multiplier_sign_violation(
-                hessian,
-                linear,
-                current,
                 constraints,
                 multipliers,
+                residual_scale,
                 equality_count,
                 options.lagrange_tolerance,
             )
@@ -491,7 +507,7 @@ def solve_quadratic_program(
                 10.0
                 * options.tolerance
                 * np.maximum(
-                    1.0, np.abs(inequality_rhs) + np.abs(inequality_matrix) @ np.abs(next_point)
+                    1.0, absolute_inequality_rhs + absolute_inequality_matrix @ np.abs(next_point)
                 )
             )
             equality_residual = equality_matrix @ next_point - equality_rhs
@@ -499,7 +515,7 @@ def solve_quadratic_program(
                 10.0
                 * options.tolerance
                 * np.maximum(
-                    1.0, np.abs(equality_rhs) + np.abs(equality_matrix) @ np.abs(next_point)
+                    1.0, absolute_equality_rhs + absolute_equality_matrix @ np.abs(next_point)
                 )
             )
             step_failed = bool(
@@ -512,11 +528,13 @@ def solve_quadratic_program(
             message = "The computed step violates finite-state or primal-feasibility requirements."
             break
         next_design = coordinate_scale * next_point
-        objective = float(
-            next_design @ program.quadratic @ next_design
-            + program.linear @ next_design
-            + program.constant
-        )
+        # Only the retained record and the printed line read the iterate objective.
+        if options.save_tableau or options.print_tableau:
+            objective = float(
+                next_design @ program.quadratic @ next_design
+                + program.linear @ next_design
+                + program.constant
+            )
         if options.save_tableau:
             history.append(
                 IterationRecord(
@@ -687,20 +705,20 @@ def _quadratic_tangent_step(
 
 
 def _satisfies_stationarity(
-    hessian: FloatArray,
-    linear: FloatArray,
-    point: FloatArray,
+    gradient: FloatArray,
     direction: FloatArray,
     constraints: FloatArray,
     multipliers: FloatArray,
-    null_descent: bool,
+    point_magnitude: FloatArray,
+    residual_scale: FloatArray,
+    hessian_diagonal: FloatArray,
     tolerance: float,
 ) -> bool:
     """Return True when the working-set point is stationary within relative tolerances.
 
-    The function requires a small gradient-balance residual and a small Newton correction. A flat
-    descent ray is never stationary. The function checks inequality multiplier signs
-    separately.
+    The function requires a small gradient-balance residual and a small Newton correction. The
+    caller treats a flat descent ray as not stationary without this test. The function checks
+    inequality multiplier signs separately.
 
     The Karush-Kuhn-Tucker (KKT) stationarity residual is ``hessian @ point + linear +
     constraints.T @ multipliers``. Each entry must be at most ``tolerance`` times its arithmetic
@@ -717,20 +735,23 @@ def _satisfies_stationarity(
 
     Parameters
     ----------
-    hessian : FloatArray
-        Scaled positive semidefinite Hessian, shape (n_variables, n_variables).
-    linear : FloatArray
-        Scaled linear objective coefficients, shape (n_variables,).
-    point : FloatArray
-        Current scaled design, shape (n_variables,).
+    gradient : FloatArray
+        Scaled objective gradient ``hessian @ point + linear`` at the current point, shape
+        (n_variables,).
     direction : FloatArray
         Working-set Newton correction, shape (n_variables,).
     constraints : FloatArray
         Equality and active inequality rows, shape (n_active, n_variables).
     multipliers : FloatArray
         Working-set multipliers, shape (n_active,).
-    null_descent : bool
-        True when ``direction`` is a flat descent ray.
+    point_magnitude : FloatArray
+        ``|point|`` of the current scaled design, shape (n_variables,). The function writes into
+        it, so the caller passes a fresh array.
+    residual_scale : FloatArray
+        Arithmetic terms ``|hessian| @ |point| + |linear| + |constraints.T| @ |multipliers|``,
+        shape (n_variables,).
+    hessian_diagonal : FloatArray
+        Diagonal of the scaled Hessian, shape (n_variables,).
     tolerance : float
         Positive relative tolerance.
 
@@ -739,20 +760,12 @@ def _satisfies_stationarity(
     bool
         True when every residual and correction entry is finite and within its tolerance.
     """
-    if null_descent:
-        return False
-    residual = hessian @ point + linear + constraints.T @ multipliers
-    residual_scale = (
-        np.abs(hessian) @ np.abs(point)
-        + np.abs(linear)
-        + np.abs(constraints.T) @ np.abs(multipliers)
-    )
-    coordinate_scale = np.abs(point)
-    diagonal = np.diag(hessian)
-    positive = diagonal > 0.0
+    residual = gradient + constraints.T @ multipliers
+    coordinate_scale = point_magnitude
+    positive = hessian_diagonal > 0.0
     with np.errstate(over="ignore", under="ignore"):
         coordinate_scale[positive] = np.maximum(
-            coordinate_scale[positive], residual_scale[positive] / diagonal[positive]
+            coordinate_scale[positive], residual_scale[positive] / hessian_diagonal[positive]
         )
     if not (
         np.all(np.isfinite(residual))
@@ -762,7 +775,7 @@ def _satisfies_stationarity(
         return False
     # The orthogonal solves have errors relative to the whole vector, so a tiny local scale cannot
     # resolve its own terms below this rounding floor.
-    roundoff = 8.0 * point.size * np.finfo(np.float64).eps
+    roundoff = 8.0 * gradient.size * np.finfo(np.float64).eps
     return bool(
         np.all(np.abs(residual) <= tolerance * residual_scale + roundoff * np.max(residual_scale))
         and np.all(
@@ -772,11 +785,9 @@ def _satisfies_stationarity(
 
 
 def _multiplier_sign_violation(
-    hessian: FloatArray,
-    linear: FloatArray,
-    point: FloatArray,
     constraints: FloatArray,
     multipliers: FloatArray,
+    scale: FloatArray,
     equality_count: int,
     tolerance: float,
 ) -> int | None:
@@ -793,16 +804,14 @@ def _multiplier_sign_violation(
 
     Parameters
     ----------
-    hessian : FloatArray
-        Scaled positive semidefinite Hessian, shape (n_variables, n_variables).
-    linear : FloatArray
-        Scaled linear objective coefficients, shape (n_variables,).
-    point : FloatArray
-        Current scaled design, shape (n_variables,).
     constraints : FloatArray
         Equality rows followed by active inequality rows, shape (n_active, n_variables).
     multipliers : FloatArray
         Working-set multipliers in the same order, shape (n_active,).
+    scale : FloatArray
+        Gradient-balance terms ``|hessian| @ |point| + |linear| + |constraints.T| @
+        |multipliers|`` of each coordinate, shape (n_variables,); the stationarity test uses
+        the same vector.
     equality_count : int
         Number of leading equality rows.
     tolerance : float
@@ -814,11 +823,6 @@ def _multiplier_sign_violation(
         Position of the row to release among the active inequality rows, or None when every
         active inequality multiplier passes.
     """
-    scale = (
-        np.abs(hessian) @ np.abs(point)
-        + np.abs(linear)
-        + np.abs(constraints.T) @ np.abs(multipliers)
-    )
     rows = constraints[equality_count:]
     contribution = np.maximum(0.0, -multipliers[equality_count:])[:, None] * np.abs(rows)
     if not np.any(contribution > tolerance * scale[None, :]):
