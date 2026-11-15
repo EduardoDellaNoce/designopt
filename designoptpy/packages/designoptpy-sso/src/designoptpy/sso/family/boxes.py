@@ -531,6 +531,10 @@ def optimize_box_product_family_exhaustive(
     ):
         diagnostics = SearchDiagnostics()
         candidates: list[FamilyOptimizationCandidate] = []
+        component_boxes = values[:, list(component), :]
+        # A group box depends on its members only, not on the rest of the assignment, so each
+        # distinct member set of this component is intersected once.
+        group_boxes: dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None] = {}
         for assignment_index, assignment in enumerate(schemes):
             if stop_reason != "completed":
                 break
@@ -544,7 +548,7 @@ def optimize_box_product_family_exhaustive(
             if len(assignment.groups) != values.shape[2]:
                 raise ValueError("assignment width must match the number of product variants")
             diagnostics.assignment_evaluations += 1
-            bounds = _box_assignment_bounds(values, component, assignment)
+            bounds = _box_assignment_bounds(component_boxes, assignment, group_boxes)
             if prepared_bounds is not None:
                 bounds = _prepared_box_bounds(
                     prepared_bounds[component_index][assignment_index],
@@ -713,9 +717,9 @@ def _validate_components(components: tuple[tuple[int, ...], ...], dimension: int
 
 
 def _box_assignment_bounds(
-    boxes: FloatArray,
-    component: tuple[int, ...],
+    component_boxes: FloatArray,
     assignment: AssignmentScheme,
+    group_boxes: dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None],
 ) -> tuple[FloatArray, FloatArray] | None:
     """Return the concatenated group box intersections of one assignment, or ``None`` if empty.
 
@@ -725,30 +729,33 @@ def _box_assignment_bounds(
 
     Parameters
     ----------
-    boxes : FloatArray, shape (2, n_dimensions, n_variants)
-        Finite ordered variant boxes.
-    component : tuple[int, ...]
-        Zero-based coordinates of the component.
+    component_boxes : FloatArray, shape (2, n_component_variables, n_variants)
+        Finite ordered variant boxes in the component coordinates.
     assignment : AssignmentScheme
         Grouping of the product variants.
+    group_boxes : dict[tuple[int, ...], tuple[FloatArray, FloatArray] | None]
+        Intersections of the member sets met earlier in this component, or ``None`` for an
+        empty one. The function adds the new member sets of ``assignment``.
 
     Returns
     -------
     tuple[FloatArray, FloatArray] | None
-        Lower and upper bounds of length ``len(component) * number_of_groups`` in group
+        Lower and upper bounds of length ``n_component_variables * number_of_groups`` in group
         order, or ``None`` when a group intersection is empty (the assignment is infeasible).
     """
     lower_parts: list[FloatArray] = []
     upper_parts: list[FloatArray] = []
-    dimensions = np.asarray(component, dtype=np.int64)
     for members in assignment.memberships:
-        variants = np.asarray(members, dtype=np.int64)
-        lower = np.max(boxes[0, dimensions][:, variants], axis=1)
-        upper = np.min(boxes[1, dimensions][:, variants], axis=1)
-        if np.any(lower > upper):
+        if members not in group_boxes:
+            variants = np.asarray(members, dtype=np.int64)
+            lower = np.max(component_boxes[0][:, variants], axis=1)
+            upper = np.min(component_boxes[1][:, variants], axis=1)
+            group_boxes[members] = None if np.any(lower > upper) else (lower, upper)
+        group = group_boxes[members]
+        if group is None:
             return None
-        lower_parts.append(np.asarray(lower, dtype=np.float64))
-        upper_parts.append(np.asarray(upper, dtype=np.float64))
+        lower_parts.append(group[0])
+        upper_parts.append(group[1])
     return np.concatenate(lower_parts), np.concatenate(upper_parts)
 
 
