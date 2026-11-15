@@ -203,6 +203,7 @@ The algorithm follows these steps:
    A coordinate without a finite positive width keeps the scale one.
 2. Split only a coordinate with lower bound negative infinity: `x = x_plus - x_minus`. It has no lower bound to shift by.
 3. Write finite upper bounds as rows after the caller inequalities. Free-coordinate upper bounds come first. A finite lower bound needs no row.
+   A finite upper bound that one caller row already implies needs no row either.
 4. Divide each row by its largest coefficient. The right-hand side is excluded.
 5. Add slack variables. Add artificial variables to equalities and to rows with a negative shifted right-hand side.
 6. Minimize the artificial-variable sum during Phase I.
@@ -210,11 +211,22 @@ The algorithm follows these steps:
 8. Minimize the original linear objective during Phase II.
 9. Check the returned candidate and numerical certificates in original coefficient units.
 
-DesignOptPy `simplex` uses the same formulation.
-The same pivot rule therefore follows the same pivots on the same problem, unless rounding separates them.
+DesignOptPy `simplex` uses the same formulation, except for the implied-bound rows and the pivot tolerance described below.
+The same pivot rule therefore follows the same pivots on the same problem, until one of these differences or rounding separates them.
 Scaling gives each bounded coordinate a unit range, so Dantzig compares objective change per full range instead of per caller unit.
 The shift makes the lower bound the tableau origin, so a nonzero finite lower bound needs no row and no Phase I.
 Splitting only free coordinates and writing no lower-bound rows gives `n` fewer rows and up to `n` fewer columns than a full split.
+
+An implied upper bound is a bound that every point of one caller row and the finite lower bounds already meets.
+A row `a' x <= b` implies `x[k] <= upper[k]` when every nonzero `a[j]` is positive, every such coordinate has a finite lower bound,
+and `a[k] * upper[k] + sum(a[j] * lower[j], j != k) - b >= 0`.
+An equality row counts as an inequality in the direction that makes its coefficients positive.
+For example, the weights of a convex combination, `w >= 0` with `sum(w) = 1`, meet `w[k] <= 1` without bound rows.
+The test uses the exact sign of this sum of products, so rounding never removes a bound that the rows do not imply.
+The bound stays part of the program: the dual-bound limits, the final feasibility check, and the infeasibility certificate still use it.
+Each removed bound saves one tableau row and one slack column, so every pivot updates fewer entries.
+Tradeoff: pivots and the optimal vertex among equal optima can change.
+The multiplier of an active implied bound then appears on the implying row, because the bound has no row of its own.
 `initial_point` is this origin: the lower bound, or zero clipped to the upper bound of a free coordinate.
 Multipliers remain in caller units, whichever tableau coordinates produced them.
 
@@ -231,8 +243,15 @@ Bland prevents exact-arithmetic cycling at degenerate vertices. Dantzig can use 
 A pivot cap can therefore return a different partial candidate under these two policies.
 Pivots use plain Gauss-Jordan elimination, without a refactorization. This makes each pivot cheaper, and rounding can accumulate over many pivots.
 Split-variable columns stay exact negatives under these row operations, so both parts of one coordinate cannot be basic together.
-Any positive entering coefficient is eligible, as in DesignOptPy. A rounding-level coefficient can then produce a large candidate.
-This is a solution-quality tradeoff for path agreement. The endpoint checks return `NumericalError` in that case, not a false optimum.
+A pivot tolerance keeps this rounding out of the pivot decisions.
+A tableau entry at or below `1e-11` times the largest magnitude of its column counts as zero.
+It cannot block the entering column or become a pivot, and it does not enter a recession ray.
+A division by such an entry would fill the tableau with values near `1 / eps`, which hide the true costs and right-hand sides.
+In Phase I, a column without a blocking row has a rounding-level cost, because the artificial sum cannot decrease without limit. Phase I skips that column.
+A leaving row whose right-hand side rounding moved below zero leaves at zero, so the entering variable never starts at a magnified negative value.
+DesignOptPy accepts any positive entering coefficient, so its pivots differ where a column holds such an entry.
+The tolerance removes most `NumericalError` results of degenerate programs, such as the barycentric distance programs of region geometry.
+The endpoint checks still decide every status, so a damaged tableau returns `NumericalError`, not a false optimum.
 Multipliers come from a separate least-squares solve with the unmodified rows of the final basis, so pivot rounding does not enter them.
 The solve drops singular values below `rows * eps` of the largest one, as DesignOptPy does. Below that size, a singular value is indistinguishable from rounding.
 An exact solve of a basis that a rounding-level pivot made nearly singular gives multipliers near `1 / eps`, and their rounding hides any stationarity residual.
@@ -301,7 +320,8 @@ Each equality slope must be exactly zero and each inequality slope must be exact
 The row slopes use exact signs because a ray goes to any distance, so a rounding-level slope grows without limit. Free coordinates, `c = [-1, 0]`, `E = [[1, 1 + 2^-52], [1, 1]]`, and `d = [0, 0]` force `x = 0`, although a computed direction near `[1, -1]` has only a rounding-level slope.
 The origin and the objective slope use the cancellation error bound `8 * (n + 2) * eps * sum(abs(terms))`. An origin row passes within this bound. The objective slope must lie below minus its bound, because a zero slope gives no descent. A sum beyond the floating-point range fails, because an infinite bound accepts any residual.
 The bound is relative to the terms, so the tolerances of finite-point feasibility do not apply: the rows `x1 = 0`, `x1 = 1e-14` fail at `x1 = 0`.
-A failed check, an unsafe product, or a ray in Phase I returns `NumericalError` with no retained ray. A false `Unbounded` is worse than this refusal.
+A failed check or an unsafe product returns `NumericalError` with no retained ray. A false `Unbounded` is worse than this refusal.
+Phase I never proposes a ray, because its artificial sum has the lower limit zero.
 Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can return `NumericalError`.
 Limit: the origin check stays relative, because an origin stays at one point and the solver defines feasible by a relative tolerance. A ray from a rounded origin can therefore pass on rows that are inconsistent only at a rounding level: `c = [0, -1]`, `E = [[3, 0], [3, 0]]`, `d = [1, 1 + 2^-51]` reports `Unbounded`, although no exact point meets both rows.
 The quadratic solver keeps a stricter origin rule: an exactly feasible origin. Its direction signs follow the same exact rule.

@@ -348,10 +348,77 @@ fn equality_feasibility_program(
 }
 
 /// Protects against a false optimum at a stopped basis without dual evidence.
-/// Input has `x = t * [1, 2, 9]` feasible with objective `-51 * t`, so the model is unbounded.
-/// A rounding-level pivot stops the tableau at zero. An exact solve of that basis gives multipliers near 4e16, whose rounding hid the stationarity residual.
+/// Input is `min -1e-11 * x1 + x2` with `x1 <= x3` and `x >= 0`, so `x = t * [1, 0, 1]` is unbounded with slope `-1e-11`.
+/// The slope of `x1` lies below the relative cost threshold, and the degenerate row `x1 - x3 <= 0` gives it a zero step.
+/// The basis therefore stops at the origin, where no finite dual lower bound exists.
 #[test]
 fn simplex_requires_a_verified_dual_bound_to_claim_an_optimum() {
+    let bounds = ProgramBounds::new(Array1::zeros(3), Array1::from_elem(3, f64::INFINITY)).unwrap();
+    let mut program = LinearProgram::new(array![-1e-11, 1.0, 0.0], bounds).unwrap();
+    program.constraints = LinearConstraints::new(
+        array![[1.0, 0.0, -1.0]],
+        Array1::zeros(1),
+        ndarray::Array2::zeros((0, 3)),
+        array![],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert!(!result.success);
+    assert_eq!(result.evidence.dual_lower_bound, None);
+}
+
+/// Protects against a `NumericalError` from rounding-level pivots on a degenerate barycentric distance program.
+/// Input is the program of region geometry: nonnegative weights `w` of four target vertices with `sum(w) = 1`,
+/// and the L-infinity distance `t` from the source `[0.807927970867, 0.828146393507]` to the weighted point.
+/// The source lies about `1e-6` from a target vertex. Rational arithmetic gives the distance `7.4202298256e-7`.
+/// Without the pivot tolerance, rounding-level pivots damage the tableau, and the endpoint checks refuse the point.
+#[test]
+fn simplex_pivot_tolerance_solves_a_degenerate_distance_program() {
+    let targets = [
+        [0.949999340241, 0.49922942707],
+        [0.807928952294, 0.828145943658],
+        [0.27125274254, 0.112476204338],
+        [0.238798315376, 0.133566267997],
+    ];
+    let source = [0.807927970867, 0.828146393507];
+    let mut matrix = ndarray::Array2::zeros((4, 5));
+    let mut rhs = Array1::zeros(4);
+    for j in 0..2 {
+        for (vertex, target) in targets.iter().enumerate() {
+            matrix[[2 * j, vertex]] = target[j];
+            matrix[[2 * j + 1, vertex]] = -target[j];
+        }
+        matrix[[2 * j, 4]] = -1.0;
+        matrix[[2 * j + 1, 4]] = -1.0;
+        rhs[2 * j] = source[j];
+        rhs[2 * j + 1] = -source[j];
+    }
+    let mut program = LinearProgram::new(
+        array![0.0, 0.0, 0.0, 0.0, 1.0],
+        ProgramBounds::new(Array1::zeros(5), Array1::ones(5)).unwrap(),
+    )
+    .unwrap();
+    program.constraints =
+        LinearConstraints::new(matrix, rhs, array![[1.0, 1.0, 1.0, 1.0, 0.0]], array![1.0])
+            .unwrap();
+    let options = SimplexOptions {
+        max_iterations: 1000,
+        pivot_rule: PivotRule::Bland,
+        feasibility_tolerance: 1e-9,
+        optimality_tolerance: 1e-9,
+        retain_history: false,
+    };
+    let result = solve_linear_program(&program, &options).unwrap();
+    assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
+    assert!((result.objective_value.unwrap() - 7.4202298256e-7).abs() < 1e-15);
+}
+
+/// Protects against a pivot on a rounding-level tableau entry, which stopped this unbounded model at a false basis.
+/// Input has `x = t * [1, 2, 9]` feasible with objective `-51 * t`, so the model is unbounded.
+/// Without the pivot tolerance, the third pivot divides by rounding and stops the tableau at the origin without dual evidence.
+#[test]
+fn simplex_pivot_tolerance_keeps_the_unbounded_ray() {
     let bounds = ProgramBounds::new(Array1::zeros(3), Array1::from_elem(3, f64::INFINITY)).unwrap();
     let mut program = LinearProgram::new(array![2.0, -4.0, -5.0], bounds).unwrap();
     program.constraints = LinearConstraints::new(
@@ -362,9 +429,14 @@ fn simplex_requires_a_verified_dual_bound_to_claim_an_optimum() {
     )
     .unwrap();
     let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
-    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert_eq!(result.status, OptimizationStatus::Unbounded, "{result:?}");
     assert!(!result.success);
-    assert_eq!(result.evidence.dual_lower_bound, None);
+    let ray = result.unbounded_ray.unwrap();
+    assert!(
+        (&ray / ray[0] - array![1.0, 2.0, 9.0])
+            .iter()
+            .all(|v| v.abs() < 1e-12)
+    );
 }
 
 /// Protects against a false `NumericalError` from a dual solve that dropped the wrong model row after artificial-basis cleanup.
