@@ -32,6 +32,7 @@ from weakref import ReferenceType, WeakKeyDictionary, WeakValueDictionary, ref
 import matplotlib as mpl
 import matplotlib.image as mpimg
 import numpy as np
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
 from matplotlib.collections import Collection, PathCollection
@@ -380,6 +381,10 @@ class XRayController:
     _selection_markers: dict[tuple[int, int], tuple[Line2D, ...]] = field(
         init=False, default_factory=dict, repr=False
     )
+    # The overlay artists of each projection in draw order: the bound rectangles, the bound
+    # lines, the box outline, and the selection rings. A redraw of some projections then visits
+    # only their overlays.
+    _overlays: dict[Axes, list[Artist]] = field(init=False, default_factory=dict, repr=False)
     # Duration of the job whose result the next redraw shows, or None outside a job result.
     _job_seconds: float | None = field(init=False, default=None, repr=False)
     _job_started: float = field(init=False, default=0.0, repr=False)
@@ -729,6 +734,7 @@ class XRayController:
         self._boundary_patches.clear()
         self._box_outlines.clear()
         self._selection_markers.clear()
+        self._overlays.clear()
         self._background = None
         for pair, axes in self.axes.items():
             axes.clear()
@@ -777,9 +783,7 @@ class XRayController:
             self.last_error = error
             rendered = False
         if self.last_error is None:
-            if projections and not self.runtime.is_current(
-                "projection", current=freshness.current
-            ):
+            if projections and not self.runtime.is_current("projection", current=freshness.current):
                 self._set_status("Plot update required before saving", warning=True)
             else:
                 outcome, message, warning = self._completion_message(
@@ -2180,6 +2184,7 @@ class XRayController:
         self._boundary_patches.clear()
         self._box_outlines.clear()
         self._selection_markers.clear()
+        self._overlays.clear()
         self._applied_marker_scale.clear()
         self._legend_entries = ([], [])
         self._background = None
@@ -3479,6 +3484,7 @@ class XRayController:
         outline.set_label("_nolegend_")
         outline.set_animated(True)
         self._box_outlines[outline] = pair
+        self._overlays.setdefault(axes, []).extend((*lines, outline))
 
     def _draggable_style(self, linewidth: float) -> dict[str, Any]:
         """Return the line style of the current solution box.
@@ -3550,6 +3556,7 @@ class XRayController:
         )
         mark.set_animated(True)
         self._selection_markers[pair] = (rings[0], rings[1], mark)
+        self._overlays.setdefault(axes, []).extend((rings[0], rings[1], mark))
 
     def _place_selection_markers(self) -> None:
         """Move the selection rings to the selected design, or hide them without a selection.
@@ -3632,6 +3639,7 @@ class XRayController:
         rectangle.set_animated(True)
         axes.add_patch(rectangle)
         self._boundary_patches[rectangle] = boundary
+        self._overlays.setdefault(axes, []).append(rectangle)
 
     def _on_draw(self, _event: Event) -> None:
         """Keep the canvas pixels of a finished draw, then draw the bound lines on them.
@@ -3673,11 +3681,15 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        Each projection keeps its overlays in draw order, so the method visits only the
+        overlays of the requested projections. Every overlay is clipped to its axes, so the
+        order between projections does not change a pixel.
         """
-        rings = [ring for pair in self._selection_markers.values() for ring in pair]
-        for artist in (*self._boundary_patches, *self._boundary_lines, *self._box_outlines, *rings):
-            axes = cast(Axes, artist.axes)
-            if only is None or axes in only:
+        for axes in self._overlays if only is None else only:
+            for artist in self._overlays.get(axes, ()):
                 axes.draw_artist(artist)
 
     def _blit_overlays(self, only: set[Axes] | None = None) -> None:
