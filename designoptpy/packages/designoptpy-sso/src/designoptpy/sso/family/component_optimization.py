@@ -816,8 +816,10 @@ def _metaheuristic_run(
         )
     else:
         configurable_metaheuristic = cast(Callable[..., object], metaheuristic)
+        # _genetic_options rejected typed genetic options for a supplied metaheuristic.
+        keywords = cast(Mapping[str, object] | None, metaheuristic_options)
         raw_outer_result = configurable_metaheuristic(
-            objective, lower.copy(), upper.copy(), **dict(metaheuristic_options or {})
+            objective, lower.copy(), upper.copy(), **dict(keywords or {})
         )
         if not isinstance(raw_outer_result, AssignmentMetaheuristicResult):
             raise TypeError("metaheuristic must return AssignmentMetaheuristicResult")
