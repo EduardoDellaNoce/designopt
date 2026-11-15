@@ -26,6 +26,16 @@ constrained problem. Under ``"scalar-merit"`` every excess is zero, so the same 
 only the scalar merit, and a test can stop any population. The methods evaluate the constraints
 with every objective batch in both modes, so the mode does not change the callback cost of a batch.
 
+Exact-design reuse. By default every requested design row is evaluated, also a row that the run
+evaluated before. ``reuse_evaluated_designs=True`` keeps one store per run that maps the exact
+bits of each evaluated design to its first observation (merit and selection excess). Only the
+new distinct rows of a batch reach the callbacks, and the other rows take the stored
+observation. Exact repeats occur mostly on integer or mixed-integer domains, where projection
+rounds coordinates. The iteration records mark the reused rows and name the generation and the
+row of each original observation; the result reports ``reused_design_rows``. The reuse requires
+deterministic, row-independent callbacks and a row-independent scalarization policy, because the
+callbacks receive smaller batches in another composition. The random stream does not change.
+
 Fixed domain. When every coordinate is fixed, no generation can change a design. The methods then
 stop after the initial evaluation with zero generations. The status is CONVERGED, or
 NO_FINITE_CANDIDATE when the only design has no finite objective.
@@ -339,6 +349,131 @@ def _selection_excess(constraints: ConstraintValues, selection: str) -> FloatArr
     return constraints.violation(None)
 
 
+class _DesignObservationStore:
+    """Serve the repeated designs of one population run from their first observation.
+
+    The option ``reuse_evaluated_designs`` creates one store per run. The store maps the exact
+    bits of each evaluated design to its first observation: the merit, the selection excess, and
+    the origin (generation, row) of that observation. Generation 0 is the initial population.
+    :meth:`evaluate` splits a batch into known designs and new distinct designs. It sends only
+    the new distinct designs, in their first batch order, to the evaluator. It fills every other
+    row from the stored observation. This mechanism is exact reuse of an observation at the same
+    design, also called memoization.
+
+    The key of a design is ``(design + 0.0).tobytes()``. The addition turns -0.0 into +0.0, so
+    the two zeros share a key, as they compare equal. Projected population rows are finite, so
+    no NaN key occurs.
+
+    Reuse is valid only for deterministic, row-independent callbacks and a row-independent
+    scalarization policy. The evaluator receives smaller batches in another composition, so a
+    callback or a scalarizer whose value of one row depends on the other rows of its batch
+    returns other values. A denied batch (evaluation budget) leaves the store unchanged. Memory
+    grows with the number of distinct evaluated designs.
+
+    Attributes
+    ----------
+    reused_rows : int
+        Number of requested rows that the store served from an earlier observation, also
+        repeats inside one batch.
+    """
+
+    def __init__(self, constraint_selection: str) -> None:
+        """Create an empty store.
+
+        Parameters
+        ----------
+        constraint_selection : str
+            ``"feasible-first"`` or ``"scalar-merit"``, already validated; it sets the stored
+            selection excess.
+
+        Returns
+        -------
+        None
+            The constructor creates an empty store with ``reused_rows`` zero.
+        """
+        self.constraint_selection = constraint_selection
+        self.reused_rows = 0
+        self._entry_of_design: dict[bytes, int] = {}
+        self._values: list[float] = []
+        self._excess: list[float] = []
+        self._origins: list[tuple[int, int]] = []
+
+    def evaluate(
+        self,
+        evaluator: ObjectiveEvaluator,
+        designs: FloatArray,
+        generation: int,
+        rows: IndexArray | None = None,
+    ) -> tuple[FloatArray, FloatArray, BoolArray, IndexArray]:
+        """Return the merit and the excess of each design, evaluating only new distinct designs.
+
+        Parameters
+        ----------
+        evaluator : ObjectiveEvaluator
+            Evaluator of the run; it receives the new distinct designs as one batch.
+        designs : FloatArray
+            Projected design rows, shape (n_rows, n_variables).
+        generation : int
+            Nonnegative generation of this batch; 0 is the initial population.
+        rows : IndexArray | None
+            Row index of each design in the candidate matrix of this generation, shape
+            (n_rows,). None means ``0, 1, ..., n_rows - 1``.
+
+        Returns
+        -------
+        values : FloatArray
+            Merit of each design, shape (n_rows,).
+        excess : FloatArray
+            Selection excess of each design, shape (n_rows,).
+        reused : BoolArray
+            True for a design that the store served from an earlier observation, shape (n_rows,).
+        origins : IndexArray
+            Generation and candidate row of the observation of each design, shape (n_rows, 2).
+            A new design names this generation and its own row.
+
+        Raises
+        ------
+        EvaluationBudgetExceededError
+            The evaluation budget denied the batch of new designs; the store is unchanged.
+        ValueError
+            The evaluator rejected a callback output.
+        """
+        rows = np.arange(designs.shape[0]) if rows is None else rows
+        entries = np.empty(designs.shape[0], dtype=np.int64)
+        new_entries: dict[bytes, int] = {}
+        new_rows: list[int] = []
+        # Step 1: Look up each design in the store and in the earlier rows of this batch.
+        for index, design in enumerate(designs):
+            key = (design + 0.0).tobytes()
+            entry = self._entry_of_design.get(key)
+            if entry is None:
+                entry = new_entries.get(key)
+            if entry is None:
+                entry = len(self._values) + len(new_rows)
+                new_entries[key] = entry
+                new_rows.append(index)
+            entries[index] = entry
+        # Step 2: Evaluate the new distinct designs as one batch and store their observations.
+        if new_rows:
+            values, constraints = evaluator.values_and_constraints(designs[new_rows])
+            excess = _selection_excess(constraints, self.constraint_selection)
+            self._values.extend(values.tolist())
+            self._excess.extend(excess.tolist())
+            self._origins.extend((generation, int(rows[index])) for index in new_rows)
+            self._entry_of_design.update(new_entries)
+        # Step 3: Fill every row from its stored observation.
+        reused = np.ones(designs.shape[0], dtype=bool)
+        reused[new_rows] = False
+        self.reused_rows += int(np.count_nonzero(reused))
+        origins = np.array([self._origins[entry] for entry in entries], dtype=np.int64)
+        return (
+            np.array([self._values[entry] for entry in entries], dtype=np.float64),
+            np.array([self._excess[entry] for entry in entries], dtype=np.float64),
+            reused,
+            origins.reshape(designs.shape[0], 2),
+        )
+
+
 def _ranks_before(
     values: FloatArray | float,
     excess: FloatArray | float,
@@ -589,6 +724,7 @@ def _population_result(
     final_population: FloatArray,
     final_values: FloatArray,
     initial_rng_state: Mapping[str, Any],
+    reused_design_rows: int | None = None,
 ) -> PopulationOptimizationResult:
     """Assemble a population result with best-point and generation histories.
 
@@ -627,6 +763,9 @@ def _population_result(
         Objective values of these populations, shape (n_population,).
     initial_rng_state : Mapping[str, Any]
         Bit-generator state before the first random draw.
+    reused_design_rows : int | None
+        Rows served by the exact-design store of ``reuse_evaluated_designs``, or None (default)
+        when the run kept no store.
 
     Returns
     -------
@@ -667,6 +806,7 @@ def _population_result(
         final_population=final_population,
         final_population_objectives=final_values,
         initial_rng_state=initial_rng_state,
+        reused_design_rows=reused_design_rows,
     )
 
 

@@ -16,13 +16,18 @@ Fitness converts minimization objectives into selection weights. Selection produ
 crossover combines parents, and mutation changes selected coordinates. Rows produced by crossover
 or mutation are new proposals. A new proposal that exactly repeats a current population row, for
 example the unmutated copy of its better parent after heuristic crossover, reuses that row's known
-objective value; only the other new proposals are evaluated. A proposal replaces its corresponding
-member if it ranks before the member or the member age exceeds maximum_population_age. The function
-tracks the best design separately, so an age replacement cannot lose the reported incumbent (best
-candidate so far). The default criterion compares the current population's objective range (one
-member: the change of the best objective). Small population spread can occur before the relevant
-region is explored and does not certify global optimality. A population with an infeasible member
-does not converge. A fixed box stops after the initial evaluation, with zero generations.
+objective value; only the other new proposals are evaluated. This default rule compares with the
+current population only: equal proposals of one generation and designs of earlier generations are
+evaluated again. ``reuse_evaluated_designs=True`` widens the rule to every design of the run: an
+exact-design store evaluates only the new distinct proposals of a generation and serves the others
+from their first observation (see :mod:`designoptpy.point.methods.population`). A proposal
+replaces its corresponding member if it ranks before the member or the member age exceeds
+maximum_population_age. The function tracks the best design separately, so an age replacement
+cannot lose the reported incumbent (best candidate so far). The default criterion compares the
+current population's objective range (one member: the change of the best objective). Small
+population spread can occur before the relevant region is explored and does not certify global
+optimality. A population with an infeasible member does not converge. A fixed box stops after the
+initial evaluation, with zero generations.
 
 Selection compares designs by the default ``constraint_selection="feasible-first"`` rule of
 :mod:`designoptpy.point.methods.population`, or by the scalar merit under ``"scalar-merit"``. A
@@ -103,6 +108,7 @@ from designoptpy.point.methods.population import (
     PopulationSampler,
     _best_index,
     _denied_initial_population_result,
+    _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
@@ -212,14 +218,21 @@ class GeneticIteration(PopulationIteration):
     mutated : FloatArray
         Projected candidate designs after mutation, before survivor selection.
     evaluation_is_reused : BoolArray
-        Per-individual mask of new crossover or mutation rows that exactly repeat a current
-        population row and therefore reuse its known objective value instead of a new
-        evaluation.
+        Per-individual mask of new crossover or mutation rows that reuse a known objective value
+        instead of a new evaluation. By default such a row exactly repeats a current population
+        row. With ``reuse_evaluated_designs=True`` it exactly repeats a design that the run
+        evaluated before, also an earlier row of the same generation.
     survivor_is_new : BoolArray
         Per-individual mask of accepted replacements, including age replacements.
     population_age : IntArray
         Survivor ages after selection. A member replaced by a new crossover or mutation row has
         age one; every other member keeps its age grown by one.
+    evaluation_origin : IntArray | None
+        With ``reuse_evaluated_designs=True``: generation and row of the observation of each
+        new crossover or mutation row, shape (n_population, 2). Generation 0 is the initial
+        population; in a later generation the row indexes ``mutated``. A row evaluated in this
+        generation names this generation and its own row. An unchanged row requests no
+        observation and holds (-1, -1). None when the run kept no store (the default).
     """
 
     fitness: FloatArray
@@ -233,6 +246,7 @@ class GeneticIteration(PopulationIteration):
     evaluation_is_reused: BoolArray
     survivor_is_new: BoolArray
     population_age: IntArray
+    evaluation_origin: IntArray | None = None
 
 
 FitnessFunction = Callable[..., FloatArray]
@@ -628,13 +642,22 @@ def genetic_algorithm(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
+    # The optional exact-design store serves repeated rows from their first observation.
+    store = (
+        _DesignObservationStore(options.constraint_selection)
+        if options.reuse_evaluated_designs
+        else None
+    )
     try:
-        values, constraints = evaluator.values_and_constraints(population)
+        if store is None:
+            values, constraints = evaluator.values_and_constraints(population)
+            excess = _selection_excess(constraints, options.constraint_selection)
+        else:
+            values, excess, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
-    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
     ages = np.ones(options.population_size, dtype=np.int64)
     best_index = _best_index(values, excess)
@@ -739,29 +762,46 @@ def genetic_algorithm(
         mutated = problem.project(mutated)
         changed |= mutate
 
-        # Evaluate only new crossover or mutation rows. A new row that exactly repeats a current
-        # population row reuses that row's known value (deterministic-objective assumption).
-        # The exact match matrix (proposal, member) accumulates one coordinate at a time, so no
-        # proposal x member x variable array is stored.
-        matches = np.ones((mutated.shape[0], population.shape[0]), dtype=bool)
-        for column in range(mutated.shape[1]):
-            matches &= mutated[:, column, None] == population[None, :, column]
-        is_known = np.any(matches, axis=1)
-        known_row = np.argmax(matches, axis=1)
-        is_reused = changed & is_known
-        is_evaluated = changed & ~is_known
+        # Evaluate only new crossover or mutation rows (deterministic-objective assumption).
         candidate_values = values.copy()
-        candidate_values[is_reused] = values[known_row[is_reused]]
         candidate_excess = excess.copy()
-        candidate_excess[is_reused] = excess[known_row[is_reused]]
+        # Store diagnostics: an unchanged row requests no observation.
+        is_reused = np.zeros(options.population_size, dtype=bool)
+        origins = np.full((options.population_size, 2), -1, dtype=np.int64)
+        if store is None:
+            # Default rule: a new row that exactly repeats a current population row reuses that
+            # row's known value. The exact match matrix (proposal, member) accumulates one
+            # coordinate at a time, so no proposal x member x variable array is stored.
+            matches = np.ones((mutated.shape[0], population.shape[0]), dtype=bool)
+            for column in range(mutated.shape[1]):
+                matches &= mutated[:, column, None] == population[None, :, column]
+            is_known = np.any(matches, axis=1)
+            known_row = np.argmax(matches, axis=1)
+            is_reused = changed & is_known
+            is_evaluated = changed & ~is_known
+            candidate_values[is_reused] = values[known_row[is_reused]]
+            candidate_excess[is_reused] = excess[known_row[is_reused]]
+        else:
+            # Wider rule: the store serves every new row that repeats a design of the run.
+            is_evaluated = changed
         if np.any(is_evaluated):
             try:
-                candidate_values[is_evaluated], candidate_constraints = (
-                    evaluator.values_and_constraints(mutated[is_evaluated])
-                )
-                candidate_excess[is_evaluated] = _selection_excess(
-                    candidate_constraints, options.constraint_selection
-                )
+                if store is None:
+                    candidate_values[is_evaluated], candidate_constraints = (
+                        evaluator.values_and_constraints(mutated[is_evaluated])
+                    )
+                    candidate_excess[is_evaluated] = _selection_excess(
+                        candidate_constraints, options.constraint_selection
+                    )
+                else:
+                    (
+                        candidate_values[is_evaluated],
+                        candidate_excess[is_evaluated],
+                        is_reused[is_evaluated],
+                        origins[is_evaluated],
+                    ) = store.evaluate(
+                        evaluator, mutated[is_evaluated], iteration, np.flatnonzero(is_evaluated)
+                    )
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
@@ -807,6 +847,7 @@ def genetic_algorithm(
                 evaluation_is_reused=is_reused,
                 survivor_is_new=use_new,
                 population_age=ages,
+                evaluation_origin=None if store is None else origins,
                 population=population,
                 population_objectives=values,
                 population_constraint_excess=excess,
@@ -850,6 +891,7 @@ def genetic_algorithm(
         population,
         values,
         initial_rng_state,
+        None if store is None else store.reused_rows,
     )
 
 

@@ -536,6 +536,21 @@ class PopulationOptions(ImmutableArrayRecord):
         a nonnegative integer seed, or None for fresh operating-system entropy.
     stop_callback : StopCallback | None
         Optional user callback invoked each iteration to request early termination.
+    reuse_evaluated_designs : bool
+        False (default) evaluates every design row that the method requests, also a row that the
+        run evaluated before. True keeps one store per run that maps the exact bits of each
+        evaluated design to its first observation (merit and constraint excess). Each
+        evaluation call then receives only the new distinct rows, in their first batch order,
+        and the other rows take the stored observation. The iteration records mark each reused
+        row and name the generation and the row of its original observation, and the result
+        reports ``reused_design_rows``. Exact repeats occur mostly on integer or mixed-integer
+        domains, where projection rounds coordinates. Contract: the reuse is valid only for
+        deterministic, row-independent objective and constraint callbacks and a row-independent
+        scalarization policy. The callbacks receive smaller batches in another composition, so
+        a callback whose value of one row depends on the other rows of its batch returns other
+        values. Tradeoff: the objective and constraint row counts drop, so a run under an
+        evaluation budget can continue further and return another result. The random stream
+        does not change. Memory grows with the number of distinct evaluated designs.
     """
 
     history_limit: int | None = None
@@ -547,6 +562,7 @@ class PopulationOptions(ImmutableArrayRecord):
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
     constraint_selection: ConstraintSelection = "feasible-first"
+    reuse_evaluated_designs: bool = False
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -578,4 +594,6 @@ class PopulationOptions(ImmutableArrayRecord):
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
+        if not isinstance(self.reuse_evaluated_designs, bool):
+            raise TypeError("reuse_evaluated_designs must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)

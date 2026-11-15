@@ -316,3 +316,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `StationarityOptions(verify=False)` skips two gradient estimates of the recovery objective: in a three-variable run,
   the constraint rows of the workflow fell from 47 to 35. Tradeoff: every SLSQP success then reports CONVERGED in `feasibility_result`,
   so a stall can pass as convergence in that record, and a budget stop can occur later.
+- Population methods: `DifferentialEvolutionOptions`, `GeneticAlgorithmOptions`, and `ParticleSwarmOptions` accept
+  `reuse_evaluated_designs` (default False, inherited from `PopulationOptions`). Before, particle swarm evaluated every moved
+  position, also an unchanged rounded position; differential evolution skipped only a trial equal to its own target; and the
+  genetic algorithm reused only the values of current population rows. With the option on, one store per run maps the exact bits
+  of each evaluated design to its first observation. Each evaluation call receives only the new distinct rows, and the other rows take
+  the stored merit and constraint excess. The iteration records of the three methods gain `evaluation_origin` (generation and row
+  of the original observation), particle swarm and differential evolution gain `evaluation_is_reused`, and
+  `PopulationOptimizationResult.reused_design_rows` reports the served row count (None without the store).
+  Reason: on integer and mixed-integer domains, projection rounds many trial designs onto designs that the run already evaluated.
+  On an all-integer three-variable problem (lattice of 11^3 designs, 20 members, 60 generations), the objective rows fell from 1220
+  to 84 (particle swarm), from 366 to 177 (differential evolution), and from 212 to 115 (genetic algorithm), with the same designs,
+  values, and statuses. A continuous run gained at most 2 rows. Tradeoff: the reuse is valid only for deterministic,
+  row-independent callbacks and a row-independent scalarization policy, because the callbacks receive smaller batches in another
+  composition. A run under an evaluation budget can continue further and return another result. Memory grows with the number of
+  distinct designs. The default keeps the present behavior.

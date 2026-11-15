@@ -29,7 +29,9 @@ Each iteration applies the canonical inertia-weight update:
 4. Evaluation and memory: the solver evaluates the new positions. It updates p_i when the new
    position ranks strictly before it, and g as the best p_i. A feasible position ranks before an
    infeasible one. Feasible pairs compare the objective. Infeasible pairs compare the largest
-   constraint excess, then the objective.
+   constraint excess, then the objective. By default every position is evaluated, also an
+   unchanged rounded position. With ``reuse_evaluated_designs=True`` a position that the run
+   evaluated before takes its first observation (see :mod:`designoptpy.point.methods.population`).
 
 Theory. The inertia term keeps a particle moving. The cognitive and social terms pull it toward
 the best positions observed so far. Independent uniform factors per coordinate make each pull a
@@ -85,7 +87,13 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.random import Generator
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import (
+    BoolArray,
+    FloatArray,
+    ImmutableArrayRecord,
+    IntArray,
+    as_float_array,
+)
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.methods.population import (
@@ -93,6 +101,7 @@ from designoptpy.point.methods.population import (
     PopulationSampler,
     _best_index,
     _denied_initial_population_result,
+    _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
@@ -218,6 +227,15 @@ class ParticleSwarmIteration(PopulationIteration):
         the lowest objective.
     improved : BoolArray
         Per-particle mask indicating a strict improvement to its personal best.
+    evaluation_is_reused : BoolArray | None
+        With ``reuse_evaluated_designs=True``: per-particle mask of moved positions that the
+        exact-design store served from an earlier observation instead of a new evaluation.
+        None when the run kept no store (the default).
+    evaluation_origin : IntArray | None
+        With ``reuse_evaluated_designs=True``: generation and row of the observation of each
+        moved position, shape (n_population, 2). Generation 0 is the initial population; the row
+        indexes the ``population`` of that generation. A position evaluated in this generation
+        names this generation and its own row. None when the run kept no store.
     """
 
     velocities: FloatArray
@@ -226,6 +244,8 @@ class ParticleSwarmIteration(PopulationIteration):
     personal_best: FloatArray
     personal_best_objectives: FloatArray
     improved: BoolArray
+    evaluation_is_reused: BoolArray | None = None
+    evaluation_origin: IntArray | None = None
 
 
 # Initial-velocity sampler called as (velocity_box, count, rng, options) -> velocity rows.
@@ -349,13 +369,22 @@ def particle_swarm(
     # Convert the fractions to design units before any model evaluation, so a shape error
     # costs no callback rows.
     velocity_lower, velocity_upper = _velocity_bounds(options.velocity_bounds, problem)
+    # The optional exact-design store serves repeated rows from their first observation.
+    store = (
+        _DesignObservationStore(options.constraint_selection)
+        if options.reuse_evaluated_designs
+        else None
+    )
     try:
-        values, constraints = evaluator.values_and_constraints(population)
+        if store is None:
+            values, constraints = evaluator.values_and_constraints(population)
+            excess = _selection_excess(constraints, options.constraint_selection)
+        else:
+            values, excess, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
-    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
     personal_best = population.copy()
     personal_values = values.copy()
@@ -427,14 +456,20 @@ def particle_swarm(
         velocities[clipped] = 0.0
         displacement = moved - previous_population
 
-        # Step 4: Evaluate the new positions. A denied batch ends the run, and the swarm keeps
-        # its last evaluated positions and memories.
+        # Step 4: Evaluate the new positions; the optional store evaluates only the new distinct
+        # positions. A denied batch ends the run, and the swarm keeps its last evaluated
+        # positions and memories.
+        is_reused: BoolArray | None = None
+        origins: IntArray | None = None
         try:
-            values, constraints = evaluator.values_and_constraints(moved)
+            if store is None:
+                values, constraints = evaluator.values_and_constraints(moved)
+                excess = _selection_excess(constraints, options.constraint_selection)
+            else:
+                values, excess, is_reused, origins = store.evaluate(evaluator, moved, iteration)
         except EvaluationBudgetExceededError:
             status = OptimizationStatus.MAX_EVALUATIONS
             break
-        excess = _selection_excess(constraints, options.constraint_selection)
         population = moved
         improved = _ranks_before(values, excess, personal_values, personal_excess)
         personal_best[improved] = population[improved]
@@ -460,6 +495,8 @@ def particle_swarm(
                 personal_best=personal_best,
                 personal_best_objectives=personal_values,
                 improved=improved,
+                evaluation_is_reused=is_reused,
+                evaluation_origin=origins,
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -497,6 +534,7 @@ def particle_swarm(
         population,
         values,
         initial_rng_state,
+        None if store is None else store.reused_rows,
     )
 
 

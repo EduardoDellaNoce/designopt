@@ -903,6 +903,10 @@ class PopulationOptimizationResult(OptimizationResult):
         accounting boundary qualifies exactly the accepted observation. None means that the
         method keeps no witness (differential evolution, the genetic algorithm, and particle
         swarm optimization), or that no design was evaluated.
+    reused_design_rows : int | None
+        Number of requested design rows that the exact-design store of
+        ``reuse_evaluated_designs=True`` served from an earlier observation of the run instead
+        of a new evaluation. None means that the run kept no such store (the default).
     """
 
     initial_population: FloatArray
@@ -910,6 +914,7 @@ class PopulationOptimizationResult(OptimizationResult):
     final_population: FloatArray
     final_population_objectives: FloatArray
     final_constraints: ConstraintValues | None = None
+    reused_design_rows: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
