@@ -196,3 +196,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and the corner pairs of the edges are computed once per width. Before, each box was 4 (2-D) or 12 (3-D) line artists,
   each found by testing all 16 or 64 corner pairs. The drawn edges and the axis limits do not change; a dash pattern can
   start an edge at another phase.
+- `uav_product_family_figures.draw_family_figures` reconstructs each planar region and the catalogue hull once per call and keeps
+  its drawn polygons (2-D boundary order or 3-D facet polygons) with it. Before, the summary and the assignment figures reconstructed
+  the same regions again, and every drawn hull ran Qhull again for its vertex order or facets. The figures do not change.
+  With the one-line boxes above, the 130 figures of a small run with case figures took about 16.7 s instead of 21.5 s.
