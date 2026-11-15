@@ -693,12 +693,18 @@ def as_output_group(value: object, n_sample: int, *, name: str, finite: bool = F
             array = array.reshape(1, -1)
         else:
             raise ValueError(f"{name} must contain one row per design sample")
-    result = as_samples(array, name=name, finite=finite)
-    if np.any(np.isnan(result)):
+    # The array is already float64, so only the rank and the values remain to check, with the
+    # messages of as_samples. The finiteness scan also rejects NaN.
+    if array.ndim != 2:
+        raise ValueError(f"{name} must be a 2-dimensional array")
+    if finite:
+        if not np.all(np.isfinite(array)):
+            raise ValueError(f"{name} must contain only finite values")
+    elif np.any(np.isnan(array)):
         raise ValueError(f"{name} must not contain NaN")
-    if result.shape[0] != n_sample:
+    if array.shape[0] != n_sample:
         raise ValueError(f"{name} must contain one row per design sample")
-    return result
+    return array
 
 
 def as_vector(
