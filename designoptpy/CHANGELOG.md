@@ -152,3 +152,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add `UavFamilyOptions.share_metaheuristic_answers` (default `False`): the genetic runs of one component in step 6 share one memoizing
   commonality finder. Assignments and costs do not change. Tradeoff: the run times of the later runs no longer describe independent runs.
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
+- Add the option `executor` (default `None`) to `simple_examples.benchmarking_solution_compensation_spaces.run_compensation_sweep`
+  and `simple_examples.benchmarking_surrogate.run_surrogate_sweep`. `None` keeps the serial loops and their progress timing.
+  An executor runs one task per benchmark repetition (compensation) or per benchmark (surrogate); the results do not depend on it.
+  With an executor, progress reports arrive in the calling process after each unit, in benchmark and repetition order.
+  With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
+  and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.

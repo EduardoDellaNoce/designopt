@@ -153,6 +153,19 @@ finally:
         figure.clear()
 ```
 
+### Parallel benchmark studies
+
+`run_compensation_sweep` and `run_surrogate_sweep` accept an optional `executor`, for example a `concurrent.futures.ProcessPoolExecutor`.
+Without one (the default), they run their units one after another in the current process.
+
+- A unit is one benchmark repetition of the compensation study, or one benchmark of the surrogate study.
+  Each unit draws from its own seed and builds its own evaluators or generators, so the results do not depend on the executor.
+- The searches and fits are many small Python-level calls that hold the interpreter lock, so threads give little; processes work in parallel.
+- With an executor, the progress callback runs in the current process after the result of a unit arrives, in benchmark and repetition order.
+  The surrogate study needs a picklable `active_learning_function`, such as the default `train_active`.
+- The total work stays the same. In one measurement with four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
+  and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
+
 ### Compensation study
 
 - Each compensation repetition creates fresh evaluators, so cached candidates do not pass between repetitions.

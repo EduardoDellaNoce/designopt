@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from typing import cast
 
 import numpy as np
@@ -104,6 +105,56 @@ def test_compensation_sweep_is_deterministic_given_the_same_seed() -> None:
         benchmark_keys=("Booth",), n_points_per_run=5, n_runs=1, seed=31
     )
     assert first == second
+
+
+def test_benchmark_sweeps_do_not_depend_on_an_executor() -> None:
+    """A process pool gives the results and the progress reports of the serial sweeps.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each compensation repetition draws its sample from its own seed and builds new
+    evaluators, and each surrogate benchmark builds its own generators. The Gaussian process
+    fit is deterministic for equal rows. Neither the process nor the order of the tasks can
+    therefore change a result. With an executor, the progress callback runs in this process,
+    in benchmark and repetition order, so it receives the serial sequence of reports.
+
+    Regression: an executor that changes a count or an error rate, drops a task, or reports
+    progress out of order.
+    """
+    compensation = {"benchmark_keys": ("Booth", "Branin"), "n_points_per_run": 4, "n_runs": 2}
+    surrogate = {
+        "benchmark_keys": ("Booth", "Branin"),
+        "budgets": (4, 6),
+        "n_test_samples": 100,
+        "fast_model_fitting": True,
+    }
+    serial_reports: list[tuple[str, str, int]] = []
+    pooled_reports: list[tuple[str, str, int]] = []
+    serial = (
+        run_compensation_sweep(
+            **compensation,  # type: ignore[arg-type]
+            progress=lambda *report: serial_reports.append(report),
+        ),
+        run_surrogate_sweep(**surrogate),  # type: ignore[arg-type]
+    )
+    with ProcessPoolExecutor(max_workers=2) as pool:
+        pooled = (
+            run_compensation_sweep(
+                **compensation,  # type: ignore[arg-type]
+                progress=lambda *report: pooled_reports.append(report),
+                executor=pool,
+            ),
+            run_surrogate_sweep(**surrogate, executor=pool),  # type: ignore[arg-type]
+        )
+    assert pooled == serial
+    assert pooled_reports == serial_reports
 
 
 def test_compensation_sweep_rejects_an_unknown_benchmark_key() -> None:
