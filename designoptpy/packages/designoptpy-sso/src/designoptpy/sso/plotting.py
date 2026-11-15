@@ -697,6 +697,56 @@ def plot_candidate_space_2d(
     (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
     """
 
+    sampled = _sample_slice_2d(
+        region, step_size, fixed_variables, dimensions, maximum_grid_points, membership_batch_size
+    )
+    return _draw_slice_2d(axes, sampled, kwargs)
+
+
+_SampledSlice2D = tuple[FloatArray, FloatArray, FloatArray, float] | None
+
+
+def _sample_slice_2d(
+    region: CandidateRegion,
+    step_size: float,
+    fixed_variables: object | None,
+    dimensions: tuple[int, ...] | None,
+    maximum_grid_points: int | None,
+    membership_batch_size: int | None,
+) -> _SampledSlice2D:
+    """Classify the grid of a two-dimensional slice and prepare its padded contour scores.
+
+    This is the sampling step of :func:`plot_candidate_space_2d`; the parameters have the
+    meaning stated there. The step draws nothing, so its record can be drawn again.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region that supplies labels, scores, and the plot envelope.
+    step_size : float
+        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
+    fixed_variables : object | None
+        Fixed coordinate values with NaN at the two displayed coordinates, or ``None``.
+    dimensions : tuple[int, ...] | None
+        Displayed coordinates in axis order, or ``None``.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, or ``None``.
+    membership_batch_size : int | None
+        Positive rows per membership query, or ``None`` for one query.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, FloatArray, float] or None
+        Padded horizontal and vertical node values, the padded score grid of shape
+        ``(n_y + 2, n_x + 2)``, and the border value. ``None`` when no grid node is inside.
+
+    Raises
+    ------
+    ValueError
+        As :func:`plot_candidate_space_2d`.
+    TypeError
+        As :func:`plot_candidate_space_2d`.
+    """
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
     fractions = _grid_fractions(step_size, 2, maximum_grid_points)
@@ -708,13 +758,39 @@ def plot_candidate_space_2d(
         region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
     )
     if not np.any(inside):
-        return ()
+        return None
     prepared, border = _contour_scores(inside, score)
     padded = np.full((y.size + 2, x.size + 2), border)
     padded[1:-1, 1:-1] = prepared.reshape(x_grid.shape)
     # The outside layer repeats the envelope limits, so its cells have zero width.
     x_padded = np.r_[x[0], x, x[-1]]
     y_padded = np.r_[y[0], y, y[-1]]
+    return x_padded, y_padded, padded, border
+
+
+def _draw_slice_2d(axes: Axes, sampled: _SampledSlice2D, kwargs: Mapping[str, object]) -> object:
+    """Fill the zero-level region of a sampled two-dimensional slice.
+
+    This is the drawing step of :func:`plot_candidate_space_2d`.
+
+    Parameters
+    ----------
+    axes : Axes
+        Matplotlib axes that receive the fill.
+    sampled : tuple or None
+        Record of :func:`_sample_slice_2d`.
+    kwargs : Mapping[str, object]
+        Matplotlib ``contourf`` properties, with the defaults of
+        :func:`plot_candidate_space_2d`.
+
+    Returns
+    -------
+    object
+        The filled contour set, or an empty tuple when ``sampled`` is ``None``.
+    """
+    if sampled is None:
+        return ()
+    x_padded, y_padded, padded, border = sampled
     style = dict(cast(dict[str, Any], kwargs))
     if not any(name in style for name in ("colors", "color", "cmap")):
         style["colors"] = "C0"
@@ -836,6 +912,53 @@ def plot_candidate_space_3d(
     (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
     """
 
+    sampled = _sample_slice_3d(
+        region, step_size, fixed_variables, dimensions, maximum_grid_points, membership_batch_size
+    )
+    return _draw_slice_3d(axes, sampled, kwargs)
+
+
+def _sample_slice_3d(
+    region: CandidateRegion,
+    step_size: float,
+    fixed_variables: object | None,
+    dimensions: tuple[int, ...] | None,
+    maximum_grid_points: int | None,
+    membership_batch_size: int | None,
+) -> tuple[FloatArray, IntArray]:
+    """Classify the grid of a three-dimensional slice and extract its closed surface.
+
+    This is the sampling step of :func:`plot_candidate_space_3d`; the parameters have the
+    meaning stated there. The step draws nothing, so its record can be drawn again.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region that supplies labels, scores, and the plot envelope.
+    step_size : float
+        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
+    fixed_variables : object | None
+        Fixed coordinate values with NaN at the three displayed coordinates, or ``None``.
+    dimensions : tuple[int, ...] | None
+        Displayed coordinates in axis order, or ``None``.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, or ``None``.
+    membership_batch_size : int | None
+        Positive rows per membership query, or ``None`` for one query.
+
+    Returns
+    -------
+    tuple[FloatArray, IntArray]
+        Surface vertices, shape ``(n_vertices, 3)``, and triangle vertex indices, shape
+        ``(n_faces, 3)``, as :func:`_closed_surface` returns them.
+
+    Raises
+    ------
+    ValueError
+        As :func:`plot_candidate_space_3d`.
+    TypeError
+        As :func:`plot_candidate_space_3d`.
+    """
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
     fractions = _grid_fractions(step_size, 3, maximum_grid_points)
@@ -846,9 +969,34 @@ def plot_candidate_space_3d(
     inside, score = _classify_slice(
         region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
     )
-    vertices, faces = _closed_surface(
+    return _closed_surface(
         envelope, fractions, inside.reshape(grids[0].shape), score.reshape(grids[0].shape)
     )
+
+
+def _draw_slice_3d(
+    axes: Axes, sampled: tuple[FloatArray, IntArray], kwargs: Mapping[str, object]
+) -> Poly3DCollection:
+    """Add the triangle surface of a sampled three-dimensional slice to the axes.
+
+    This is the drawing step of :func:`plot_candidate_space_3d`.
+
+    Parameters
+    ----------
+    axes : Axes
+        Matplotlib three-dimensional axes that receive the surface.
+    sampled : tuple[FloatArray, IntArray]
+        Record of :func:`_sample_slice_3d`.
+    kwargs : Mapping[str, object]
+        Matplotlib ``Poly3DCollection`` properties, with the defaults of
+        :func:`plot_candidate_space_3d`.
+
+    Returns
+    -------
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
+        The triangle collection added to ``axes``.
+    """
+    vertices, faces = sampled
     style = dict(cast(dict[str, Any], kwargs))
     if "facecolor" not in style and "facecolors" not in style:
         style["facecolors"] = "C0"
@@ -2603,6 +2751,7 @@ def plot_component_evolution(
     step_size: float | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    reuse_trimmed_grid: bool = True,
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
@@ -2668,6 +2817,15 @@ def plot_component_evolution(
     membership_batch_size : int | None
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. It changes only time and memory.
+    reuse_trimmed_grid : bool, default=True
+        Whether a region state reuses the classified grid of the region drawn just before it
+        when both are the same region object. The initial region of iteration ``k`` is the
+        trimmed region of iteration ``k - 1``, which the figure before draws last, so
+        consecutive iterations classify about one region in three less in two and three
+        dimensions.
+        The reuse assumes that ``classify`` returns the same result for the same region and
+        points, as every built-in region does. Pass ``False`` for a region whose
+        classification can change between calls.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
@@ -2728,6 +2886,8 @@ def plot_component_evolution(
         raise ValueError("scatter_point_size must be finite and positive")
     if missing_evidence_policy not in {"error", "partial"}:
         raise ValueError("missing_evidence_policy must be error or partial")
+    if not isinstance(reuse_trimmed_grid, bool):
+        raise TypeError("reuse_trimmed_grid must be bool")
     components = _selected_indices(
         component_indices,
         len(result.component_indices),
@@ -2795,6 +2955,8 @@ def plot_component_evolution(
                 if variable_names is None
                 else tuple(variable_names[index] for index in dimensions)
             )
+            # The region drawn last and its classified grid record.
+            previous_drawn: tuple[CandidateRegion, object] | None = None
             for iteration in iterations:
                 record = result.iterations[iteration]
                 subplot = {"projection": "3d"} if count == 3 else {}
@@ -2822,14 +2984,50 @@ def plot_component_evolution(
                         continue
                     style = {} if supplied is None else dict(supplied)
                     style.setdefault("label", name)
-                    plot_region(
-                        axes,
-                        cast(CandidateRegion, regions[component]),
-                        step_size=step_size,
-                        maximum_grid_points=maximum_grid_points,
-                        membership_batch_size=membership_batch_size,
-                        **style,
-                    )
+                    region = cast(CandidateRegion, regions[component])
+                    dimension = region.bounds.dimension
+                    if dimension not in (2, 3):
+                        plot_region(
+                            axes,
+                            region,
+                            step_size=step_size,
+                            maximum_grid_points=maximum_grid_points,
+                            membership_batch_size=membership_batch_size,
+                            **style,
+                        )
+                        continue
+                    # The two steps of plot_region: classify the grid, then draw the record.
+                    # The default steps are those of plot_region.
+                    sampled: object
+                    if (
+                        reuse_trimmed_grid
+                        and previous_drawn is not None
+                        and previous_drawn[0] is region
+                    ):
+                        sampled = previous_drawn[1]
+                    elif dimension == 2:
+                        sampled = _sample_slice_2d(
+                            region,
+                            0.001 if step_size is None else step_size,
+                            None,
+                            None,
+                            maximum_grid_points,
+                            membership_batch_size,
+                        )
+                    else:
+                        sampled = _sample_slice_3d(
+                            region,
+                            0.01 if step_size is None else step_size,
+                            None,
+                            None,
+                            maximum_grid_points,
+                            membership_batch_size,
+                        )
+                    if dimension == 2:
+                        _draw_slice_2d(axes, cast(_SampledSlice2D, sampled), style)
+                    else:
+                        _draw_slice_3d(axes, cast(tuple[FloatArray, IntArray], sampled), style)
+                    previous_drawn = (region, sampled)
                 acceptable = record.is_acceptable
                 if (
                     plot_evaluated_points

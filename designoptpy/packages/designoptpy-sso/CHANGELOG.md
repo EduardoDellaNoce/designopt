@@ -268,3 +268,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The default keeps one call per start. The option requires a row-independent base evaluator; then selections, scores,
   and `number_of_evaluations` do not change. Measured: 200 A rows with 21 starts each and a 0.2 ms fixed cost per call:
   4,200 calls in 2.24 s become 200 calls in 1.37 s. A batch that raises fails all its starts.
+- Add `reuse_trimmed_grid` (default `True`) to `plot_component_evolution`. Before, the initial region of iteration `k`
+  classified its grid again, although the figure of iteration `k - 1` had drawn the same region object as its trimmed
+  region. Now a two- or three-dimensional state that draws the same region object as the state before it reuses
+  that classified grid. The drawn geometry does not change for a deterministic `classify`, as for every built-in region.
+  `False` classifies every state again, for a region whose classification can change between calls.
+  Measured: two 2-D components, three iterations: 3.23 s without reuse, 2.28 s with reuse.
+  The 2-D and 3-D renderers now run as two private steps, grid classification and drawing.

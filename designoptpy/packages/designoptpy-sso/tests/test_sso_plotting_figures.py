@@ -1867,6 +1867,118 @@ def test_evolution_grid_controls_reach_every_drawn_region() -> None:
     )
 
 
+def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
+    """The next initial region draws the previous trimmed grid without a new classification.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two iterations retain one two-dimensional region object for every state. With the
+    step 0.1, one grid has 121 nodes. Without reuse, the two figures classify five grids
+    (two in iteration 0, three in iteration 1). With reuse, every state after the first
+    draws the same object as the state before it, so one grid is classified. Both modes
+    must draw the same filled paths.
+
+    Regression: The evolution plot classifies the same region grid twice, or reuse changes
+    the drawn region.
+    """
+
+    class CountingRegion:
+        """Delegate a planar region and count the classified rows."""
+
+        def __init__(self, region: PlanarRegion) -> None:
+            """Store the delegated region and start the row counter at zero.
+
+            Parameters
+            ----------
+            region : PlanarRegion
+                Region whose bounds, envelope, and labels are used.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.region = region
+            self.bounds = region.bounds
+            self.plot_envelope = region.plot_envelope
+            self.rows = 0
+
+        def classify(self, points: FloatArray) -> object:
+            """Count the rows and return the labels of the delegated region.
+
+            Parameters
+            ----------
+            points : FloatArray, shape (n, 2)
+                Finite query points.
+
+            Returns
+            -------
+            object
+                The classification record of the delegated region.
+            """
+            self.rows += np.asarray(points).shape[0]
+            return self.region.classify(points)
+
+    region = CountingRegion(PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.3], [0.7, 0.9]]))
+    records = tuple(
+        ComponentIterationRecord(
+            phase=OptimizationPhase.EXPLORATION,
+            growth_rate=0.1,
+            number_evaluated_samples=0,
+            number_good_designs=0,
+            number_physically_feasible_designs=0,
+            number_acceptable_and_useful_designs=0,
+            number_acceptable_designs=0,
+            number_useful_designs=0,
+            measure_before_trim=1,
+            measure_after_trim=1,
+            purity=None,
+            candidate_regions_before_trim=(region,),
+            candidate_regions_after_trim=(region,),
+        )
+        for _ in range(2)
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box([0.2, 0.3], [0.7, 0.9]),
+        design_space=Box([0, 0], [1, 1]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=records,
+        candidate_regions=(cast(PlanarRegion, region),),
+        component_indices=(np.array([0, 1]),),
+    )
+    drawn = {}
+    for reuse in (False, True):
+        region.rows = 0
+        figures = plot_component_evolution(
+            result,
+            step_size=0.1,
+            plot_evaluated_points=False,
+            plot_legend=False,
+            reuse_trimmed_grid=reuse,
+        )
+        drawn[reuse] = [
+            np.asarray(path.vertices)
+            for figure in figures
+            for axes in figure.axes
+            for artist in axes.collections
+            for path in artist.get_paths()
+        ]
+        assert region.rows == (1 if reuse else 5) * 121
+        for figure in figures:
+            plt.close(figure)
+    assert len(drawn[True]) == len(drawn[False])
+    for reused, fresh in zip(drawn[True], drawn[False], strict=True):
+        np.testing.assert_array_equal(reused, fresh)
+
+
 def test_evolution_missing_evidence_fails_before_figures() -> None:
     """The default policy never creates partial graphics from missing requested evidence.
 
