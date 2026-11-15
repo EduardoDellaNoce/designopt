@@ -1,5 +1,16 @@
 # Changelog
 
+## Performance audit, wave 2D
+
+- 17 changes from the performance audit: `designopt-sso` 3, `designopt-bridge` 9, `designopt-python` 4, `designopt-regions` 4, `designopt-core` 3, `designopt-point` 2, `designopt-xray` 12, Python package 4, `designopt-surrogate` 2, `designopt-examples` 8. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".
+- 6 changes keep every output bit-identical. 5 add an option or interface whose default keeps the present behavior. 6 change a result signal by default:
+  - `designopt-sso`: Added `FamilyOptimizationOptions::reuse_evaluated_costs` (default `true`).
+  - `designopt-regions`: Convex comparisons also skip the distance program of a source vertex that keeps a margin of `rho` inside every bound and half-space of a box, pending-hull or planar target (`a.s + rho * |a|_1 <= b`).
+  - `designopt-point`: Result signal: a guarded-tableau result of solve_linear_program is Optimal only when every caller row also holds within feasibility_tolerance times the row's own scale abs(b) + abs(A)*abs(x).
+  - `designopt-xray`: Interface change: `Projection` is now `{ pair, performance_active, rows: PanelRows }`.
+  - `designopt-sso`: Add `trim_box_until(samples, viable, orders, candidate, options, stop)`.
+  - Python package: `run_box_batch` and `run_component_batch` prepare the case limits once and warn from the native stream's limit diagnostics.
+
 ## Performance audit, wave 2C
 
 - 43 changes from the performance audit: `designopt-point` 14, `designopt-bridge` 11, `designopt-regions` 9, `designopt-python` 5, `designopt-sso` 7, `designopt-core` 1, `designopt-examples` 9, `designopt-surrogate` 4, `designopt-xray` 4, `designopt-io` 1, `designopt-truss` 3, Python package 1, workspace and wrappers 2. Each crate CHANGELOG lists them under "Performance work from the audit of 2026-11-11".

@@ -27,6 +27,14 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - UAV step 6 stream layout (result signal: seeded GA results of the frame, ESC, battery and propeller change against the previous layout; the motor keeps its streams): GA run `r` of component `c` uses ChaCha8 stream 2^33 + c*2^32 + r (`metaheuristic_stream(random_seed, component, run)`, new signature), so a run keeps its stream when `--metaheuristic-runs` changes. Before, run k was counted over all runs of the step (2^33 + k).
 - `UavStudyOptions::validate` rejects `number_metaheuristic_runs` above 2^32 with an InvalidInput error.
 - The documented commands of application_uav_seed_search, application_xray_stored_data and bayesian_point_optimization use `cargo run --release`.
+- UAV step 6 with more than one worker and a dynamic region now gives the error text '... a dynamic region can hold callbacks that run only on their owner thread, so use one worker'. It was '... a dynamic region cannot cross threads, so use one worker'. The status (InvalidInput) is unchanged.
+- Continuous-area study: new option ContinuousAreaStudyOptions::workers (default WorkerCount::ONE, the serial loop) and binary flag --threads N (default 1). One work item is one method of one run; with more workers the items run on scoped threads.
+- Every method keeps its complete BoxOptimizationResult or ComponentOptimizationResult for every worker count. Regions, measures, statuses, counters, iteration records, validations, figures, Summary.csv (apart from seconds) and printed lines are the same as with one thread.
+- With more threads, the lines of a method print when it and every earlier method have ended, and the run line follows the last method of its run. A progress-callback error stops the study at the same event with the same error.
+- Each method now builds its own (stateless) evaluator; results are unchanged.
+- ContinuousAreaProgress::Run::seconds is now the sum of the seconds of the methods of the run. Before, it was the wall-clock time of the run.
+- New progress_blocks::for_each_with_progress and ProgressEvent: an ordered parallel loop with a fallible callback. map_with_progress is built on it, with unchanged behavior.
+- Shared with EXA-16: one entry for ContinuousAreaStudyOptions::workers and --threads N, which also runs the cases (runs) of the batch in parallel.
 
 ### UAV product family: compensation step, faster component searches (result signal, breaking)
 

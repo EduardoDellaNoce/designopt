@@ -41,6 +41,12 @@ Python package (designoptrs/python): `GaussianProcessOptions` has the key `worke
 - component options accept the key `maximum_reused_samples` (int or None).
 - new `optimize_product_family_runs(cost, *, seeds, ...)`. It returns a list of family results.
 - `optimize_product_family_runs` takes no `optimizer`, `optimizer_options` or `common_optimizer`: the Python optimizer adapters draw a seed from the generator on every call, so they can never be repeatable solves. The Python help and stub of `sample_exploration_line_search` state the default ray divisor 84. The box and component option records and the box `scorers` no longer accept the physical scoring keys; a removed key raises `ValueError`.
+- designopt-python (DesignOptRs Python binding):
+- `optimize_components`, `optimize_components_from_box`, `run_box_batch` and `run_component_batch` now call a `NativeEvaluator` natively, as `optimize_box` already did. This removes one Python call, two sample-matrix copies and one record copy per evaluator batch. Results, raised exceptions and their values equal those of a Python call of the evaluator. All five runners use one evaluator adapter.
+- Python region providers and analytical scores keep their first exception behind a mutex and record their owner thread.
+- A native query on another thread returns CallbackFailure ('Python region callback used outside its owner thread') without a Python call. Python-visible behavior is unchanged; CandidateRegion stays unsendable.
+designopt-capi, C++ wrapper, Julia wrapper:
+- Documented that dynamic-region callbacks stay on the creating thread: a native query on another thread fails without a host call. No code change.
 
 ### Numerical interfaces and evidence
 

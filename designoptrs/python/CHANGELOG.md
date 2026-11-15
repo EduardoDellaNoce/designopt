@@ -84,6 +84,10 @@ These changes implement findings of the read-only performance audit of DesignOpt
 - Add `workers=1` to the same three truss batch functions. Zero raises ValueError; material callbacks stay on the calling thread.
 - Python package (python/CHANGELOG.md): Add stack_population_candidates(candidates), a pure-Python helper. It copies a list of population candidate dictionaries (FeasiblePopulationCandidate or FeasibleParetoCandidate) into stacked arrays, typed by StackedCandidateEvidence, StackedPopulationCandidates and StackedParetoCandidates. An unavailable objective becomes NaN, and objective_available is the reliable flag. Records and callbacks keep the dictionary form.
 - `stack_population_candidates` also stacks `objective_skipped`. `BoxSsoOptions` and `ComponentSsoOptions` no longer have `physical_scoring` or `physical_weights`; `box_sso_defaults()`, `component_sso_defaults()` and result `options` no longer list them, and `optimize_box(scorers=...)` takes the new `PerformanceScorerCallbacks`. A removed key raises `ValueError`. `ScorerCallbacks` keeps the physical keys for `NativeEvaluator.compensation`.
+- Projection evidence dictionaries gain the key `reused` (None unless the result copies pairs). Add the TypedDicts `XRayReuseRecord` and `XRayReuseSource`.
+- Portable session JSON uses schema 5. `XRayProjection` dictionaries keep their keys and arrays; the binding copies the rows of a stored panel.
+- `run_box_batch` and `run_component_batch` prepare the case limits once and warn from the native stream's limit diagnostics. Result signal: the `CaseLimitsWarning` now comes after the initial-box check (box batch) and after the region conversion (component batch). An invalid initial box or region list raises its error without the warning. With both an invalid box and invalid limits, the box error wins.
+- `Surrogate("stepwise-linear", options={"screening": "projection"})` selects projection screening (default `"refit"`). `StepwiseOutputDiagnostics` and `StepwiseFitDiagnostics` have the new key `screening_projections`. An unknown screening name raises ValueError.
 
 ### Shared guide migration
 
