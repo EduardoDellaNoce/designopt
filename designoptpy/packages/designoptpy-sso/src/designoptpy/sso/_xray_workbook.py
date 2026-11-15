@@ -865,8 +865,11 @@ def _worksheet_rows(
     if len(set(named_headers)) != len(named_headers):
         raise ValueError("worksheet headers must be unique under their matching rule")
     output: list[_WorkbookRow] = []
+    # Both formula checks below concern formula cells only, and every uncached formula cell is a
+    # formula cell, so a sheet without formula cells skips the checks of every cell.
+    check_formulas = info is not None and bool(info.formula_coordinates)
     for cells in rows[1:]:
-        if info is not None:
+        if info is not None and check_formulas:
             for header, cell in zip(headers, cells, strict=False):
                 coordinate = getattr(cell, "coordinate", "").upper()
                 if (
