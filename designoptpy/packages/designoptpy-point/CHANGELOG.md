@@ -115,3 +115,12 @@ The [README](README.md) states the problem, the solver choices, the result signa
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `BayesianOptions` has the new option `acquisition_gradient` (default `"finite_difference"`, the old behavior).
+  Before, the built-in SLSQP acquisition search always let SciPy estimate each gradient by forward differences,
+  with `n_variables + 1` single-design acquisition calls per gradient.
+  With `"analytic"`, the search uses the exact gradient of expected improvement or probability of improvement through the
+  Gaussian-process prediction, and one batched call scores the optimized candidates.
+  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
+  In a six-iteration run with 30 trial starts, the run time fell from 1.6 s to 0.84 s for two variables and from 4.0 s to 1.3 s for five variables.
+  Tradeoff: candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.

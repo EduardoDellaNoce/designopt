@@ -602,6 +602,13 @@ Acquisition and uncertainty:
 - Both use the standard normal distribution function and density in closed form (`scipy.special.ndtr` and `exp(-z**2 / 2) / sqrt(2 * pi)`) for every positive deviation. Only an exactly zero deviation uses the deterministic limit.
 - Surrogate constraints use predicted means during acquisition. Actual residuals decide final feasibility.
   This mean policy supplies no probabilistic feasibility certificate.
+- By default (`acquisition_gradient="finite_difference"`), SciPy estimates each acquisition gradient of the SLSQP search by forward differences.
+  One gradient then costs `n_variables + 1` single-design acquisition calls.
+- `acquisition_gradient="analytic"` passes the exact gradient of expected improvement or probability of improvement through the Gaussian-process prediction.
+  The chain rule includes the input standardization and the response scaling: `dEI/dx = -Phi(z) * dmean/dx + phi(z) * dsigma/dx` and `dPI/dx = phi(z) * (dI/dx - z * dsigma/dx) / sigma`.
+  One SLSQP request then costs one value-and-gradient evaluation, and one batched call scores the optimized candidates.
+  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
+  Tradeoff: the SLSQP iterates follow another gradient, so candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
