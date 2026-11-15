@@ -166,3 +166,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
   now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
   per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.
+- `application_examples.continuous_area_stiffness.run` plots no figure when no file and no returned record can hold one:
+  without `results_folder` and with `keep_figures=False`. Before, it built the summary figures, sampled the regions of the area figures,
+  and, with `case_figures=True`, built the figures of each run, and then discarded them all. The metric figures of each run stayed
+  registered in pyplot (32 per run). Result-signal change: such a call no longer prints the line that reports an area figure without
+  a sampleable region, and an error in the plotting code no longer surfaces there. Numbers, random streams, and the study record do not change.
+  With small settings and `case_figures=True`, a call took 0.22 s instead of 2.8 s and left 0 pyplot figures open instead of 128.
+  The documentation of `ContinuousAreaStudy.figures` now states that the retained metric figures are pyplot figures, not unmanaged ones.

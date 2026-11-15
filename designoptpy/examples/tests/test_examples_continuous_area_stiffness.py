@@ -16,6 +16,7 @@ import csv
 from pathlib import Path
 from typing import Final
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
@@ -229,6 +230,30 @@ def test_study_runs_do_not_depend_on_the_worker_count() -> None:
             np.testing.assert_array_equal(
                 first.validation.design_samples, second.validation.design_samples
             )
+
+
+def test_study_that_keeps_no_figure_plots_none() -> None:
+    """A study without a run folder and with ``keep_figures=False`` leaves no pyplot figure.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    No file and no returned record can hold a figure in this call, so the study plots none,
+    also when ``case_figures`` asks for the figures of each run. Before, the metric figures of
+    every run stayed registered in pyplot after the study had discarded them.
+
+    Regression: a study that builds figures nobody can read and leaves them open in pyplot.
+    """
+    open_before = plt.get_fignums()
+    study = run(**_SMALL_STUDY, case_figures=True, keep_figures=False)
+    assert study.figures == ()
+    assert plt.get_fignums() == open_before
 
 
 def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> None:
