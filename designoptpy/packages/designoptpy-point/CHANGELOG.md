@@ -316,3 +316,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `StationarityOptions(verify=False)` skips two gradient estimates of the recovery objective: in a three-variable run,
   the constraint rows of the workflow fell from 47 to 35. Tradeoff: every SLSQP success then reports CONVERGED in `feasibility_result`,
   so a stall can pass as convergence in that record, and a budget stop can occur later.
+- `ActiveSetOptions` has the new options `reuse_working_set_svd` and `cholesky_tangent_step` (both default `False`, the old behavior).
+  Before, every active-set iteration factored the working-set rows twice, with one singular value decomposition (SVD) for the tangent basis
+  and one least-squares solve for the multipliers, and it always decomposed the reduced Hessian into eigenpairs.
+  `reuse_working_set_svd=True` computes the minimum-norm multipliers from the factors of the first SVD, with the same rank cutoff.
+  `cholesky_tangent_step=True` solves the reduced Newton system by Cholesky factorization when the LAPACK reciprocal condition estimate
+  exceeds `1024 * d * eps` for tangent dimension `d`; every other reduced Hessian uses the eigendecomposition, so flat directions keep their test.
+  With one BLAS thread, random convex QPs with 60 variables and 20 rows took 225 ms instead of 414 ms with both options
+  (341 ms with the SVD reuse alone, 265 ms with the Cholesky step alone); with 10 variables and 5 rows, 195 ms instead of 239 ms.
+  Over 2400 random QPs, no status changed. Tradeoff: the multipliers and steps differ in the last digits, so iteration counts and
+  a borderline stationarity, multiplier-sign, or `OPTIMAL` versus `NUMERICAL_ERROR` decision can change.
+  The default path now calls the SVD directly with the rule of `scipy.linalg.null_space`; its results are bit-identical.

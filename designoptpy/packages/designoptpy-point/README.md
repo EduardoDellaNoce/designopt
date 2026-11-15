@@ -1013,6 +1013,17 @@ Curvature and unbounded directions:
   Rounding left after a rotated active row cancels a large gradient therefore does not create a false unbounded ray.
 - `save_tableau` retains accepted iterates, and `print_tableau` prints active-set diagnostics. Neither is a simplex tableau.
 
+Linear algebra of one iteration:
+
+- One singular value decomposition (SVD) of the working-set rows gives the tangent basis, with the rank rule of `scipy.linalg.null_space`.
+  The eigendecomposition of the reduced Hessian gives the step, and a least-squares solve gives the minimum-norm multipliers.
+- `reuse_working_set_svd` (default `False`) computes the multipliers from the factors of the first SVD, with the same rank cutoff.
+  It saves one factorization per iteration. The multipliers and steps then differ in the last digits.
+- `cholesky_tangent_step` (default `False`) first solves the reduced system by Cholesky factorization.
+  It accepts the factor only when the LAPACK reciprocal condition estimate exceeds `1024 * d * eps` for tangent dimension `d`, so the matrix is clearly positive definite. Every other matrix uses the eigendecomposition, which keeps the flat-direction rules above.
+  For a tangent dimension of 40 or more, the Cholesky solve costs a small fraction of the eigendecomposition.
+- Tradeoff of both options: other rounding, so iteration counts and a borderline stationarity, multiplier-sign, or `OPTIMAL` versus `NUMERICAL_ERROR` decision can change.
+
 Convexity validation preserves representable subnormal coefficients when forming the symmetric matrix part.
 Subnormal coefficients are floating-point values smaller than the smallest normal positive value.
 The validator balances diagonal units before checking positive semidefiniteness (PSD).
