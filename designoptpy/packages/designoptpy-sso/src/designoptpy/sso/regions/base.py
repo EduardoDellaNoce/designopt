@@ -305,6 +305,11 @@ def _definition_boxes(definition: RegionDefinition, bounds: Box) -> tuple[Box, B
     )
 
 
+#: Most row-anchor-coordinate comparisons in one block of :func:`_shape_definition`. The limit
+#: bounds the temporary Boolean array; it changes only time and memory, not a shape row.
+_SHAPE_BLOCK_ENTRIES = 2**20
+
+
 def _shape_definition(
     samples: FloatArray,
     is_inside: BoolArray,
@@ -346,9 +351,16 @@ def _shape_definition(
         inside = samples[inside_indices]
         shape[inside_indices[np.argmin(inside, axis=0)]] = True
         shape[inside_indices[np.argmax(inside, axis=0)]] = True
-    if include_anchors:
-        for anchor in anchors:
-            shape[np.all(samples == anchor, axis=1)] = True
+    if include_anchors and len(anchors):
+        anchor_rows = np.stack(anchors)
+        # Rows equal to any anchor, in row blocks that bound the rows-by-anchors-by-coordinates
+        # comparison. The comparison is numeric, so -0.0 matches 0.0, as one anchor at a time.
+        step = max(1, _SHAPE_BLOCK_ENTRIES // anchor_rows.size)
+        for start in range(0, samples.shape[0], step):
+            block = samples[start : start + step]
+            shape[start : start + step] |= np.any(
+                np.all(block[:, None, :] == anchor_rows[None, :, :], axis=2), axis=1
+            )
     return shape
 
 
@@ -487,9 +499,11 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     Notes
     -----
     Planar and corner membership is a geometric rule. Supplied labels cannot define membership
-    between sampled rows, so these regions recompute every label from their cuts. The first
-    definition labels every row inside only so that the region counts as generated while it
-    classifies its own evidence.
+    between sampled rows, so these regions recompute every label from their cuts. Without an
+    explicit envelope, the first definition labels every row inside only so that the region
+    counts as generated while it classifies its own evidence; its inside rows then give the
+    provisional envelope. With an explicit envelope, membership reads only that envelope and
+    the cuts, so the provisional region has no definition.
 
     The labels use the same test as :meth:`classify` with its default
     ``include_bounding_box=True``, so every row labeled inside is a member. A row outside the
@@ -499,10 +513,15 @@ def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     is the box of every in-domain row; the returned envelope is the box of the inside rows,
     which contains every inside row.
     """
+    # With an explicit envelope, membership reads only the envelope and the cuts, so the
+    # provisional region needs no evidence record. Without one, the provisional record of every
+    # row defines the envelope.
     provisional = replace(
         region,
         cuts=cuts,
-        definition=RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
+        definition=None
+        if sampling_bounds is not None
+        else RegionDefinition(evidence, np.ones(evidence.shape[0], dtype=bool)),
         sampling_bounds=sampling_bounds,
         redundancy_check_count=redundancy_check_count,
     )
