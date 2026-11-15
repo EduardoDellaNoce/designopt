@@ -323,9 +323,10 @@ class AcquisitionModel:
     def predict_selected(self, designs: FloatArray, measure_index: MeasureSelection) -> Prediction:
         """Predict only the selected outputs, as :meth:`predict` would select them.
 
-        ``predict_measures`` and the mean-only sampler queries call this method. It
-        returns the same prediction as :meth:`predict_latent_selected`, because
-        :meth:`predict` of this wrapper already uses latent uncertainty.
+        ``predict_measures`` calls this method; the mean-only queries of one output call
+        :meth:`predict_mean` instead. It returns the same prediction as
+        :meth:`predict_latent_selected`, because :meth:`predict` of this wrapper already
+        uses latent uncertainty.
 
         Parameters
         ----------
