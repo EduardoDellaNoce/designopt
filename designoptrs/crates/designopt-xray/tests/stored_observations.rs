@@ -143,12 +143,60 @@ fn stored_edits_keep_freshness_and_stamp_texts_exact() {
     let stamp = session.domain.stamp().unwrap();
     assert_eq!(
         *stamp.configuration,
-        serde_json::to_string(session.domain.config()).unwrap()
+        session.domain.config().stamp_configuration().unwrap()
     );
     assert_eq!(
         *stamp.numerical_configuration,
         session.domain.config().numerical_configuration().unwrap()
     );
+}
+
+/// A stamp of stored observations holds their row and column counts and the SHA-256 digest of
+/// their exact bits, not their values, in both texts. This protects the decided stamp contract:
+/// a wrong byte layout, a lost sign of zero, or values written into the stamp would fail here.
+/// The expected digests were computed independently with Python `hashlib` from the documented
+/// message: four little-endian 64-bit counts, then the bit patterns of the values in row-major order.
+#[test]
+fn stored_stamps_hold_the_observation_digest_instead_of_values() {
+    let performance = array![[0.1], [f64::INFINITY]];
+    let physical = array![[-1.0], [-1.0]];
+    let negative_zero = stored_domain(
+        &array![[0.5, -0.0, 0.0], [0.1, 0.1, 0.1]],
+        &performance,
+        &physical,
+    );
+    let positive_zero = stored_domain(
+        &array![[0.5, 0.0, 0.0], [0.1, 0.1, 0.1]],
+        &performance,
+        &physical,
+    );
+    let record = |digest: &str| {
+        serde_json::json!({
+            "rows": 2,
+            "design_columns": 3,
+            "performance_columns": 1,
+            "physical_columns": 1,
+            "sha256": digest,
+        })
+    };
+    let stamp = negative_zero.stamp().unwrap();
+    for text in [&stamp.configuration, &stamp.numerical_configuration] {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            value["sample_data"],
+            record("efde904b20a1312c3ed700087aaeaf213907d53c666d5c994b0b24c6bd16ba41")
+        );
+    }
+    let other: serde_json::Value =
+        serde_json::from_str(&positive_zero.stamp().unwrap().numerical_configuration).unwrap();
+    assert_eq!(
+        other["sample_data"],
+        record("72bf1be0b1cb8bbb926190fe220a9e5ac6992f19437633b2f6bf2ec626134ef1")
+    );
+    // The complete configuration of a session still holds every stored value.
+    let full: serde_json::Value =
+        serde_json::to_value(negative_zero.config()).unwrap()["sample_data"].clone();
+    assert_eq!(full["design_samples"]["rows"], 2);
 }
 
 /// Each panel retains only eligible source rows, including duplicates, without sampler or evaluator work.

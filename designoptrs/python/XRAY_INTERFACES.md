@@ -564,10 +564,10 @@ class XRaySession(Generic[MetadataT]):
     def diagnostic_archive(self) -> RunArchive:
         ...
 
-    def diagnostic_archive_bytes(self) -> bytes:
+    def diagnostic_archive_bytes(self, *, compression: Literal['deflated', 'stored']='deflated') -> bytes:
         ...
 
-    def export_diagnostics(self, path: str | PathLike[str]) -> None:
+    def export_diagnostics(self, path: str | PathLike[str], *, compression: Literal['deflated', 'stored']='deflated') -> None:
         ...
 
     def write_workbook(self, path: str | PathLike[str], *, workbook_limits: WorkbookLimits | None=None) -> None:
@@ -755,6 +755,15 @@ There is no hard interrupt for in-process Python or native model code.
 No partial candidate is committed after cancellation or a deadline failure.
 
 ## Persistence and export limits
+
+The `configuration` and `numerical_configuration` texts of an `XRayConfigurationStamp` hold stored observations
+as one digest record instead of their values: `rows`, `design_columns`, `performance_columns`, `physical_columns`,
+and `sha256`, the SHA-256 digest of the exact bits of every stored value. The native domain computes the digest once.
+A stamp therefore stays small, and an edit of a stored-data domain serializes no stored value.
+`configuration_json` of a result and the session JSON still hold every stored value.
+A session with stored observations and retained evidence that was saved before stamps held the digest no longer
+matches its stamps. Its import fails: a projection record raises `ValueError` as an inconsistent record, and
+optimization evidence alone raises `RuntimeError` with the native stale-result message.
 
 Portable session JSON uses native schema version 4. Earlier schemas are rejected.
 Restoration loads bounded data only and creates no executable evaluator or sampler.

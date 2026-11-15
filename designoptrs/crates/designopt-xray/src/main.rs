@@ -59,17 +59,13 @@ fn run() -> Result<()> {
     } else {
         let config = if let Some(path) = &args.workbook {
             // A workbook with a Stored Samples sheet needs no model. Without that sheet, the default model is the demo.
-            let data = designopt_io::workbook::read_xlsx(path, &Default::default())?;
-            let default_model = if designopt_xray::workbook::has_stored_samples(&data) {
-                ""
-            } else {
-                "demo.sphere"
-            };
-            // The values are read once: they choose the default model and then give the configuration.
-            designopt_xray::workbook::read_xray_workbook_with_data(
+            // The file is read once: its sheets choose the default model and then give the configuration.
+            designopt_xray::workbook::read_xray_workbook_choosing_evaluator(
                 path,
-                &data,
-                args.evaluator.as_deref().unwrap_or(default_model),
+                |stored| {
+                    let default_model = if stored { "" } else { "demo.sphere" };
+                    args.evaluator.as_deref().unwrap_or(default_model)
+                },
                 "1",
                 &Default::default(),
                 &Default::default(),

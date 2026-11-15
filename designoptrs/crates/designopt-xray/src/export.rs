@@ -224,9 +224,9 @@ impl XRaySession {
         let identity = session.domain.identity();
         if let Some(mut p) = archive.projections {
             crate::session::validate_projections(&p)?;
-            if *serde_json::to_string(&p.configuration)
-                .map_err(|e| XRayError::InvalidInput(e.to_string()))?
-                != *p.producing_configuration.configuration
+            // The stamp texts hold the digest of the stored observations. This check computes the
+            // digest of the imported observations again, so a file cannot claim other rows.
+            if *p.configuration.stamp_configuration()? != *p.producing_configuration.configuration
                 || *p.configuration.numerical_configuration()?
                     != *p.producing_configuration.numerical_configuration
                 || *p.producing_configuration.numerical_configuration

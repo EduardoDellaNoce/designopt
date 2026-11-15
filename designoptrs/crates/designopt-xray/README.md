@@ -76,8 +76,8 @@ A large or malformed stored sheet cannot block the replacement, and its physical
 The file-level ZIP preflight still counts every worksheet entry, so the byte and total cell limits apply to the whole file.
 `configuration_from_workbook_with_samples` does the same for a workbook that the caller already read.
 `has_stored_samples` tells whether a workbook needs a model. The command line uses it, so a stored workbook runs without `--evaluator`.
-`read_xray_workbook_with_data` takes the values that `read_xlsx` already read from the file and reads only the cell fills again.
-The command line and the window use it, so a workbook open reads and parses the values once.
+`read_xray_workbook_choosing_evaluator` passes `has_stored_samples` of the workbook to a caller function that returns the evaluator ID.
+The command line and the window use it, so a workbook open reads, bounds, and parses the file once, for its values and its cell fills.
 
 The Rust Python binding exposes `XRaySampleData` and
 `XRayDomain.from_samples(sample_data, configuration_json)`.
@@ -275,16 +275,26 @@ Replacing projections clears selection.
 
 Configuration stamps describe declared inputs. They cannot verify hidden model state.
 Use an explicit evaluator version and declare all numerical inputs in the configuration.
-`ConfigurationStamp::configuration` retains full producing metadata.
+`ConfigurationStamp::configuration` retains full producing metadata (`XRayConfig::stamp_configuration`).
 `numerical_configuration` and the optional collaborator declarations control numerical stamp comparisons.
 Both texts are shared, read-only strings (`Arc<str>`). Their serialized form is plain JSON text.
+In both texts, stored observations appear as their `ObservationDigest` record, not as values:
+the row count, the three column counts, and the SHA-256 digest of the exact bits of every stored value.
+The crate computes SHA-256 itself (FIPS 180-4), and a unit test checks it against published test vectors.
+Equal digests identify equal observations: an accidental collision has a probability of about `2^-256` per pair of data sets, which is negligible.
+The digest is not a signature. Session import computes it again from the imported observations, so a stamp cannot claim other rows than the file holds.
+`XRayDomain::new` computes the digest once. Clones of the observations share it, so a stamp, a bound edit, and a commit check of stored data serialize no stored value.
+With 50,000 rows of 8 columns, the digest takes about 30 ms once in a release build, and a stamp after a bound edit takes 0.07 ms instead of about 75 ms.
+A debug build of the crate computes the digest without optimization, which takes about 0.8 s for the same data.
+Sessions and complete configuration files still hold every stored value.
+A session with stored observations and retained evidence that was saved before stamps held the digest does not match its stamps.
+Its import fails: a projection record is an inconsistent record (`XRayError::InvalidInput`), and optimization evidence is stale (`XRayError::StaleResult`).
 A domain serializes both configuration texts at most once per installed configuration, at its first stamp, and later stamps share them.
 A clone of a domain, such as the snapshot of a background job, shares these texts too, so the window does not serialize again what the job serialized.
-A stored configuration holds every observation, so this keeps a stamp cheap. The domain keeps both texts in memory.
 `XRayDomain::stamp_matches` gives the result of `stamp()? == *stamp` without building a stamp.
 A stamp of another revision cannot match, so the check then needs no texts. The freshness checks and the commits of `XRaySession`, and the stale checks of the jobs, use it.
 Clones of `XRaySampleData` share their observations. A configuration edit therefore copies no stored row, and the
-revision check serializes the other numerical fields only. A bound edit with stored observations therefore copies and
+revision check compares numerical texts that hold the kept digest. A bound edit with stored observations therefore copies and
 serializes no stored row. When the edit keeps the shared observations, its validation compares only their names and widths:
 the installed configuration passed the value scan, and the values cannot change. With 50,000 stored rows, a bound edit takes less than a hundredth of the time of a version that serialized every row.
 Do not compare full display JSON to decide numerical freshness.

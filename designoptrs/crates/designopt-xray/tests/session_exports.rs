@@ -174,18 +174,21 @@ fn shipped_crash_workbook_maps_monitor_and_projection_layout() {
         .map(|q| q.violation_color)
         .collect();
     assert_eq!(colors, [[237, 125, 49], [208, 0, 178], [0, 176, 240]]);
-    let data = designopt_io::workbook::read_xlsx(&path, &Default::default()).unwrap();
-    let from_data = designopt_xray::workbook::read_xray_workbook_with_data(
+    let mut stored_sheet = None;
+    let chosen = designopt_xray::workbook::read_xray_workbook_choosing_evaluator(
         &path,
-        &data,
-        "examples.constant_force_crash",
+        |stored| {
+            stored_sheet = Some(stored);
+            "examples.constant_force_crash"
+        },
         "1",
         &Default::default(),
         &Default::default(),
     )
     .unwrap();
+    assert_eq!(stored_sheet, Some(false));
     assert_eq!(
-        serde_json::to_string(&from_data).unwrap(),
+        serde_json::to_string(&chosen).unwrap(),
         serde_json::to_string(&config).unwrap()
     );
 }

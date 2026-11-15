@@ -19,6 +19,27 @@ from designoptrs import (
 class ScientificIoAndPlottingBehavior(unittest.TestCase):
     """Keep unavailable values and native numerical evidence explicit across useful workflows."""
 
+    def test_stored_archive_compression_keeps_array_bits_in_a_larger_file(self) -> None:
+        """Protect the `compression` option of `RunArchive.encode` and `RunArchive.write`.
+
+        `"stored"` must decode to the same bits as the default `"deflated"` and skip compression,
+        so a compressible array gives a larger file. An unknown method name raises ValueError.
+        """
+        labels = np.zeros(4096)
+        archive = RunArchive({"labels": labels})
+        deflated = archive.encode()
+        stored = archive.encode(compression="stored")
+        self.assertGreater(len(stored), len(deflated))
+        np.testing.assert_array_equal(RunArchive.decode(stored).arrays["labels"].view(np.uint64),
+            labels.view(np.uint64))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "stored.zip"
+            archive.write(path, compression="stored")
+            self.assertGreater(path.stat().st_size, len(deflated))
+            np.testing.assert_array_equal(RunArchive.read(path).arrays["labels"], labels)
+        with self.assertRaises(ValueError):
+            archive.encode(compression="zstd")
+
     def test_archive_preserves_array_bits_and_workbook_cells_keep_their_types(self) -> None:
         """Native archives preserve NaN payloads; workbooks preserve literal typed values."""
         bits = np.array([0x8000000000000000, 0x7FF8000000000042, 0x7FF0000000000000], dtype=np.uint64)

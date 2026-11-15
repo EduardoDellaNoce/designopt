@@ -118,6 +118,9 @@ Missing cells remain `Empty`. They do not become zero or NaN.
 It returns `None` when no sheet matches. The file-level ZIP preflight still inspects every entry.
 The other sheets are not decoded, so their per-sheet and retained-text limits do not apply.
 `read_xlsx_without_sheets` instead names the sheets to leave unread.
+`read_cell_fills` reads the fill color of each cell of one sheet as a `CellFills` map.
+`read_xlsx_with_cell_fills` returns the values of `read_xlsx_without_sheets` and the fills of one sheet from one read of the file.
+Its errors keep the order of the two separate readers.
 
 The reader uses [calamine](https://docs.rs/calamine/0.37.0/calamine/).
 The writer uses [rust_xlsxwriter](https://docs.rs/rust_xlsxwriter/0.101.0/rust_xlsxwriter/).

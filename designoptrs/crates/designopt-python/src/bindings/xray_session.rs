@@ -1281,15 +1281,29 @@ impl PyXRaySession {
     }
 
     /// Encode actual native diagnostic arrays with exact floating-point bit patterns; omitted portable arrays remain unavailable.
-    fn diagnostic_archive_bytes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
-        let result = self.inner.diagnostic_archive_bytes();
+    /// `compression` is `"deflated"` (default, smallest file) or `"stored"` (faster, larger file).
+    #[pyo3(signature = (*, compression="deflated"))]
+    fn diagnostic_archive_bytes<'py>(
+        &self,
+        py: Python<'py>,
+        compression: &str,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let compression = super::scientific_io::archive_compression(compression)?;
+        let result = self
+            .inner
+            .diagnostic_archive_bytes_with_compression(compression);
         take_error(&self.errors)?;
         Ok(PyBytes::new(py, &result.map_err(xray_error)?))
     }
 
     /// Write the native bounded diagnostic archive to a new path, preserving historical-evidence metadata.
-    fn export_diagnostics(&self, path: PathBuf) -> PyResult<()> {
-        let result = self.inner.export_diagnostics(path);
+    /// `compression` has the meaning of `diagnostic_archive_bytes`.
+    #[pyo3(signature = (path, *, compression="deflated"))]
+    fn export_diagnostics(&self, path: PathBuf, compression: &str) -> PyResult<()> {
+        let compression = super::scientific_io::archive_compression(compression)?;
+        let result = self
+            .inner
+            .export_diagnostics_with_compression(path, compression);
         take_error(&self.errors)?;
         result.map_err(xray_error)
     }

@@ -5561,17 +5561,17 @@ impl XRayApp {
         {
             XRaySession::read_session(&path, &config.limits, &Default::default())?
         } else {
-            // The values are read once: they choose the evaluator and then give the configuration.
-            let data = designopt_io::workbook::read_xlsx(&path, &Default::default())?;
-            let evaluator_id = if crate::workbook::has_stored_samples(&data) {
-                ""
-            } else {
-                config.evaluator_id.as_str()
-            };
-            let loaded = crate::workbook::read_xray_workbook_with_data(
+            // The file is read once: its sheets choose the evaluator and then give the configuration.
+            // A Stored Samples sheet needs no model, so its evaluator ID is blank.
+            let loaded = crate::workbook::read_xray_workbook_choosing_evaluator(
                 &path,
-                &data,
-                evaluator_id,
+                |stored| {
+                    if stored {
+                        ""
+                    } else {
+                        config.evaluator_id.as_str()
+                    }
+                },
                 &config.evaluator_version,
                 &config.limits,
                 &Default::default(),

@@ -373,8 +373,7 @@ impl XRaySession {
         }
         if *result.configuration.numerical_configuration()?
             != *result.producing_configuration.numerical_configuration
-            || *serde_json::to_string(&result.configuration)
-                .map_err(|error| XRayError::InvalidInput(error.to_string()))?
+            || *result.configuration.stamp_configuration()?
                 != *result.producing_configuration.configuration
         {
             return Err(XRayError::InvalidInput(
@@ -474,13 +473,11 @@ impl XRaySession {
 }
 
 /// Check a projection record before a commit: `validate_projections`, and then that its configuration
-/// serializes to the configuration text of its producing stamp.
+/// gives the configuration text of its producing stamp (`XRayConfig::stamp_configuration`).
 /// The checks read only the record, so any thread can run them. Errors name the first failed check.
 pub(crate) fn check_projection_record(result: &ProjectionResult) -> Result<()> {
     validate_projections(result)?;
-    if *serde_json::to_string(&result.configuration)
-        .map_err(|e| XRayError::InvalidInput(e.to_string()))?
-        != *result.producing_configuration.configuration
+    if *result.configuration.stamp_configuration()? != *result.producing_configuration.configuration
     {
         return Err(XRayError::InvalidInput(
             "projection configuration differs from its producing declaration".into(),

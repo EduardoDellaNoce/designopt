@@ -3,6 +3,7 @@
 //! Read numbers, text, Booleans, errors, and dates without evaluating formulas.
 //! A formula cell exposes its saved result. Formatting, macros, links, and formulas are not retained.
 //! `read_cell_fills` reads cell fill colors separately, because a fill is data in some workbook schemas.
+//! `read_xlsx_with_cell_fills` reads the values and the fills of one sheet from one read of the file.
 //! Rows and columns use zero-based positions. Trailing blank rows and columns are omitted on reading.
 //! Reserved text markers preserve nonfinite numbers and typed dates/errors when this crate writes them.
 
@@ -48,6 +49,10 @@ pub struct WorkbookData {
     /// Sheet order is preserved.
     pub sheets: Vec<Sheet>,
 }
+
+/// The fill color of each cell of one sheet, as red, green, and blue bytes.
+/// The key is the zero-based `(row, column)` position. A cell without a resolved fill has no entry.
+pub type CellFills = BTreeMap<(usize, usize), [u8; 3]>;
 
 /// Resource bounds for native workbook parsing and generation.
 #[derive(Clone, Debug)]
@@ -344,7 +349,34 @@ pub fn read_xlsx_without_sheets(
     limits: &WorkbookLimits,
     skip: &[&str],
 ) -> Result<WorkbookData> {
-    let (mut workbook, names) = open_checked_workbook(path, limits)?;
+    let bytes = read_checked_bytes(path, limits)?;
+    decode_workbook(&bytes, limits, skip)
+}
+
+/// Read a bounded XLSX file like `read_xlsx_without_sheets`, and the fill colors of the sheet
+/// named `fill_sheet` like `read_cell_fills`, from one read of the file.
+///
+/// Inputs: the file path, the resource limits, the sheets to leave unread, and the sheet whose
+/// fills to read. `fill_sheet` can be a skipped sheet. Output: the values and the fill map.
+/// The errors and their order are those of `read_xlsx_without_sheets`, then those of
+/// `read_cell_fills`. A reader that needs both, such as a schema whose fills are data, therefore
+/// opens, reads, and bounds the file once instead of twice.
+pub fn read_xlsx_with_cell_fills(
+    path: impl AsRef<Path>,
+    limits: &WorkbookLimits,
+    skip: &[&str],
+    fill_sheet: &str,
+) -> Result<(WorkbookData, CellFills)> {
+    let bytes = read_checked_bytes(path, limits)?;
+    let data = decode_workbook(&bytes, limits, skip)?;
+    let fills = cell_fills_of(&bytes, fill_sheet, limits)?;
+    Ok((data, fills))
+}
+
+/// Decode every sheet of checked workbook bytes except the sheets named in `skip`, in workbook order.
+/// Input: bytes that passed `read_checked_bytes`. Output: the values of `read_xlsx_without_sheets`.
+fn decode_workbook(bytes: &[u8], limits: &WorkbookLimits, skip: &[&str]) -> Result<WorkbookData> {
+    let (mut workbook, names) = parse_checked_workbook(bytes, limits)?;
     let mut sheets = Vec::with_capacity(names.len());
     let mut totals = DecodedTotals::default();
     for name in names {
@@ -379,7 +411,8 @@ pub fn read_xlsx_sheet(
     limits: &WorkbookLimits,
     selection: SheetSelection<'_>,
 ) -> Result<Option<Sheet>> {
-    let (mut workbook, names) = open_checked_workbook(path, limits)?;
+    let bytes = read_checked_bytes(path, limits)?;
+    let (mut workbook, names) = parse_checked_workbook(&bytes, limits)?;
     let selected = match selection {
         SheetSelection::First => names.into_iter().next(),
         SheetSelection::Named(wanted) => names.into_iter().find(|name| name == wanted),
@@ -390,18 +423,24 @@ pub fn read_xlsx_sheet(
 }
 
 /// An XLSX parser over the bounded in-memory file bytes.
-type WorkbookParser = Xlsx<Cursor<Vec<u8>>>;
+type WorkbookParser<'a> = Xlsx<Cursor<&'a [u8]>>;
 
-/// Validate the limits, read the bounded file, run the file-level preflight, and parse the workbook.
-/// Return the parser and the sheet names in workbook order. A sheet count above the limit is an error.
-fn open_checked_workbook(
-    path: impl AsRef<Path>,
-    limits: &WorkbookLimits,
-) -> Result<(WorkbookParser, Vec<String>)> {
+/// Validate the limits, read the bounded file, and run the file-level preflight.
+/// Return the file bytes for `parse_checked_workbook` and `cell_fills_of`.
+fn read_checked_bytes(path: impl AsRef<Path>, limits: &WorkbookLimits) -> Result<Vec<u8>> {
     limits.validate()?;
     let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
     let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
     preflight(&bytes, limits)?;
+    Ok(bytes)
+}
+
+/// Parse workbook bytes that passed `read_checked_bytes`.
+/// Return the parser and the sheet names in workbook order. A sheet count above the limit is an error.
+fn parse_checked_workbook<'a>(
+    bytes: &'a [u8],
+    limits: &WorkbookLimits,
+) -> Result<(WorkbookParser<'a>, Vec<String>)> {
     let workbook = Xlsx::new(Cursor::new(bytes)).map_err(|e| io_error("parse XLSX workbook", e))?;
     let names = workbook.sheet_names().to_vec();
     if names.len() > limits.max_sheets {
@@ -560,11 +599,16 @@ pub fn read_cell_fills(
     path: impl AsRef<Path>,
     sheet: &str,
     limits: &WorkbookLimits,
-) -> Result<BTreeMap<(usize, usize), [u8; 3]>> {
+) -> Result<CellFills> {
     limits.validate()?;
     let file = std::fs::File::open(path).map_err(|e| io_error("open XLSX workbook", e))?;
     let bytes = read_bounded(file, limits.zip.max_file_bytes)?;
-    let mut zip = checked_zip(&bytes, &limits.zip)?;
+    cell_fills_of(&bytes, sheet, limits)
+}
+
+/// Read the fill colors of one named worksheet from bounded file bytes, as `read_cell_fills` does.
+fn cell_fills_of(bytes: &[u8], sheet: &str, limits: &WorkbookLimits) -> Result<CellFills> {
+    let mut zip = checked_zip(bytes, &limits.zip)?;
     let part = worksheet_part(&mut zip, sheet, limits)?;
     let mut fills = BTreeMap::new();
     let Some(styles) = zip_part(&mut zip, "xl/styles.xml", limits)? else {

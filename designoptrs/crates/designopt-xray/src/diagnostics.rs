@@ -8,8 +8,8 @@
 use crate::{Result, XRayError, XRaySession};
 use designopt_core::DesignBox;
 use designopt_io::archive::{
-    ArchiveLimits, MetadataValue, Number, NumericArray, RunArchive, ZipLimits, encode_archive,
-    read_archive,
+    ArchiveCompression, ArchiveLimits, MetadataValue, Number, NumericArray, RunArchive, ZipLimits,
+    encode_archive_with_compression, read_archive,
 };
 use ndarray::{Array1, ArrayViewD};
 use std::path::Path;
@@ -233,15 +233,49 @@ impl XRaySession {
 
     /// Encode retained native diagnostics as an archive with bit-exact floating-point arrays.
     /// Preserve actual input provenance and unavailable fields. The result contains no executable model code.
+    /// This is `diagnostic_archive_bytes_with_compression` with `ArchiveCompression::Deflated`.
     pub fn diagnostic_archive_bytes(&self) -> Result<Vec<u8>> {
+        self.diagnostic_archive_bytes_with_compression(ArchiveCompression::Deflated)
+    }
+
+    /// Encode retained native diagnostics as `diagnostic_archive_bytes` does, with the selected
+    /// ZIP compression for every entry.
+    ///
+    /// Input: `compression`. `Deflated` gives the smallest file. `Stored` writes the array bytes
+    /// without compression, which is faster and gives a larger file; uniformly sampled coordinates
+    /// compress little, while labels and infinite deficits compress well. Output: the archive
+    /// bytes. The decoded arrays and metadata are bit-identical for both methods. A reader with a
+    /// `max_file_bytes` limit can reject a stored archive whose deflated form fits that limit.
+    pub fn diagnostic_archive_bytes_with_compression(
+        &self,
+        compression: ArchiveCompression,
+    ) -> Result<Vec<u8>> {
         let archive = self.diagnostic_archive()?;
-        Ok(encode_archive(&archive, &output_archive_limits())?)
+        Ok(encode_archive_with_compression(
+            &archive,
+            &output_archive_limits(),
+            compression,
+        )?)
     }
 
     /// Write a diagnostic archive exclusively to a new path. Refuse existing files and remove incomplete writes.
     /// This can export historical evidence, which remains explicitly marked and tied to its producing configuration.
+    /// This is `export_diagnostics_with_compression` with `ArchiveCompression::Deflated`.
     pub fn export_diagnostics(&self, path: impl AsRef<Path>) -> Result<()> {
-        crate::export::write_new(path.as_ref(), &self.diagnostic_archive_bytes()?)
+        self.export_diagnostics_with_compression(path, ArchiveCompression::Deflated)
+    }
+
+    /// Write a diagnostic archive as `export_diagnostics` does, with the selected ZIP compression.
+    /// Inputs: the new path and the compression of `diagnostic_archive_bytes_with_compression`.
+    pub fn export_diagnostics_with_compression(
+        &self,
+        path: impl AsRef<Path>,
+        compression: ArchiveCompression,
+    ) -> Result<()> {
+        crate::export::write_new(
+            path.as_ref(),
+            &self.diagnostic_archive_bytes_with_compression(compression)?,
+        )
     }
 }
 

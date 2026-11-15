@@ -6,6 +6,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 mod diagnostics;
+mod digest;
 mod domain;
 mod evaluator;
 mod export;
@@ -24,6 +25,7 @@ pub mod demo;
 pub mod gui;
 
 pub use diagnostics::read_diagnostic_archive;
+pub use digest::ObservationDigest;
 pub use domain::*;
 pub use evaluator::*;
 #[cfg(feature = "gui")]

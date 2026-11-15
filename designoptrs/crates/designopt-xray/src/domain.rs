@@ -668,14 +668,38 @@ impl XRayConfig {
     /// when some pairs are equivalent, because only then does it change the draws.
     /// The deadline and the evaluation batch size are work settings. Samples are drawn before batching and conversion
     /// scales come from limits, so these two settings do not change a result and do not make evidence stale.
+    /// Stored observations appear as their `ObservationDigest` record, as in `stamp_configuration`.
     pub fn numerical_configuration(&self) -> Result<String> {
         serialized_text(&self.numerical_record())
     }
 
+    /// Serialize the complete configuration as `ConfigurationStamp::configuration` holds it.
+    ///
+    /// Output: the text of `serde_json::to_string`, except that stored observations appear as
+    /// their `ObservationDigest` record (rows, column counts, and SHA-256 digest) instead of every
+    /// value. A configuration without stored observations gives exactly the `serde_json` text.
+    /// The digest of shared observations is computed once (see `XRaySampleData::observation_digest`),
+    /// so this text costs no pass over the stored rows, and its length does not grow with them.
+    pub fn stamp_configuration(&self) -> Result<String> {
+        serialized_text(&self.stamp_record())
+    }
+
+    /// Return a copy of this configuration whose stored observations serialize as their digest
+    /// record. The copy shares the observations, so it copies no stored row.
+    fn stamp_record(&self) -> XRayConfig {
+        let mut record = self.clone();
+        record.sample_data = self
+            .sample_data
+            .as_ref()
+            .map(crate::XRaySampleData::digest_form);
+        record
+    }
+
     /// Return the copy of this configuration that `numerical_configuration` serializes: the
     /// result-affecting fields keep their values, and every other field takes a fixed value.
+    /// Stored observations serialize as their digest record.
     fn numerical_record(&self) -> XRayConfig {
-        let mut numerical = self.clone();
+        let mut numerical = self.stamp_record();
         numerical.desired_pairs = self.projection_pairs();
         numerical.projection_view = ProjectionView::Normal;
         if self.sample_data.is_some() || !self.has_equivalent_pairs() {
@@ -800,9 +824,14 @@ pub struct XRayDomain {
 
 impl XRayDomain {
     /// Validate a complete configuration and assign a fresh process-local domain identity.
+    /// Stored observations get their SHA-256 digest here, once. The stamps of this domain, and
+    /// of every edit that keeps these observations, reuse it and serialize no stored value.
     pub fn new(mut config: XRayConfig) -> Result<Self> {
         config.align_stored_columns()?;
         config.validate()?;
+        if let Some(data) = &config.sample_data {
+            data.observation_digest();
+        }
         Ok(Self {
             config,
             serialized: Arc::default(),
@@ -837,7 +866,9 @@ impl XRayDomain {
     /// When the replacement holds a clone of the installed stored observations, the validation
     /// compares only their names and widths with the new records. The installed configuration
     /// passed the value scan, and the shared values cannot change, so a second scan cannot fail.
-    /// A drag of a bound therefore costs no pass over the stored rows.
+    /// The revision check compares numerical texts, which hold the kept digest of the shared
+    /// observations. A drag of a bound therefore costs no pass over the stored rows. New stored
+    /// observations are scanned and get their digest once, here.
     pub fn replace_config(&mut self, mut config: XRayConfig) -> Result<()> {
         if config.source_mode() != self.config.source_mode() {
             return Err(XRayError::InvalidInput(
@@ -871,11 +902,12 @@ impl XRayDomain {
         } else {
             ObservationCheck::Values
         })?;
-        let revision = if same_numerical_text(&self.config, &config)? {
-            self.revision
-        } else {
-            self.revision.checked_add(1).ok_or_else(overflow)?
-        };
+        let revision =
+            if self.config.numerical_configuration()? == config.numerical_configuration()? {
+                self.revision
+            } else {
+                self.revision.checked_add(1).ok_or_else(overflow)?
+            };
         self.serialized = Arc::default();
         self.config = config;
         self.revision = revision;
@@ -1032,9 +1064,10 @@ impl XRayDomain {
     }
     /// Capture full producing metadata separately from numerical inputs used for freshness.
     /// Only declared collaborator values can be compared. Captures do not include runtime counters or caches unless misdeclared.
-    /// The configuration texts are shared with the serialization that the first stamp of the installed
-    /// configuration made, so a stamp copies no text. They equal a new serialization, because the
-    /// configuration changes only through `new` and `replace_config`.
+    /// The texts are `XRayConfig::stamp_configuration` and `XRayConfig::numerical_configuration`,
+    /// so stored observations appear as their digest record. They are shared with the serialization
+    /// that the first stamp of the installed configuration made, so a stamp copies no text. They
+    /// equal a new serialization, because the configuration changes only through `new` and `replace_config`.
     pub fn stamp(&self) -> Result<ConfigurationStamp> {
         let evaluator_inputs = self.evaluator_input_snapshot()?;
         let sampler_inputs = self.sampler_input_snapshot()?;
@@ -1117,27 +1150,27 @@ impl XRayDomain {
 }
 /// The serialized texts of one installed configuration, kept with the domain.
 ///
-/// A stored-data configuration holds every observation. Its serialization costs time in proportion to the data,
-/// and each projection request takes stamps. The domain therefore serializes an installed configuration at most
-/// once: its first stamp builds this record, and later stamps share the texts. A bound edit installs a configuration
-/// without this record, so a drag of a bound serializes no stored observation. The configuration field of `XRayDomain` is private and
-/// changes only through `new` and `replace_config`, which both install an empty record. So the texts always equal a new
-/// serialization. The cost is memory: the domain keeps both texts, each about as large as the serialized configuration.
+/// Each projection request takes several stamps, and each job checks its stamp before every
+/// evaluator batch. The domain therefore serializes an installed configuration at most once: its
+/// first stamp builds this record, and later stamps share the texts. The configuration field of
+/// `XRayDomain` is private and changes only through `new` and `replace_config`, which both install
+/// an empty record. So the texts always equal a new serialization. Stored observations appear in
+/// both texts as their digest record, so the texts stay small also for many stored rows.
 /// The stamps share these texts and do not copy them.
 #[derive(Debug, Clone)]
 struct SerializedConfiguration {
-    /// The complete configuration, as `serde_json::to_string`.
+    /// The complete configuration, as `XRayConfig::stamp_configuration`.
     full: Arc<str>,
     /// The result-affecting configuration, as `XRayConfig::numerical_configuration`.
     numerical: Arc<str>,
 }
 
 impl SerializedConfiguration {
-    /// Serialize the complete configuration and its result-affecting part.
+    /// Serialize the complete configuration and its result-affecting part for a stamp.
     /// Input: the installed configuration. Output: both texts.
     fn new(config: &XRayConfig) -> Result<Self> {
         Ok(Self {
-            full: serialized_text(config)?.into(),
+            full: config.stamp_configuration()?.into(),
             numerical: config.numerical_configuration()?.into(),
         })
     }
@@ -1148,42 +1181,18 @@ fn serialized_text(config: &XRayConfig) -> Result<String> {
     serde_json::to_string(config).map_err(|error| XRayError::InvalidInput(error.to_string()))
 }
 
-/// Return whether two configurations have the same `numerical_configuration` text.
-///
-/// Behavior: when both configurations hold clones of one stored-data value, the comparison
-/// serializes their result-affecting fields without the stored observations. Otherwise it compares
-/// the two complete numerical texts. A bound edit of a stored-data configuration therefore
-/// serializes no stored observation.
-///
-/// Theory: the numerical text is one JSON object with the same fields in the same order for every
-/// configuration. Two such texts are equal exactly when the text of each field is equal. Clones of
-/// one stored-data value give the same text for that field, so only the other fields can differ.
-fn same_numerical_text(old: &XRayConfig, new: &XRayConfig) -> Result<bool> {
-    let shared = matches!(
-        (&old.sample_data, &new.sample_data),
-        (Some(old), Some(new)) if old.shares_observations_with(new)
-    );
-    if !shared {
-        return Ok(old.numerical_configuration()? == new.numerical_configuration()?);
-    }
-    let without_observations = |config: &XRayConfig| {
-        let mut numerical = config.numerical_record();
-        numerical.sample_data = None;
-        serialized_text(&numerical)
-    };
-    Ok(without_observations(old)? == without_observations(new)?)
-}
-
 /// Declared producing inputs for freshness checks. Model-internal hidden state is outside this contract.
 ///
 /// The two configuration texts are shared, read-only strings. A stamp of a domain shares them with
-/// the domain, so a clone of a stamp copies no text. A stored-data configuration holds every
-/// observation, so these texts can be many megabytes long. The serialized form is plain JSON text.
+/// the domain, so a clone of a stamp copies no text. Stored observations appear in both texts as
+/// their `ObservationDigest` record (rows, column counts, and the SHA-256 digest of their exact
+/// bits), not as values, so the texts stay small. Two stamps of equal observations hold the same
+/// record. The serialized form is plain JSON text.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigurationStamp {
     pub domain_identity: u64,
     pub domain_revision: u64,
-    /// The complete producing configuration, as `serde_json::to_string`.
+    /// The complete producing configuration, as `XRayConfig::stamp_configuration`.
     #[serde(with = "crate::wire::shared_text")]
     pub configuration: Arc<str>,
     /// The result-affecting producing configuration, as `XRayConfig::numerical_configuration`.

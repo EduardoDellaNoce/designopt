@@ -14,8 +14,7 @@ use designopt_io::literals::{
     LiteralLimits, SpreadsheetValue, format_spreadsheet_value, parse_spreadsheet_value,
 };
 use designopt_io::workbook::{
-    CellValue, Sheet, WorkbookData, WorkbookLimits, read_cell_fills, read_xlsx,
-    read_xlsx_without_sheets, write_xlsx,
+    CellValue, Sheet, WorkbookData, WorkbookLimits, read_xlsx_with_cell_fills, write_xlsx,
 };
 use designopt_sso::batch::{
     BatchOptionValue, BatchTableOptions, name_value_configuration, parse_batch_option,
@@ -95,33 +94,32 @@ pub fn read_xray_workbook(
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
-    let data = read_xlsx(&path, workbook_limits)?;
-    read_xray_workbook_with_data(
+    read_xray_workbook_choosing_evaluator(
         path,
-        &data,
-        evaluator_id,
+        |_| evaluator_id,
         evaluator_version,
         limits,
         workbook_limits,
     )
 }
 
-/// Read a workbook as `read_xray_workbook` does, with its values already read by `read_xlsx` from `path`.
+/// Read a workbook as `read_xray_workbook` does, and choose the evaluator ID from its sheets.
 ///
-/// Input: `data`, the value tree of the file at `path`. This reader reads only the cell fills of the
-/// quantity sheet from `path`, so a caller that has the values, for example to test
-/// `has_stored_samples` before it chooses the evaluator, does not read and parse the file again.
-/// Output: the same validated configuration as `read_xray_workbook` for the same file and arguments.
-pub fn read_xray_workbook_with_data(
+/// Input: `choose_evaluator` receives whether the workbook has a Stored Samples sheet (see
+/// `has_stored_samples`) and returns the evaluator ID, for example the blank ID of stored rows or a
+/// registered model. The other inputs are those of `read_xray_workbook`.
+/// Output: the configuration of `read_xray_workbook` with the chosen ID.
+/// The file is read, bounded, and parsed once, for its values and for the cell fills of the quantity sheet.
+pub fn read_xray_workbook_choosing_evaluator<'a>(
     path: impl AsRef<Path>,
-    data: &WorkbookData,
-    evaluator_id: &str,
+    choose_evaluator: impl FnOnce(bool) -> &'a str,
     evaluator_version: &str,
     limits: &XRayResourceLimits,
     workbook_limits: &WorkbookLimits,
 ) -> Result<XRayConfig> {
-    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
-    configuration_with_fills(data, evaluator_id, evaluator_version, limits, None, &fills)
+    let (data, fills) = read_xlsx_with_cell_fills(&path, workbook_limits, &[], QUANTITIES_SHEET)?;
+    let evaluator_id = choose_evaluator(has_stored_samples(&data));
+    configuration_with_fills(&data, evaluator_id, evaluator_version, limits, None, &fills)
 }
 
 /// Read a workbook and use `sample_data` as the stored observations, without reading its Stored Samples sheet.
@@ -134,8 +132,12 @@ pub fn read_xray_workbook_with_samples(
     workbook_limits: &WorkbookLimits,
     sample_data: crate::XRaySampleData,
 ) -> Result<XRayConfig> {
-    let data = read_xlsx_without_sheets(&path, workbook_limits, &[STORED_SAMPLES_SHEET])?;
-    let fills = read_cell_fills(&path, QUANTITIES_SHEET, workbook_limits)?;
+    let (data, fills) = read_xlsx_with_cell_fills(
+        &path,
+        workbook_limits,
+        &[STORED_SAMPLES_SHEET],
+        QUANTITIES_SHEET,
+    )?;
     configuration_with_fills(&data, "", "", limits, Some(sample_data), &fills)
 }
 

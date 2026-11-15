@@ -76,6 +76,21 @@ pub(super) fn archive_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ar
     Ok(result)
 }
 
+/// Parse the ZIP compression of an archive writer.
+///
+/// Input: `"deflated"`, which compresses every entry and gives the smallest file, or `"stored"`,
+/// which writes the bytes without compression: encoding is faster and the file is larger.
+/// The decoded arrays are bit-identical for both. Other text is a `ValueError`.
+pub(super) fn archive_compression(name: &str) -> PyResult<ArchiveCompression> {
+    match name {
+        "deflated" => Ok(ArchiveCompression::Deflated),
+        "stored" => Ok(ArchiveCompression::Stored),
+        _ => Err(PyValueError::new_err(format!(
+            "unknown archive compression: {name}; use 'deflated' or 'stored'"
+        ))),
+    }
+}
+
 /// Parse independent workbook cell limits, optional marker decoding, and nested ZIP bounds.
 pub(super) fn workbook_limits(options: Option<&Bound<'_, PyDict>>) -> PyResult<WorkbookLimits> {
     let mut result = WorkbookLimits::default();
@@ -207,21 +222,33 @@ impl PyRunArchive {
         Ok(output)
     }
     /// Encode a bounded versioned native ZIP archive without extracting files or changing array bits.
-    #[pyo3(signature=(*, limits=None))]
+    /// `compression` is `"deflated"` (default, smallest file) or `"stored"` (faster, larger file).
+    #[pyo3(signature=(*, limits=None, compression="deflated"))]
     fn encode<'py>(
         &self,
         py: Python<'py>,
         limits: Option<&Bound<'_, PyDict>>,
+        compression: &str,
     ) -> PyResult<Bound<'py, PyBytes>> {
+        let compression = archive_compression(compression)?;
         Ok(PyBytes::new(
             py,
-            &encode_archive(&self.inner, &archive_limits(limits)?).map_err(native_error)?,
+            &encode_archive_with_compression(&self.inner, &archive_limits(limits)?, compression)
+                .map_err(native_error)?,
         ))
     }
     /// Write a bounded native archive to a caller-owned path whose parent directory exists.
-    #[pyo3(signature=(path, *, limits=None))]
-    fn write(&self, path: PathBuf, limits: Option<&Bound<'_, PyDict>>) -> PyResult<()> {
-        write_archive(path, &self.inner, &archive_limits(limits)?).map_err(native_error)
+    /// `compression` has the meaning of `encode`.
+    #[pyo3(signature=(path, *, limits=None, compression="deflated"))]
+    fn write(
+        &self,
+        path: PathBuf,
+        limits: Option<&Bound<'_, PyDict>>,
+        compression: &str,
+    ) -> PyResult<()> {
+        let compression = archive_compression(compression)?;
+        write_archive_with_compression(path, &self.inner, &archive_limits(limits)?, compression)
+            .map_err(native_error)
     }
     /// Decode bounded native archive bytes; malformed structure and unsupported schemas are errors.
     #[staticmethod]
