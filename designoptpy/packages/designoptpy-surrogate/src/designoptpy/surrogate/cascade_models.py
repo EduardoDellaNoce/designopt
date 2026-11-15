@@ -588,14 +588,12 @@ class CascadeForwardSurrogate:
             hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
                 parameters, x.shape[1], y.shape[1]
             )
-            prediction, output_features, layer_inputs, preactivations, activations = (
-                self._forward(
-                    normalized_x,
-                    hidden_weights,
-                    hidden_biases,
-                    output_weights,
-                    output_bias,
-                )
+            prediction, output_features, layer_inputs, preactivations, activations = self._forward(
+                normalized_x,
+                hidden_weights,
+                hidden_biases,
+                output_weights,
+                output_bias,
             )
             residual = prediction - normalized_y
             weight_norm = sum(float(np.sum(weights**2)) for weights in hidden_weights)
