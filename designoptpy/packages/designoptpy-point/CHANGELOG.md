@@ -124,3 +124,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   from 134 to 106 (`sqp`), and from 279 to 150 (`slp`). The designs, objectives, and statuses stayed the same.
   The default keeps the present behavior. A larger size assumes a deterministic mapping. It lowers `number_of_evaluations`,
   keeps fewer records in `evaluations`, and can make `final_evaluation` an earlier record of the same design.
+- Animations: `AnimationOptions.pause_between_frames` now pauses only the interactive step, `AnimationController.set_frame`,
+  which slider changes and explicit calls use. Before, every frame update paused, also in still-image export, animation export,
+  and timer playback. An export with the option on (the default of `plot_point_line_search_progress`) then waited
+  `1 / frames_per_second` seconds per frame, and timer playback ran at about half the requested rate. Playback now runs at the requested rate.
+  Playback and exports also no longer request an extra canvas redraw per frame, and the slider synchronization no longer requests its own redraw.
+  On the Agg canvas, an eight-frame six-panel animation rendered 11 instead of 27 times for the still images and 19 instead of 36 times for the GIF.
+  The exported files were byte-identical. With the pause on, the GIF export took 2.9 s instead of 8.1 s.

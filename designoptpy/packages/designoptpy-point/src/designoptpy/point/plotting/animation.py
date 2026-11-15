@@ -148,8 +148,10 @@ class AnimationOptions(ImmutableArrayRecord):
     dpi : int
         Positive integer output resolution in dots per inch. Default 100.
     pause_between_frames : bool
-        Whether playback pauses for ``frames_per_second``-derived intervals
-        between frames when stepping interactively.
+        Whether :meth:`AnimationController.set_frame` waits ``1 / frames_per_second`` seconds
+        after its redraw request. This pause paces interactive stepping: slider changes and
+        explicit ``set_frame`` calls. Timer playback, still-image export, and animation export
+        never pause; the timer interval already paces playback. Default False.
 
     Notes
     -----
@@ -233,7 +235,8 @@ class AnimationController:
     export_frames : tuple[int, ...]
         Zero-based frame indices selected for individual export.
     pause_seconds : float
-        Delay applied after each frame update when stepping interactively.
+        Delay that ``set_frame`` applies after its redraw request. Playback and exports do not
+        apply it.
     configuration : AnimationOptions
         Frame rate, resolution, and writer settings that ``save`` uses by default.
 
@@ -242,6 +245,12 @@ class AnimationController:
     The controller uses one update callback for playback, explicit frame selection, and slider
     changes. Slider events are temporarily disabled during synchronization to prevent recursive
     updates. Closing the controller stops its timer and closes its figure.
+
+    Two methods show a frame. ``_show_frame`` only updates the artists and the slider.
+    Playback and exports use it, because Matplotlib or ``savefig`` renders the frame next.
+    :meth:`set_frame` adds one redraw request and the interactive pause, for slider changes and
+    explicit calls. On a noninteractive canvas, such as Agg, a redraw request renders the whole
+    figure at once. An export that also requested a redraw would render each frame twice.
     """
 
     figure: Figure
@@ -309,6 +318,52 @@ class AnimationController:
         """
         self.close()
 
+    def _show_frame(self, frame: int) -> tuple[Artist, ...]:
+        """Update the artists to one frame and synchronize the slider, without a redraw request.
+
+        Parameters
+        ----------
+        frame : int
+            Zero-based (first index is 0) animation frame index.
+
+        Returns
+        -------
+        tuple[Artist, ...]
+            Artists returned by the frame-update callback after synchronization.
+
+        Raises
+        ------
+        TypeError
+            ``frame`` is not an integer.
+        IndexError
+            ``frame`` is outside the animation range.
+
+        Notes
+        -----
+        The method validates the requested index before calling the update callback.
+        It synchronizes the slider without triggering its callback again and without the redraw
+        request of the slider. The caller decides about the redraw: playback and exports render
+        the frame next, and :meth:`set_frame` requests one redraw.
+        """
+
+        if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
+            raise TypeError("frame must be an integer.")
+        if not 0 <= frame < self.frame_count:
+            raise IndexError("frame is outside the animation range.")
+        self.current_frame = int(frame)
+        artists = tuple(self.update(self.current_frame))
+        if self.slider is not None and round(self.slider.val) != self.current_frame:
+            previous_events = self.slider.eventson
+            previous_drawing = self.slider.drawon
+            self.slider.eventson = False
+            self.slider.drawon = False
+            try:
+                self.slider.set_val(self.current_frame)
+            finally:
+                self.slider.eventson = previous_events
+                self.slider.drawon = previous_drawing
+        return artists
+
     def set_frame(self, frame: int) -> tuple[Artist, ...]:
         """Update the figure to one zero-based (first index is 0) frame and synchronize the slider.
 
@@ -322,26 +377,22 @@ class AnimationController:
         tuple[Artist, ...]
             Artists returned by the frame-update callback after synchronization.
 
+        Raises
+        ------
+        TypeError
+            ``frame`` is not an integer.
+        IndexError
+            ``frame`` is outside the animation range.
+
         Notes
         -----
-        The method validates the requested index before calling the update callback.
-        It synchronizes the slider without triggering its callback again.
-        It requests a canvas redraw and applies the configured interactive pause.
+        The method is the interactive step: the slider callback and explicit calls use it.
+        It updates the artists and the slider, requests one canvas redraw, and then applies the
+        configured interactive pause (``pause_seconds``). Timer playback and exports update the
+        artists without this redraw request and without the pause.
         """
 
-        if isinstance(frame, bool) or not isinstance(frame, (int, np.integer)):
-            raise TypeError("frame must be an integer.")
-        if not 0 <= frame < self.frame_count:
-            raise IndexError("frame is outside the animation range.")
-        self.current_frame = int(frame)
-        artists = tuple(self.update(self.current_frame))
-        if self.slider is not None and round(self.slider.val) != self.current_frame:
-            previous_events = self.slider.eventson
-            self.slider.eventson = False
-            try:
-                self.slider.set_val(self.current_frame)
-            finally:
-                self.slider.eventson = previous_events
+        artists = self._show_frame(frame)
         self.figure.canvas.draw_idle()
         if self.pause_seconds > 0.0:
             sleep(self.pause_seconds)
@@ -387,7 +438,7 @@ class AnimationController:
         override them. For Graphics Interchange Format (GIF) files, an unspecified writer defaults
         to Pillow. The method writes to a temporary file in the target directory, then replaces the
         destination after successful export. It always removes the temporary file and restores the
-        selected frame.
+        selected frame with one redraw request. The export applies no interactive pause.
         """
 
         frames_per_second = (
@@ -438,7 +489,8 @@ class AnimationController:
             staged.replace(target)
         finally:
             staged.unlink(missing_ok=True)
-            self.set_frame(selected_frame)
+            self._show_frame(selected_frame)
+            self.figure.canvas.draw_idle()
         return target
 
 
@@ -485,6 +537,8 @@ def plot_create_gif_video_slider(
     The slider starts at the last frame unless its initial-frame option selects another frame.
     A single-frame animation has no slider widget.
     Individual image export restores the initial frame. Animation export restores the current frame.
+    Timer playback and exports update the artists without the interactive pause and without an
+    extra redraw request, because Matplotlib or ``savefig`` renders each frame next.
     """
 
     if isinstance(frame_count, bool) or not isinstance(frame_count, (int, np.integer)):
@@ -546,10 +600,11 @@ def plot_create_gif_video_slider(
             valinit=initial_frame,
             valstep=1,
         )
+    # Playback and animation export: FuncAnimation requests the redraw after each frame itself.
     animation = FuncAnimation(
         figure,
-        lambda frame: controller.set_frame(int(frame)),
-        init_func=lambda: controller.set_frame(controller.current_frame),
+        lambda frame: controller._show_frame(int(frame)),
+        init_func=lambda: controller._show_frame(controller.current_frame),
         frames=range(frame_count),
         interval=1000.0 / configuration.frames_per_second,
         blit=False,
@@ -568,7 +623,10 @@ def plot_create_gif_video_slider(
     )
     if slider is not None:
         slider.on_changed(lambda value: controller.set_frame(round(value)))
-    controller.set_frame(initial_frame)
+    # Request one draw of the initial frame, without the interactive pause. On a noninteractive
+    # canvas this draw also starts the Matplotlib animation.
+    controller._show_frame(initial_frame)
+    figure.canvas.draw_idle()
     if configuration.individual_frames_path is not None:
         folder = Path(configuration.individual_frames_path)
         # A repeated selected frame names the same image, so write each frame once.
@@ -579,7 +637,8 @@ def plot_create_gif_video_slider(
         # Stage every frame first, so a failed export replaces no previous frame file.
         with staged_output_files(destinations) as staged_frames:
             for frame, staged in zip(image_frames, staged_frames, strict=True):
-                controller.set_frame(frame)
+                # savefig renders the updated artists, so no redraw request is needed.
+                controller._show_frame(frame)
                 figure.savefig(
                     staged,
                     **{
@@ -587,7 +646,8 @@ def plot_create_gif_video_slider(
                         **_savefig_keywords(configuration.frame_save_options),
                     },
                 )
-        controller.set_frame(initial_frame)
+        controller._show_frame(initial_frame)
+        figure.canvas.draw_idle()
     if configuration.save_path is not None:
         controller.save(configuration.save_path)
     return controller
