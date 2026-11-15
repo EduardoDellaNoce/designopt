@@ -1731,6 +1731,107 @@ def test_regional_line_sampling_signals_exhaustion_and_preserves_repeat_mode(
         assert selected.shape == (0, 1)
 
 
+def test_exploration_region_check_keeps_the_response_mean_of_a_custom_model() -> None:
+    """A custom model whose latent mean differs keeps its response mean in the region check.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The constrained exploration sampler shared the latent prediction of the
+    objective with the constraint and the region check for a model that is not the
+    built-in Gaussian process.
+
+    The response mean is x and the latent mean is x + 10. The kept start x = 0.3 lies in
+    the region [0.2, 0.4] only by the response mean.
+    """
+
+    class TwoMeanModel:
+        """Predict the response mean x and the latent mean x + 10."""
+
+        design_samples = np.array([[0.0], [1.0]])
+        measures = np.array([[0.0], [1.0]])
+
+        def predict(self, designs: FloatArray) -> Prediction:
+            """Return the response mean x with deviation 0.1.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+
+            Returns
+            -------
+            Prediction
+                Mean ``designs`` and deviation 0.1.
+            """
+            return Prediction(designs.copy(), np.full(designs.shape, 0.1), "response")
+
+        def predict_latent_selected(self, designs: FloatArray, measure_index: int) -> Prediction:
+            """Return the latent mean x + 10 with deviation 0.1.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+            measure_index : int
+                Zero-based output; the model has one output.
+
+            Returns
+            -------
+            Prediction
+                Mean ``designs + 10`` and deviation 0.1.
+            """
+            del measure_index
+            return Prediction(designs + 10.0, np.full(designs.shape, 0.1), "latent")
+
+    def keep_start(
+        objective: Callable[[FloatArray], FloatArray],
+        box: Box,
+        start: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        rng: np.random.Generator,
+    ) -> tuple[FloatArray, float]:
+        """Return the start with the objective value of the sampler.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], FloatArray]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : FloatArray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[FloatArray], FloatArray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            The unchanged start and its objective value.
+        """
+        del box, constraint, rng
+        return start.copy(), float(objective(start[None, :])[0])
+
+    selection = sample_exploration_optimal_acquisition(
+        TwoMeanModel(),
+        UNIT_BOX,
+        0,
+        0.2,
+        0.4,
+        sampling_function=lambda box, count, rng: np.array([[0.3]]),
+        batch_trial_size=1,
+        optimizer=keep_start,
+    )
+    assert selection.used_region_fallback is False
+    assert_array_equal(selection.is_in_requested_region, [True])
+
+
 def test_novelty_filter_removes_repeats_inside_one_batch() -> None:
     """Without repeats allowed, a batch keeps the first occurrence of each new row, in order.
 
