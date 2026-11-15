@@ -523,18 +523,15 @@ def select_max_distance(
     if count == 0:
         return np.empty(0, dtype=np.int64)
     n_reference = int(reference_points.shape[0])
+    # The pooled rows also fix the metric parameters that the caller omits.
+    pooled = np.vstack((reference_points, query_points))
     if normalize_dimensions:
         # The pooled-point bounding box sets the scale, so it follows the supplied rows; the
         # surrogate top-down maximin acquisition divides by fixed design-space lengths instead.
-        combined = np.vstack((reference_points, query_points))
-        normalized = Box(np.min(combined, axis=0), np.max(combined, axis=0)).unit_coordinates(
-            combined
-        )
-        reference_points = normalized[:n_reference]
-        query_points = normalized[n_reference:]
-    metric, fixed_distance_options = prepare_distance_metric(
-        np.vstack((reference_points, query_points)), metric, distance_options
-    )
+        pooled = Box(np.min(pooled, axis=0), np.max(pooled, axis=0)).unit_coordinates(pooled)
+        reference_points = pooled[:n_reference]
+        query_points = pooled[n_reference:]
+    metric, fixed_distance_options = prepare_distance_metric(pooled, metric, distance_options)
     if reference_points.shape[0] == 0:
         distance = np.full(query_points.shape[0], np.inf)
     else:
