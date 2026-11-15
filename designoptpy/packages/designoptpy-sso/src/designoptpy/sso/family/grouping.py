@@ -798,7 +798,9 @@ def random_compatible_groups(
                 or np.any(samples > upper)
             ):
                 raise ValueError("sampler must return number_samples finite in-bounds design rows")
-            classifications = [_region_classification(region, samples) for region in subset]
+            classifications = [
+                _region_classification(region, samples, region.membership_box) for region in subset
+            ]
             inside = np.column_stack([entry[0] for entry in classifications])
             scores = np.column_stack([entry[1] for entry in classifications])
             diagnostics.design_point_evaluations += samples.shape[0] * len(subset)

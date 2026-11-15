@@ -239,3 +239,13 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- Add `reuse_observations: bool = True` to `optimize_component_product_family_exhaustive`,
+  `optimize_component_product_family_metaheuristic`, and `optimize_box_product_family_exhaustive`.
+  Before, every solver request of a cost subproblem classified every group block and called `constraint_function` for every block,
+  although a finite-difference step changes one coordinate and so repeats every other block.
+  Now each group keeps its recent blocks, and a repeated block reuses its score and residuals (exact observation reuse).
+  Results are bit-identical for deterministic regions and callbacks.
+  Result-signal change: `constraint_function` and `classify` run fewer times. For `G` groups of `d` coordinates, one finite-difference
+  constraint Jacobian evaluates each group block about `d + 1` times instead of `G * d + 1` times.
+  Set `reuse_observations=False` for a model that can change between calls.

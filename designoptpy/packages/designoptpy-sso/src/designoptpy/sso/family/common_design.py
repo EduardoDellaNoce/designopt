@@ -255,6 +255,7 @@ def _proposal_box(region: RegionQuery, dimension: int) -> Box:
 def _region_classification(
     region: RegionQuery,
     designs: FloatArray,
+    declared_box: Box | None,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
     """Return a membership mask and a ranking score for every design row.
 
@@ -268,6 +269,10 @@ def _region_classification(
         Region that classifies the rows.
     designs : FloatArray, shape (n_designs, n_variables)
         Finite design rows.
+    declared_box : Box | None
+        The ``membership_box`` of ``region``. The caller reads it, so a caller that classifies
+        many batches reads it once: a cut region without ``sampling_bounds`` computes it from
+        all of its definition rows at every read.
 
     Returns
     -------
@@ -298,7 +303,6 @@ def _region_classification(
         raise ValueError("candidate region returned invalid classification arrays")
     if np.any(np.isnan(score)):
         raise ValueError("region score must not contain NaN")
-    declared_box = region.membership_box
     if declared_box is not None and np.any(inside & ~declared_box.contains(designs)):
         raise ValueError("region membership contradicts its declared membership_box")
     score = np.where(~inside & (score <= 0.0), np.inf, score)
@@ -306,7 +310,9 @@ def _region_classification(
 
 
 def _memberships_and_scores(
-    regions: Sequence[RegionQuery], designs: FloatArray
+    regions: Sequence[RegionQuery],
+    designs: FloatArray,
+    declared_boxes: Sequence[Box | None] | None = None,
 ) -> tuple[NDArray[np.bool_], FloatArray]:
     """Classify every design row once per region.
 
@@ -316,6 +322,9 @@ def _memberships_and_scores(
         Regions that classify the rows.
     designs : FloatArray, shape (n_designs, n_variables)
         Finite design rows.
+    declared_boxes : Sequence[Box | None] | None, default=None
+        The ``membership_box`` of each region, read once by a caller that classifies many
+        batches with the same regions. ``None`` reads them from the regions.
 
     Returns
     -------
@@ -323,7 +332,13 @@ def _memberships_and_scores(
         Whether each row lies in every region, and the region-score matrix with one column per
         region. One classification gives both, so a search does not classify a row twice.
     """
-    classifications = [_region_classification(region, designs) for region in regions]
+    boxes = (
+        [region.membership_box for region in regions] if declared_boxes is None else declared_boxes
+    )
+    classifications = [
+        _region_classification(region, designs, box)
+        for region, box in zip(regions, boxes, strict=True)
+    ]
     inside = np.all(np.column_stack([entry[0] for entry in classifications]), axis=1)
     return inside, np.column_stack([entry[1] for entry in classifications])
 
@@ -1459,7 +1474,10 @@ class _SubsetSearch:
             or not np.all(np.isfinite(design))
             or np.any(design < bounds[0])
             or np.any(design > bounds[1])
-            or not all(_region_classification(region, design[None, :])[0][0] for region in selected)
+            or not all(
+                _region_classification(region, design[None, :], region.membership_box)[0][0]
+                for region in selected
+            )
         ):
             raise ValueError("common_design finder returned an invalid feasible witness")
         if settings is not None and settings.constraint_function is not None:

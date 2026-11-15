@@ -260,6 +260,87 @@ def scipy_bounded_optimizer(
     return SubproblemResult(design, cost, result)
 
 
+def _remembered[T](
+    function: Callable[[FloatArray], T], limit: int | None = None
+) -> Callable[[FloatArray], T]:
+    """Return ``function`` with exact observation reuse: one call per distinct design.
+
+    The wrapper keys each value by the exact bits of the design as a float64 vector. A request
+    with the same bits returns the stored value without a new call. With ``limit``, the store
+    keeps at most that many designs and drops the oldest one first. Two designs that differ in
+    any bit, also ``0.0`` and ``-0.0``, are different keys, so a reused value is always the value
+    of the same design.
+
+    The reuse is exact only for a deterministic function whose value depends on the design
+    alone. A function that keeps state, counts its calls, or changes between calls sees fewer
+    calls. The family workflows therefore expose it through their ``reuse_observations``
+    option.
+
+    Parameters
+    ----------
+    function : Callable[[FloatArray], T]
+        Function of one finite design vector.
+    limit : int | None, default=None
+        Positive maximum number of stored designs, or ``None`` for no limit. A store without a
+        limit lives as long as the wrapper, so callers create it for one solve.
+
+    Returns
+    -------
+    Callable[[FloatArray], T]
+        Function with the same values. It returns the stored object itself; callers must not
+        change it in place.
+    """
+    store: dict[bytes, T] = {}
+
+    def evaluate(design: FloatArray) -> T:
+        """Return the stored value of ``design``, or compute and store it.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Design vector; its float64 bits are the key.
+
+        Returns
+        -------
+        T
+            Value of ``function`` at ``design``.
+        """
+        key = np.ascontiguousarray(design, dtype=np.float64).tobytes()
+        if key in store:
+            return store[key]
+        value = function(design)
+        if limit is not None and len(store) >= limit:
+            # A dictionary keeps insertion order, so its first key is the oldest design.
+            del store[next(iter(store))]
+        store[key] = value
+        return value
+
+    return evaluate
+
+
+def _validate_reuse_observations(value: object) -> bool:
+    """Return the ``reuse_observations`` switch after its type check.
+
+    Parameters
+    ----------
+    value : object
+        Candidate switch: a Python Boolean.
+
+    Returns
+    -------
+    bool
+        The switch.
+
+    Raises
+    ------
+    TypeError
+        If ``value`` is not a Boolean.
+    """
+    if not isinstance(value, bool):
+        raise TypeError("reuse_observations must be a boolean")
+    return value
+
+
 def _validate_feasibility_tolerance(value: object) -> float:
     """Return the absolute residual allowance of family verification as a float.
 

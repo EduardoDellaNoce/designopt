@@ -2174,6 +2174,118 @@ def test_witness_search_miss_still_reaches_the_cost_solver() -> None:
     assert result.best.optimization.cost == pytest.approx(0.25, abs=1e-12)
 
 
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_observation_reuse_keeps_family_results_with_fewer_constraint_calls(kind: str) -> None:
+    """Exact observation reuse returns the same verified designs with fewer constraint calls.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow selected by pytest: the box or the component exhaustive route.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default reuse of repeated group blocks from changing a family
+    result, and prevents ``reuse_observations=False`` from skipping solver requests.
+
+    Two variants of two coordinates give the assignments ``(0, 0)`` and ``(0, 1)``. In the
+    two-group assignment, each finite-difference step of SLSQP changes one coordinate, so it
+    repeats the block of the other group. The deterministic constraint then needs fewer calls
+    with reuse, and every cost and design is bit-identical.
+    """
+
+    def solve(reuse: bool) -> tuple[list[tuple[tuple[int, ...], float, FloatArray | None]], int]:
+        """Run the selected route and count the constraint calls.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_observations``.
+
+        Returns
+        -------
+        tuple[list[tuple[tuple[int, ...], float, FloatArray | None]], int]
+            Assignment labels, cost, and design of every candidate, and the call count.
+        """
+        calls = 0
+
+        def constraint(design: FloatArray) -> FloatArray:
+            """Return the linear residual ``x0 + x1 - 1.5`` of one group block and count it.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Group block of two coordinates.
+
+            Returns
+            -------
+            FloatArray
+                One residual; nonpositive values are satisfied.
+            """
+            nonlocal calls
+            calls += 1
+            return np.array([design[0] + design[1] - 1.5])
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return a separable quadratic cost with a distinct target per coordinate.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Packed group design.
+            assignment : AssignmentScheme
+                Grouping of the design; unused by this cost.
+
+            Returns
+            -------
+            float
+                Squared distance to the targets ``0.1 * index``.
+            """
+            del assignment
+            return float(np.sum((design - 0.1 * np.arange(design.size)) ** 2))
+
+        if kind == "box":
+            boxes = np.array([[[0.0, 0.2], [0.0, 0.1]], [[1.0, 1.0], [0.9, 1.0]]])
+            box_result = optimize_box_product_family_exhaustive(
+                cost,
+                boxes,
+                component_indices=((0, 1),),
+                constraint_function=constraint,
+                reuse_observations=reuse,
+            )
+            candidates = box_result.components[0].candidates
+        else:
+            regions = [
+                BoxRegion(np.array([0.0, 0.0]), np.array([1.0, 0.9])),
+                BoxRegion(np.array([0.2, 0.1]), np.array([1.0, 1.0])),
+            ]
+            component_result = optimize_component_product_family_exhaustive(
+                cost, regions, constraint_function=constraint, reuse_observations=reuse
+            )
+            candidates = component_result.candidates
+        rows = [
+            (entry.assignment.groups, entry.optimization.cost, entry.optimization.design)
+            for entry in candidates
+        ]
+        return rows, calls
+
+    reused, reused_calls = solve(True)
+    fresh, fresh_calls = solve(False)
+    assert [row[:2] for row in reused] == [row[:2] for row in fresh]
+    assert all(
+        (first is None and second is None)
+        or (first is not None and second is not None and np.array_equal(first, second))
+        for (_, _, first), (_, _, second) in zip(reused, fresh, strict=True)
+    )
+    assert any(row[2] is not None for row in reused)
+    assert reused_calls < fresh_calls
+
+
 def test_metaheuristic_is_injected_and_reuses_answers_within_one_call() -> None:
     """Equivalent proposals of one call share one subproblem solve and one recorded answer.
 

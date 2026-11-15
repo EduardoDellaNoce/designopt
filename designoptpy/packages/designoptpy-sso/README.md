@@ -1306,6 +1306,11 @@ Bounded subproblems:
 - The proposal replaces the start only for a strictly lower recomputed cost, so equal costs keep the start.
 - The solver receives the raw cost objective, also `+inf`. Only infinite inequality residuals become the placeholders `-1` and `+1`.
 - `SubproblemResult.evidence` names the returned point (`"candidate"`, `"incumbent"`, or `"none"`) and records each check as a `SubproblemCheck` with its rejection reason and residuals.
+- Exact observation reuse: with `reuse_observations=True` (the default of the cost workflows), a cost subproblem scores each group block,
+  and computes its `constraint_function` residuals, once per distinct block value within one solve.
+  A finite-difference step of the solver changes one coordinate, so it repeats the blocks of the other groups.
+  The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
+  Set `reuse_observations=False` for a model that can change between calls.
 
 Clique grouping has several candidate searches. `AUTO` selects one by the input variant count:
 

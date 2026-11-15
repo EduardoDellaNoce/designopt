@@ -35,8 +35,10 @@ from designoptpy.sso.family.search_adapters import (
     BoundedOptimizer,
     _family_constraint_values,
     _inequality_values,
+    _remembered,
     _solve_bounded_subproblem,
     _validate_feasibility_tolerance,
+    _validate_reuse_observations,
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
@@ -359,6 +361,7 @@ def optimize_box_product_family_exhaustive(
     evaluation_budget: int | None = None,
     cancellation_function: Callable[[], bool] | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = True,
 ) -> BoxExhaustiveResult:
     """Optimize the shared designs of every requested assignment, independently per component.
 
@@ -422,6 +425,13 @@ def optimize_box_product_family_exhaustive(
         Predicate checked between assignments. A partial result cannot be resumed.
     feasibility_tolerance : float, default=1e-6
         Absolute residual allowance of the verification. Bounds have none.
+    reuse_observations : bool, default=True
+        Whether a cost subproblem reuses an exact observation at the same design instead of a
+        new call. Within one solve, ``constraint_function`` runs once per distinct group block:
+        a finite-difference step of the solver changes one block and repeats the others. The
+        reuse assumes deterministic callbacks whose values depend on the design alone. Results
+        are then identical, and only the callback calls drop. Set False for a model that can
+        change between calls, or for a callback that must see every request.
 
     Returns
     -------
@@ -454,6 +464,7 @@ def optimize_box_product_family_exhaustive(
     _validate_components(components, values.shape[1])
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+    reuse = _validate_reuse_observations(reuse_observations)
     schemes_by_component: tuple[Iterable[AssignmentScheme], ...]
     if assignment_schemes_by_component is None:
         schemes_by_component = tuple(iter_assignment_schemes(values.shape[2]) for _ in components)
@@ -547,6 +558,7 @@ def optimize_box_product_family_exhaustive(
                     constraint_options,
                     family_constraint_function,
                     family_constraint_options,
+                    reuse_observations=reuse,
                 )
                 optimization = _solve_bounded_subproblem(
                     optimizer,
@@ -830,12 +842,19 @@ def _box_constraints(
     constraint_options: Mapping[str, object] | None,
     family_constraint_function: FamilyConstraint | None,
     family_constraint_options: Mapping[str, object] | None,
+    *,
+    reuse_observations: bool,
 ) -> tuple[Callable[[FloatArray], FloatArray] | None, Callable[[FloatArray], FloatArray] | None]:
     """Return the raw inequality and equality residual functions of one box assignment.
 
     The inequalities are the per-group residuals of every group block, in group order, then the
     complete-family inequalities. The equalities are the complete-family equalities. No residual
     contains a tolerance; the verification applies it once.
+
+    With ``reuse_observations``, each group keeps the residuals of its recent blocks. A
+    finite-difference step of the solver changes one coordinate, so it repeats every other
+    group block, and a repeated block costs no ``constraint_function`` call (exact observation
+    reuse). The memo keeps ``2 * (dimension + 1)`` blocks per group.
 
     Parameters
     ----------
@@ -851,6 +870,8 @@ def _box_constraints(
         Constraint of the complete packed design and its assignment, or ``None``.
     family_constraint_options : Mapping[str, object] | None
         Keywords passed to ``family_constraint_function``.
+    reuse_observations : bool, keyword-only
+        Whether repeated group blocks reuse their stored residuals.
 
     Returns
     -------
@@ -862,6 +883,29 @@ def _box_constraints(
         return None, None
     constraint_kwargs = dict(constraint_options or {})
     family_kwargs = dict(family_constraint_options or {})
+
+    def group_residuals(block: FloatArray) -> FloatArray:
+        """Return the raw ``constraint_function`` residuals of one group block.
+
+        Parameters
+        ----------
+        block : FloatArray, shape (dimension,)
+            Design of one group.
+
+        Returns
+        -------
+        FloatArray
+            Flat residuals without NaN; nonpositive values satisfy the constraint.
+        """
+        assert constraint_function is not None
+        return _inequality_values(
+            constraint_function(block, **constraint_kwargs), "constraint_function"
+        )
+
+    blocks = tuple(
+        _remembered(group_residuals, 2 * (dimension + 1)) if reuse_observations else group_residuals
+        for _ in range(assignment.number_of_groups)
+    )
 
     def packed(design: FloatArray) -> FloatArray:
         """Return the design as a flat vector after its width check.
@@ -901,13 +945,8 @@ def _box_constraints(
         parts: list[FloatArray] = []
         if constraint_function is not None:
             parts.extend(
-                _inequality_values(
-                    constraint_function(
-                        values[group * dimension : (group + 1) * dimension], **constraint_kwargs
-                    ),
-                    "constraint_function",
-                )
-                for group in range(assignment.number_of_groups)
+                block(values[group * dimension : (group + 1) * dimension])
+                for group, block in enumerate(blocks)
             )
         if family_constraint_function is not None:
             parts.append(
