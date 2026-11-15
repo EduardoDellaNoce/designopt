@@ -191,6 +191,19 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         verified_evidence: list[tuple[FloatArray, BoolArray]] = []
         last_objective: tuple[FloatArray, object] | None = None
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
+        # Evidence slots of the nonlinear callbacks. Every slot must hold the rows of the last
+        # objective batch before that batch becomes verified evidence.
+        source = problem.constraints
+        callback_kinds: tuple[str, ...]
+        if source is None:
+            callback_kinds = ()
+        elif source.combined is not None:
+            callback_kinds = ("combined",)
+        else:
+            callback_kinds = tuple(
+                name for name in ("inequality", "equality") if getattr(source, name) is not None
+            )
+        nonlinear_tolerance = 0.0 if source is None else source.tolerance
 
         def capture_incumbent() -> None:
             """Reuse matched callback evidence without spending final-check rows.
@@ -217,6 +230,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             if last_objective is None:
                 return
             points, raw = last_objective
+            # Match the nonlinear constraint rows first. The evaluator calls the objective before
+            # the constraints, so after an objective call the match usually fails, and the
+            # capture then ends before any feasibility arithmetic.
+            observed = [last_constraints.get(callback_kind) for callback_kind in callback_kinds]
+            if any(
+                evidence is None or not np.array_equal(points, evidence[0]) for evidence in observed
+            ):
+                return
+            matched = cast(list[tuple[FloatArray, object]], observed)
             try:
                 values = as_float_array(raw, name="objective")
                 count = points.shape[0]
@@ -234,34 +256,20 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 if problem.linear_constraints is not None:
                     # Linear rows need no callback evidence; coefficient arithmetic checks them.
                     feasible &= problem.linear_constraints.evaluate(points).feasible()
-                source = problem.constraints
-                if source is not None:
-                    callback_kinds = (
-                        ("combined",)
-                        if source.combined is not None
-                        else tuple(
-                            name
-                            for name in ("inequality", "equality")
-                            if getattr(source, name) is not None
+                for callback_kind, evidence in zip(callback_kinds, matched, strict=True):
+                    residuals: tuple[tuple[str, object], ...]
+                    if callback_kind == "combined":
+                        inequality, equality = cast(tuple[object, object], evidence[1])
+                        residuals = (("inequality", inequality), ("equality", equality))
+                    else:
+                        residuals = ((callback_kind, evidence[1]),)
+                    for name, output in residuals:
+                        residual = normalize_constraint_matrix(output, len(points), name=name)
+                        feasible &= np.all(
+                            (np.abs(residual) if name == "equality" else residual)
+                            <= nonlinear_tolerance,
+                            axis=1,
                         )
-                    )
-                    for callback_kind in callback_kinds:
-                        evidence = last_constraints.get(callback_kind)
-                        if evidence is None or not np.array_equal(points, evidence[0]):
-                            return
-                        residuals: tuple[tuple[str, object], ...]
-                        if callback_kind == "combined":
-                            inequality, equality = cast(tuple[object, object], evidence[1])
-                            residuals = (("inequality", inequality), ("equality", equality))
-                        else:
-                            residuals = ((callback_kind, evidence[1]),)
-                        for name, output in residuals:
-                            residual = normalize_constraint_matrix(output, len(points), name=name)
-                            feasible &= np.all(
-                                (np.abs(residual) if name == "equality" else residual)
-                                <= source.tolerance,
-                                axis=1,
-                            )
                 verified_evidence.append((points.copy(), feasible.copy()))
                 # The incumbent ranks raw objective values, so it needs one scalar per row. The
                 # boundary does not scalarize, so a vector objective gives no incumbent.
@@ -334,7 +342,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     invoked and not counted.
                 """
                 nonlocal last_objective
-                sample_count = as_points(points).shape[0]
+                validated = as_points(points)
+                sample_count = validated.shape[0]
                 budget = problem.evaluation_budget
                 limit = None if budget is None else budget.total
                 used = rows["objective"] + rows["constraints"]
@@ -346,7 +355,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 batches[kind] += 1
                 output = callback(points)
                 if budget is not None:
-                    evidence = (as_points(points).copy(), output)
+                    evidence = (validated.copy(), output)
                     if kind == "objective":
                         last_objective = evidence
                     else:
