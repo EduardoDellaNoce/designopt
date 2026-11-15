@@ -1867,6 +1867,67 @@ def test_evolution_grid_controls_reach_every_drawn_region() -> None:
     )
 
 
+@pytest.mark.parametrize("option_name", ["initial_options", "grown_options", "trimmed_options"])
+def test_evolution_rejects_grid_keys_in_state_options_of_a_planar_component(
+    option_name: str,
+) -> None:
+    """A grid key in a state option mapping raises ``TypeError`` before any figure is made.
+
+    Parameters
+    ----------
+    option_name : str
+        Name of the state option mapping that receives the grid key.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the two- and three-dimensional evolution paths from passing a grid
+    key to Matplotlib, which raises another error type after the grid is classified.
+
+    The retained component is two-dimensional. The grid keys are keywords of
+    ``plot_component_evolution``, so the state option mappings hold only graphics properties.
+    """
+    region = PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.3], [0.7, 0.9]])
+    record = ComponentIterationRecord(
+        phase=OptimizationPhase.EXPLORATION,
+        growth_rate=0.1,
+        number_evaluated_samples=0,
+        number_good_designs=0,
+        number_physically_feasible_designs=0,
+        number_acceptable_and_useful_designs=0,
+        number_acceptable_designs=0,
+        number_useful_designs=0,
+        measure_before_trim=1,
+        measure_after_trim=1,
+        purity=None,
+        candidate_regions_before_trim=(region,),
+        candidate_regions_after_trim=(region,),
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box([0.2, 0.3], [0.7, 0.9]),
+        design_space=Box([0, 0], [1, 1]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=(record, record),
+        candidate_regions=(region,),
+        component_indices=(np.array([0, 1]),),
+    )
+    open_figures = plt.get_fignums()
+    with pytest.raises(TypeError, match=option_name):
+        plot_component_evolution(
+            result,
+            step_size=0.25,
+            plot_evaluated_points=False,
+            plot_legend=False,
+            **{option_name: {"maximum_grid_points": 1}},
+        )
+    assert plt.get_fignums() == open_figures
+
+
 def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
     """The next initial region draws the previous trimmed grid without a new classification.
 

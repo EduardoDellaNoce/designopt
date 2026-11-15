@@ -359,7 +359,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, every drawn region used the fixed `plot_region` grid (1,002,001 nodes in two dimensions), and a grid key
   reached `plot_region` only as an undocumented entry of `initial_options`, `grown_options`, or `trimmed_options`.
   Now one documented control sets the grid of every drawn region. The defaults keep the earlier grid.
-  A grid key in a state option mapping now raises `TypeError`; pass the keyword instead.
+  A grid key (`step_size`, `maximum_grid_points`, `membership_batch_size`, or `coarse_factor`) in a state option
+  mapping now raises `TypeError` before any figure is made, for every region dimension; pass the keyword instead.
   Tradeoff: a coarser step is faster (two components, three iterations: 3.1 s at the default, 0.32 s at 0.004),
   but it can miss narrow features and move a curved boundary by up to one grid step.
 - `scipy_compensation_optimizer` keeps the evaluation of every distinct point of one solve, not only of the latest point.
