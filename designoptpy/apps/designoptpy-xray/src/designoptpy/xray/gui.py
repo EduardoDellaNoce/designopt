@@ -3396,7 +3396,6 @@ class XRayController:
             lower, upper = record.lower, record.upper
             formatter = tick_formatter(lower, upper)
             span = (upper - lower) * (1.0 + 2.0 * _AXIS_PADDING)
-            ticks = tick_values(lower, upper, 1)
             for count in range(most, 0, -1):
                 candidate = tick_values(lower, upper, count)
                 if len(candidate) < 2:
@@ -3413,6 +3412,9 @@ class XRayController:
                 if spacing >= needed:
                     ticks = candidate
                     break
+            else:
+                # No interval count keeps the labels apart: one interval shows the two limits.
+                ticks = tick_values(lower, upper, 1)
             axis.set_major_locator(FixedLocator(ticks))
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
