@@ -928,6 +928,11 @@ def _validate_quantity_columns(value: object) -> tuple[int, ...]:
     return tuple(validated)
 
 
+# Cell types that _cell_to_float converts with float() or to NaN, without other rules. Booleans,
+# text, NumPy numbers, and other types keep the per-cell conversion.
+_PLAIN_NUMERIC_CELL_TYPES: frozenset[type] = frozenset((int, float, type(None)))
+
+
 def _read_numeric_sheet(
     worksheet: _Worksheet,
     *,
@@ -967,7 +972,8 @@ def _read_numeric_sheet(
     -----
     Retain bounded rows, remove wholly blank trailing rows, then allocate one rectangular array.
     Padding short rows with NaN preserves column alignment. Parse each cell independently so an
-    unparseable cell does not discard another column's numeric values.
+    unparseable cell does not discard another column's numeric values. A row of only Python
+    ``int``, ``float``, and empty cells converts in one array call with the same values.
     """
     rows = list(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
     while rows and all(value is None for value in rows[-1]):
@@ -986,12 +992,7 @@ def _read_numeric_sheet(
             f"{limits.maximum_cells:,}"
         )
     if has_header:
-        for value in rows[0]:
-            if isinstance(value, str) and len(value) > limits.maximum_string_length:
-                raise ValueError(
-                    f"workbook cell contains {len(value):,} characters; the configured limit "
-                    f"is {limits.maximum_string_length:,}"
-                )
+        # iter_bounded_worksheet_rows already rejected every text cell above the length limit.
         names = tuple(
             str(value) if value is not None and str(value) else f"Column{index + 1}"
             for index, value in enumerate(rows[0] + (None,) * (width - len(rows[0])))
@@ -1002,6 +1003,12 @@ def _read_numeric_sheet(
         data_rows = rows
     data = np.full((len(data_rows), width), np.nan, dtype=np.float64)
     for row_index, row in enumerate(data_rows):
+        if all(type(value) in _PLAIN_NUMERIC_CELL_TYPES for value in row):
+            # A row of exact int, float, and None cells converts in one call. NumPy gives the
+            # values of float(value), NaN for None, and the same OverflowError for an integer
+            # above the float64 range.
+            data[row_index, : len(row)] = np.array(row, dtype=np.float64)
+            continue
         for column_index, value in enumerate(row):
             data[row_index, column_index] = _cell_to_float(
                 value,
