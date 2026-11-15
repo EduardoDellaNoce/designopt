@@ -27,8 +27,6 @@ import json
 import uuid
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, fields, is_dataclass
-from io import StringIO
-from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -535,12 +533,13 @@ def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
 
     Notes
     -----
-    Check freshness and the destination. Then format one row at a time, encode it as UTF-8
-    (Unicode Transformation Format, 8-bit), and append it to a temporary sibling file. A
-    failure removes the temporary file, so no partial table is published. Otherwise rename
+    Check freshness and the destination. Then format one block of rows at a time, encode it
+    as UTF-8 (Unicode Transformation Format, 8-bit), and append it to a temporary sibling file.
+    A failure removes the temporary file, so no partial table is published. Otherwise rename
     the complete file to the destination.
 
-    Rows stream from the retained arrays, so no output-sized copy exists in memory.
+    Blocks of at most 8,192 rows stream from the retained arrays, so no output-sized copy
+    exists in memory.
     """
     if not session.projections:
         raise RuntimeError(
@@ -552,15 +551,12 @@ def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
     _require_new_destination(path)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        # One small text buffer formats each row; the file receives its encoded bytes.
-        row_buffer = StringIO(newline="")
-        writer = csv.writer(row_buffer)
-        with staged.open("wb") as stream:
-            for row in chain((header,), _iter_csv_rows(session)):
-                row_buffer.seek(0)
-                row_buffer.truncate(0)
-                writer.writerow(row)
-                stream.write(row_buffer.getvalue().encode("utf-8"))
+        # newline="" keeps the "\r\n" row terminator of the csv writer unchanged.
+        with staged.open("w", encoding="utf-8", newline="") as stream:
+            writer = csv.writer(stream)
+            writer.writerow(header)
+            for block in _iter_csv_blocks(session):
+                writer.writerows(block)
         staged.replace(path)
     finally:
         staged.unlink(missing_ok=True)
@@ -717,24 +713,34 @@ def _csv_header(session: XRaySession) -> list[str]:
     return output
 
 
-def _iter_csv_rows(session: XRaySession) -> Iterator[list[object]]:
-    """Yield one table row per retained sample: design, measures, deficits, and labels.
+def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[list[list[object]]]:
+    """Yield the table rows of the retained samples in blocks: design, measures, deficits, labels.
 
     Parameters
     ----------
     session : XRaySession
         Session with the retained projections.
+    block_rows : int, default=8192
+        Positive largest number of rows of one block.
 
     Yields
     ------
-    list[object]
-        Values aligned with :func:`_csv_header`. ``model_rejected`` is ``None`` when the
-        projection has no rejection mask.
+    list[list[object]]
+        Rows of one block, each aligned with :func:`_csv_header`. Values are Python floats,
+        Booleans, and texts. ``model_rejected`` is ``None`` when the projection has no
+        rejection mask.
 
     Raises
     ------
     ValueError
         If deficits or raw measures do not align with the projection rows.
+
+    Notes
+    -----
+    Each block converts its slice of every array with one ``tolist`` call, so the cost per
+    row is the text formatting, not one NumPy call per value. The class follows this
+    precedence: ``Rejected``, then ``PhysicallyInfeasible``, then ``Valid`` for a good row,
+    and ``Bad`` otherwise.
     """
     for projection in session.projections:
         rows = projection.samples.shape[0]
@@ -746,31 +752,36 @@ def _iter_csv_rows(session: XRaySession) -> Iterator[list[object]]:
         if deficit.ndim != 2 or deficit.shape[0] != rows:
             raise ValueError("retained performance deficits do not align with projection rows")
         raw_measures = _metadata_matrix(projection, "performance_measure")
-        for row in range(rows):
-            good = bool(projection.is_good[row])
-            feasible = bool(projection.is_feasible[row])
-            rejected = (
-                None if projection.model_rejected is None else bool(projection.model_rejected[row])
+        for start in range(0, rows, block_rows):
+            block = slice(start, min(start + block_rows, rows))
+            good = np.asarray(projection.is_good[block], dtype=bool)
+            feasible = np.asarray(projection.is_feasible[block], dtype=bool)
+            rejected_mask = (
+                np.zeros(good.shape, dtype=bool)
+                if projection.model_rejected is None
+                else np.asarray(projection.model_rejected[block], dtype=bool)
             )
-            valid = good and feasible and not rejected
-            classification = (
-                "Rejected"
-                if rejected
-                else "PhysicallyInfeasible"
-                if not feasible
-                else "Valid"
-                if good
-                else "Bad"
+            classification = np.select(
+                [rejected_mask, ~feasible, good],
+                ["Rejected", "PhysicallyInfeasible", "Valid"],
+                "Bad",
+            ).tolist()
+            valid = (good & feasible & ~rejected_mask).tolist()
+            rejected: list[bool] | list[None] = (
+                [None] * good.size if projection.model_rejected is None else rejected_mask.tolist()
+            )
+            labels = zip(
+                classification, good.tolist(), feasible.tolist(), valid, rejected, strict=True
             )
             yield [
-                *projection.samples[row].tolist(),
-                *raw_measures[row].tolist(),
-                *deficit[row].tolist(),
-                classification,
-                good,
-                feasible,
-                valid,
-                rejected,
+                [*design, *measures, *deficits, *label]
+                for design, measures, deficits, label in zip(
+                    projection.samples[block].tolist(),
+                    raw_measures[block].tolist(),
+                    deficit[block].tolist(),
+                    labels,
+                    strict=True,
+                )
             ]
 
 
