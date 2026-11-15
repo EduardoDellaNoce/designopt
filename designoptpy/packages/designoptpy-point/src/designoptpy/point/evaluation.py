@@ -975,18 +975,15 @@ class ObjectiveEvaluator:
         if not include_records:
             return objective, constraints, ()
 
+        # The record stores independent read-only snapshots of its arrays, so the row views
+        # need no copy here.
         records = tuple(
             ObjectiveEvaluation(
-                point=samples[index].copy(),
-                base_objectives=base[index].copy(),
+                point=samples[index],
+                base_objectives=base[index],
                 unconstrained_objective=float(unconstrained[index]),
                 objective=float(objective[index]),
-                constraints=ConstraintValues(
-                    constraints.inequality[index : index + 1],
-                    constraints.equality[index : index + 1],
-                    constraints.inequality_tolerance,
-                    constraints.equality_tolerance,
-                ),
+                constraints=constraints.row(index),
                 inequality_penalty=float(inequality_penalty[index]),
                 equality_penalty=float(equality_penalty[index]),
                 barrier=float(barrier[index]),
