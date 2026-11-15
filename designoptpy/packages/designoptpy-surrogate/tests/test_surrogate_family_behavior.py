@@ -1407,6 +1407,66 @@ def test_cascade_prediction_blocks_give_the_one_batch_prediction() -> None:
         CascadeForwardSurrogate(prediction_block_rows=0)
 
 
+@pytest.mark.parametrize("warm_start", [False, True])
+def test_cascade_warm_start_begins_the_update_at_the_fitted_weights(warm_start: bool) -> None:
+    """An update that cannot move keeps the fitted weights only with the warm start.
+
+    Parameters
+    ----------
+    warm_start : bool
+        Case value: ``False`` (random start) or ``True`` (fitted weights).
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    After a real fit, the update optimizer returns its start unchanged. The updated
+    weights therefore equal the start of the update: the fitted weights with the warm
+    start, and the seeded Glorot start without it, which differs from a fitted network.
+
+    Regression: Prevent the warm start from ignoring the fitted weights, or the default
+    update from leaving its documented random start.
+    """
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = np.column_stack((x[:, 0] ** 2, np.sin(2.0 * x[:, 0])))
+    model = CascadeForwardSurrogate(
+        hidden_layer_sizes=(3, 2), maximum_iterations=50, rng=9, warm_start=warm_start
+    ).fit(x, y)
+    fitted = (*model.hidden_weights, *model.hidden_biases)
+
+    def unchanged_start(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        parameters: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Return the start parameters as an accepted optimizer result.
+
+        Parameters
+        ----------
+        objective : callable
+            Loss and gradient of the network parameters.
+        parameters : np.ndarray
+            Start parameter vector of the fit.
+        **options : object
+            Ignored SciPy controls.
+
+        Returns
+        -------
+        OptimizeResult
+            ``OptimizeResult(x=parameters, fun=objective(parameters)[0], success=True)``.
+        """
+        return OptimizeResult(x=parameters, fun=objective(parameters)[0], success=True)
+
+    model.optimizer = unchanged_start
+    model.update(np.array([[0.1]]), np.array([[0.01, np.sin(0.2)]]))
+    updated = (*model.hidden_weights, *model.hidden_biases)
+    same = all(np.array_equal(left, right) for left, right in zip(fitted, updated, strict=True))
+    assert same is warm_start
+
+
 def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop() -> None:
     """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network.
 

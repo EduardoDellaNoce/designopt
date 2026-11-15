@@ -346,6 +346,9 @@ Training uses every accepted row and minimizes the mean squared error.
 `l2_regularization` (default 0) optionally adds a squared-weight penalty.
 This is L2 regularization, also called weight decay.
 It reduces overfitting on noisy data and biases the weights toward zero.
+Each `fit` and, by default, each `update` start L-BFGS-B from the seeded random start, so equal data give equal networks.
+`warm_start=True` (default False) starts an `update` from the fitted weights instead.
+It needs far fewer iterations, but the loss is not convex, so the network can end in another local minimum and then depends on the update history.
 
 ## Classification
 

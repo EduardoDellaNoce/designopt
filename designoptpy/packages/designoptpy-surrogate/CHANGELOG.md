@@ -229,3 +229,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   marks the collection of its model. Measured with five Gaussian-process fold fits (48 rows, 3 design variables):
   sequential 66 s, five processes 18 s, five threads 83 s. Tradeoff: a factory that draws from a shared random
   generator gives order-dependent models under concurrency.
+- `CascadeForwardSurrogate` option `warm_start` (default False). Before, every `update` refitted from the seeded
+  Glorot start, as it still does by default. With `warm_start=True`, an `update` starts L-BFGS-B from the fitted
+  weights when their shapes match the topology. Reason: one added row moves the optimum only a little. Measured with 40
+  rows, 2 inputs, and 2 outputs: ten one-row updates took 0.54 s with 27 to 124 iterations each instead of 5.6 s with
+  387 to 500. Tradeoff: the loss is not convex, so the network can end in another local minimum and depends on the
+  update history; the test error of the measurement was 0.0061 instead of 0.0053. A Generator `rng` does not advance at
+  a warm-started update. `fit` and the `fit_failures` rule do not change.

@@ -86,6 +86,11 @@ class CascadeForwardSurrogate:
         block can round differently from one product over all rows, so a predicted value
         can change in its last bits, and a ranking of candidates with almost equal
         predictions can change. Training is not affected.
+    warm_start : bool, default=False
+        True makes :meth:`update` start L-BFGS-B from the fitted weights instead of a
+        new random start, when the fitted weight shapes match the current topology and
+        data widths. Otherwise every fit starts from the random start of ``rng``. See
+        Notes for the tradeoff.
 
     Attributes
     ----------
@@ -141,6 +146,19 @@ class CascadeForwardSurrogate:
     entropy. Each fit converts it with ``numpy.random.default_rng``. An integer seed therefore
     gives the same initial weights at every fit, so equal options and data give equal
     networks. A Generator advances with each fit.
+
+    ``warm_start`` trades reproducibility for update speed. One update adds a few rows, so
+    the optimum of the new loss usually lies near the fitted weights, and L-BFGS-B
+    starting there needs far fewer iterations than from a random start. The fitted
+    weights act on the earlier standardization; the new rows shift the means and scales
+    a little, so the start only approximates the previous network. The loss is not
+    convex, so a warm-started fit can end in another local minimum than a fit from the
+    random start. The fitted network then depends on the update history, not only on the
+    data, and a Generator ``rng`` does not advance at a warm-started update. In a
+    measurement with 40 rows, 2 inputs, and 2 outputs, ten one-row updates took 0.54 s
+    with 27 to 124 iterations each, instead of 5.6 s with 387 to 500 iterations; the
+    root-mean-square test error was 0.0061 instead of 0.0053. ``fit`` always uses the
+    random start, and the ``fit_failures`` rule does not change.
     """
 
     hidden_layer_sizes: tuple[int, ...] = (10,)
@@ -172,6 +190,7 @@ class CascadeForwardSurrogate:
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
     optimizer_options: Mapping[str, object] = field(default_factory=dict)
     prediction_block_rows: int | None = None
+    warm_start: bool = False
 
     def __post_init__(self) -> None:
         """Validate cascade-network architecture and optimizer controls.
@@ -193,6 +212,8 @@ class CascadeForwardSurrogate:
         """
         if not isinstance(self.optimizer_options, Mapping):
             raise TypeError("optimizer_options must be a mapping")
+        if not isinstance(self.warm_start, bool):
+            raise TypeError("warm_start must be bool")
         if self.nonconvergence not in ("use_result", "error"):
             raise ValueError("nonconvergence must be 'use_result' or 'error'")
         if not self.hidden_layer_sizes or any(
@@ -522,7 +543,8 @@ class CascadeForwardSurrogate:
         Standardize configured inputs and outputs, initialize network weights from the
         configured random source, and minimize regularized squared error with a
         formula-based gradient. Commit fitted state only after an accepted optimizer
-        result, so a failed refit keeps the previous network.
+        result, so a failed refit keeps the previous network. ``fit`` always starts from
+        the random start; only :meth:`update` can start from the fitted weights.
 
         Standardization subtracts column means and divides by column standard
         deviations.
@@ -532,6 +554,34 @@ class CascadeForwardSurrogate:
         these derivatives directly; this is an analytic gradient.
         L-BFGS-B approximates second-derivative information using a limited history of
         parameter and gradient changes.
+        """
+        return self._fit_from(design_samples, measures, None)
+
+    def _fit_from(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        start: FloatArray | None,
+    ) -> Self:
+        """Fit the network from a given parameter vector or from the random start.
+
+        Parameters
+        ----------
+        design_samples, measures : ndarray
+            Training data, as in :meth:`fit`.
+        start : ndarray of shape (n_network_parameters,) or None
+            Flattened weights and biases in the order of :meth:`_unpack`. None draws the
+            Glorot uniform start from ``rng``.
+
+        Returns
+        -------
+        Self
+            This fitted network.
+
+        Raises
+        ------
+        RuntimeError, ValueError
+            As described in :meth:`fit`.
         """
         self.__post_init__()
         x, y = _training_matrices(design_samples, measures)
@@ -548,20 +598,24 @@ class CascadeForwardSurrogate:
         normalized_x = (x - x_mean) / x_scale
         normalized_y = (y - y_mean) / y_scale
         hidden_shapes, output_shape = self._parameter_shapes(x.shape[1], y.shape[1])
-        generator = np.random.default_rng(self.rng)
-        initial_parts: list[FloatArray] = []
-        # Glorot (Xavier) uniform start: every weight and bias of a layer is uniform on [-b, b],
-        # with b = initial_weight_scale * sqrt(6 / (fan_in + fan_out)). Random biases give each
-        # unit its own offset, so units do not start almost linear and almost interchangeable.
-        for shape in (*hidden_shapes, output_shape):
-            bound = self.initial_weight_scale * np.sqrt(6.0 / (shape[0] + shape[1]))
-            initial_parts.extend(
-                (
-                    generator.uniform(-bound, bound, size=shape).reshape(-1),
-                    generator.uniform(-bound, bound, size=shape[1]),
+        if start is not None:
+            initial = start
+        else:
+            generator = np.random.default_rng(self.rng)
+            initial_parts: list[FloatArray] = []
+            # Glorot (Xavier) uniform start: every weight and bias of a layer is uniform on
+            # [-b, b], with b = initial_weight_scale * sqrt(6 / (fan_in + fan_out)). Random
+            # biases give each unit its own offset, so units do not start almost linear and
+            # almost interchangeable.
+            for shape in (*hidden_shapes, output_shape):
+                bound = self.initial_weight_scale * np.sqrt(6.0 / (shape[0] + shape[1]))
+                initial_parts.extend(
+                    (
+                        generator.uniform(-bound, bound, size=shape).reshape(-1),
+                        generator.uniform(-bound, bound, size=shape[1]),
+                    )
                 )
-            )
-        initial = np.concatenate(initial_parts)
+            initial = np.concatenate(initial_parts)
 
         def objective(parameters: FloatArray) -> tuple[float, FloatArray]:
             """Return regularized training loss and its flattened gradient.
@@ -714,11 +768,30 @@ class CascadeForwardSurrogate:
         RuntimeError
             If the refit fails as described in :meth:`fit`. The previous network then
             stays in place.
+
+        Notes
+        -----
+        With ``warm_start=True``, the refit starts from the fitted weights when their
+        shapes match the topology of the combined data; see the class Notes.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
         )
-        return self.fit(x, y)
+        start = None
+        if self.warm_start and self.output_weights is not None and self.output_bias is not None:
+            hidden_shapes, output_shape = self._parameter_shapes(x.shape[1], y.shape[1])
+            if (
+                tuple(weights.shape for weights in self.hidden_weights) == hidden_shapes
+                and self.output_weights.shape == output_shape
+            ):
+                # The order of the parts matches the random start and ``_unpack``.
+                parts = [
+                    part
+                    for weights, bias in zip(self.hidden_weights, self.hidden_biases, strict=True)
+                    for part in (weights.reshape(-1), bias)
+                ]
+                start = np.concatenate((*parts, self.output_weights.reshape(-1), self.output_bias))
+        return self._fit_from(x, y, start)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Predict outputs with the fitted cascade-forward network.
