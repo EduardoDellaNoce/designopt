@@ -115,3 +115,12 @@ The [README](README.md) states the problem, the solver choices, the result signa
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- SciPy adapters: `ScipyMinimizeOptions` and `ScipyDifferentialEvolutionOptions` have the new option `reuse_constraint_residuals` (default `True`).
+  Before, each SciPy group request ran the constraint callbacks again, so a `combined` callback ran twice per design, and repeated designs ran again.
+  Now the adapter keeps the residuals of the last `2 * n_variables + 2` designs, keyed by the exact design bits, and answers a repeated request from them.
+  The stationarity check after a SciPy success reads its base residuals from the same store.
+  The reuse assumes a deterministic model; `False` restores a callback run for every request.
+  Result-signal change: `counts.constraints` and `counts.constraint_batches` decrease; designs, objectives, and statuses of a deterministic model do not change.
+  In a four-variable problem with one combined callback, the constraint rows fell from 107 to 44 (SLSQP), 331 to 169 (trust-constr), 1174 to 50 (COBYQA), and 2010 to 962 (differential evolution).
+  A finite evaluation budget therefore lasts longer, so a budget stop can occur later.

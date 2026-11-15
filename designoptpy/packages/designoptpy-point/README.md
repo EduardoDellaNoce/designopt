@@ -139,9 +139,9 @@ Its reciprocal approximations use the coefficients of Svanberg (2007) with `MmaO
 Every bundled solver takes one options record. The two SciPy adapters use these records from [`adapters.py`](src/designoptpy/point/adapters.py).
 The package root exports the adapter functions `scipy_minimize` and `scipy_differential_evolution`, but not these two records; import them with `from designoptpy.point.adapters import ScipyMinimizeOptions, ScipyDifferentialEvolutionOptions`:
 
-- `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True, stationarity=StationarityOptions())`.
+- `ScipyMinimizeOptions(method="SLSQP", scipy_options={...}, gradient=..., hessian=..., history_limit=..., retain_backend_result=True, stationarity=StationarityOptions(), reuse_constraint_residuals=True)`.
   `method` selects the `scipy.optimize.minimize` method. `scipy_options` is its method-specific `options` mapping, for example `{"maxiter": 50, "ftol": 1e-10}`.
-- `ScipyDifferentialEvolutionOptions(rng=..., scipy_options={...}, history_limit=..., retain_backend_result=True)`.
+- `ScipyDifferentialEvolutionOptions(rng=..., scipy_options={...}, history_limit=..., retain_backend_result=True, reuse_constraint_residuals=True)`.
   `rng` is the random generator of the population draws: a NumPy `Generator`, an integer seed, or `None`. `scipy_options` holds the keyword arguments of `scipy.optimize.differential_evolution`, for example `{"maxiter": 50, "popsize": 15}`.
 
 For example, `solve(problem, "scipy-minimize", options=ScipyMinimizeOptions(method="Powell"))` runs Powell's method.
@@ -1398,7 +1398,8 @@ After a SciPy success of SLSQP, L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG
 The check is the one of the native constrained methods ([`StationarityOptions`](src/designoptpy/point/methods/constrained.py)):
 a linear program finds the steepest descent rate over the directions that keep the active linearized constraints and the active bounds.
 The success stays `CONVERGED` when that rate is at most `tolerance * max(1, ||pg_0||_inf)`; otherwise the status is `STALLED` with `success=False`.
-The check costs one constraint row, two objective gradients (at the start and at the returned design), and one constraint Jacobian.
+The check costs the residuals at the returned design, two objective gradients (at the start and at the returned design), and one constraint Jacobian.
+The residuals cost one constraint row per nonlinear callback, or none when the residual store of the adapter holds the returned design (see [Callback accounting and budgets](#callback-accounting-and-budgets)).
 The bound-aware finite differences evaluate two probe rows per coordinate for each of them; an analytic `gradient` replaces the objective probes.
 `StationarityOptions(verify=False)` turns it off: faster, but a stall can then pass as convergence.
 Nelder-Mead, COBYLA, and COBYQA stop on the size of their simplex or trust region, the analog of a mesh-size test, so their success stays `CONVERGED` without the check.
@@ -1550,8 +1551,15 @@ TNC passes only x, as SLSQP and COBYLA do in older SciPy versions; the adapter t
 Differential evolution does not evaluate the objective of a member that violates the constraints. SciPy reports its value as positive infinity, and a record of such a generation keeps that value.
 
 SciPy takes the inequality and equality residuals as two separate constraint groups and requests each group in its own call.
-Each request runs only the callbacks of its group: a separate `inequality` or `equality` callback runs only for its own group.
-A `combined` callback returns both groups, so it runs once for each group request; with both groups present it runs twice per design.
+SciPy also requests some designs again: SLSQP and trust-constr request one group at an iterate and its finite-difference probes and then the other group at the same designs,
+and COBYQA requests its interpolation points again in later iterations.
+By default (`reuse_constraint_residuals=True` in both options records), the adapter keeps the residuals of the last `2 * n_variables + 2` designs, keyed by the exact bits of the design vector.
+A request at a stored design reuses them and costs no callback row; the stationarity check after a SciPy success reads its base residuals from the same store.
+This exact reuse assumes a deterministic model. Set `reuse_constraint_residuals=False` for a model whose residuals can change between calls at the same design.
+A request that the store cannot answer runs only the callbacks of its group: a separate `inequality` or `equality` callback runs only for its own group.
+A `combined` callback returns both groups, so one call stores both groups of its design; with the reuse off, it runs once for each group request.
+In a four-variable test problem with one combined callback, the constraint rows fell from 107 to 44 for SLSQP, from 331 to 169 for trust-constr,
+from 1174 to 50 for COBYQA, and from 2010 to 962 for differential evolution; the returned designs did not change.
 With `log_evaluations=True`, the loggers keep this layout, so logging adds no callback run.
 
 ## Retained history and plots

@@ -267,7 +267,8 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
     probe at the start and the final feasibility check run both separate callbacks.
     Thus the separate callbacks receive two rows more than the combined callback in
     total. A request that also ran the callback of the other group would double the
-    separate rows instead.
+    separate rows instead. Residual reuse is off, so every group request runs its
+    callback, and the row totals show the callbacks of each request.
 
     Regression: Prevent constraint-group queries from evaluating unrelated callbacks.
     """
@@ -366,7 +367,9 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
 
     bounds = Bounds([0.0, 0.0], [1.0, 1.0])
     # The stationarity check after a SciPy success queries every source together, so it is off.
-    unchecked = ScipyMinimizeOptions(stationarity=StationarityOptions(verify=False))
+    unchecked = ScipyMinimizeOptions(
+        stationarity=StationarityOptions(verify=False), reuse_constraint_residuals=False
+    )
     separate = scipy_minimize(
         OptimizationProblem(
             bowl,
@@ -384,6 +387,66 @@ def test_scipy_constraint_groups_run_only_their_own_callback() -> None:
     np.testing.assert_array_equal(separate.point, together.point)
     assert rows["inequality"] + rows["equality"] == rows["combined"] + 2
     assert separate.counts.constraints == rows["inequality"] + rows["equality"]
+
+
+def test_scipy_reuses_the_residuals_of_a_recently_evaluated_design() -> None:
+    """A combined constraint callback runs once per SciPy design while residual reuse is on.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The problem is the one of the group test above: minimize (x - 0.3)**2 + (y - 0.4)**2
+    subject to x + y <= 0.6 and x = 0.3 with one combined callback, minimum (0.3, 0.3).
+    SLSQP requests the inequality group and the equality group of each design in two calls.
+    With reuse on, the second request and every repeated request reuse the stored residuals.
+    The callback then receives each design once, except the returned design: the final
+    feasibility check of the accounting boundary makes one fresh query there. With reuse off,
+    the callback runs for every group request. The callback is deterministic, so both runs
+    return the same design and status, and the counted rows equal the callback rows.
+
+    Regression: The SciPy adapter ran a combined callback once for each residual group of the
+    same design, or reused residuals with the reuse option off.
+    """
+    received: list[bytes] = []
+
+    def combined(points: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Record each design and return the residuals x + y - 0.6 and x - 0.3.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite real design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Inequality column x + y - 0.6 and equality column x - 0.3, each shape (n_rows, 1).
+        """
+        received.extend(row.tobytes() for row in points)
+        return points[:, :1] + points[:, 1:2] - 0.6, points[:, :1] - 0.3
+
+    problem = OptimizationProblem(
+        lambda points: (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2,
+        [[0.9, 0.9]],
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+        NonlinearConstraints(combined=combined),
+    )
+    reused = scipy_minimize(problem)
+    reused_designs = list(received)
+    received.clear()
+    fresh = scipy_minimize(problem, options=ScipyMinimizeOptions(reuse_constraint_residuals=False))
+    assert reused.status is fresh.status is OptimizationStatus.CONVERGED
+    np.testing.assert_array_equal(reused.point, fresh.point)
+    assert reused.counts.constraints == len(reused_designs)
+    assert fresh.counts.constraints == len(received)
+    assert len(reused_designs) - len(set(reused_designs)) <= 1
+    assert len(received) > len(reused_designs)
 
 
 def test_scipy_reports_actual_analytic_derivative_work() -> None:
