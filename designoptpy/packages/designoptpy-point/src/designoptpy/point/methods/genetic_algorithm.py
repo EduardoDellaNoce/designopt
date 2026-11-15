@@ -372,18 +372,24 @@ def roulette_wheel_selection(
     first_parents = rng.choice(values.size, size=couples, replace=True, p=probabilities)
     pairs = np.empty((couples, 2), dtype=np.int64)
     pairs[:, 0] = first_parents
-    for row, first_parent in enumerate(first_parents):
-        second_probabilities = probabilities.copy()
-        second_probabilities[first_parent] = 0.0
-        second_total = float(np.sum(second_probabilities))
-        if second_total <= 0.0:
-            second_probabilities = np.ones(values.size, dtype=np.float64)
-            second_probabilities[first_parent] = 0.0
-            second_total = float(np.sum(second_probabilities))
-        pairs[row, 1] = rng.choice(
-            values.size,
-            p=second_probabilities / second_total,
-        )
+    # The second parent of each couple has the weights without its first parent, one row per
+    # couple. A row whose remaining weights sum to zero becomes uniform over the other members.
+    couple_rows = np.arange(couples)
+    second_probabilities = np.tile(probabilities, (couples, 1))
+    second_probabilities[couple_rows, first_parents] = 0.0
+    second_totals = np.sum(second_probabilities, axis=1)
+    empty = second_totals <= 0.0
+    second_probabilities[empty] = 1.0
+    second_probabilities[couple_rows[empty], first_parents[empty]] = 0.0
+    second_totals[empty] = np.sum(second_probabilities[empty], axis=1)
+    # Inverse-CDF draw: the parent is the number of cumulative weights at or below one uniform
+    # value. Dividing by the last cumulative weight makes it exactly one, so the index stays in
+    # range. These are the steps of numpy.random.Generator.choice with weights, which draws one
+    # uniform value per call, so the draws equal one choice call per couple.
+    cumulative = np.cumsum(second_probabilities / second_totals[:, None], axis=1)
+    cumulative /= cumulative[:, -1:]
+    uniform = rng.random(couples)
+    pairs[:, 1] = np.count_nonzero(cumulative <= uniform[:, None], axis=1)
     return pairs
 
 
