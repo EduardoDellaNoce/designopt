@@ -1731,6 +1731,53 @@ def test_regional_line_sampling_signals_exhaustion_and_preserves_repeat_mode(
         assert selected.shape == (0, 1)
 
 
+def test_two_ray_samplers_default_to_the_prediction_budget_of_one_pool() -> None:
+    """Without a count, the limit and exploration searches draw 11,764 and 11,904 rays.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The two-ray samplers drew one ray per candidate of a random pool, so one
+    default call predicted up to 85 times the rows of a default random pool.
+
+    One design variable gives the default pool of 1,000,000 candidates. One ray predicts
+    at most 85 rows in the limit search and 84 rows in the exploration search, and the
+    floors of 1,000,000 / 85 and 1,000,000 / 84 are 11,764 and 11,904.
+    """
+    counts: list[int] = []
+
+    def directions(number: int, dimension: int, rng: np.random.Generator) -> FloatArray:
+        """Record the ray count and return unit directions.
+
+        Parameters
+        ----------
+        number : int
+            Requested number of directions.
+        dimension : int
+            Design dimension.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        FloatArray
+            ``number`` rows of ones.
+        """
+        del rng
+        counts.append(number)
+        return np.ones((number, dimension))
+
+    model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([[0.0], [1.0]]))
+    for sampler in (sample_limit_line_search, sample_exploration_line_search):
+        sampler(model, UNIT_BOX, 0, 0.25, 0.75, direction_sampling_function=directions, rng=0)
+    assert counts == [default_candidate_count(1) // 85, default_candidate_count(1) // 84]
+    assert counts == [11_764, 11_904]
+
+
 def test_exploration_region_check_keeps_the_response_mean_of_a_custom_model() -> None:
     """A custom model whose latent mean differs keeps its response mean in the region check.
 

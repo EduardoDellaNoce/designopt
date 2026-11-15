@@ -112,3 +112,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `ValueError` without it: each `SVC` fit otherwise draws its seed from a shared random state, in an order that would
   depend on the thread schedule. Reason: libsvm releases the interpreter lock, so the fits run in parallel. Measured
   with 4 workers and 3 design variables: 600 rows 4.7 s -> 1.4 s, 200 rows 0.76 s -> 0.46 s, 40 rows no gain.
+- `sample_limit_line_search` and `sample_exploration_line_search` predict each distinct ray start once and pass the states
+  to both ray searches (`region_limit_line_search` option `initial_state`). Before, each of the two searches predicted
+  every start, so the starts cost `2 * rays` predicted rows; now they cost at most the number of distinct training
+  starts. With 2,000 rays and a 40-row GP, a call predicted 128,925 instead of 132,909 rows. The final boundary
+  candidates are still predicted again. For a model whose prediction of a row depends on the other rows of the batch
+  by rounding, a start that lies on a limit within rounding can change its state, so a seeded result can change.
+- Default ray count of `sample_limit_line_search` and `sample_exploration_line_search`: before, `acquisition_parameters=None`
+  selected `default_candidate_count(d)` rays, 1,000,000 up to 15 design variables. One ray predicts up to 85 rows (limit)
+  or 84 rows (exploration) at the default 20 iterations, so a default call predicted up to 85 times a default random
+  pool. Now the default is `max(1, default_candidate_count(d) // 85)` rays for the limit search and `// 84` for the
+  exploration search: 11,764 and 11,904 rays up to 15 design variables, the prediction budget of one default random pool.
+  Reason: the earlier default was excessive and gave no guarantee at the end. A default call with a 40-row GP in 3
+  design variables took 2.3 s; the earlier default predicted about 66 million rows, about 170 s by proportion.
+  Tradeoff: fewer rays give fewer boundary points for the maximin choice, so the selected design can lie closer to the
+  training designs. Seeded results of default calls change, because the sampler draws fewer starts and directions.

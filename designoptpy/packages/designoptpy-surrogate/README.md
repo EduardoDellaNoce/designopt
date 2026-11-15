@@ -597,9 +597,14 @@ The optimal-acquisition exploration sampler constrains its optimizer with the cl
 It then classifies the optimized designs with the shared rule, so a prediction equal to a one-sided limit is not reported as in the region.
 
 A random regional pool of `n` candidates in `d` dimensions stores about `8 * n * (4 * d + 8)` bytes while it is ranked.
-Without a count (`acquisition_parameters=None`), the random and line-search samplers use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091 / (3 * d + 8)))`.
+Without a count (`acquisition_parameters=None`), the random samplers use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091 / (3 * d + 8)))`.
 For example, 20 design variables give 789,516 candidates.
 This default resolves predicted boundaries finely. Its prediction work and memory grow with the count, up to about 546 MiB per pool.
+The two-ray samplers divide that count by the largest number of predicted rows of one ray at the default 20 iterations:
+85 for `sample_limit_line_search` (its start, 41 probes in each direction, and two final endpoints) and 84 for
+`sample_exploration_line_search` (one chord point at the end). Up to 15 design variables this gives 11,764 and 11,904 rays,
+so a default call has the prediction budget of one default random pool. More rays give more boundary points for the maximin choice.
+Both searches of a ray start at the same point, so these samplers predict each distinct start once.
 `sample_limit_optimal_acquisition` uses the exploration factor 0.5 when `acquisition_parameters=None`.
 Proposal bounds can be narrower than historical training bounds. Line samplers project selected starts without changing observations.
 Their default start selector samples with replacement, so ray starts can use repeated training rows.

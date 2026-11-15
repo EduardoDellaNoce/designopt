@@ -9,7 +9,8 @@ of how it was chosen.
 Maximin selection prefers the candidate farthest from its nearest observed design.
 A random pool of ``n`` candidates in ``d`` dimensions stores about ``8 * n * (4 * d + 8)``
 bytes while it is ranked. Choose the candidate count with this cost in mind. Without an
-explicit count, the random and line-search samplers use :func:`default_candidate_count`.
+explicit count, the random samplers use :func:`default_candidate_count`, and the two-ray
+line-search samplers use that count divided by the predicted rows of one ray.
 
 An acquisition function assigns each design a score for choosing the next expensive
 evaluation.
@@ -503,10 +504,13 @@ def default_candidate_count(n_dimensions: int) -> int:
 
     Notes
     -----
-    The random and line-search samplers use this count when their candidate count is
-    omitted. A larger pool resolves the predicted response boundary more finely. Its
-    prediction work and memory grow in proportion to the count, so this default is a
-    thorough, not a cheap, search.
+    The random samplers use this count when their candidate count is omitted. A larger
+    pool resolves the predicted response boundary more finely. Its prediction work and
+    memory grow in proportion to the count, so this default is a thorough, not a cheap,
+    search. The two-ray samplers divide this count by the largest number of predicted rows
+    of one ray (85 for ``sample_limit_line_search`` and 84 for
+    ``sample_exploration_line_search`` at the default 20 line-search iterations), so a
+    default call has the prediction budget of one default random pool.
 
     The rule estimates ``3 * d + 8`` doubles of storage per candidate;
     ``53_687_091`` doubles are 80 percent of 512 MiB. The Python samplers store about
@@ -522,17 +526,29 @@ def default_candidate_count(n_dimensions: int) -> int:
     return count
 
 
-def _candidate_count(parameters: object, n_dimensions: int) -> int:
+# Largest number of predicted rows of one ray of a two-ray sampler at the default
+# max_line_search_iterations=20: one prediction of its start, 21 first-search probes and
+# 20 bisection probes in each of the two directions, and the final predictions (the two
+# endpoints of the limit search, or the one chord point of the exploration search).
+_LIMIT_LINE_SEARCH_ROWS_PER_RAY = 1 + 2 * (21 + 20) + 2
+_EXPLORATION_LINE_SEARCH_ROWS_PER_RAY = 1 + 2 * (21 + 20) + 1
+
+
+def _candidate_count(parameters: object, n_dimensions: int, rows_per_candidate: int = 1) -> int:
     """Resolve the requested positive number of candidate designs from acquisition options.
 
     Parameters
     ----------
     parameters : int, mapping, or None
         Candidate count, or options containing ``NumberOfCandidates`` or
-        ``number_of_candidates``. None, or a mapping whose count is None, selects
-        :func:`default_candidate_count`.
+        ``number_of_candidates``. None, or a mapping whose count is None, selects the
+        default count ``max(1, default_candidate_count(d) // rows_per_candidate)``.
     n_dimensions : int
         Positive design dimension used by the default count.
+    rows_per_candidate : int, default=1
+        Largest number of predicted rows of one candidate at the default settings. A
+        random pool predicts one row per candidate; a ray of a two-ray sampler predicts
+        many. The default count then has the prediction budget of one default random pool.
 
     Returns
     -------
@@ -555,7 +571,7 @@ def _candidate_count(parameters: object, n_dimensions: int) -> int:
         else:
             raise ValueError("acquisition_parameters must contain NumberOfCandidates")
     if value is None:
-        return default_candidate_count(n_dimensions)
+        return max(1, default_candidate_count(n_dimensions) // rows_per_candidate)
     return validate_integer(value, "NumberOfCandidates", minimum=1)
 
 
@@ -1235,7 +1251,7 @@ def _line_inputs(
     rng: np.random.Generator,
     *,
     exploration: bool,
-) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None]:
+) -> tuple[FloatArray, FloatArray, FloatArray, float | None, float | None, FloatArray, IntArray]:
     """Select bounded ray starts and return owned unit directions for regional search.
 
     Parameters
@@ -1250,7 +1266,8 @@ def _line_inputs(
         Shared or output-specific limits. Exploration permits one absent side.
     acquisition_parameters : real scalar, mapping, or None
         Requested number of rays, read from the candidate-count option. None selects
-        :func:`default_candidate_count` of the design dimension.
+        ``max(1, default_candidate_count(d) // rows_per_ray)``, with 85 rows per ray for
+        the limit search and 84 for the exploration search.
     vector_norm : float
         Direction norm order, at least one. Positive infinity selects the maximum norm.
     selector, direction_sampler : callable
@@ -1266,9 +1283,11 @@ def _line_inputs(
     Returns
     -------
     tuple
-        Training designs, clipped starts, unit directions, and selected scalar limits.
+        Training designs, clipped starts, unit directions, the selected scalar limits, the
+        distinct clipped start rows, and the index of the start row of each ray.
         Design arrays have one row per design and one column per coordinate.
-        Training designs retain all observations; starts and directions have one row per ray.
+        Training designs retain all observations; starts and directions have one row per
+        ray, and ``starts`` equals ``start_rows[start_of_ray]``.
 
     Raises
     ------
@@ -1285,8 +1304,14 @@ def _line_inputs(
     it applies the requested norm. This preserves the ray while avoiding overflow and
     underflow from finite scale extremes.
     New direction arrays preserve buffers owned by the sampling collaborator.
+
+    The default selector draws start indices with replacement, so many rays share a start.
+    The distinct start rows let a sampler predict each start once for both ray searches.
     """
-    count = _candidate_count(acquisition_parameters, design_space.dimension)
+    rows_per_ray = (
+        _EXPLORATION_LINE_SEARCH_ROWS_PER_RAY if exploration else _LIMIT_LINE_SEARCH_ROWS_PER_RAY
+    )
+    count = _candidate_count(acquisition_parameters, design_space.dimension, rows_per_ray)
     if np.isnan(vector_norm) or vector_norm < 1:
         raise ValueError("vector_norm must be at least one or positive infinity")
     lower = (
@@ -1319,7 +1344,9 @@ def _line_inputs(
         or np.any(selected_indices >= starts_available.shape[0])
     ):
         raise ValueError("initial_point_selector returned invalid indices")
-    starts = np.clip(starts_available[selected_indices], design_space.lower, design_space.upper)
+    distinct, start_of_ray = np.unique(selected_indices, return_inverse=True)
+    start_rows = np.clip(starts_available[distinct], design_space.lower, design_space.upper)
+    starts = start_rows[start_of_ray]
     directions = _real_numeric_array(
         direction_sampler(
             count,
@@ -1336,7 +1363,7 @@ def _line_inputs(
         raise ValueError("direction_sampling_function returned a zero direction")
     scaled = directions / magnitude[:, None]
     norms = np.linalg.norm(scaled, ord=vector_norm, axis=1)
-    return training, starts, scaled / norms[:, None], lower, upper
+    return training, starts, scaled / norms[:, None], lower, upper, start_rows, start_of_ray
 
 
 def sample_limit_line_search(
@@ -1374,8 +1401,13 @@ def sample_limit_line_search(
     lower_limit, upper_limit : array_like
         Requested finite or infinite response interval.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
-        None selects :func:`default_candidate_count` of the design dimension.
+        Number of start/direction pairs (rays), or a mapping containing
+        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 85)``
+        rays: 11,764 up to 15 design variables. One ray predicts at most 85 rows at the
+        default 20 iterations (its start, 41 probes in each direction, and its two final
+        endpoints), so the default has the prediction budget of one default random pool.
+        More rays give more boundary points for the maximin choice; the work grows in
+        proportion to the count.
     vector_norm : float
         Norm used to normalize sampled directions; at least one.
     max_line_search_iterations : int
@@ -1430,7 +1462,9 @@ def sample_limit_line_search(
     -----
     The function chooses starts and normalized directions, searches both rays for
     response-limit crossings, and selects a candidate that passes the cutoff and lies
-    farthest from its nearest training design.
+    farthest from its nearest training design. The two searches share their starts, so
+    the function predicts each distinct start once and passes the states to both
+    searches. The final endpoints are predicted again for the cutoff margin.
 
     The function divides the absolute predicted-response distance to the nearer limit by
     ``measure_normalization_factor``. Cutoff values therefore have no response units.
@@ -1461,7 +1495,7 @@ def sample_limit_line_search(
     """
 
     generator = np.random.default_rng(rng)
-    training, starts, directions, lower, upper = _line_inputs(
+    training, starts, directions, lower, upper, start_rows, start_of_ray = _line_inputs(
         model,
         design_space,
         measure_index,
@@ -1495,12 +1529,15 @@ def sample_limit_line_search(
         measure = _predict_measure(model, designs, measure_index)
         return (measure >= lower) & (measure <= upper)
 
+    # Both searches start at the same rays, so each distinct start is predicted once.
+    start_state = criterion(start_rows)[start_of_ray]
     positive, _ = region_limit_line_search(
         criterion,
         starts,
         directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     negative, _ = region_limit_line_search(
         criterion,
@@ -1508,6 +1545,7 @@ def sample_limit_line_search(
         -directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     # Rounding at the box-boundary step can put a ray point one unit in the last place
     # past a box face, so the points are clipped to the box. The line search has already
@@ -1573,8 +1611,13 @@ def sample_exploration_line_search(
         boundaries. If only upper is supplied, it targets predictions strictly above it.
         If only lower is supplied, it targets predictions strictly below it.
     acquisition_parameters : int, mapping, or None, default=None
-        Number of start/direction pairs, or a mapping containing ``NumberOfCandidates``.
-        None selects :func:`default_candidate_count` of the design dimension.
+        Number of start/direction pairs (rays), or a mapping containing
+        ``NumberOfCandidates``. None selects ``max(1, default_candidate_count(d) // 84)``
+        rays: 11,904 up to 15 design variables. One ray predicts at most 84 rows at the
+        default 20 iterations (its start, 41 probes in each direction, and its chord
+        point), so the default has the prediction budget of one default random pool.
+        More rays give more chord points for the maximin choice; the work grows in
+        proportion to the count.
     vector_norm : float, default=2.0
         Norm used to normalize sampled directions; must be at least one.
     max_line_search_iterations : int, default=20
@@ -1626,7 +1669,9 @@ def sample_exploration_line_search(
     If training observations belong to the region, the sampler chooses ray starts from
     those observations. If none belong, it chooses starts from all training
     observations. It finds predicted-region chord endpoints along sampled directions and
-    interpolates candidate points across the chords.
+    interpolates candidate points across the chords. The two searches share their
+    starts, so the function predicts each distinct start once and passes the states to
+    both searches.
     If eligible points belong to the region, it chooses the largest nearest-training
     distance among them.
     If none belong, it chooses the point with the smallest predicted-response distance to
@@ -1655,7 +1700,7 @@ def sample_exploration_line_search(
     """
 
     generator = np.random.default_rng(rng)
-    training, starts, directions, lower, upper = _line_inputs(
+    training, starts, directions, lower, upper, start_rows, start_of_ray = _line_inputs(
         model,
         design_space,
         measure_index,
@@ -1689,12 +1734,15 @@ def sample_exploration_line_search(
             _predict_measure(model, designs, measure_index), lower, upper
         )[0]
 
+    # Both searches start at the same rays, so each distinct start is predicted once.
+    start_state = criterion(start_rows)[start_of_ray]
     positive, _ = region_limit_line_search(
         criterion,
         starts,
         directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     negative, _ = region_limit_line_search(
         criterion,
@@ -1702,6 +1750,7 @@ def sample_exploration_line_search(
         -directions,
         design_space,
         max_iterations=max_line_search_iterations,
+        initial_state=start_state,
     )
     first = starts + positive[:, None] * directions
     second = starts + negative[:, None] * -directions
