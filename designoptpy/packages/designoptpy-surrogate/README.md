@@ -298,6 +298,9 @@ When covariance factorization or numerical optimization fails for one output, GP
 - GP, nonlinear, and cascade models accept an optional `optimizer` callable for integration and controlled failure tests.
   It must accept the arguments and return the result attributes of the corresponding SciPy optimizer.
   The GP optimizer also receives `jac`, the analytic gradient callable, or None for a callable kernel or a gradient-free method.
+  A custom nonlinear optimizer receives `least_squares_options` unchanged, without `jac`.
+  With SciPy's own optimizer, the default quadratic model is linear in its parameters, so the fit passes its exact constant
+  Jacobian `[1, x, x**2]`, unless the caller sets `jac`, `args`, or `kwargs`.
 
 ### Memory and cost of Gaussian processes
 

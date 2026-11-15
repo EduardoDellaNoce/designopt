@@ -114,7 +114,9 @@ class NonlinearSurrogate:
         not positive and finite, raises ``ValueError`` at construction. SciPy accepts such
         values silently. With the default optimizer, an invalid ``method``, ``tr_solver``, or
         ``loss`` raises SciPy's own ``ValueError`` when :meth:`fit` runs; it never triggers
-        the fallback. A custom ``optimizer`` receives the options unchanged.
+        the fallback. A custom ``optimizer`` receives the options unchanged. Without
+        ``jac``, ``args``, and ``kwargs``, the default model with SciPy's optimizer gets the
+        exact Jacobian (see Notes); a caller ``jac`` replaces it.
     fit_failure_action : {"fallback", "error"}, default="fallback"
         ``"fallback"`` uses an intercept-plus-linear ordinary least-squares fallback
         after permitted numerical failure or optimizer nonconvergence. ``"error"`` raises
@@ -162,7 +164,14 @@ class NonlinearSurrogate:
     A seed is the optimizer's starting parameter vector, not a random-generator seed.
 
     The default quadratic response is nonlinear in design coordinates but linear in
-    its fitted coefficients. The optimizer can also fit custom responses nonlinear
+    its fitted coefficients. Its Jacobian, the derivative of the residuals with respect
+    to the parameters, is therefore the constant matrix ``[1, x, x**2]``. With SciPy's
+    optimizer and no caller ``jac``, ``args``, or ``kwargs`` option, :meth:`fit` passes
+    this exact Jacobian. The optimizer then needs one residual call per iteration instead
+    of one more per parameter for a finite-difference estimate, and it reaches the
+    least-squares solution to rounding accuracy instead of the finite-difference
+    accuracy. A custom optimizer or model keeps the documented call without ``jac``.
+    The optimizer can also fit custom responses nonlinear
     in their parameters. A residual is a prediction minus its observed response.
     The default loss minimizes the sum of squared residuals. Robust losses reduce
     the influence of large residuals; custom losses follow their supplied definitions.
@@ -361,6 +370,39 @@ class NonlinearSurrogate:
         # The seed and the fallback of every output use the same linear design.
         linear_design = np.column_stack((np.ones(x.shape[0]), x))
         design_spread = float(np.max(np.std(x, axis=0)))
+        options = dict(self.least_squares_options)
+        # The default quadratic model is linear in its parameters, so its exact Jacobian is
+        # the constant matrix [1, x, x**2]. SciPy's optimizer gets it instead of a
+        # finite-difference estimate, unless the caller sets jac, args, or kwargs (SciPy
+        # also passes args and kwargs to a Jacobian callback).
+        if (
+            self.optimizer is None
+            and self.model_function is quadratic_response
+            and options.keys().isdisjoint({"jac", "args", "kwargs"})
+        ):
+            # Nonfinite squares never reach the optimizer: the first residual call
+            # rejects them, so the overflow warning is suppressed here.
+            with np.errstate(over="ignore"):
+                quadratic_design = np.column_stack((linear_design, x**2))
+
+            def quadratic_jacobian(beta: FloatArray) -> FloatArray:
+                """Return the exact Jacobian of the default quadratic residuals.
+
+                Parameters
+                ----------
+                beta : ndarray of shape (1 + 2 * n_dimensions,)
+                    Candidate parameter vector. SciPy passes it; the Jacobian of a
+                    parameter-linear model does not depend on it.
+
+                Returns
+                -------
+                ndarray of shape (n_samples, 1 + 2 * n_dimensions)
+                    New copy of ``[1, x, x**2]``. Older SciPy versions scale the returned
+                    Jacobian in place for a robust loss, so each call gets its own copy.
+                """
+                return quadratic_design.copy()
+
+            options["jac"] = quadratic_jacobian
         for index in range(y.shape[1]):
             failure_kind: FitFailureKind | None
             initial, seed_linear = self._initial_for_measure(
@@ -410,11 +452,7 @@ class NonlinearSurrogate:
                         raise ValueError("model_function must return one finite prediction per row")
                     return prediction.reshape(-1) - target_measure
 
-                result = (self.optimizer or least_squares)(
-                    residual,
-                    initial,
-                    **dict(self.least_squares_options),
-                )
+                result = (self.optimizer or least_squares)(residual, initial, **options)
                 fitted = _real_numeric_array(result.x, "x")
                 # A wrong-width result is a callback defect, not a numerical failure.
                 # Check it before the success flag, so neither policy falls back on it,

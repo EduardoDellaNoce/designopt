@@ -215,3 +215,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (16,384 rows at 512 features) change in their last bits (at most 9.4e-16 for predictions of magnitude up to 1.7 in
   the measurement). Smaller batches keep their bits. The present predictions already depend on the batch size in the
   same way.
+- Result-signal change: `NonlinearSurrogate.fit` passes the exact Jacobian of the default `quadratic_response` model to
+  SciPy's `least_squares`. The model is linear in its parameters, so the Jacobian is the constant matrix
+  `[1, x, x**2]`. This applies with SciPy's optimizer when `least_squares_options` sets no `jac`, `args`, or `kwargs`;
+  a custom `optimizer` or `model_function` keeps the call without `jac`. Before, SciPy estimated the Jacobian by finite
+  differences, with one extra residual call per parameter. Now the fit reaches the least-squares solution to rounding
+  accuracy: on 30 rows in 2 variables the parameter error falls from 3.7e-10 to 7.8e-16. The fitted parameters change
+  at the solver-tolerance level (up to 2.6e-10 in the measurement), the iteration counts change, and `used_fallback`,
+  `fit_failures`, and `fit_failure_kinds` can change for a fit near an evaluation limit. Reason: the model calls of
+  one output fit fall from 24 to 2 (50 rows, 3 variables) and from 54 to 2 (500 rows, 8 variables); a 2-output fit takes
+  2.3 ms instead of 3.4 ms and 3.5 ms instead of 7.5 ms.

@@ -923,6 +923,35 @@ def test_nonlinear_default_recovers_independent_quadratic_outputs() -> None:
     assert model.used_fallback == (False, False)
 
 
+def test_nonlinear_default_fit_reaches_the_quadratic_least_squares_solution() -> None:
+    """The default quadratic fit equals the linear least-squares solution to rounding accuracy.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default model ``[1, x, x**2] @ beta`` is linear in ``beta``, so the squared-residual
+    minimizer is the least-squares solution of that design matrix. The response is not
+    quadratic, so the residuals do not vanish. The fit gives the optimizer the exact constant
+    Jacobian, so it reaches the solution within 1e-12. A finite-difference Jacobian stops about
+    4e-10 away on these data.
+
+    Regression: Prevent the default nonlinear fit from losing its exact Jacobian and stopping at
+    the finite-difference accuracy.
+    """
+    x = np.column_stack((np.linspace(-2.0, 2.0, 30), np.cos(np.arange(30.0))))
+    y = np.sin(x[:, 0]) + 0.3 * np.cos(3.0 * x[:, 1])
+    design = np.column_stack((np.ones(30), x, x**2))
+    expected = np.linalg.lstsq(design, y, rcond=None)[0]
+    model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+    assert_allclose(model.parameters[0], expected, rtol=0.0, atol=1e-12)
+
+
 def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
     """Invalid rows are ignored, and a numerical failure falls back to 1 + 2x with a record.
 
