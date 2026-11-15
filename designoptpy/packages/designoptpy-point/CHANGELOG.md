@@ -327,3 +327,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Over 2400 random QPs, no status changed. Tradeoff: the multipliers and steps differ in the last digits, so iteration counts and
   a borderline stationarity, multiplier-sign, or `OPTIMAL` versus `NUMERICAL_ERROR` decision can change.
   The default path now calls the SVD directly with the rule of `scipy.linalg.null_space`; its results are bit-identical.
+- Result-signal change: `QuadraticProgram` validation computes one symmetric eigendecomposition of the balanced curvature matrix (decision POINT-37).
+  Before, the convexity test took the spectral norm of its rounding allowance `32 * eps * n * ||N||_2` from a singular value decomposition
+  and the smallest eigenvalue from a second decomposition of the same matrix. Now the norm is the largest eigenvalue magnitude of the same
+  eigenvalues, which equals the spectral norm of a symmetric matrix. Construction with 60 variables took 0.86 ms instead of 1.39 ms,
+  and with 120 variables 2.2 ms instead of 5.9 ms; SQP builds one program per iteration. The two norms agree to rounding
+  (largest relative difference 1.8e-15 over 20,000 random matrices near the threshold, with no changed verdict),
+  so the "not positive semidefinite" `ValueError` can change only for a matrix whose smallest eigenvalue lies within rounding of the threshold.
