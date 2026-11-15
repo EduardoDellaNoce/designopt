@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Never, cast
+from typing import Any, Never, cast
 from xml.etree import ElementTree
 
 import matplotlib.pyplot as plt
@@ -1833,6 +1833,238 @@ def test_evolution_consumes_independent_acceptable_mask() -> None:
                         classified[float(point[0])] = colors[0 if len(colors) == 1 else index]
     np.testing.assert_allclose(classified[0.2], to_rgba("#13579b"), atol=1e-12)
     np.testing.assert_allclose(classified[0.8], to_rgba("#eca864"), atol=1e-12)
+
+
+def test_evolution_grid_controls_reach_every_drawn_region() -> None:
+    """The evolution grid step and node cap apply to each drawn region state.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The retained component is one-dimensional. The default step 0.001 queries 1,001 nodes,
+    so a cap of ten nodes rejects it. The step 0.25 queries five nodes, which the same cap
+    admits, and the retained interval [0.2, 0.8] is still drawn.
+
+    Regression: The evolution plot ignores its grid controls and classifies the default grid.
+    """
+    with pytest.raises(ValueError, match="maximum_grid_points"):
+        plot_component_evolution(evolution_result(), maximum_grid_points=10)
+    figures = plot_component_evolution(
+        evolution_result(), step_size=0.25, maximum_grid_points=10, plot_evaluated_points=False
+    )
+    intervals = [
+        line.get_xdata() for figure in figures for axes in figure.axes for line in axes.lines
+    ]
+    assert any(
+        np.shape(values) == (2,) and np.allclose(values, [0.2, 0.8], atol=1e-12)
+        for values in intervals
+    )
+
+
+def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
+    """The next initial region draws the previous trimmed grid without a new classification.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two iterations retain one two-dimensional region object for every state. With the
+    step 0.1, one grid has 121 nodes. Without reuse, the two figures classify five grids
+    (two in iteration 0, three in iteration 1). With reuse, every state after the first
+    draws the same object as the state before it, so one grid is classified. Both modes
+    must draw the same filled paths.
+
+    Regression: The evolution plot classifies the same region grid twice, or reuse changes
+    the drawn region.
+    """
+
+    class CountingRegion:
+        """Delegate a planar region and count the classified rows."""
+
+        def __init__(self, region: PlanarRegion) -> None:
+            """Store the delegated region and start the row counter at zero.
+
+            Parameters
+            ----------
+            region : PlanarRegion
+                Region whose bounds, envelope, and labels are used.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.region = region
+            self.bounds = region.bounds
+            self.plot_envelope = region.plot_envelope
+            self.rows = 0
+
+        def classify(self, points: FloatArray) -> object:
+            """Count the rows and return the labels of the delegated region.
+
+            Parameters
+            ----------
+            points : FloatArray, shape (n, 2)
+                Finite query points.
+
+            Returns
+            -------
+            object
+                The classification record of the delegated region.
+            """
+            self.rows += np.asarray(points).shape[0]
+            return self.region.classify(points)
+
+    region = CountingRegion(PlanarRegion(Box([0, 0], [1, 1])).generated([[0.2, 0.3], [0.7, 0.9]]))
+    records = tuple(
+        ComponentIterationRecord(
+            phase=OptimizationPhase.EXPLORATION,
+            growth_rate=0.1,
+            number_evaluated_samples=0,
+            number_good_designs=0,
+            number_physically_feasible_designs=0,
+            number_acceptable_and_useful_designs=0,
+            number_acceptable_designs=0,
+            number_useful_designs=0,
+            measure_before_trim=1,
+            measure_after_trim=1,
+            purity=None,
+            candidate_regions_before_trim=(region,),
+            candidate_regions_after_trim=(region,),
+        )
+        for _ in range(2)
+    )
+    result = ComponentOptimizationResult(
+        initial_design=Box([0.2, 0.3], [0.7, 0.9]),
+        design_space=Box([0, 0], [1, 1]),
+        options=ComponentSsoOptions(),
+        initial_rng_state={},
+        iterations=records,
+        candidate_regions=(cast(PlanarRegion, region),),
+        component_indices=(np.array([0, 1]),),
+    )
+    drawn = {}
+    for reuse in (False, True):
+        region.rows = 0
+        figures = plot_component_evolution(
+            result,
+            step_size=0.1,
+            plot_evaluated_points=False,
+            plot_legend=False,
+            reuse_trimmed_grid=reuse,
+        )
+        drawn[reuse] = [
+            np.asarray(path.vertices)
+            for figure in figures
+            for axes in figure.axes
+            for artist in axes.collections
+            for path in artist.get_paths()
+        ]
+        assert region.rows == (1 if reuse else 5) * 121
+        for figure in figures:
+            plt.close(figure)
+    assert len(drawn[True]) == len(drawn[False])
+    for reused, fresh in zip(drawn[True], drawn[False], strict=True):
+        np.testing.assert_array_equal(reused, fresh)
+
+
+def test_coarse_to_fine_slice_draws_the_full_grid_region_with_fewer_rows() -> None:
+    """A coarse-to-fine slice of a polygon region draws the full-grid fill from fewer rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two straight cuts bound the region, x - y >= 0.2 and -(x - 0.5) - 0.3 (y - 0.5) >= 0,
+    and the step 0.01 gives 101 x 101 = 10,201 grid nodes over the envelope. The region is
+    convex, so a coarse cell whose four corners are inside lies inside, and every label
+    change lies in a cell whose corners differ. The coarse grid with factor 4 therefore
+    finds every label change. The boundary nodes are classified as on the full grid, so
+    both fills have the same paths. Only the coarse nodes and the rows near the boundary are
+    classified.
+
+    Regression: The coarse-to-fine option changes the drawn region of a simple shape, or it
+    still classifies every node.
+    """
+
+    class CountingRegion:
+        """Delegate a planar region and count the classified rows."""
+
+        def __init__(self, region: PlanarRegion) -> None:
+            """Store the delegated region and start the row counter at zero.
+
+            Parameters
+            ----------
+            region : PlanarRegion
+                Region whose bounds, envelope, and labels are used.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.region = region
+            self.bounds = region.bounds
+            self.plot_envelope = region.plot_envelope
+            self.rows = 0
+
+        def classify(self, points: FloatArray) -> object:
+            """Count the rows and return the labels of the delegated region.
+
+            Parameters
+            ----------
+            points : FloatArray, shape (n, 2)
+                Finite query points.
+
+            Returns
+            -------
+            object
+                The classification record of the delegated region.
+            """
+            self.rows += np.asarray(points).shape[0]
+            return self.region.classify(points)
+
+    region = CountingRegion(
+        PlanarRegion(
+            Box([0, 0], [1, 1]),
+            cuts=(
+                PlanarCut([0.2, 0.0], [1.0, -1.0], [1.0, 1.0]),
+                PlanarCut([0.5, 0.5], [-1.0, -0.3], [1.0, 1.0]),
+            ),
+        )
+    )
+    paths = {}
+    rows = {}
+    for factor in (None, 4):
+        region.rows = 0
+        figure, axes = plt.subplots()
+        contour = plot_candidate_space_2d(
+            axes, cast(PlanarRegion, region), step_size=0.01, coarse_factor=factor
+        )
+        rows[factor] = region.rows
+        paths[factor] = [np.asarray(path.vertices) for path in cast(Any, contour).get_paths()]
+        plt.close(figure)
+    assert rows[None] == 101 * 101
+    assert rows[4] < rows[None] / 2
+    assert len(paths[4]) == len(paths[None])
+    for coarse, full in zip(paths[4], paths[None], strict=True):
+        np.testing.assert_array_equal(coarse, full)
 
 
 def test_evolution_missing_evidence_fails_before_figures() -> None:

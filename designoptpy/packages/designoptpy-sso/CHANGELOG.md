@@ -355,3 +355,70 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and reported an incomplete trim. When the leaner regions have no measure either, the iteration still keeps the last
   accepted regions and reports the incomplete trim.
   A custom region whose `measure` property raises `AttributeError` now passes the capability check and raises when it is measured.
+- Add `step_size`, `maximum_grid_points`, and `membership_batch_size` to `plot_component_evolution`.
+  Before, every drawn region used the fixed `plot_region` grid (1,002,001 nodes in two dimensions), and a grid key
+  reached `plot_region` only as an undocumented entry of `initial_options`, `grown_options`, or `trimmed_options`.
+  Now one documented control sets the grid of every drawn region. The defaults keep the earlier grid.
+  A grid key in a state option mapping now raises `TypeError`; pass the keyword instead.
+  Tradeoff: a coarser step is faster (two components, three iterations: 3.1 s at the default, 0.32 s at 0.004),
+  but it can miss narrow features and move a curved boundary by up to one grid step.
+- `scipy_compensation_optimizer` keeps the evaluation of every distinct point of one solve, not only of the latest point.
+  Before, the objective-gradient loop and each constraint-Jacobian loop of SLSQP evaluated the same finite-difference
+  points again. Now `evaluate_b_space` runs once per distinct point. The solver path and the result do not change for a
+  deterministic model. The reuse assumes a deterministic model; `noisy_repeats=True` still evaluates every query.
+  Result-signal change: a direct caller sees fewer `evaluate_b_space` calls (two B variables with one physical
+  requirement: 56 to 18 calls in one solve). `CompensationEvaluator` counts do not change, because it already reused
+  exact points of one A row.
+- Add `workers` (default 1) to `iter_batch`, `run_batch`, `iter_batch_sso_stochastic_analysis`, and `batch_sso_stochastic_analysis`.
+  Before, the cases always ran one after the other. Now a larger value runs up to that many cases at once on threads.
+  The default keeps the serial loop on the calling thread. Records keep the input order, each case keeps its own
+  generator copy, and the earliest failing case in input order raises. The SSO study functions require
+  `evaluator_factory` for more than one worker, because an evaluator can keep state.
+  Tradeoff: threads share the global interpreter lock, so they save time only for a model that releases it
+  (eight box cases with a 20 ms lock-free model: 3.4 s serial, 2.1 s with four workers; a cheap NumPy model gained
+  nothing). Progress messages interleave, and wall-clock diagnostics grow under contention.
+- Add `start_batch_row_metadata` (default `None`) to `CompensationEvaluator`. It is a per-row metadata adapter that
+  receives the metadata of one base-evaluator batch and a row index. With the adapter and
+  `do_not_optimize_if_initial_is_valid=False`, the evaluator evaluates all unique starts of one A row in one
+  base-evaluator call instead of one call per start, and each start keeps the metadata of its row.
+  The default keeps one call per start. The option requires a row-independent base evaluator; then selections, scores,
+  and `number_of_evaluations` do not change. Measured: 200 A rows with 21 starts each and a 0.2 ms fixed cost per call:
+  4,200 calls in 2.24 s become 200 calls in 1.37 s. A batch that raises fails all its starts.
+- Add `reuse_trimmed_grid` (default `True`) to `plot_component_evolution`. Before, the initial region of iteration `k`
+  classified its grid again, although the figure of iteration `k - 1` had drawn the same region object as its trimmed
+  region. Now a two- or three-dimensional state that draws the same region object as the state before it reuses
+  that classified grid. The drawn geometry does not change for a deterministic `classify`, as for every built-in region.
+  `False` classifies every state again, for a region whose classification can change between calls.
+  Measured: two 2-D components, three iterations: 3.23 s without reuse, 2.28 s with reuse.
+  The 2-D and 3-D renderers now run as two private steps, grid classification and drawing.
+- Add `batch_across_pairs` (default `False`) to `evaluate_selective_projection` and `plot_selective_projection`.
+  Before, every pair made at least one evaluator call. Now `True` draws the rows of all pairs first, in pair order,
+  evaluates them in batches that span pairs, classifies them once, and splits them by pair.
+  The default keeps one pair at a time. The option requires a row-independent evaluator. Tradeoffs: with the
+  `"random"` marker criterion the random stream and the markers change; the metadata of a pair becomes a row slice of
+  the combined evaluation; the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of 3,000
+  rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains nothing.
+  The X-Ray session keeps its per-pair loop.
+- Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
+  `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
+  `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;
+  every other node takes the common label of its coarse cell. The default keeps the full classification.
+  Tradeoff: the drawn region can miss a hole, an island, or a thin part narrower than `f` grid steps.
+  Measured with a two-cut polygon: 2-D default step, `f=10`: 1,002,001 rows in 0.27 s become 99,778 rows in 0.08 s;
+  3-D step 0.02, `f=5`: 132,651 rows become 75,863 rows, but the surface extraction dominates the time there.
+- Remove `physical_scoring` from `CommonSsoOptions` (so from `BoxSsoOptions`, `ComponentSsoOptions`, and their batch
+  table keys), `label_evaluation`, `classify_projection_evaluation`, `evaluate_projection_pair`,
+  `evaluate_selective_projection`, and `plot_selective_projection`. Before, these computed a full physical score and
+  discarded it; only the label was used. Now the physical feasibility label comes from `designoptpy.core.deficit_labels`:
+  after the NaN check, a row is physically feasible when every physical deficit is at or below zero. Labels and results
+  do not change. A caller that passes the removed keyword or batch key gets an input error; there is no alias.
+  Result-signal change: an invalid physical weight or scorer, a raising physical scorer, or a nonfinite physical score
+  no longer raises an error in labeling, because no physical score is computed. `CompensationScoring` keeps its
+  physical weights for the solver constraints, and `score_threshold_decision` keeps its physical scoring.
+- Add `adaptive_batch_size` (default `False`) to `estimate_solution_space_purity`. Before, every component batch held
+  `sample_count` proposals, also when few designs were missing. Now `True` sizes each batch after the first from the
+  missing designs over the observed acceptance fraction, plus ten percent, at most `sample_count`; a batch after zero
+  acceptances keeps `sample_count`. `maximum_batches * sample_count` is then the proposal budget of each component.
+  Tradeoff: the draws stay uniform in the region, but the generator consumes other values, so a seeded result and
+  `proposal_count` change. Measured with two components at about 98 percent acceptance and 2,000 designs: 8,000
+  proposals become 4,086.

@@ -813,6 +813,10 @@ def trim_box(
         The viable fraction counts acceptable and useful rows among rows inside the box.
         This cut ranking favored better trimmed boxes in practical studies. Ordinary
         optimizer measurement instead uses the useful fraction, as the problem defines it.
+        Only the built-in :func:`box_measure_volume` itself ranks all moves of one trimming
+        step with one array call. Every other function, also a ``functools.partial`` of
+        :func:`box_measure_volume`, is called once per allowed move, up to
+        ``2 * n_variables`` calls per step, each with a newly built box.
     slack : float, default=0.5
         Interpolation fraction from the nearest viable coordinate toward the
         removed coordinate; must lie in ``[0, 1]``. Every value, such as a NumPy scalar or a
@@ -1180,10 +1184,20 @@ def make_box_lean(
                     upper[dimension] = new_bound
                 if np.any(lower > upper):
                     continue
-                trial = Box(lower, upper)
-                trial_inside = trial.contains(points)
+                trial: Box | None = None
+                if lean.lower[dimension] <= new_bound <= lean.upper[dimension]:
+                    # The face moves inward in one coordinate, so only that column can drop
+                    # rows. Bounds are inclusive, as in Box.contains.
+                    trial_inside = inside & (
+                        coordinate >= new_bound if boundary == 0 else coordinate <= new_bound
+                    )
+                else:
+                    # Rounding of the interpolation moved the face outward: test every row.
+                    trial = Box(lower, upper)
+                    trial_inside = trial.contains(points)
                 if np.array_equal(trial_inside & keep, keep_reference):
-                    lean, inside = trial, trial_inside
+                    lean = Box(lower, upper) if trial is None else trial
+                    inside = trial_inside
     return lean
 
 
@@ -1830,7 +1844,6 @@ def optimize_box(
                 evaluation_data,
                 config.requirement_space,
                 performance_scoring=config.performance_scoring,
-                physical_scoring=config.physical_scoring,
             )
             label_time = perf_counter() - start
             start = perf_counter()

@@ -176,9 +176,10 @@ Under Omega2, such a row counts toward purity but is not useful.
 Omega3 labels a physically infeasible row acceptable, so its performance cannot force trimming; the row stays not useful.
 Choose the rule that matches the scientific meaning of the requirements.
 
-`CommonSsoOptions.performance_scoring` and `physical_scoring` take a core `DeficitScoringPolicy`.
-The same policies work in `label_evaluation` and `score_threshold_decision`.
+`CommonSsoOptions.performance_scoring` takes a core `DeficitScoringPolicy`. It ranks rows by performance; the same policy works in `label_evaluation` and `score_threshold_decision`.
 Scorer weights and options change the ranking of rows. Labels still come from the deficit signs, even if a custom score changes its sign.
+The physical feasibility label needs no score: a row is physically feasible when every physical deficit is at or below zero (`designoptpy.core.deficit_labels`).
+So the run options, `label_evaluation`, and the projection functions take no physical scoring policy. `score_threshold_decision` keeps its physical scoring, because it compares physical scores with thresholds.
 
 ### Multifidelity selection and calibration decisions
 
@@ -224,6 +225,9 @@ Warm starts and reuse:
 - The evaluator evaluates each reused B design again at the current A row. Proximity does not prove satisfaction.
 - Within one A row, identical B designs reuse their saved evaluation. This reuse is memoization.
 - `noisy_repeats=True` requests fresh evaluations of repeated starts.
+- Within one solve, `scipy_compensation_optimizer` reuses the evaluation of every point that it already evaluated. The reuse assumes a deterministic model; `noisy_repeats=True` turns it off.
+- `start_batch_row_metadata`, a per-row metadata adapter `(batch_metadata, row) -> row_metadata`, evaluates all starts of one A row in one base-evaluator call when `do_not_optimize_if_initial_is_valid=False`. The default `None` keeps one call per start.
+  The adapter requires a row-independent base evaluator. Then the selected designs and `number_of_evaluations` stay the same, and only the number of base-evaluator calls drops.
 
 Bounds and A-space settings:
 
@@ -1020,7 +1024,7 @@ Measure estimates:
 
 ### Independent purity estimate
 
-`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000)` checks a returned region with fresh samples that the optimizer did not see.
+`estimate_solution_space_purity(evaluator, region, sampling_box, sample_count, *, component_layout=None, rng=None, maximum_batches=1000, adaptive_batch_size=False)` checks a returned region with fresh samples that the optimizer did not see.
 `region` is a `Box`, or one candidate region per component with the `component_layout` that maps them to design columns.
 
 - Box: the function draws `sample_count` uniform designs from `sampling_box` and keeps the draws inside the box.
@@ -1028,6 +1032,7 @@ Measure estimates:
   Each component draws batches of `sample_count` proposals from its own `sampling_box` (within the component columns of `sampling_box`) and keeps the first `sample_count` proposals inside its region.
   Every evaluated design therefore lies inside the region, so every method gets all its draws.
   A component that cannot be filled within `maximum_batches` batches leaves the purity unavailable (`None`) and the evaluator uncalled.
+  `adaptive_batch_size=True` sizes each component batch after the first from the need: the missing designs over the observed acceptance fraction, plus ten percent, at most `sample_count`. `maximum_batches * sample_count` is then the proposal budget. The draws stay uniform, but a seeded result and `proposal_count` change.
 
 The function evaluates the in-region designs once and returns a `SolutionSpacePurityEstimate`.
 A design is accepted when every performance and physical deficit is at most zero: it is a valid design. Positive infinity marks an unavailable response and rejects; negative infinity is an inactive limit and accepts.
@@ -1133,6 +1138,13 @@ They use the same `rng` argument and the same full copies, so every case starts 
 The SSO options hold no random state, so a case cannot set its own generator.
 The iterator yields one case at a time, so you can keep only metrics for long studies.
 Each yielded `BatchSsoRun` keeps the `executed_options` that the case ran with, also when the iterator retains only metrics.
+
+`workers` (default 1) runs up to that many cases at once on threads, in all four batch functions. The default runs the cases one after the other on the calling thread.
+With more workers, the records still arrive in input order, each case keeps its own generator copy, and the earliest failing case in input order raises after the running cases finish.
+The SSO study functions then require `evaluator_factory`, so that each case has its own evaluator; a factory that returns one shared evaluator declares it safe for concurrent calls.
+Threads share the Python global interpreter lock, so they save time only for a model that releases it, such as a compiled model or an external solver.
+Eight box cases with a model that releases the lock for 20 ms per call took 3.4 s serially and 2.1 s with four workers; a cheap NumPy model gained nothing.
+Progress messages of concurrent cases interleave, and wall-clock diagnostics grow under contention.
 
 `case_limits=BatchCaseLimits(sample_count=..., maximum_iterations=..., maximum_function_evaluations=...)` reduces a whole study, for example for a tutorial or a quick check.
 After every case option is valid, both study functions resolve each case and apply the limits to all cases together:
@@ -1418,6 +1430,8 @@ Projection records:
 - `maximum_total_samples`, default 2,000,000, caps the pairs times `number_samples` and raises `ValueError` before any sample is drawn. `None` removes the cap.
 - `retain_full_evidence=False` keeps only the projected coordinates, labels, and violation diagnostics. The raw measures and deficits are then unavailable.
 - `plot_selective_projection` draws them and returns a `SelectiveProjectionPlotResult`: the figure, its axes, the records, the effective options, and the generator's initial state.
+- `batch_across_pairs=True` (default `False`) draws the rows of all pairs first, evaluates them in batches that span pairs, and splits the classified rows by pair. It needs fewer evaluator calls, which helps a model with a fixed cost per call.
+  It requires a row-independent evaluator. The samples stay the same with the default `"worst"` marker; the `"random"` marker draws then follow all sample draws, so they change. The metadata of a pair is then a row slice of the combined evaluation.
 
 Projection colors show performance, physical feasibility, and model rejection separately. They are not the Omega acceptance set.
 For the same rows, changing Omega does not change these masks or performance scores.
@@ -1470,12 +1484,17 @@ Grid limits:
 - `maximum_grid_points`, default 2,000,000, caps the queried grid nodes, `(ceil(1 / step_size) + 1) ** k` for `k` displayed coordinates, and raises `ValueError` before any allocation. To pass the cap, increase `step_size` or pass `None`.
 - The default admits the default steps (0.001 in one and two dimensions, 0.01 in three) and rejects a two-dimensional step below 1/1413 (about 0.00071) or a three-dimensional step below 1/124 (about 0.0081).
 - `membership_batch_size`, default 10,000, sets the rows of one membership query. `None` queries every node at once. It changes only time and memory, not the drawn region.
+- `coarse_factor`, default `None`, classifies every node. A positive integer `f` classifies every `f`-th node per axis first, then only the fine nodes of the coarse cells whose corner labels differ and of their neighbor cells; the other nodes take the common label of their coarse cell.
+  It cuts the classified rows, for example 1,002,001 to 99,778 for a two-cut polygon at the default 2-D step with `f=10`. Tradeoff: it misses a hole, an island, or a thin part that changes no coarse corner label, so the picture can change. In 3-D the surface extraction usually dominates the time.
 - In `fixed_variables`, NaN marks a displayed coordinate. With `dimensions`, omitted coordinates default to box midpoints.
 - `dimensions` also sets the axis order. The `plot_candidate_space_*` functions accept it for the NaN coordinates of `fixed_variables`.
 
 `plot_component_evolution` needs evidence that the compact defaults do not keep.
 Set `save_candidate_regions_before_trim=True` and `save_candidate_regions_after_trim=True` before the run for geometry. Also set `save_evaluated_samples=True` and `save_is_acceptable=True` to plot sample points.
 The plot supports one to three coordinates per component. Close generated figures after use.
+Its `step_size`, `maximum_grid_points`, and `membership_batch_size` set the grid of every drawn region, with the defaults of `plot_region`.
+Up to three regions are drawn per figure, so a coarser step, such as 0.004 (63,001 two-dimensional nodes instead of 1,002,001), speeds up a long history at the cost of resolution.
+With `reuse_trimmed_grid=True`, the default, a state that draws the same region object as the state before it reuses that classified grid. The initial region of an iteration is the trimmed region of the iteration before, so consecutive iterations classify about one region in three less. The reuse assumes a deterministic `classify`; pass `False` for a region whose classification can change between calls.
 Metric plotters return figures and close only figures that they created when a step fails. No plotter calls `show`.
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.

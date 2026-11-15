@@ -39,6 +39,7 @@ from designoptpy.core import (
     SurrogateMappingMetadata,
     coerce_evaluation,
     coerce_mapping_result,
+    deficit_labels,
     requirement_space_labels,
 )
 from designoptpy.core.arrays import (
@@ -94,7 +95,6 @@ def label_evaluation(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     *,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
 ) -> DesignLabels:
     """Derive aligned labels and scores from requirement deficits.
 
@@ -105,35 +105,37 @@ def label_evaluation(
     requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
         Rule combining good performance and physical feasibility into acceptable and useful
         masks.
-    performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Performance and physical-deficit weights, scoring functions, and configured function
-        options. Omission selects the default policy. Custom rank signs do not change Boolean
-        satisfaction.
+    performance_scoring : DeficitScoringPolicy, optional
+        Performance-deficit weights, scoring functions, and configured function options of
+        the score. Omission selects the default policy. Custom rank signs do not change
+        Boolean satisfaction.
 
     Returns
     -------
     DesignLabels
-        One-dimensional arrays aligned with evaluation rows.
+        One-dimensional arrays aligned with evaluation rows. The score ranks performance
+        only.
 
     Raises
     ------
     TypeError
-        If ``performance_scoring`` or ``physical_scoring`` is neither a
-        ``DeficitScoringPolicy`` nor ``None``.
+        If ``performance_scoring`` is neither a ``DeficitScoringPolicy`` nor ``None``.
+
+    Notes
+    -----
+    A row is physically feasible when every physical feasibility deficit is at or below
+    zero (:func:`designoptpy.core.deficit_labels`). The labels need no physical score, so
+    no physical weight or scorer takes part.
     """
 
-    for name, policy in (
-        ("performance_scoring", performance_scoring),
-        ("physical_scoring", physical_scoring),
+    if performance_scoring is not None and not isinstance(
+        performance_scoring, DeficitScoringPolicy
     ):
-        if policy is not None and not isinstance(policy, DeficitScoringPolicy):
-            raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+        raise TypeError("performance_scoring must be DeficitScoringPolicy or None")
     good, score = (performance_scoring or DeficitScoringPolicy()).score(
         evaluation.performance_deficit
     )
-    feasible, _ = (physical_scoring or DeficitScoringPolicy()).score(
-        evaluation.physical_feasibility_deficit
-    )
+    feasible = deficit_labels(evaluation.physical_feasibility_deficit)
     acceptable, useful = requirement_space_labels(requirement_space, good, feasible)
     return DesignLabels(score, good, feasible, acceptable, useful)
 
@@ -1134,6 +1136,9 @@ class CompensationScoring(ImmutableArrayRecord):
     score_bad: ScoreFunction | str | None = None
     score_good_options: ScoreOptions = None
     score_bad_options: ScoreOptions = None
+    _performance_policy: DeficitScoringPolicy | None = field(
+        default=None, init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def score(self, evaluation: DesignEvaluation) -> float:
         """Return a candidate score, or positive infinity for rejection in either group.
@@ -1152,14 +1157,30 @@ class CompensationScoring(ImmutableArrayRecord):
         float
             Aggregate performance score of the row, or positive infinity when any deficit of
             either group is positive infinity (model rejection).
+
+        Raises
+        ------
+        ValueError, TypeError
+            If the performance weights or scorers are invalid, as
+            :class:`designoptpy.core.DeficitScoringPolicy` reports them. The check runs at
+            the first score, also for a rejected row.
+
+        Notes
+        -----
+        The record is frozen, so its scoring policy cannot change. The first call builds
+        and checks the policy and keeps it; later calls reuse it instead of building and
+        checking a new policy for every scored design.
         """
-        policy = DeficitScoringPolicy(
-            self.performance_deficit_weight,
-            score_good=self.score_good,
-            score_bad=self.score_bad,
-            score_good_options=self.score_good_options,
-            score_bad_options=self.score_bad_options,
-        )
+        policy = self._performance_policy
+        if policy is None:
+            policy = DeficitScoringPolicy(
+                self.performance_deficit_weight,
+                score_good=self.score_good,
+                score_bad=self.score_bad,
+                score_good_options=self.score_good_options,
+                score_bad_options=self.score_bad_options,
+            )
+            object.__setattr__(self, "_performance_policy", policy)
         if np.any(evaluation.model_rejected):
             return np.inf
         _, scores = policy.score(evaluation.performance_deficit)
@@ -1487,10 +1508,13 @@ def scipy_compensation_optimizer(
     Physical deficits are supplied to SciPy with the ``-deficit >= 0`` sign convention.
     Signed-infinity deficits use finite solver residuals. A separate unweighted inequality rejects
     known model failures.
-    Unless ``noisy_repeats`` is True, the latest point's identical byte representation reuses its
-    evaluation.
-    Evaluating another point replaces this one-point cache. Objective and constraint queries can
-    therefore share model work.
+    Unless ``noisy_repeats`` is True, a point with the identical byte representation of an
+    earlier point of the same solve reuses its evaluation and score. This reuse (memoization)
+    assumes a deterministic ``evaluate_b_space``; pass ``noisy_repeats=True`` for a model that
+    can change between calls. The cache lives for one call, so it holds at most one evaluation
+    per distinct point of that solve. Objective and constraint queries therefore share model
+    work: SciPy forms the objective gradient and each constraint Jacobian in separate
+    finite-difference loops over the same points.
     :class:`CompensationEvaluator` separately retains exact-point evidence across multiple B designs
     for each fixed A design.
     Its owned evidence is also bypassed for noisy repeats.
@@ -1520,10 +1544,14 @@ def scipy_compensation_optimizer(
             performance-deficit score.
         """
         point = np.asarray(value, dtype=float)
-        key = point.tobytes()
-        if noisy_repeats or key not in cache:
+        if noisy_repeats:
             result = evaluate_b_space(point)
-            cache.clear()
+            return result, scoring.score(result)
+        # Keep every point of this solve: the finite-difference loops of the objective and of
+        # each constraint query the same points one loop after the other.
+        key = point.tobytes()
+        if key not in cache:
+            result = evaluate_b_space(point)
             cache[key] = result, scoring.score(result)
         return cache[key]
 
@@ -1618,6 +1646,11 @@ def scipy_compensation_optimizer(
     return CompensationOptimizationStep(design, final_evaluation, score, optimized)
 
 
+# Largest batch for which the A-space path keeps the full distance matrix: 2,048 rows hold
+# 2,048**2 * 8 bytes = 32 MiB. A larger batch computes one distance row per path step.
+_PATH_DISTANCE_MATRIX_ROWS = 2_048
+
+
 def _minimum_distance_path(
     samples: FloatArray,
     *,
@@ -1631,6 +1664,9 @@ def _minimum_distance_path(
 
     The greedy path repeatedly visits the nearest remaining point.
     Its quadratic work grows with the square of the number of points per tested start.
+    For a named metric and at most 2,048 rows, the function computes the distance matrix once
+    and every tested start reads its rows. A callable metric, or a larger batch, computes one
+    distance row per path step.
 
     Parameters
     ----------
@@ -1694,8 +1730,14 @@ def _minimum_distance_path(
         # Divide by the observed interval widths. Constant coordinates stay zero.
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
     metric_options = dict(distance_options or {})
+    # A named SciPy metric computes each pair by itself, so one matrix holds the same values
+    # as the row queries. Every tested start then reads its rows. A callable metric keeps the
+    # row queries, because it can depend on its call sequence.
+    distance_matrix: FloatArray | None = None
     if isinstance(metric, str) and number_samples > 1:
         metric, metric_options = prepare_distance_metric(points, metric, metric_options)
+        if number_samples <= _PATH_DISTANCE_MATRIX_ROWS:
+            distance_matrix = cdist(points, points, metric=metric, **metric_options)
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
     shortest_maximum = np.inf
@@ -1706,12 +1748,11 @@ def _minimum_distance_path(
         distances = [0.0]
         while np.any(remaining):
             current = order[-1]
-            current_distances = cdist(
-                points[current : current + 1],
-                points,
-                metric=metric,
-                **metric_options,
-            )[0]
+            current_distances = (
+                cdist(points[current : current + 1], points, metric=metric, **metric_options)[0]
+                if distance_matrix is None
+                else distance_matrix[current].copy()
+            )
             current_distances[~remaining] = np.inf
             candidate = int(np.argmin(current_distances))
             distances.append(float(current_distances[candidate]))
@@ -1726,49 +1767,26 @@ def _minimum_distance_path(
     return np.asarray(best_order, dtype=int), np.asarray(best_distances, dtype=float)
 
 
-def _closest_witness_indices(
-    witnesses: FloatArray,
-    query: FloatArray,
-    *,
-    maximum_count: int | None,
-    normalization_box: Box | None,
-    metric: str | Callable[[np.ndarray, np.ndarray], float],
-    distance_options: Mapping[str, object],
-) -> IntArray:
-    """Select the stored witnesses nearest to one A-space query, in increasing distance order.
+class _WitnessStore:
+    """Hold the witnesses of one compensation call and select the nearest ones to an A design.
 
     A witness is a stored full design whose B coordinates can start the compensation search
-    at a nearby A design. The function returns at most ``maximum_count`` witness rows. Equal
-    distances keep the earlier witness row. A count of zero selects no rows and computes no
-    distance. One stored witness is the only candidate, so it is selected without a distance.
+    at a nearby A design. The store starts with the supplied rows and gains at most one
+    witness per A row of the call. One buffer of that size therefore holds every witness,
+    and an append is one row assignment. The store is private mutable working state of one
+    :meth:`CompensationEvaluator.evaluate` call.
 
     Parameters
     ----------
-    witnesses : FloatArray, shape (n_witnesses, n_a)
-        Finite A-space coordinates of the stored witnesses.
-    query : FloatArray, shape (n_a,)
-        Finite A-space design of the current row.
-    maximum_count : int or None
-        Nonnegative maximum number of selected witnesses; ``None`` selects every witness.
+    initial : FloatArray, shape (n_initial, n_variables)
+        Finite full designs that seed the store, in store order.
+    added_capacity : int
+        Nonnegative maximum number of witnesses that the call can append.
+    a_indices : IntArray, shape (n_a,)
+        Zero-based full-design columns of A-space.
     normalization_box : Box or None
         Box whose unit coordinates measure the distance, or ``None`` for physical
         coordinates. A fixed box dimension, with equal bounds, maps to zero for every row.
-    metric : str or callable
-        Metric accepted by :func:`scipy.spatial.distance.cdist`.
-    distance_options : mapping
-        Keyword arguments for ``cdist``. A missing V or VI is estimated from the witnesses.
-
-    Returns
-    -------
-    IntArray, shape (n_selected,)
-        Zero-based witness rows in increasing distance order.
-
-    Raises
-    ------
-    ValueError
-        If :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric options,
-        including singular or ill-conditioned statistics of two or more witnesses, or if
-        :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a coordinate.
 
     Notes
     -----
@@ -1778,33 +1796,176 @@ def _closest_witness_indices(
     also a stored witness with another value there, gets the same coordinate, so the dimension
     adds no distance.
 
-    The witnesses are the searched set, also called the reference set. So the
-    ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or covariance
-    from the witnesses. The single query row has no spread and cannot define these
-    statistics.
+    The store maps a witness to its distance coordinates when a query first needs them and
+    keeps the result. The unit-coordinate map works on each element by itself, so the kept
+    values equal a recomputation over the whole store.
     """
 
-    number_witnesses = witnesses.shape[0]
-    count = number_witnesses if maximum_count is None else min(maximum_count, number_witnesses)
-    if count == 0:
-        return np.empty(0, dtype=int)
-    if number_witnesses == 1:
-        return np.zeros(1, dtype=int)
-    points = witnesses
-    target = query[None, :]
-    if normalization_box is not None:
-        points = normalization_box.unit_coordinates(points)
-        target = normalization_box.unit_coordinates(target)
+    __slots__ = ("_coordinates", "_designs", "_measured", "a_indices", "count", "normalization_box")
+
+    def __init__(
+        self,
+        initial: FloatArray,
+        added_capacity: int,
+        a_indices: IntArray,
+        normalization_box: Box | None,
+    ) -> None:
+        """Copy the initial witnesses into a buffer with room for the appended witnesses.
+
+        Parameters
+        ----------
+        initial : FloatArray, shape (n_initial, n_variables)
+            Finite full designs that seed the store.
+        added_capacity : int
+            Nonnegative maximum number of later appends.
+        a_indices : IntArray, shape (n_a,)
+            Zero-based full-design columns of A-space.
+        normalization_box : Box or None
+            Box of the distance coordinates, or ``None`` for physical coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.count = initial.shape[0]
+        self.a_indices = a_indices
+        self.normalization_box = normalization_box
+        self._designs = np.empty((self.count + added_capacity, initial.shape[1]), dtype=float)
+        self._designs[: self.count] = initial
+        self._coordinates = np.empty((self._designs.shape[0], a_indices.size), dtype=float)
+        self._measured = 0
+
+    @property
+    def designs(self) -> FloatArray:
+        """Return the stored full designs, in store order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (count, n_variables)
+            View of the stored witnesses; the first rows are the initial witnesses.
+        """
+        return self._designs[: self.count]
+
+    def append(self, design: FloatArray) -> None:
+        """Store one more witness after the existing rows.
+
+        Parameters
+        ----------
+        design : FloatArray, shape (n_variables,)
+            Finite full design.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self._designs[self.count] = design
+        self.count += 1
+
+    def _distance_coordinates(self, points: FloatArray) -> FloatArray:
+        """Map A-space points to the coordinates of the witness distance.
+
+        Parameters
+        ----------
+        points : FloatArray, shape (n_points, n_a)
+            Finite A-space coordinates.
+
+        Returns
+        -------
+        FloatArray, shape (n_points, n_a)
+            Unit coordinates of ``normalization_box``, with zero in each fixed dimension, or a
+            copy of ``points`` without a box.
+
+        Raises
+        ------
+        ValueError
+            If :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a coordinate.
+        """
+        if self.normalization_box is None:
+            return np.array(points, dtype=float, copy=True)
+        coordinates = self.normalization_box.unit_coordinates(points)
         # A fixed dimension carries no distance: give every row the same coordinate.
-        fixed = normalization_box.lower == normalization_box.upper
-        points[:, fixed] = 0.0
-        target[:, fixed] = 0.0
-    options = dict(distance_options)
-    if isinstance(metric, str):
-        metric, options = prepare_distance_metric(points, metric, options)
-    distances = cdist(target, points, metric=metric, **options)[0]
-    # A stable sort keeps the earlier witness row for equal distances.
-    return np.asarray(np.argsort(distances, kind="stable")[:count], dtype=int)
+        coordinates[:, self.normalization_box.lower == self.normalization_box.upper] = 0.0
+        return coordinates
+
+    def closest(
+        self,
+        query: FloatArray,
+        *,
+        maximum_count: int | None,
+        metric: str | Callable[[np.ndarray, np.ndarray], float],
+        distance_options: Mapping[str, object],
+    ) -> IntArray:
+        """Select the stored witnesses nearest to one A-space query, in increasing distance order.
+
+        The method returns at most ``maximum_count`` witness rows. Equal distances keep the
+        earlier witness row. A count of zero selects no rows and computes no distance. One
+        stored witness is the only candidate, so it is selected without a distance.
+
+        Parameters
+        ----------
+        query : FloatArray, shape (n_a,)
+            Finite A-space design of the current row.
+        maximum_count : int or None
+            Nonnegative maximum number of selected witnesses; ``None`` selects every witness.
+        metric : str or callable
+            Metric accepted by :func:`scipy.spatial.distance.cdist`.
+        distance_options : mapping
+            Keyword arguments for ``cdist``. A missing V or VI is estimated from the witnesses.
+
+        Returns
+        -------
+        IntArray, shape (n_selected,)
+            Zero-based store rows in increasing distance order.
+
+        Raises
+        ------
+        ValueError
+            If :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric
+            options, including singular or ill-conditioned statistics of two or more
+            witnesses, or if :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a
+            coordinate.
+
+        Notes
+        -----
+        The witnesses are the searched set, also called the reference set. So the
+        ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or covariance
+        from the witnesses. The single query row has no spread and cannot define these
+        statistics.
+
+        A count below the store size needs only the nearest rows. A partial selection
+        (``numpy.partition``) finds the distance of the last selected row. The rows at or
+        below that distance, in store order, then get a stable sort. These rows hold the
+        first rows of the full stable sort, so the result is the same. A NaN distance, which
+        a callable metric can return, keeps the full stable sort, because the partial
+        selection places NaN differently.
+        """
+        number_witnesses = self.count
+        count = number_witnesses if maximum_count is None else min(maximum_count, number_witnesses)
+        if count == 0:
+            return np.empty(0, dtype=int)
+        if number_witnesses == 1:
+            return np.zeros(1, dtype=int)
+        # Map only the witnesses stored since the last measured query.
+        self._coordinates[self._measured : self.count] = self._distance_coordinates(
+            self._designs[self._measured : self.count][:, self.a_indices]
+        )
+        self._measured = self.count
+        points = self._coordinates[: self.count]
+        target = self._distance_coordinates(query[None, :])
+        options = dict(distance_options)
+        if isinstance(metric, str):
+            metric, options = prepare_distance_metric(points, metric, options)
+        distances = cdist(target, points, metric=metric, **options)[0]
+        if count == number_witnesses or np.any(np.isnan(distances)):
+            # A stable sort keeps the earlier witness row for equal distances.
+            return np.asarray(np.argsort(distances, kind="stable")[:count], dtype=int)
+        last = np.partition(distances, count - 1)[count - 1]
+        nearest = np.flatnonzero(distances <= last)
+        return np.asarray(nearest[np.argsort(distances[nearest], kind="stable")][:count], dtype=int)
 
 
 @dataclass(slots=True, eq=False)
@@ -2007,6 +2168,19 @@ class CompensationEvaluator:
         Declared performance/physical column counts, validated against each
         result. Empty batches return the declared widths, or the widths of an earlier
         call, without base-model work.
+    start_batch_row_metadata : Callable[[object, int], object] | None, default=None
+        Per-row metadata adapter: a function that receives the metadata of one base-evaluator
+        batch and a zero-based row index and returns the metadata of that row. With the
+        adapter and ``do_not_optimize_if_initial_is_valid=False``, the evaluator evaluates all
+        unique starts of one A row in one base-evaluator call instead of one call per start.
+        Each start then keeps the metadata that the adapter returns for its row. ``None``
+        keeps one call per start. The option requires a row-independent base evaluator: the
+        deficits and metadata of a row must not depend on the other rows of the batch. Then
+        the evaluated designs, the selected designs, the scores, and
+        ``number_of_evaluations`` stay the same, and only the number of base-evaluator calls
+        drops. A batch that raises fails all its starts. With the initial shortcut on, the
+        starts stay one call each, because the shortcut skips the starts after the first
+        valid one.
     _a_indices : np.ndarray
         Derived zero-based full-design columns belonging to A-space.
     _b_indices : np.ndarray
@@ -2053,6 +2227,7 @@ class CompensationEvaluator:
     noisy_repeats: bool = False
     maximum_cached_designs: int | None = None
     requirement_widths: tuple[int, int] | None = None
+    start_batch_row_metadata: Callable[[object, int], object] | None = None
     _a_indices: np.ndarray = field(init=False, repr=False)
     _b_indices: np.ndarray = field(init=False, repr=False)
     _a_space_initial_design: FloatArray | None = field(init=False, repr=False, default=None)
@@ -2211,6 +2386,10 @@ class CompensationEvaluator:
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
+        if self.start_batch_row_metadata is not None and not callable(
+            self.start_batch_row_metadata
+        ):
+            raise TypeError("start_batch_row_metadata must be callable or None")
         self.optimizer_options = dict(self.optimizer_options)
         for name in ("scoring", "noisy_repeats"):
             if name in self.optimizer_options:
@@ -2219,11 +2398,14 @@ class CompensationEvaluator:
                     f"so set the CompensationEvaluator field {name!r}"
                 )
         self.a_space_distance_options = dict(self.a_space_distance_options)
+        b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
         for starts in (self.b_space_initial_design, self.additional_initial_designs):
             if starts is not None:
-                self._validate_b_design(starts)
+                self._validate_b_design(starts, b_lower, b_upper)
         if self.precomputed_optimal_sample is not None:
-            self._validate_b_design(self.precomputed_optimal_sample[:, self._b_indices])
+            self._validate_b_design(
+                self.precomputed_optimal_sample[:, self._b_indices], b_lower, b_upper
+            )
 
     @property
     def a_space_lower_bound(self) -> FloatArray | None:
@@ -2355,8 +2537,8 @@ class CompensationEvaluator:
         design[self._b_indices] = b_space
         return design
 
-    def _evaluate_pair(self, a_space: FloatArray, b_space: FloatArray) -> DesignEvaluation:
-        """Evaluate one assembled A/B pair as a single-row design batch.
+    def _evaluate_pairs(self, a_space: FloatArray, b_designs: FloatArray) -> DesignEvaluation:
+        """Evaluate one A design with one or more B designs in one base-evaluator batch.
 
         The method requires the declared ``requirement_widths``, or else the widths of the
         first evaluated pair, so every candidate ranks the same requirements.
@@ -2365,20 +2547,22 @@ class CompensationEvaluator:
         ----------
         a_space : FloatArray, shape (n_a,)
             Caller-fixed coordinates.
-        b_space : FloatArray, shape (n_b,)
-            Compensation coordinates.
+        b_designs : FloatArray, shape (n_designs, n_b)
+            Compensation coordinates, one B design per row.
 
         Returns
         -------
         DesignEvaluation
-            One-row evaluation of the assembled full design.
+            Evaluation of the assembled full designs, one row per B design.
 
         Raises
         ------
         ValueError
             If the deficit widths differ from the declared or first observed widths.
         """
-        full = self._full_design(a_space, b_space)[None, :]
+        full = np.empty((b_designs.shape[0], self.a_space_mask.size), dtype=float)
+        full[:, self._a_indices] = a_space
+        full[:, self._b_indices] = b_designs
         result = evaluate(self.base_evaluator, full)
         widths = (result.performance_deficit.shape[1], result.physical_feasibility_deficit.shape[1])
         expected = self.requirement_widths or self._observed_requirement_widths
@@ -2387,13 +2571,18 @@ class CompensationEvaluator:
         self._observed_requirement_widths = widths
         return result
 
-    def _validate_b_design(self, design: FloatArray) -> None:
+    @staticmethod
+    def _validate_b_design(design: FloatArray, lower: FloatArray, upper: FloatArray) -> None:
         """Reject a compensation design that is not finite or lies outside the B-space bounds.
 
         Parameters
         ----------
-        design : FloatArray, shape (n_b,)
-            Compensation design returned by an optimizer or a start source.
+        design : FloatArray, shape (n_b,) or (n_designs, n_b)
+            One compensation design, or one design per row, from an optimizer or a start
+            source. A matrix is checked with one array comparison.
+        lower, upper : FloatArray, shape (n_b,)
+            B-space bounds, read once per evaluation call from ``b_space_lower_bound`` and
+            ``b_space_upper_bound``.
 
         Returns
         -------
@@ -2403,14 +2592,9 @@ class CompensationEvaluator:
         Raises
         ------
         ValueError
-            If a coordinate is NaN, infinite, or outside ``[b_space_lower_bound,
-            b_space_upper_bound]``.
+            If a coordinate is NaN, infinite, or outside ``[lower, upper]``.
         """
-        if (
-            not np.all(np.isfinite(design))
-            or np.any(design < self.b_space_lower_bound)
-            or np.any(design > self.b_space_upper_bound)
-        ):
+        if not np.all(np.isfinite(design)) or np.any(design < lower) or np.any(design > upper):
             raise ValueError("B-space design must lie within B-space bounds")
 
     @staticmethod
@@ -2563,7 +2747,6 @@ class CompensationEvaluator:
             if self.precomputed_optimal_sample is None
             else self.precomputed_optimal_sample.copy()
         )
-        cached_designs = list(initial_cached)
         # Measure witness distances in one normalized A-space for every query of this call.
         witness_box: Box | None = None
         if self.a_space_normalize_dimensions:
@@ -2573,46 +2756,53 @@ class CompensationEvaluator:
             else:
                 pooled_a = np.vstack((a_samples, initial_cached[:, self._a_indices]))
                 witness_box = Box(np.min(pooled_a, axis=0), np.max(pooled_a, axis=0))
+        # Each A row adds at most one witness to the nearest-start store.
+        store = _WitnessStore(initial_cached, a_samples.shape[0], self._a_indices, witness_box)
+        # Read the B-space bounds once for this call.
+        b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
         # Halving a normal float64 bound is exact, so the sum rounds once: this is the
         # correctly rounded midpoint, and it cannot overflow.
-        b_space_center = (
-            self.b_space_lower_bound / 2.0 + self.b_space_upper_bound / 2.0
-            if self.use_b_space_center
-            else None
-        )
+        b_space_center = b_lower / 2.0 + b_upper / 2.0 if self.use_b_space_center else None
 
         for original_index in path_order:
             a_current = a_samples[original_index]
-            starts: list[FloatArray] = []
+            witness_starts = np.empty((0, self._b_indices.size), dtype=float)
+            other_starts: list[FloatArray] = []
             # Gather the enabled start sources in their defined priority order.
-            if self.use_closest_evaluated and cached_designs:
-                cached = np.vstack(cached_designs)
-                indices = _closest_witness_indices(
-                    cached[:, self._a_indices],
+            if self.use_closest_evaluated and store.count:
+                indices = store.closest(
                     a_current,
                     maximum_count=self.maximum_closest_evaluated,
-                    normalization_box=witness_box,
                     metric=self.a_space_distance_metric,
                     distance_options=self.a_space_distance_options,
                 )
-                starts.extend(cached[indices][:, self._b_indices])
+                witness_starts = store.designs[indices][:, self._b_indices]
+                # One array comparison checks every selected witness start.
+                self._validate_b_design(witness_starts, b_lower, b_upper)
             if current_b is not None and self.use_sample_current:
-                starts.append(current_b[original_index])
+                other_starts.append(current_b[original_index])
             if self.use_given_initial and self.b_space_initial_design is not None:
-                starts.append(self.b_space_initial_design)
+                other_starts.append(self.b_space_initial_design)
             if self.use_additional_initial and self.additional_initial_designs is not None:
-                starts.extend(self.additional_initial_designs)
+                other_starts.extend(self.additional_initial_designs)
             # The generic bound center is the last fallback after every specific start.
             if b_space_center is not None:
-                starts.append(b_space_center)
+                other_starts.append(b_space_center)
+            for start in other_starts:
+                self._validate_b_design(np.asarray(start, dtype=float), b_lower, b_upper)
+            # Keep the first of equal starts, unless noisy repeats keep every start.
+            # Starts are finite here, so equal value keys mean np.array_equal. Python floats
+            # also compare -0.0 and 0.0 as equal. A set of keys replaces the pairwise test.
             unique_starts: list[FloatArray] = []
-            for start in starts:
+            seen_starts: set[tuple[tuple[int, ...], tuple[float, ...]]] = set()
+            for start in [*witness_starts, *other_starts]:
                 start = np.asarray(start, dtype=float)
-                self._validate_b_design(start)
-                if self.noisy_repeats or not any(
-                    np.array_equal(start, existing) for existing in unique_starts
-                ):
-                    unique_starts.append(start.copy())
+                if not self.noisy_repeats:
+                    key = (start.shape, tuple(start.ravel().tolist()))
+                    if key in seen_starts:
+                        continue
+                    seen_starts.add(key)
+                unique_starts.append(start.copy())
             if not unique_starts:
                 raise ValueError("no B-space initial design is available")
 
@@ -2656,18 +2846,41 @@ class CompensationEvaluator:
                 point = np.asarray(b_design, dtype=float)
                 if point.shape != (self._b_indices.size,):
                     raise ValueError("compensation evaluation requires one B-space vector")
-                self._validate_b_design(point)
+                self._validate_b_design(point, b_lower, b_upper)
                 key = tuple(float(value) for value in point)
                 if not self.noisy_repeats and key in owned_cache:
                     return owned_cache[key]
-                result = self._evaluate_pair(a_design, point)
+                result = self._evaluate_pairs(a_design, point[None, :])
                 evaluation_counts[row_index] += 1
                 if not self.noisy_repeats:
                     owned_cache[key] = result
                 return result
 
-            for start in unique_starts:
-                result = evaluate_current(start)
+            start_results: list[DesignEvaluation] | None = None
+            if (
+                self.start_batch_row_metadata is not None
+                and not self.do_not_optimize_if_initial_is_valid
+            ):
+                # Every start is evaluated: evaluate them in one base-evaluator batch and
+                # give each start its own row and its row metadata.
+                if any(start.shape != (self._b_indices.size,) for start in unique_starts):
+                    raise ValueError("compensation evaluation requires one B-space vector")
+                batch = self._evaluate_pairs(a_current, np.vstack(unique_starts))
+                evaluation_counts[original_index] += len(unique_starts)
+                start_results = []
+                for row, start in enumerate(unique_starts):
+                    row_result = DesignEvaluation(
+                        batch.performance_deficit[row : row + 1],
+                        batch.physical_feasibility_deficit[row : row + 1],
+                        self.start_batch_row_metadata(batch.metadata, row),
+                    )
+                    if not self.noisy_repeats:
+                        evaluation_cache[tuple(float(value) for value in start)] = row_result
+                    start_results.append(row_result)
+            for start_index, start in enumerate(unique_starts):
+                result = (
+                    evaluate_current(start) if start_results is None else start_results[start_index]
+                )
                 candidate = CompensationOptimizationStep(
                     start.copy(), result, self.scoring.score(result)
                 )
@@ -2714,8 +2927,8 @@ class CompensationEvaluator:
                         )
                     if (
                         np.any(~np.isfinite(optimized.design))
-                        or np.any(optimized.design < self.b_space_lower_bound)
-                        or np.any(optimized.design > self.b_space_upper_bound)
+                        or np.any(optimized.design < b_lower)
+                        or np.any(optimized.design > b_upper)
                     ):
                         raise ValueError(
                             "compensation optimizer design must lie within B-space bounds"
@@ -2784,19 +2997,19 @@ class CompensationEvaluator:
                 terminations[original_index] = "starts_exhausted"
             if successful or self.include_invalid_in_closest:
                 # The new witness stays available to the later A rows of this call.
-                cached_designs.append(self._full_design(a_current, best.design))
+                store.append(self._full_design(a_current, best.design))
 
         if self.append_new_closest:
-            if not self.noisy_repeats and cached_designs:
+            persisted = store.designs
+            if not self.noisy_repeats and persisted.shape[0]:
                 # Repeatable mode persists each full design once and keeps its first row.
-                stored = np.vstack(cached_designs)
-                _, first_rows = np.unique(stored, axis=0, return_index=True)
-                cached_designs = list(stored[np.sort(first_rows)])
+                _, first_rows = np.unique(persisted, axis=0, return_index=True)
+                persisted = persisted[np.sort(first_rows)]
             # Apply the persistent cap once, after the call: keep the most recent rows.
             if self.maximum_cached_designs is not None:
-                kept = len(cached_designs) - self.maximum_cached_designs
-                cached_designs = cached_designs[max(kept, 0) :]
-            self.precomputed_optimal_sample = np.vstack(cached_designs) if cached_designs else None
+                kept = persisted.shape[0] - self.maximum_cached_designs
+                persisted = persisted[max(kept, 0) :]
+            self.precomputed_optimal_sample = persisted.copy() if persisted.shape[0] else None
         performance = np.vstack([row for row in performance_rows if row is not None])
         physical = np.vstack([row for row in physical_rows if row is not None])
         widths = (performance.shape[1], physical.shape[1])

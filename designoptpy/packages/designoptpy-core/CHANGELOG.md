@@ -127,3 +127,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the ladder also evaluates the probes after an early state change, so it evaluates more rows (16,800 instead
   of 16,409 in that case), and it needs a row-independent criterion. If a point of the full ladder is not finite, the
   search falls back to the sequential first search, which evaluates only the probes that it needs.
+
+- Add `deficit_labels`, the label-only counterpart of `deficit_to_label_score`. A row is satisfied when every deficit
+  is at or below zero; NaN raises `ValueError`. It takes no weights or scorers and computes no score.
+- `DeficitScoringPolicy.score` no longer checks its scorers and weights again on each call, because the frozen policy
+  checked them at construction. `deficit_to_label_score` still checks them on every call. Both compute the
+  violations only for the violating rows. Labels, scores, and errors are unchanged. Measured: one-row
+  `DeficitScoringPolicy.score` 88 us -> 70 us; 2,000 rows x 6 requirements 601 us -> 510 us.

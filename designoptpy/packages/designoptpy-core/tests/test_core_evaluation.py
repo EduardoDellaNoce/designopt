@@ -27,6 +27,7 @@ from designoptpy.core import (
     MappingResult,
     RequirementSpace,
     coerce_evaluation,
+    deficit_labels,
     deficit_to_label_score,
     finite_solver_residuals,
     measure_normalization_factor,
@@ -1316,3 +1317,31 @@ def test_scoring_rule_names_are_exact_and_belong_to_their_group() -> None:
         deficit_to_label_score(deficits, score_good="euclidean-norm")
     with pytest.raises(ValueError, match="score_bad"):
         deficit_to_label_score(deficits, score_bad="geometric-mean")
+
+
+def test_label_only_deficits_match_the_scored_labels_and_reject_nan() -> None:
+    """The label-only function gives the labels of the scoring function without a score.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A row is satisfied when every deficit is at or below zero: zero, negative infinity
+    (inactive), and negative values are satisfied, and a positive value or positive infinity
+    (rejection) is not. A matrix without columns has satisfied rows. NaN is not a deficit.
+
+    Regression: The label-only path labels a row differently from the scored path.
+    """
+    deficits = np.array(
+        [[-1.0, 0.0], [-np.inf, -2.0], [0.5, -1.0], [np.inf, -1.0], [-np.inf, -np.inf]]
+    )
+    np.testing.assert_array_equal(deficit_labels(deficits), [True, True, False, False, True])
+    np.testing.assert_array_equal(deficit_labels(deficits), deficit_to_label_score(deficits)[0])
+    np.testing.assert_array_equal(deficit_labels(np.empty((3, 0))), [True, True, True])
+    with pytest.raises(ValueError, match="NaN"):
+        deficit_labels([[np.nan, -1.0]])

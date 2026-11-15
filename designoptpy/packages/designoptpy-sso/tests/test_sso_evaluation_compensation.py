@@ -1073,6 +1073,106 @@ def test_compensation_repeat_policy_counts_actual_initial_work(noisy: bool, expe
     np.testing.assert_array_equal(result.metadata.number_of_evaluations, [expected])
 
 
+def test_batched_starts_keep_the_selection_counts_and_row_metadata() -> None:
+    """One batch per A row gives the per-start results with one base-evaluator call.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    The model is row-independent: each row's deficit depends only on that row, and its
+    metadata is the row's own B coordinate. With the initial shortcut off, every start is
+    evaluated, so the batch evaluates the same designs. The selected designs, scores,
+    counts, and selected metadata must equal the per-start path, and each A row then makes
+    one base-evaluator call.
+
+    Regression: Batched starts change the selection, the counts, or the retained metadata.
+    """
+
+    class Model:
+        """Count calls and return a row-independent quadratic deficit with row metadata."""
+
+        def __init__(self) -> None:
+            """Start the call counter at zero.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.calls = 0
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return (B - A / 2)**2 - 0.01 per row and the B coordinate as metadata.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray, shape (n, 2)
+                Full designs: one A coordinate, then one B coordinate.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance column, no physical columns, and the B column as metadata.
+            """
+            self.calls += 1
+            deficit = (samples[:, 1] - samples[:, 0] / 2) ** 2 - 0.01
+            return DesignEvaluation(
+                deficit[:, None], np.empty((samples.shape[0], 0)), samples[:, 1].copy()
+            )
+
+    def run(adapter: Callable[[object, int], object] | None) -> tuple[DesignEvaluation, int]:
+        """Evaluate three A rows with four additional starts and no solver.
+
+        Parameters
+        ----------
+        adapter : callable or None
+            Per-row metadata adapter, or ``None`` for one call per start.
+
+        Returns
+        -------
+        tuple[DesignEvaluation, int]
+            The compensation result and the number of base-evaluator calls.
+        """
+        model = Model()
+        evaluator = CompensationEvaluator(
+            model,
+            np.array([True, False]),
+            np.zeros(2),
+            np.ones(2),
+            additional_initial_designs=np.array([[0.1], [0.3], [0.5], [0.7]]),
+            do_not_optimize_if_initial_is_valid=False,
+            maximum_optimizations=0,
+            save_b_space_optimal=True,
+            save_base_evaluation_metadata_optimal=True,
+            start_batch_row_metadata=adapter,
+        )
+        return evaluator.evaluate(np.array([[0.2], [0.6], [1.0]])), model.calls
+
+    single, single_calls = run(None)
+    batched, batched_calls = run(lambda metadata, row: np.asarray(metadata)[row])
+    single_meta = single.metadata
+    batched_meta = batched.metadata
+    assert isinstance(single_meta, CompensationEvaluationMetadata)
+    assert isinstance(batched_meta, CompensationEvaluationMetadata)
+    np.testing.assert_array_equal(batched.performance_deficit, single.performance_deficit)
+    np.testing.assert_array_equal(batched_meta.b_space_optimal, single_meta.b_space_optimal)
+    np.testing.assert_array_equal(
+        batched_meta.number_of_evaluations, single_meta.number_of_evaluations
+    )
+    np.testing.assert_array_equal(
+        np.ravel(batched_meta.base_evaluation_metadata_optimal),
+        np.ravel(single_meta.base_evaluation_metadata_optimal),
+    )
+    assert single_calls == int(np.sum(single_meta.number_of_evaluations))
+    assert batched_calls == 3
+
+
 def test_zero_optimization_budget_returns_best_initial_design() -> None:
     """A zero optimizer budget still evaluates and selects all initial starts.
 
@@ -2486,6 +2586,57 @@ def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constr
     )
     np.testing.assert_allclose(result.design, [0.3], atol=1e-6)
     assert result.score == pytest.approx(7, abs=1e-8)
+
+
+@pytest.mark.parametrize("noisy", [False, True])
+def test_builtin_compensation_optimizer_evaluates_each_point_of_a_solve_once(noisy: bool) -> None:
+    """Repeatable solves evaluate every distinct point once; noisy solves evaluate it again.
+
+    Parameters
+    ----------
+    noisy : bool
+        Value of ``noisy_repeats``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    SLSQP forms the objective gradient and the physical-constraint Jacobian in separate
+    finite-difference loops over the same points. A repeatable solve reuses each stored
+    evaluation, so no point reaches the model twice. A noisy solve evaluates the repeated
+    points again, so some point reaches the model more than once.
+
+    Regression: The repeatable solve evaluates finite-difference points again for each
+    constraint.
+    """
+    points: list[bytes] = []
+
+    def evaluation(b_design: np.ndarray) -> DesignEvaluation:
+        """Record the queried point and return a quadratic and one linear physical deficit.
+
+        Parameters
+        ----------
+        b_design : numpy.ndarray
+            Finite two-coordinate B-space design.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance deficit sum((B - 0.4)**2) - 0.001 and physical deficit B[0] - 0.9,
+            each as a (1, 1) matrix.
+        """
+        points.append(np.asarray(b_design, dtype=float).tobytes())
+        performance = float(np.sum((b_design - 0.4) ** 2)) - 0.001
+        return DesignEvaluation([[performance]], [[float(b_design[0]) - 0.9]])
+
+    result = scipy_compensation_optimizer(
+        evaluation, np.array([0.95, 0.95]), np.zeros(2), np.ones(2), noisy_repeats=noisy
+    )
+    np.testing.assert_allclose(result.design, [0.4, 0.4], atol=1e-3)
+    assert (len(set(points)) < len(points)) is noisy
 
 
 def test_scipy_compensation_returns_raw_rejection_evidence() -> None:

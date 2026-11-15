@@ -57,6 +57,7 @@ This is a configuration error, so `measure_to_deficit` raises `ValueError`.
 It does not label every design as rejected by the model.
 
 `deficit_to_label_score` turns deficit rows into labels and ranking scores.
+`deficit_labels` returns only the labels, with the same rule and without weights or scorers, for a caller that discards the score.
 A row is good when every deficit is at or below zero.
 By default, a good row scores the negative weighted geometric mean of its margins.
 A bad row scores the weighted Euclidean norm of its positive violations.

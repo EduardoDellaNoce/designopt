@@ -20,7 +20,7 @@ metadata of every batch in batch order, so the batch size never removes evidence
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Literal, NamedTuple
 
@@ -316,6 +316,69 @@ class ProjectionPairEvaluation(NamedTuple):
     performance_active: BoolArray
 
 
+def projection_samples(
+    solution_box: Box,
+    design_space: Box,
+    pair: tuple[int, int],
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    sampling_method: Callable[..., object] | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+) -> FloatArray:
+    """Draw the full-dimensional rows of one two-variable projection.
+
+    The rows span the design space in the two ``pair`` coordinates and the solution box in
+    every other coordinate. This is the sampling step of :func:`evaluate_projection_pair`.
+
+    Parameters
+    ----------
+    solution_box : Box
+        Finite box that bounds every coordinate outside ``pair``.
+    design_space : Box
+        Finite box that bounds the two ``pair`` coordinates.
+    pair : tuple[int, int]
+        Two distinct zero-based coordinate indices.
+    number_samples : int
+        Positive number of rows.
+    rng : numpy.random.Generator
+        Random generator of the default or custom sampler. Sampling advances it.
+    sampling_method : callable, optional
+        Custom sampler ``sampling_method(projection_box, number_samples, rng, **options)``.
+        ``None`` selects uniform sampling.
+    sampling_options : Mapping[str, object], optional
+        Keywords passed unchanged to ``sampling_method``.
+
+    Returns
+    -------
+    FloatArray, shape (number_samples, n_variables)
+        Finite rows inside the projection box.
+
+    Raises
+    ------
+    ValueError
+        If a custom sampler returns a wrong shape, non-finite values, or rows outside the
+        projection box.
+    """
+    lower = solution_box.lower.copy()
+    upper = solution_box.upper.copy()
+    lower[list(pair)] = design_space.lower[list(pair)]
+    upper[list(pair)] = design_space.upper[list(pair)]
+    if sampling_method is None:
+        return rng.uniform(lower, upper, (number_samples, design_space.dimension))
+    projection_box = Box(lower, upper)
+    samples = as_float_array(
+        sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
+        name="sampling_method samples",
+        ndim=2,
+    )
+    if samples.shape != (number_samples, design_space.dimension) or np.any(~np.isfinite(samples)):
+        raise ValueError("sampling_method must return the requested finite sample-major array")
+    if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
+        raise ValueError("sampling_method samples must lie within projection bounds")
+    return samples
+
+
 def evaluate_projection_pair(
     evaluator: DesignEvaluator | Callable[..., object],
     solution_box: Box,
@@ -330,7 +393,6 @@ def evaluate_projection_pair(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
@@ -375,8 +437,9 @@ def evaluate_projection_pair(
         Boolean vector with one entry per performance-deficit column. ``None`` activates
         every column. Every physical feasibility column always takes part in the
         feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Deficit weights and scoring functions. ``None`` selects the default policy.
+    performance_scoring : DeficitScoringPolicy, optional
+        Performance-deficit weights and scoring functions. ``None`` selects the default
+        policy. The physical feasibility label needs no score, so it takes no policy.
     marker_colors_criterion : {"worst", "random"}, default="worst"
         Rule that selects the violated performance column reported for each bad row.
     admit_arrays : callable, optional
@@ -418,25 +481,15 @@ def evaluate_projection_pair(
     The worst criterion selects the largest active performance deficit. The random criterion
     draws one violated active column from ``rng`` for each bad row, so it advances ``rng``.
     """
-    lower = solution_box.lower.copy()
-    upper = solution_box.upper.copy()
-    lower[list(pair)] = design_space.lower[list(pair)]
-    upper[list(pair)] = design_space.upper[list(pair)]
-    if sampling_method is None:
-        samples = rng.uniform(lower, upper, (number_samples, design_space.dimension))
-    else:
-        projection_box = Box(lower, upper)
-        samples = as_float_array(
-            sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
-            name="sampling_method samples",
-            ndim=2,
-        )
-        if samples.shape != (number_samples, design_space.dimension) or np.any(
-            ~np.isfinite(samples)
-        ):
-            raise ValueError("sampling_method must return the requested finite sample-major array")
-        if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
-            raise ValueError("sampling_method samples must lie within projection bounds")
+    samples = projection_samples(
+        solution_box,
+        design_space,
+        pair,
+        number_samples,
+        rng,
+        sampling_method=sampling_method,
+        sampling_options=sampling_options,
+    )
     evaluation = evaluate_projection_batches(
         evaluator,
         samples,
@@ -451,7 +504,6 @@ def evaluate_projection_pair(
         requirement_space=requirement_space,
         performance_active=performance_active,
         performance_scoring=performance_scoring,
-        physical_scoring=physical_scoring,
         marker_colors_criterion=marker_colors_criterion,
     )
 
@@ -464,7 +516,6 @@ def classify_projection_evaluation(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
 ) -> ProjectionPairEvaluation:
     """Label evaluated design rows without sampling or evaluating a model.
@@ -481,8 +532,9 @@ def classify_projection_evaluation(
         Rule combining performance and physical feasibility labels.
     performance_active : array-like of bool or None
         Enabled performance requirements. None enables every column.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Ranking policies. None uses the default policies.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy. None uses the default policy. The physical feasibility
+        label needs no score, so it takes no policy.
     marker_colors_criterion : {"worst", "random"}
         Rule selecting a violated performance requirement for each ordinary bad row.
 
@@ -509,7 +561,6 @@ def classify_projection_evaluation(
         DesignEvaluation(active_performance, physical),
         requirement_space,
         performance_scoring=performance_scoring,
-        physical_scoring=physical_scoring,
     )
 
     requirement_violated = np.zeros(samples.shape[0], dtype=np.int64)
@@ -569,6 +620,52 @@ def projection_row_indices(
         design_space.upper[list(pair)],
     )
     return np.flatnonzero(np.all((samples >= lower) & (samples <= upper), axis=1))
+
+
+def projection_row_indices_by_pair(
+    samples: FloatArray, solution_box: Box, design_space: Box, pairs: Sequence[tuple[int, int]]
+) -> tuple[IntArray, ...]:
+    """Return the input row indices inside the bounds of each selective projection.
+
+    The rows of each pair equal :func:`projection_row_indices`, but the coordinate tests run
+    once for all pairs. A row lies inside the bounds of pair ``(i, j)`` when coordinates
+    ``i`` and ``j`` lie inside the design space and every other coordinate lies inside the
+    solution box.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_samples, n_variables)
+        Finite full-dimensional input rows.
+    solution_box, design_space : Box
+        Bounds for coordinates outside and inside each pair, respectively.
+    pairs : sequence of tuple[int, int]
+        Pairs of two distinct displayed coordinate indices.
+
+    Returns
+    -------
+    tuple of IntArray
+        Increasing zero-based input row indices of each pair, in pair order.
+
+    Notes
+    -----
+    The function counts, for each row, the coordinates outside the solution box. A row
+    belongs to pair ``(i, j)`` when this count, less the outside tests of ``i`` and ``j``, is
+    zero, so no other coordinate is outside, and ``i`` and ``j`` lie inside the design space.
+    The comparisons are the same as in :func:`projection_row_indices` and the count is an
+    integer, so the selected rows are identical. The work is one pass over the matrix plus one
+    pass over the rows per pair, instead of one pass over the matrix per pair.
+    """
+    outside_box = ~((samples >= solution_box.lower) & (samples <= solution_box.upper))
+    inside_space = (samples >= design_space.lower) & (samples <= design_space.upper)
+    outside_count = np.count_nonzero(outside_box, axis=1)
+    return tuple(
+        np.flatnonzero(
+            (outside_count - outside_box[:, first] - outside_box[:, second] == 0)
+            & inside_space[:, first]
+            & inside_space[:, second]
+        )
+        for first, second in pairs
+    )
 
 
 def select_projection_evidence(

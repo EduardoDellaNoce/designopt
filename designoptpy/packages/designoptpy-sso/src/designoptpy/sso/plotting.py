@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -173,6 +173,148 @@ def _classify_slice(
             :, 0
         ]
     return inside, score
+
+
+def _classify_coarse_to_fine(
+    region: CandidateRegion,
+    axis_values: Sequence[FloatArray],
+    free: tuple[int, ...],
+    fixed: FloatArray,
+    membership_batch_size: int | None,
+    coarse_factor: int,
+) -> tuple[BoolArray, FloatArray]:
+    """Classify a regular grid from a coarse grid and refine only near label changes.
+
+    The function returns labels for every node of the full grid, but it classifies only a
+    part of the nodes. It works in four steps:
+
+    1. Classify every ``coarse_factor``-th node on each axis, and the last node.
+    2. Mark each coarse cell whose corner labels differ, and every coarse cell next to it.
+    3. Classify the fine nodes of the marked cells.
+    4. Give every other fine node the common label of its coarse cells and a NaN score.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region whose ``classify`` returns labels ``is_inside`` and scores ``score``.
+    axis_values : sequence of FloatArray
+        Node values of each displayed coordinate, in the order of ``free``. Each axis has at
+        least two nodes.
+    free : tuple of int
+        Full-design indices of the displayed coordinates.
+    fixed : FloatArray
+        Fixed full-dimensional coordinate template.
+    membership_batch_size : int | None
+        Positive maximum rows of one ``classify`` call, or ``None`` for one call per step.
+    coarse_factor : int
+        Positive node spacing of the coarse grid, in fine grid steps.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Labels and scores of the full grid, flattened in ``indexing="ij"`` order of
+        ``axis_values``. A filled node has a NaN score.
+
+    Notes
+    -----
+    A filled node lies only in coarse cells whose corners have one label. Two such cells
+    that hold the same node share a face with coarse corners, so they have the same label,
+    and the fill is well defined.
+
+    A NaN score is correct for a filled node, because the plotters treat the label as the
+    membership and the score only as a boundary locator: :func:`_contour_scores` gives a
+    NaN score a tiny score of the label's sign. Inside a filled cell every node has one
+    label, so no boundary is drawn there.
+
+    The method is an approximation. It misses a hole, an island, or a thin part of the region
+    that changes no coarse corner label, and a region that holds no coarse node. The full
+    grid has the same limit at one fine step; here the limit is ``coarse_factor`` fine
+    steps. The marked neighbor cells catch a boundary that bends just past a coarse corner.
+    """
+    shape = tuple(values.size for values in axis_values)
+    inside = np.zeros(shape, dtype=bool)
+    score = np.full(shape, np.nan)
+    known = np.zeros(shape, dtype=bool)
+
+    def classify_nodes(indices: tuple[IntArray, ...]) -> None:
+        """Classify the grid nodes at the given index arrays and store their results.
+
+        Parameters
+        ----------
+        indices : tuple of IntArray
+            One equal-length index array per axis.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        coordinates = tuple(
+            values[index] for values, index in zip(axis_values, indices, strict=True)
+        )
+        node_inside, node_score = _classify_slice(
+            region, coordinates, free, fixed, membership_batch_size
+        )
+        inside[indices], score[indices], known[indices] = node_inside, node_score, True
+
+    # Step 1: the coarse grid, with the last node of each axis.
+    coarse = [np.unique(np.r_[np.arange(0, size, coarse_factor), size - 1]) for size in shape]
+    classify_nodes(tuple(grid.ravel() for grid in np.meshgrid(*coarse, indexing="ij")))
+    coarse_inside = inside[np.ix_(*coarse)]
+    # Step 2: coarse cells with differing corner labels, grown by one cell in every direction.
+    cells = tuple(size - 1 for size in coarse_inside.shape)
+    corners = [
+        coarse_inside[
+            tuple(slice(start, start + size) for start, size in zip(offset, cells, strict=True))
+        ]
+        for offset in product((0, 1), repeat=len(shape))
+    ]
+    all_inside = np.logical_and.reduce(corners)
+    mixed = np.logical_or.reduce(corners) & ~all_inside
+    padded = np.pad(mixed, 1)
+    marked = np.zeros(cells, dtype=bool)
+    for offset in product((0, 1, 2), repeat=len(shape)):
+        marked |= padded[
+            tuple(slice(start, start + size) for start, size in zip(offset, cells, strict=True))
+        ]
+    # The cells of each fine node, per axis. A node inside a cell has one cell; a coarse node
+    # between two cells belongs to both, its left and its right cell.
+    right_cell = [
+        np.clip(np.searchsorted(edges, np.arange(size), side="right") - 1, 0, edges.size - 2)
+        for edges, size in zip(coarse, shape, strict=True)
+    ]
+    left_cell = [
+        np.clip(np.searchsorted(edges, np.arange(size), side="left") - 1, 0, edges.size - 2)
+        for edges, size in zip(coarse, shape, strict=True)
+    ]
+
+    def spread(cell_mask: BoolArray) -> BoolArray:
+        """Return the fine nodes that lie in at least one selected coarse cell.
+
+        Parameters
+        ----------
+        cell_mask : BoolArray
+            Selected coarse cells.
+
+        Returns
+        -------
+        BoolArray
+            Mask with the full grid shape.
+        """
+        result = np.zeros(shape, dtype=bool)
+        for choice in product((0, 1), repeat=len(shape)):
+            cells_of_node = [
+                (left_cell if side else right_cell)[axis] for axis, side in enumerate(choice)
+            ]
+            result |= cell_mask[np.ix_(*cells_of_node)]
+        return result
+
+    # Step 3: the fine nodes of the marked cells.
+    classify_nodes(tuple(np.nonzero(spread(marked) & ~known)))
+    # Step 4: every other node takes the common label of its cells, with a NaN score.
+    filled = ~known
+    inside[filled] = spread(all_inside)[filled]
+    return inside.ravel(), score.ravel()
 
 
 def _grid_fractions(
@@ -620,6 +762,7 @@ def plot_candidate_space_2d(
     dimensions: tuple[int, ...] | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> object:
     """Plot the filled region of a two-dimensional candidate-space slice.
@@ -655,6 +798,17 @@ def plot_candidate_space_2d(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory, not the drawn region.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification, default ``None``: every grid node is
+        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
+        first, then only the fine nodes of the coarse cells whose corner labels differ and
+        of the cells next to them; every other node takes the common label of its coarse
+        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
+        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
+        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
+        that changes no coarse corner label is missed, and so is a region that holds no
+        coarse node. Without the option the same limit holds at one fine step. Labels,
+        result signals, and random streams do not change.
     **kwargs : object
         Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the
         fill uses the color ``"C0"``. Without ``alpha``, the fill opacity is 0.25.
@@ -697,24 +851,116 @@ def plot_candidate_space_2d(
     (1,002,001 nodes) and rejects a step below 1/1413, about 0.00071.
     """
 
+    sampled = _sample_slice_2d(
+        region,
+        step_size,
+        fixed_variables,
+        dimensions,
+        maximum_grid_points,
+        membership_batch_size,
+        coarse_factor,
+    )
+    return _draw_slice_2d(axes, sampled, kwargs)
+
+
+_SampledSlice2D = tuple[FloatArray, FloatArray, FloatArray, float] | None
+
+
+def _sample_slice_2d(
+    region: CandidateRegion,
+    step_size: float,
+    fixed_variables: object | None,
+    dimensions: tuple[int, ...] | None,
+    maximum_grid_points: int | None,
+    membership_batch_size: int | None,
+    coarse_factor: int | None = None,
+) -> _SampledSlice2D:
+    """Classify the grid of a two-dimensional slice and prepare its padded contour scores.
+
+    This is the sampling step of :func:`plot_candidate_space_2d`; the parameters have the
+    meaning stated there. The step draws nothing, so its record can be drawn again.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region that supplies labels, scores, and the plot envelope.
+    step_size : float
+        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
+    fixed_variables : object | None
+        Fixed coordinate values with NaN at the two displayed coordinates, or ``None``.
+    dimensions : tuple[int, ...] | None
+        Displayed coordinates in axis order, or ``None``.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, or ``None``.
+    membership_batch_size : int | None
+        Positive rows per membership query, or ``None`` for one query.
+    coarse_factor : int | None
+        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, FloatArray, float] or None
+        Padded horizontal and vertical node values, the padded score grid of shape
+        ``(n_y + 2, n_x + 2)``, and the border value. ``None`` when no grid node is inside.
+
+    Raises
+    ------
+    ValueError
+        As :func:`plot_candidate_space_2d`.
+    TypeError
+        As :func:`plot_candidate_space_2d`.
+    """
     free, fixed = _slice_coordinates(region, 2, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
     fractions = _grid_fractions(step_size, 2, maximum_grid_points)
     batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
     x, y = envelope.interpolate(np.column_stack((fractions, fractions))).T
-    x_grid, y_grid = np.meshgrid(x, y)
-    inside, score = _classify_slice(
-        region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
-    )
+    if coarse_factor is None:
+        x_grid, y_grid = np.meshgrid(x, y)
+        inside, score = _classify_slice(
+            region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
+        )
+    else:
+        factor = validate_integer(coarse_factor, "coarse_factor", minimum=1)
+        inside, score = _classify_coarse_to_fine(region, (x, y), free, fixed, batch_rows, factor)
+        # The refined grid has (x, y) index order; the contour grid has rows of y.
+        inside = inside.reshape(x.size, y.size).T.ravel()
+        score = score.reshape(x.size, y.size).T.ravel()
     if not np.any(inside):
-        return ()
+        return None
     prepared, border = _contour_scores(inside, score)
     padded = np.full((y.size + 2, x.size + 2), border)
-    padded[1:-1, 1:-1] = prepared.reshape(x_grid.shape)
+    padded[1:-1, 1:-1] = prepared.reshape(y.size, x.size)
     # The outside layer repeats the envelope limits, so its cells have zero width.
     x_padded = np.r_[x[0], x, x[-1]]
     y_padded = np.r_[y[0], y, y[-1]]
+    return x_padded, y_padded, padded, border
+
+
+def _draw_slice_2d(axes: Axes, sampled: _SampledSlice2D, kwargs: Mapping[str, object]) -> object:
+    """Fill the zero-level region of a sampled two-dimensional slice.
+
+    This is the drawing step of :func:`plot_candidate_space_2d`.
+
+    Parameters
+    ----------
+    axes : Axes
+        Matplotlib axes that receive the fill.
+    sampled : tuple or None
+        Record of :func:`_sample_slice_2d`.
+    kwargs : Mapping[str, object]
+        Matplotlib ``contourf`` properties, with the defaults of
+        :func:`plot_candidate_space_2d`.
+
+    Returns
+    -------
+    object
+        The filled contour set, or an empty tuple when ``sampled`` is ``None``.
+    """
+    if sampled is None:
+        return ()
+    x_padded, y_padded, padded, border = sampled
     style = dict(cast(dict[str, Any], kwargs))
     if not any(name in style for name in ("colors", "color", "cmap")):
         style["colors"] = "C0"
@@ -731,6 +977,7 @@ def plot_candidate_space_3d(
     dimensions: tuple[int, ...] | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> Poly3DCollection:
     """Plot the closed boundary surface of a three-dimensional candidate-space slice.
@@ -768,6 +1015,19 @@ def plot_candidate_space_3d(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory, not the drawn surface.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification, default ``None``: every grid node is
+        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
+        first, then only the fine nodes of the coarse cells whose corner labels differ and
+        of the cells next to them; every other node takes the common label of its coarse
+        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
+        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
+        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
+        that changes no coarse corner label is missed, and so is a region that holds no
+        coarse node. Without the option the same limit holds at one fine step. Labels,
+        result signals, and random streams do not change.
+        With the option, the one-grid-step vertex bound of the Notes holds only inside the
+        refined cells.
     **kwargs : object
         Matplotlib ``Poly3DCollection`` properties. Supplied face color, edge color, or
         alpha overrides the translucent defaults: face color ``"C0"``, no edges, and
@@ -836,19 +1096,105 @@ def plot_candidate_space_3d(
     (1,030,301 nodes) and rejects a step below 1/124, about 0.0081.
     """
 
+    sampled = _sample_slice_3d(
+        region,
+        step_size,
+        fixed_variables,
+        dimensions,
+        maximum_grid_points,
+        membership_batch_size,
+        coarse_factor,
+    )
+    return _draw_slice_3d(axes, sampled, kwargs)
+
+
+def _sample_slice_3d(
+    region: CandidateRegion,
+    step_size: float,
+    fixed_variables: object | None,
+    dimensions: tuple[int, ...] | None,
+    maximum_grid_points: int | None,
+    membership_batch_size: int | None,
+    coarse_factor: int | None = None,
+) -> tuple[FloatArray, IntArray]:
+    """Classify the grid of a three-dimensional slice and extract its closed surface.
+
+    This is the sampling step of :func:`plot_candidate_space_3d`; the parameters have the
+    meaning stated there. The step draws nothing, so its record can be drawn again.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region that supplies labels, scores, and the plot envelope.
+    step_size : float
+        Grid step as a fraction of each plotted interval, in ``(0, 1]``.
+    fixed_variables : object | None
+        Fixed coordinate values with NaN at the three displayed coordinates, or ``None``.
+    dimensions : tuple[int, ...] | None
+        Displayed coordinates in axis order, or ``None``.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes, or ``None``.
+    membership_batch_size : int | None
+        Positive rows per membership query, or ``None`` for one query.
+    coarse_factor : int | None
+        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
+
+    Returns
+    -------
+    tuple[FloatArray, IntArray]
+        Surface vertices, shape ``(n_vertices, 3)``, and triangle vertex indices, shape
+        ``(n_faces, 3)``, as :func:`_closed_surface` returns them.
+
+    Raises
+    ------
+    ValueError
+        As :func:`plot_candidate_space_3d`.
+    TypeError
+        As :func:`plot_candidate_space_3d`.
+    """
     free, fixed = _slice_coordinates(region, 3, fixed_variables, dimensions)
     # The grid-node cap rejects a request before the envelope and the grid exist.
     fractions = _grid_fractions(step_size, 3, maximum_grid_points)
     batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
     axis_values = envelope.interpolate(np.column_stack((fractions, fractions, fractions))).T
-    grids = np.meshgrid(*axis_values, indexing="ij")
-    inside, score = _classify_slice(
-        region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
-    )
-    vertices, faces = _closed_surface(
-        envelope, fractions, inside.reshape(grids[0].shape), score.reshape(grids[0].shape)
-    )
+    if coarse_factor is None:
+        grids = np.meshgrid(*axis_values, indexing="ij")
+        inside, score = _classify_slice(
+            region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
+        )
+    else:
+        factor = validate_integer(coarse_factor, "coarse_factor", minimum=1)
+        inside, score = _classify_coarse_to_fine(
+            region, tuple(axis_values), free, fixed, batch_rows, factor
+        )
+    shape = (fractions.size,) * 3
+    return _closed_surface(envelope, fractions, inside.reshape(shape), score.reshape(shape))
+
+
+def _draw_slice_3d(
+    axes: Axes, sampled: tuple[FloatArray, IntArray], kwargs: Mapping[str, object]
+) -> Poly3DCollection:
+    """Add the triangle surface of a sampled three-dimensional slice to the axes.
+
+    This is the drawing step of :func:`plot_candidate_space_3d`.
+
+    Parameters
+    ----------
+    axes : Axes
+        Matplotlib three-dimensional axes that receive the surface.
+    sampled : tuple[FloatArray, IntArray]
+        Record of :func:`_sample_slice_3d`.
+    kwargs : Mapping[str, object]
+        Matplotlib ``Poly3DCollection`` properties, with the defaults of
+        :func:`plot_candidate_space_3d`.
+
+    Returns
+    -------
+    mpl_toolkits.mplot3d.art3d.Poly3DCollection
+        The triangle collection added to ``axes``.
+    """
+    vertices, faces = sampled
     style = dict(cast(dict[str, Any], kwargs))
     if "facecolor" not in style and "facecolors" not in style:
         style["facecolors"] = "C0"
@@ -869,6 +1215,7 @@ def plot_region(
     step_size: float | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
@@ -900,6 +1247,10 @@ def plot_region(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification of two- and three-dimensional slices, default
+        ``None`` (every node). See :func:`plot_candidate_space_2d`. It can miss features
+        narrower than ``coarse_factor`` grid steps. A one-dimensional slice ignores it.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -990,6 +1341,7 @@ def plot_region(
             dimensions=dimensions,
             maximum_grid_points=maximum_grid_points,
             membership_batch_size=membership_batch_size,
+            coarse_factor=coarse_factor,
             **style,
         )
     if plot_dimension == 3:
@@ -1002,6 +1354,7 @@ def plot_region(
             dimensions=dimensions,
             maximum_grid_points=maximum_grid_points,
             membership_batch_size=membership_batch_size,
+            coarse_factor=coarse_factor,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
@@ -1157,11 +1510,11 @@ def evaluate_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
+    batch_across_pairs: bool = False,
 ) -> tuple[ProjectionEvaluation, ...]:
     """Evaluate selected projections with configurable sampling and a performance mask.
 
@@ -1222,8 +1575,9 @@ def evaluate_selective_projection(
         labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
         Every physical feasibility column always takes part in the feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Independent ranking policies; disabled requirements are neutral negative infinity.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy; disabled requirements are neutral negative infinity.
+        The physical feasibility label needs no score, so it takes no policy.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -1232,6 +1586,22 @@ def evaluate_selective_projection(
         One lower limit or an array that broadcasts to the data shape.
     physical_feasibility_upper_limit : float | FloatArray
         One upper limit or an array that broadcasts to the data shape.
+    batch_across_pairs : bool, default=False
+        Whether evaluator batches can span pairs. The default samples, evaluates, and
+        classifies one pair at a time, so every pair needs at least one evaluator call. True
+        draws the rows of all pairs first, in pair order, evaluates them in batches of
+        ``maximum_evaluation_batch_size`` rows across pairs, classifies them once, and then
+        splits the rows by pair. The evaluator calls drop from at least one per pair to
+        ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which helps an
+        evaluator with a fixed cost per call. The option requires a row-independent
+        evaluator: the deficits of a row must not depend on the other rows of its batch.
+        Tradeoffs: with ``marker_colors_criterion="random"``, the marker draws follow all
+        sample draws, so the random stream and the markers change. With the default
+        ``"worst"`` and a sampler that only draws from ``rng``, the samples stay the same.
+        The retained metadata of a pair is a row slice of the combined evaluation: known
+        numeric arrays are sliced, ``source_row_indices`` gives the rows of the combined
+        batch, and ``source_evaluation_metadata`` keeps the combined metadata. The rows of
+        all pairs are in memory at once. Supplied ``design_samples`` ignore this option.
 
     maximum_evaluation_batch_size : int
         Hard rows per evaluator call; configured functions must return one row per input design.
@@ -1250,8 +1620,8 @@ def evaluate_selective_projection(
     Raises
     ------
     TypeError
-        If ``retain_full_evidence`` is not a bool, or a scoring policy is neither a
-        ``DeficitScoringPolicy`` nor ``None``.
+        If ``retain_full_evidence`` or ``batch_across_pairs`` is not a bool, or a scoring
+        policy is neither a ``DeficitScoringPolicy`` nor ``None``.
     ValueError
         If ``solution_box`` is not inside ``design_space``, a pair or count is invalid, or
         the total sample count exceeds ``maximum_total_samples``. Also if
@@ -1279,7 +1649,8 @@ def evaluate_selective_projection(
         classify_projection_evaluation,
         evaluate_projection_batches,
         evaluate_projection_pair,
-        projection_row_indices,
+        projection_row_indices_by_pair,
+        projection_samples,
         select_projection_evidence,
     )
 
@@ -1292,12 +1663,12 @@ def evaluate_selective_projection(
         retain_full_evidence,
         maximum_total_samples if design_samples is None else None,
     )
-    for name, policy in (
-        ("performance_scoring", performance_scoring),
-        ("physical_scoring", physical_scoring),
+    if performance_scoring is not None and not isinstance(
+        performance_scoring, DeficitScoringPolicy
     ):
-        if policy is not None and not isinstance(policy, DeficitScoringPolicy):
-            raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+        raise TypeError("performance_scoring must be DeficitScoringPolicy or None")
+    if not isinstance(batch_across_pairs, bool):
+        raise TypeError("batch_across_pairs must be bool")
     generator = np.random.default_rng(rng)
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
@@ -1325,9 +1696,7 @@ def evaluate_selective_projection(
         supplied = as_float_array(design_samples, name="design_samples", ndim=2)
         if supplied.shape[1] != design_space.dimension or np.any(~np.isfinite(supplied)):
             raise ValueError("design_samples must contain finite full-dimensional input rows")
-        source_indices = tuple(
-            projection_row_indices(supplied, solution_box, design_space, pair) for pair in pairs
-        )
+        source_indices = projection_row_indices_by_pair(supplied, solution_box, design_space, pairs)
         if len(supplied) == 0:
             raise ValueError("design_samples must contain at least one input row")
         source_evaluation = evaluate_projection_batches(
@@ -1340,12 +1709,41 @@ def evaluate_selective_projection(
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
-            physical_scoring=physical_scoring,
+            marker_colors_criterion=marker_colors_criterion,
+        )
+    combined = None
+    if design_samples is None and batch_across_pairs:
+        # Draw every pair first, evaluate across pairs, classify once, then split by pair.
+        drawn = [
+            projection_samples(
+                solution_box,
+                design_space,
+                pair,
+                number_samples,
+                generator,
+                sampling_method=sampling_method,
+                sampling_options=sampling_options,
+            )
+            for pair in pairs
+        ]
+        stacked = np.vstack(drawn) if drawn else np.empty((0, design_space.dimension))
+        combined = classify_projection_evaluation(
+            stacked,
+            evaluate_projection_batches(
+                effective_evaluator, stacked, batch_size=maximum_evaluation_batch_size
+            ),
+            generator,
+            requirement_space=requirement_space,
+            performance_active=performance_active,
+            performance_scoring=performance_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
     output: list[ProjectionEvaluation] = []
     for pair_index, pair in enumerate(pairs):
-        if source is None:
+        if combined is not None:
+            rows = np.arange(pair_index * number_samples, (pair_index + 1) * number_samples)
+            projection = select_projection_evidence(combined, rows)
+        elif source is None:
             projection = evaluate_projection_pair(
                 effective_evaluator,
                 solution_box,
@@ -1359,7 +1757,6 @@ def evaluate_selective_projection(
                 requirement_space=requirement_space,
                 performance_active=performance_active,
                 performance_scoring=performance_scoring,
-                physical_scoring=physical_scoring,
                 marker_colors_criterion=marker_colors_criterion,
             )
         else:
@@ -1671,11 +2068,11 @@ def plot_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
+    batch_across_pairs: bool = False,
     columns: int = 2,
     plot_grid: tuple[int, int] | None = None,
     figure: Figure | None = None,
@@ -1718,6 +2115,10 @@ def plot_selective_projection(
         pair, or sample is made. ``None`` removes the cap.
     maximum_evaluation_batch_size : int
         Maximum sample rows passed to an evaluator that processes one design per row per call.
+    batch_across_pairs : bool, default=False
+        Whether evaluator batches can span pairs; see :func:`evaluate_selective_projection`.
+        The option requires a row-independent evaluator and changes the random stream of
+        the ``"random"`` marker criterion.
     retain_full_evidence : bool
         False retains only projected coordinates, labels and scores; raw
         arrays, deficits and configured function metadata are explicitly unavailable.
@@ -1744,8 +2145,9 @@ def plot_selective_projection(
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column. Every
         physical feasibility column always takes part in the feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Independent ranking policies; disabled requirements are neutral negative infinity.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy; disabled requirements are neutral negative infinity.
+        The physical feasibility label needs no score, so it takes no policy.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -1899,11 +2301,11 @@ def plot_selective_projection(
             marker_colors_criterion=marker_colors_criterion,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
-            physical_scoring=physical_scoring,
             performance_measure_lower_limit=performance_measure_lower_limit,
             performance_measure_upper_limit=performance_measure_upper_limit,
             physical_feasibility_lower_limit=physical_feasibility_lower_limit,
             physical_feasibility_upper_limit=physical_feasibility_upper_limit,
+            batch_across_pairs=batch_across_pairs,
         )
         for subplot, projection in zip(axes_flat, projections, strict=False):
             first, second = projection.dimensions
@@ -1948,7 +2350,6 @@ def plot_selective_projection(
             "marker_colors_criterion": marker_colors_criterion,
             "performance_active": performance_active,
             "performance_scoring": performance_scoring,
-            "physical_scoring": physical_scoring,
             "performance_measure_lower_limit": performance_measure_lower_limit,
             "performance_measure_upper_limit": performance_measure_upper_limit,
             "physical_feasibility_lower_limit": physical_feasibility_lower_limit,
@@ -2600,6 +3001,11 @@ def plot_component_evolution(
     initial_options: Mapping[str, Any] | None = None,
     grown_options: Mapping[str, Any] | None = None,
     trimmed_options: Mapping[str, Any] | None = None,
+    step_size: float | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
+    reuse_trimmed_grid: bool = True,
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
@@ -2650,6 +3056,34 @@ def plot_component_evolution(
         Graphics properties for the grown candidate region.
     trimmed_options : Mapping[str, Any] | None
         Graphics properties for the trimmed candidate region.
+    step_size : float | None
+        Grid step of every drawn region, as a fraction of each plotted interval, in
+        ``(0, 1]``. ``None`` selects the :func:`plot_region` default: 0.001 for one or two
+        coordinates (1,002,001 grid nodes in two dimensions) and 0.01 for three coordinates
+        (1,030,301 nodes). A larger step classifies fewer nodes, about ``step_size ** -k``
+        for ``k`` coordinates, so the plot is faster. The tradeoff is resolution: features
+        narrower than the step can be missed, and a curved boundary can move by up to one
+        grid step. Affine boundaries stay exact away from vertices. Labels, result signals,
+        and random streams do not change.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes of one region, default 2,000,000. A larger
+        count raises ``ValueError``; increase ``step_size``. ``None`` removes the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. It changes only time and memory.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification of every two- and three-dimensional region,
+        default ``None`` (every node); see :func:`plot_candidate_space_2d`. It can miss
+        features narrower than ``coarse_factor`` grid steps.
+    reuse_trimmed_grid : bool, default=True
+        Whether a region state reuses the classified grid of the region drawn just before it
+        when both are the same region object. The initial region of iteration ``k`` is the
+        trimmed region of iteration ``k - 1``, which the figure before draws last, so
+        consecutive iterations classify about one region in three less in two and three
+        dimensions.
+        The reuse assumes that ``classify`` returns the same result for the same region and
+        points, as every built-in region does. Pass ``False`` for a region whose
+        classification can change between calls.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
@@ -2699,6 +3133,9 @@ def plot_component_evolution(
 
     For a geometry-only history, retain only the two candidate-region snapshots when running
     optimization, then call ``plot_component_evolution(result, plot_evaluated_points=False)``.
+    For a quick overview of many iterations, pass a coarser grid, for example
+    ``plot_component_evolution(result, step_size=0.004)``: each two-dimensional region then
+    classifies 63,001 grid nodes instead of 1,002,001.
     """
 
     if grid_style not in {"major", "minor", "both"}:
@@ -2707,6 +3144,8 @@ def plot_component_evolution(
         raise ValueError("scatter_point_size must be finite and positive")
     if missing_evidence_policy not in {"error", "partial"}:
         raise ValueError("missing_evidence_policy must be error or partial")
+    if not isinstance(reuse_trimmed_grid, bool):
+        raise TypeError("reuse_trimmed_grid must be bool")
     components = _selected_indices(
         component_indices,
         len(result.component_indices),
@@ -2774,6 +3213,8 @@ def plot_component_evolution(
                 if variable_names is None
                 else tuple(variable_names[index] for index in dimensions)
             )
+            # The region drawn last and its classified grid record.
+            previous_drawn: tuple[CandidateRegion, object] | None = None
             for iteration in iterations:
                 record = result.iterations[iteration]
                 subplot = {"projection": "3d"} if count == 3 else {}
@@ -2801,11 +3242,53 @@ def plot_component_evolution(
                         continue
                     style = {} if supplied is None else dict(supplied)
                     style.setdefault("label", name)
-                    plot_region(
-                        axes,
-                        cast(CandidateRegion, regions[component]),
-                        **style,
-                    )
+                    region = cast(CandidateRegion, regions[component])
+                    dimension = region.bounds.dimension
+                    if dimension not in (2, 3):
+                        plot_region(
+                            axes,
+                            region,
+                            step_size=step_size,
+                            maximum_grid_points=maximum_grid_points,
+                            membership_batch_size=membership_batch_size,
+                            coarse_factor=coarse_factor,
+                            **style,
+                        )
+                        continue
+                    # The two steps of plot_region: classify the grid, then draw the record.
+                    # The default steps are those of plot_region.
+                    sampled: object
+                    if (
+                        reuse_trimmed_grid
+                        and previous_drawn is not None
+                        and previous_drawn[0] is region
+                    ):
+                        sampled = previous_drawn[1]
+                    elif dimension == 2:
+                        sampled = _sample_slice_2d(
+                            region,
+                            0.001 if step_size is None else step_size,
+                            None,
+                            None,
+                            maximum_grid_points,
+                            membership_batch_size,
+                            coarse_factor,
+                        )
+                    else:
+                        sampled = _sample_slice_3d(
+                            region,
+                            0.01 if step_size is None else step_size,
+                            None,
+                            None,
+                            maximum_grid_points,
+                            membership_batch_size,
+                            coarse_factor,
+                        )
+                    if dimension == 2:
+                        _draw_slice_2d(axes, cast(_SampledSlice2D, sampled), style)
+                    else:
+                        _draw_slice_3d(axes, cast(tuple[FloatArray, IntArray], sampled), style)
+                    previous_drawn = (region, sampled)
                 acceptable = record.is_acceptable
                 if (
                     plot_evaluated_points

@@ -180,6 +180,82 @@ def _analytic(samples: np.ndarray) -> DesignEvaluation:
     )
 
 
+def test_cross_pair_batches_keep_the_projection_evidence_with_fewer_calls() -> None:
+    """Batches across pairs give the per-pair samples, labels, and scores in fewer calls.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Three variables give three pairs of 40 rows. With the worst-violation marker, the
+    default sampler draws the same rows in the same order in both modes, and the
+    row-independent model gives the same deficits. A batch size of 100 rows then needs two
+    calls across pairs instead of three calls, one per pair.
+
+    Regression: Cross-pair batching changes projection evidence or still calls the model once
+    per pair.
+    """
+
+    class Model:
+        """Count calls and return a sphere deficit and a linear physical deficit."""
+
+        def __init__(self) -> None:
+            """Start the call counter at zero.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.calls = 0
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return sum(x**2) - 0.5 and x0 - 0.4 for each row.
+
+            Parameters
+            ----------
+            samples : numpy.ndarray, shape (n, 3)
+                Finite design rows.
+
+            Returns
+            -------
+            DesignEvaluation
+                One performance and one physical column per row.
+            """
+            self.calls += 1
+            return DesignEvaluation(
+                np.sum(samples**2, axis=1, keepdims=True) - 0.5, samples[:, :1] - 0.4
+            )
+
+    results = {}
+    calls = {}
+    for batch in (False, True):
+        model = Model()
+        results[batch] = evaluate_selective_projection(
+            model,
+            Box(-0.5 * np.ones(3), 0.5 * np.ones(3)),
+            Box(-np.ones(3), np.ones(3)),
+            number_samples=40,
+            maximum_evaluation_batch_size=100,
+            rng=5,
+            batch_across_pairs=batch,
+        )
+        calls[batch] = model.calls
+    assert calls == {False: 3, True: 2}
+    for single, batched in zip(results[False], results[True], strict=True):
+        assert batched.dimensions == single.dimensions
+        np.testing.assert_array_equal(batched.samples, single.samples)
+        np.testing.assert_array_equal(batched.score, single.score)
+        np.testing.assert_array_equal(batched.is_good, single.is_good)
+        np.testing.assert_array_equal(batched.is_feasible, single.is_feasible)
+        np.testing.assert_array_equal(batched.requirement_violated, single.requirement_violated)
+
+
 def test_invalid_projection_layout_fails_before_evaluation() -> None:
     """Invalid layout controls never trigger expensive model work.
 

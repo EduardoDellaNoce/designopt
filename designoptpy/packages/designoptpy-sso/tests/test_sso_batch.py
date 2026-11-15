@@ -562,6 +562,116 @@ def test_generic_stream_retains_completed_output_before_later_failure() -> None:
     assert any("variant" in note for note in error.__notes__)
 
 
+def test_generic_stream_with_workers_keeps_order_results_and_earliest_failure() -> None:
+    """Worker threads give the serial records in input order and raise the earliest failure.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Each case draws one value from its own copy of the common generator, so every case returns
+    the same value in both modes. The first case sleeps, so a later case finishes first; the
+    records must still arrive in input order. Two cases fail; the earlier one in input order
+    must raise, with its case note.
+
+    Regression: Concurrent cases arrive in completion order or raise a later failure first.
+    """
+    import time
+
+    def runner(
+        *, evaluator: DesignEvaluator | None, rng: np.random.Generator, delay: float, fail: bool
+    ) -> float:
+        """Wait, then draw one value or fail.
+
+        Parameters
+        ----------
+        evaluator : DesignEvaluator | None
+            Controlled design evaluator supplied by batch execution. Unused by this callback.
+        rng : numpy.random.Generator
+            Copy of the common starting generator of this case.
+        delay : float
+            Nonnegative wait in seconds before the draw.
+        fail : bool
+            Whether the case raises a ``RuntimeError`` that names its delay.
+
+        Returns
+        -------
+        float
+            One uniform draw from ``rng``.
+        """
+        del evaluator
+        time.sleep(delay)
+        if fail:
+            raise RuntimeError(f"failure after {delay}")
+        return float(rng.random())
+
+    cases = tuple(
+        BatchCase(f"case{index}", "", {"delay": 0.05 if index == 0 else 0.0, "fail": False})
+        for index in range(4)
+    )
+    serial = [run.result for run in iter_batch(cases, runner, rng=3)]
+    threaded = list(iter_batch(cases, runner, rng=3, workers=3))
+    assert [run.case for run in threaded] == list(cases)
+    assert [run.result for run in threaded] == serial
+    failing = (
+        BatchCase("ok", "", {"delay": 0.0, "fail": False}),
+        BatchCase("slow-failure", "", {"delay": 0.05, "fail": True}),
+        BatchCase("fast-failure", "", {"delay": 0.0, "fail": True}),
+    )
+    stream = iter_batch(failing, runner, rng=3, workers=3)
+    assert next(stream).case.id == "ok"
+    with pytest.raises(RuntimeError, match=r"failure after 0\.05") as caught:
+        next(stream)
+    assert any("slow-failure" in note for note in caught.value.__notes__)
+
+
+def test_typed_stream_with_workers_requires_a_factory_and_matches_serial_runs() -> None:
+    """Parallel SSO cases need their own evaluators and then give the serial results.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    A shared evaluator can keep state, so ``workers=2`` without a factory raises before any
+    model work. With a factory, each case has its own evaluator and generator copy, so the
+    final boxes equal the boxes of the serial run.
+
+    Regression: Parallel SSO cases share one stateful evaluator or change seeded results.
+    """
+    cases = tuple(
+        BatchCase(
+            name,
+            "",
+            {
+                "number_samples": samples,
+                "maximum_exploration_iterations": 2,
+                "maximum_consolidation_iterations": 1,
+            },
+        )
+        for name, samples in (("small", 10), ("large", 20), ("medium", 15))
+    )
+    arguments = (BatchEvaluator(), np.zeros(2), -np.ones(2), np.ones(2))
+    with pytest.raises(ValueError, match="evaluator_factory"):
+        next(iter_batch_sso_stochastic_analysis(cases, *arguments, rng=4, workers=2))
+    serial = batch_sso_stochastic_analysis(cases, *arguments, rng=4)
+    threaded = batch_sso_stochastic_analysis(
+        cases, *arguments, rng=4, workers=2, evaluator_factory=lambda case: BatchEvaluator()
+    )
+    assert threaded.cases == serial.cases
+    for expected, observed in zip(serial.solution_spaces, threaded.solution_spaces, strict=True):
+        np.testing.assert_array_equal(observed.as_array(), expected.as_array())
+
+
 def test_factory_that_ignores_the_case_creates_one_evaluator_per_case() -> None:
     """A factory that does not use case data still creates an isolated evaluator per case.
 
