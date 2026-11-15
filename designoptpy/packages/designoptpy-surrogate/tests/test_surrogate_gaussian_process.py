@@ -1078,6 +1078,72 @@ def test_rational_quadratic_shape_fit_survives_overflowing_scaled_distances() ->
     assert model.used_fallback == (False,)
 
 
+def test_exponential_length_gradient_keeps_distinct_large_offset_designs_apart() -> None:
+    """Two distinct designs near ``1e15`` give a nonzero length gradient and a better fit.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The designs ``1e15`` and ``1e15 + 0.125`` are not standardized. Divided by the length
+    scale 1.11 before subtraction, they round to one point, so a distance formed that way is
+    0 and the exponential factor ``R / r`` gives a zero length gradient. Subtraction before
+    scaling keeps ``r**2 = (0.125 / 1.11)**2``, so the optimizer gets a nonzero gradient and
+    raises the log marginal likelihood from its start.
+
+    Regression: Prevent the shared scaled distances from giving a zero length-scale gradient
+    for distinct designs with a large common offset.
+    """
+    start: list[tuple[float, float]] = []
+
+    def recording_minimize(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> OptimizeResult:
+        """Record the objective and the length gradient at the start, then optimize.
+
+        Parameters
+        ----------
+        objective : Callable[[np.ndarray], float]
+            Negative log marginal likelihood of the optimizer vector.
+        initial : np.ndarray
+            Start vector; its one entry is the logarithm of the length scale.
+        **options : object
+            SciPy controls, including the gradient callable ``jac``.
+
+        Returns
+        -------
+        OptimizeResult
+            ``minimize(objective, initial, **options)``.
+        """
+        jac = cast(Callable[[np.ndarray], np.ndarray], options["jac"])
+        start.append((objective(initial), float(jac(initial)[0])))
+        return minimize(objective, initial, **options)
+
+    model = GaussianProcessSurrogate(
+        kernel="exponential",
+        basis="zero",
+        kernel_candidates=None,
+        basis_candidates=None,
+        standardize=False,
+        length_scale=1.11,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=0.1,
+        optimize_hyperparameters=("length_scale",),
+        optimizer=recording_minimize,
+        fit_failure_action="error",
+    ).fit(np.array([[1e15], [1e15 + 0.125]]), np.array([[0.0], [1.0]]))
+    [(start_value, start_gradient)] = start
+    assert np.isfinite(start_gradient) and start_gradient != 0.0
+    likelihood = model.fitted_log_marginal_likelihood
+    assert likelihood is not None
+    assert likelihood[0] > -start_value + 1.0
+
+
 def test_gradient_free_fit_without_the_unused_gradient_keeps_ordinary_fits() -> None:
     """Skipping the unused gradient of a gradient-free method keeps an ordinary fit unchanged.
 

@@ -1576,6 +1576,80 @@ def test_cascade_warm_start_begins_the_update_at_the_fitted_weights(warm_start: 
     assert same is warm_start
 
 
+def test_cascade_default_update_applies_an_overridden_subclass_fit() -> None:
+    """The default update refits through a subclass override of ``fit``.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The injected optimizer returns zero weights, so the base network predicts the
+    response mean 0. The subclass ``fit`` adds 1 to the standardized output bias, so its
+    network predicts 1. The update must keep that subclass calibration.
+
+    Regression: Prevent the default ``update`` from bypassing an overridden ``fit``.
+    """
+
+    def zero_weights(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        parameters: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Return the zero network as an accepted optimizer result.
+
+        Parameters
+        ----------
+        objective : callable
+            Loss and gradient of the network parameters.
+        parameters : np.ndarray
+            Start parameter vector of the fit.
+        **options : object
+            Ignored SciPy controls.
+
+        Returns
+        -------
+        OptimizeResult
+            ``OptimizeResult(x=0, fun=objective(0)[0], success=True)``.
+        """
+        zero = np.zeros_like(parameters)
+        return OptimizeResult(x=zero, fun=objective(zero)[0], success=True)
+
+    class ShiftedCascade(CascadeForwardSurrogate):
+        """Cascade network whose ``fit`` adds 1 to the standardized output bias."""
+
+        def fit(self, design_samples: np.ndarray, measures: np.ndarray) -> Self:
+            """Fit the base network, then shift its output bias by 1.
+
+            Parameters
+            ----------
+            design_samples : np.ndarray
+                Training designs with one row per sample.
+            measures : np.ndarray
+                Training responses with one row per sample.
+
+            Returns
+            -------
+            Self
+                This fitted, shifted network.
+            """
+            super().fit(design_samples, measures)
+            assert self.output_bias is not None
+            self.output_bias = self.output_bias + 1.0
+            return self
+
+    model = ShiftedCascade(hidden_layer_sizes=(2,), optimizer=zero_weights).fit(
+        np.array([[0.0], [1.0]]), np.array([[0.0], [0.0]])
+    )
+    assert_allclose(model.predict(np.array([[0.5]])).mean, [[1.0]])
+    model.update(np.array([[0.5]]), np.array([[0.0]]))
+    assert_allclose(model.predict(np.array([[0.5]])).mean, [[1.0]])
+
+
 def test_cascade_iteration_limit_keeps_finite_weights_and_records_the_stop() -> None:
     """Two L-BFGS-B iterations stop at the limit; the default policy keeps that network.
 

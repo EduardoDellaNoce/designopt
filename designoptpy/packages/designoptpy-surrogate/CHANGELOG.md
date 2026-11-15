@@ -254,6 +254,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   fallback. Reason: the covariance-plus-gradient step of 150 rows in 6 variables takes 2.1 ms instead of 2.6 ms
   (exponential), 2.4 ms instead of 3.1 ms (Matern 3/2), 2.5 ms instead of 2.8 ms (Matern 5/2), and 5.2 ms instead
   of 5.5 ms (rational quadratic). A whole default family-selection fit of 40 rows changed within the timing noise.
+  Scaling before subtraction loses digits where the coordinates are large compared with their gaps; this is called
+  cancellation. The fit therefore shares `r**2` only when every coordinate has the cancellation ratio
+  `max (|v| + |w|) / (w - v) <= 2**21` over neighboring distinct values `v < w`. The shared `r**2` then agrees with
+  the earlier sum to about 4.7e-10 relative. Otherwise the gradient sums `((x_j - x'_j) / l_j)**2` as before, with the
+  same bits where that sum is finite. Without this check, two unstandardized designs near 1e15 that differ by 0.125
+  had a zero exponential-kernel length gradient, so the optimizer stopped at its start. The ratio grows with the number
+  of rows: of 50 standardized uniform random designs in 6 variables, 49 passed at 150 rows, 30 at 500 rows, and 10 at
+  1000 rows. A design that fails keeps the earlier gradient cost.
 - Result-signal change: the inferred seed of the default `NonlinearSurrogate` model solves the intercept-plus-linear
   least-squares problem once, with every output as a right-hand side, and the linear fallback of an output reuses its
   column. Before, the fit solved one least-squares problem per output. The multi-column solve rounds differently, so the
@@ -303,4 +311,5 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   rows, 2 inputs, and 2 outputs: ten one-row updates took 0.54 s with 27 to 124 iterations each instead of 5.6 s with
   387 to 500. Tradeoff: the loss is not convex, so the network can end in another local minimum and depends on the
   update history; the test error of the measurement was 0.0061 instead of 0.0053. A Generator `rng` does not advance at
-  a warm-started update. `fit` and the `fit_failures` rule do not change.
+  a warm-started update. `fit` and the `fit_failures` rule do not change. The default `update` still refits through
+  `fit`, so a subclass override of `fit` applies; a warm-started `update` does not call `fit`.
