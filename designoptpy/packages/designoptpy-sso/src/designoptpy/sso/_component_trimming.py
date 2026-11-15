@@ -1161,6 +1161,11 @@ class _ProposalCache:
     gave it. ``regions`` retains the objects so their identities cannot be recycled during
     the search.
 
+    Every Boolean row set in a key or a value is stored with one bit per row
+    (:func:`numpy.packbits`), not one byte. The row count is fixed for one search, so the
+    packed bytes identify the row set exactly. This bit packing divides the stored bytes by
+    eight. A hit unpacks the stored masks again.
+
     A stored ``None`` makes the caller build the trial again. A repeated rank-deficient hull
     trial is therefore rejected and counted again, as a repeated shortcut trial counts again.
     Each ranked trial thus adds one to its count, whether it is new or a repeat. The repeat is
@@ -1170,16 +1175,22 @@ class _ProposalCache:
     in several removal orders rarely meet the same state, because each order removes other rows
     first. In a component search of the drone family example (two orders, 10+10 iterations, 300
     samples), 4,810 lookups found no stored proposal, while the stored masks took 853 MB in
-    total. A stored entry only replaces the identical computation, so the setting changes no
-    result.
+    total. With more passes, only the unanchored passes store proposals. An anchored pass
+    starts from a state of an unanchored pass: from its replay state at the step that
+    removed the anchor, or from its first step without a replay. Its later states keep the
+    anchor, so they rarely meet another pass. The entry count is then bounded by orders times
+    steps times components, whatever the number of anchors. In a planar component search
+    (300 samples, 4+3 iterations), anchored entries gave 24 of 138 hits and took two thirds of
+    the stored entries. A stored entry only replaces the identical computation, so these
+    rules change no result.
     """
 
     store_proposals: bool = True
 
-    entries: dict[tuple[int, int, int, bytes, bytes], tuple[BoolArray, tuple[object, ...]]] = field(
-        default_factory=dict
+    entries: dict[tuple[int, int, int, bytes, bytes], tuple[np.ndarray, tuple[object, ...]]] = (
+        field(default_factory=dict)
     )
-    memberships: dict[tuple[int, int, bytes], tuple[BoolArray | None, bool]] = field(
+    memberships: dict[tuple[int, int, bytes], tuple[np.ndarray | None, bool]] = field(
         default_factory=dict
     )
     regions: dict[int, CandidateRegion] = field(default_factory=dict)
@@ -1241,9 +1252,15 @@ def _trial_membership(
     trial_membership = getattr(region, "trial_membership", None)
     if shortcut_membership is None and trial_membership is None:
         return None, False
-    key = (id(region), component, labels.tobytes())
+    # The cache stores one bit per row (see _ProposalCache).
+    key = (id(region), component, np.packbits(labels).tobytes())
     if cache is not None and key in cache.memberships:
-        return cache.memberships[key]
+        packed, from_shortcut = cache.memberships[key]
+        if packed is None:
+            return None, from_shortcut
+        stored = np.unpackbits(packed, count=local.shape[0]).astype(bool)
+        stored.flags.writeable = False
+        return stored, from_shortcut
     name = "shortcut_trial_membership"
     raw_membership = None if shortcut_membership is None else shortcut_membership(local, labels)
     if raw_membership is None and trial_membership is not None:
@@ -1258,11 +1275,14 @@ def _trial_membership(
         # the stored result of this trial when the region writes the next result into it.
         membership = _binary_labels(raw_membership, local.shape[0], name).copy()
         membership.flags.writeable = False
-    result = membership, membership is not None and name == "shortcut_trial_membership"
+    from_shortcut = membership is not None and name == "shortcut_trial_membership"
     if cache is not None:
-        cache.memberships[key] = result
+        cache.memberships[key] = (
+            None if membership is None else np.packbits(membership),
+            from_shortcut,
+        )
         cache.regions[id(region)] = region
-    return result
+    return membership, from_shortcut
 
 
 def _product_measures(
@@ -1748,12 +1768,13 @@ def _component_trim_pass(
                 key = None
                 stored = None
                 if exact_masks and proposal_cache is not None and proposal_cache.store_proposals:
+                    # The cache stores one bit per row (see _ProposalCache).
                     key = (
                         id(region),
                         component,
                         int(remove_index),
-                        inside_component[:, component].tobytes(),
-                        (combined_inside & viable).tobytes(),
+                        np.packbits(inside_component[:, component]).tobytes(),
+                        np.packbits(combined_inside & viable).tobytes(),
                     )
                     stored = proposal_cache.entries.get(key)
                 if stored is None:
@@ -1764,11 +1785,19 @@ def _component_trim_pass(
                         combined_inside & viable,
                         int(remove_index),
                     )
-                    if key is not None and proposal_cache is not None:
-                        proposal_cache.entries[key] = removal_masks, payloads
+                    # Only unanchored passes store proposals. An anchored pass starts from
+                    # their states, and its later states rarely meet another pass.
+                    if key is not None and proposal_cache is not None and anchor is None:
+                        proposal_cache.entries[key] = (
+                            np.packbits(removal_masks, axis=0),
+                            payloads,
+                        )
                         proposal_cache.regions[id(region)] = region
                 else:
-                    removal_masks, payloads = stored
+                    packed_masks, payloads = stored
+                    removal_masks = np.unpackbits(
+                        packed_masks, axis=0, count=points.shape[0]
+                    ).astype(bool)
             except (TrimmingGeometryUnavailableError, GeometryUnavailableError) as error:
                 work.propose_seconds += perf_counter() - start
                 # Preserve this component. Other components can still offer
