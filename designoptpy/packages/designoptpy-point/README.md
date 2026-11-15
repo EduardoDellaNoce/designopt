@@ -543,6 +543,16 @@ Shared behavior:
 - The population methods keep no witness of their own, so the accounting boundary compares every recorded observation of the returned design.
   Their verdicts must agree. Otherwise the final check queries the constraints again. See [callback accounting](#callback-accounting-and-budgets).
 
+Exact-design reuse (`reuse_evaluated_designs`, default False):
+
+- Differential evolution, the genetic algorithm, and particle swarm accept the option. With it, one store per run maps the exact bits of each evaluated design to its first observation.
+- Each evaluation call then receives only the new distinct rows. The other rows take the stored merit and constraint excess.
+  On integer and mixed-integer domains, projection rounds many trial designs onto designs that the run already evaluated, so the saving can reach most rows of the late generations.
+- The iteration records mark each reused row (`evaluation_is_reused`) and name its original observation (`evaluation_origin`: generation and row; generation 0 is the initial population).
+  `PopulationOptimizationResult.reused_design_rows` counts the served rows.
+- Contract: deterministic, row-independent callbacks and a row-independent scalarization policy. The callbacks receive smaller batches in another composition.
+- Tradeoff: a run under an evaluation budget can continue further and return another result. Memory grows with the number of distinct designs. The random stream does not change.
+
 Result signals of the four population methods:
 
 - `status` names only the reason why the run stopped. `feasible` reports whether the returned design satisfies the constraints.
