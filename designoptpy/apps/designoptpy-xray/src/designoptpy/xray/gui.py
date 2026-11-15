@@ -2925,13 +2925,16 @@ class XRayController:
         """
         return self._window is not None and self._window.single_projection_view()
 
-    def _on_grid_changed(self, rows: int, columns: int) -> None:
+    def _on_grid_changed(self, rows: int, columns: int, resized: bool) -> None:
         """Place the tiles on the grid that a shown window chose for its panel size.
 
         Parameters
         ----------
         rows, columns : int
             Positive grid shape. The grid holds every projection.
+        resized : bool
+            True when the visible canvas changes size right after this report. Its resize
+            event then places the tiles at the new size.
 
         Returns
         -------
@@ -2942,12 +2945,16 @@ class XRayController:
         -----
         A narrow panel uses fewer columns of readable tiles, and a short panel uses more columns,
         so the tiles stay as large as the panel allows. The canvas size usually changes with the
-        grid, and its resize event redraws. The method also requests a redraw for an unchanged
+        grid, and its resize event places the tiles and redraws, so the method stores only the
+        shape. For an unchanged size, or a hidden canvas, the method places the tiles and
+        requests a redraw itself. One layout pass therefore runs per grid change, at the final
         size. Until that draw finishes, the render stamp stays suspended, as after any resize.
         """
         if self._closed or (rows, columns) == self._grid_shape:
             return
         self._grid_shape = (rows, columns)
+        if resized:
+            return
         self._on_canvas_resized(None)
         cast(Any, self.figure.canvas).draw_idle()
 

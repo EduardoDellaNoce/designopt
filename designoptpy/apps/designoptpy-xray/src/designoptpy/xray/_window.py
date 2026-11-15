@@ -36,6 +36,7 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QRect,
+    QSize,
     Qt,
     QThread,
     QTimer,
@@ -1216,8 +1217,10 @@ class _ProjectionArea(QScrollArea):
     maximum_columns : int
         Positive largest number of columns of the automatic rules, from the domain setting.
     report_grid : callable
-        Function that receives the rows and the columns before the canvas changes size. The
-        controller places the axes with them.
+        Function that receives the rows, the columns, and whether the canvas changes size,
+        before the canvas changes size. The controller places the axes with them. A visible
+        canvas that changes size sends its own resize event, which places the axes again at the
+        new size, so the controller then needs no layout pass of its own.
 
     Notes
     -----
@@ -1233,7 +1236,7 @@ class _ProjectionArea(QScrollArea):
         canvas: FigureCanvasQTAgg,
         tiles: int,
         maximum_columns: int,
-        report_grid: Callable[[int, int], None],
+        report_grid: Callable[[int, int, bool], None],
     ) -> None:
         """Store the grid limits, show the canvas, and create the resize timer.
 
@@ -1425,12 +1428,15 @@ class _ProjectionArea(QScrollArea):
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self._columns, self._side = columns, side
-        self._report_grid(rows, columns)
         canvas_width = side * columns
         if self._focus is not None:
             # The single-projection view fills the panel width, so its tile is wider than tall.
             canvas_width = max(width, side)
-        self._canvas.setFixedSize(max(int(canvas_width), 1), max(int(side * rows), 1))
+        size = QSize(max(int(canvas_width), 1), max(int(side * rows), 1))
+        # Qt delivers the resize event of a hidden canvas only when it is shown.
+        resized = self._canvas.isVisible() and size != self._canvas.size()
+        self._report_grid(rows, columns, resized)
+        self._canvas.setFixedSize(size)
         if self._focus is not None:
             self.verticalScrollBar().setValue(int(self._focus // max(columns, 1) * side))
 
@@ -1527,7 +1533,7 @@ class XRayWindow(QMainWindow):
     color_edited = Signal(int, object)
     samples_edited = Signal(str)
     save_path_edited = Signal(str)
-    grid_changed = Signal(int, int)
+    grid_changed = Signal(int, int, bool)
     matrix_view_requested = Signal(bool)
     marker_scale_changed = Signal(object)
     revert_requested = Signal()
