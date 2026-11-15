@@ -601,8 +601,9 @@ class _SearchMemo:
     variant-index tuples for common designs and canonical assignment labels for subproblems.
     A certified-infeasible group is also kept in minimal form: adding regions cannot enlarge an
     intersection, so every superset of a failed group is infeasible too. Bounded search misses
-    are not proofs and are never stored, so a later query searches again. A new memo starts with
-    every call, so a changed problem never meets an obsolete answer.
+    are not proofs and are never stored here, so a later query searches again; the opt-in miss
+    reuse of the subset search keeps them in a separate record. A new memo starts with every
+    call, so a changed problem never meets an obsolete answer.
 
     Attributes
     ----------
