@@ -1051,12 +1051,14 @@ class FixedVariableDesignData(ImmutableArrayRecord):
     component_indices: tuple[IntArray, ...]
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class FixedVariableMapping:
     """Expose free design variables and restore fixed values before calling the underlying mapping.
 
     The full design preserves original column positions while callers supply only the free
-    columns.
+    columns. The mapping is frozen: a field cannot be reassigned after construction, and the
+    stored index and value vectors are read-only copies. The construction checks and the free
+    indices computed from them therefore hold for every call.
 
     Parameters
     ----------
@@ -1082,6 +1084,7 @@ class FixedVariableMapping:
     n_dimension: int
     fixed_indices: ArrayLike
     fixed_values: ArrayLike
+    _free_indices: IntArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate the full design width and the fixed-variable indices and values.
@@ -1092,15 +1095,16 @@ class FixedVariableMapping:
         Returns
         -------
         None
-            The method stores integer index and real value vectors of equal length. Invalid
-            widths, repeated or out-of-range indices, and nonfinite values raise
-            ``ValueError``.
+            The method stores read-only copies of the integer index and real value vectors,
+            and the sorted free indices. Invalid widths, repeated or out-of-range indices, and
+            nonfinite values raise ``ValueError``.
 
         Notes
         -----
         ``n_dimension`` must be a positive non-Boolean integer. Distinct indices start at zero.
-        Each fixed value restores one full-design column before evaluation. Validators can
-        reuse input storage; this method does not make immutable snapshots.
+        Each fixed value restores one full-design column before evaluation. The copies keep a
+        later write into the caller's input arrays from changing the mapping. The free indices
+        depend only on these fields, so they are computed once here instead of in each batch.
         """
         if (
             isinstance(self.n_dimension, (bool, np.bool_))
@@ -1114,8 +1118,13 @@ class FixedVariableMapping:
             raise ValueError("fixed indices are outside the full design dimension")
         if np.unique(indices).size != indices.size:
             raise ValueError("fixed indices must be unique")
-        self.fixed_indices = indices
-        self.fixed_values = values
+        free = np.asarray(
+            np.setdiff1d(np.arange(self.n_dimension, dtype=np.int64), indices, assume_unique=True),
+            dtype=np.int64,
+        )
+        object.__setattr__(self, "fixed_indices", read_only_array(indices))
+        object.__setattr__(self, "fixed_values", read_only_array(values))
+        object.__setattr__(self, "_free_indices", read_only_array(free))
 
     @property
     def free_indices(self) -> IntArray:
@@ -1126,19 +1135,11 @@ class FixedVariableMapping:
         Returns
         -------
         numpy.ndarray
-            One-dimensional integer array containing every non-fixed index in ascending
-            order.
+            New one-dimensional integer array containing every non-fixed index in ascending
+            order. Writes into it do not change the mapping.
         """
 
-        fixed_indices = cast(IntArray, self.fixed_indices)
-        return np.asarray(
-            np.setdiff1d(
-                np.arange(self.n_dimension, dtype=np.int64),
-                fixed_indices,
-                assume_unique=True,
-            ),
-            dtype=np.int64,
-        )
+        return self._free_indices.copy()
 
     def expand(self, design_sample: FloatArray) -> FloatArray:
         """Insert fixed values into the free-variable samples to reconstruct complete designs.
@@ -1161,10 +1162,10 @@ class FixedVariableMapping:
         """
 
         samples = as_samples(design_sample)
-        if samples.shape[1] != self.free_indices.size:
+        if samples.shape[1] != self._free_indices.size:
             raise ValueError("sample width does not match the number of free variables")
         full = np.empty((samples.shape[0], self.n_dimension), dtype=np.float64)
-        full[:, self.free_indices] = samples
+        full[:, self._free_indices] = samples
         full[:, cast(IntArray, self.fixed_indices)] = np.asarray(self.fixed_values)
         return full
 
@@ -1214,7 +1215,7 @@ class FixedVariableMapping:
 
         lower_array = as_vector(lower, name="lower", size=self.n_dimension)
         upper_array = as_vector(upper, name="upper", size=self.n_dimension)
-        return lower_array[self.free_indices], upper_array[self.free_indices]
+        return lower_array[self._free_indices], upper_array[self._free_indices]
 
     @classmethod
     def from_mask(
@@ -1299,10 +1300,10 @@ class FixedVariableMapping:
             """
             if value is None or np.asarray(value).size == 0:
                 return None
-            return as_vector(value, name=name, size=self.n_dimension)[self.free_indices]
+            return as_vector(value, name=name, size=self.n_dimension)[self._free_indices]
 
         forward = np.full(self.n_dimension, -1, dtype=np.int64)
-        forward[self.free_indices] = np.arange(self.free_indices.size, dtype=np.int64)
+        forward[self._free_indices] = np.arange(self._free_indices.size, dtype=np.int64)
         transformed_components: list[IntArray] = []
         for component in component_indices:
             indices = _index_vector(component, "component_indices")

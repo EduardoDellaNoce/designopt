@@ -214,8 +214,9 @@ Each function has its own parameter payload, and metadata from both calls is ret
 - The class documentation gives the recipe for the box of the training rows that meet every requirement.
 - The box screens the prediction range. It does not certify accuracy.
 
-`CallableMapping` and `SurrogateMapping` are frozen.
+`CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.
+`FixedVariableMapping` stores read-only copies of its index and value vectors and computes its free indices once.
 They do not copy supplied functions, models, or parameter objects.
 A change to such a mutable object changes later responses.
 

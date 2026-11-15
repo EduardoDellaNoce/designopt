@@ -85,3 +85,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the outputs equal the separate pass only for a deterministic function. The call order changes, the first stage passes
   `y + 0.0` (a stored `-0.0` arrives as `+0.0`) and a NumPy float time, and a nonreal output raises during the integration.
   The default keeps the separate pass.
+- `FixedVariableMapping` is frozen. Before, a caller could reassign `mapping`, `n_dimension`, `fixed_indices`, or `fixed_values`
+  after construction without a new check, and a later write into the caller's index or value array changed the mapping.
+  Now a reassignment raises `dataclasses.FrozenInstanceError`, and the mapping stores read-only copies of the index and value vectors.
+  The free indices depend only on these fields, so the mapping computes them once at construction instead of twice per batch.
+  `free_indices` still returns a new array. For a one-row batch, `expand` takes 8 us instead of 67 us.
+  Results do not change. Create a new mapping to change the fixed variables.

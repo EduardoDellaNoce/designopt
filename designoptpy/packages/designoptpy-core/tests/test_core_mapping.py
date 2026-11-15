@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import FrozenInstanceError, dataclass
 from typing import Never, cast
 
 import numpy as np
@@ -376,6 +376,37 @@ def test_fixed_mapping_reconstructs_columns() -> None:
     fixed = FixedVariableMapping(mapping, 4, [1, 3], [10.0, 20.0])
     result = fixed.response(np.array([[1.0, 2.0], [3.0, 4.0]]))
     assert_allclose(result.performance, [[1.0, 10.0, 2.0, 20.0], [3.0, 10.0, 4.0, 20.0]])
+
+
+def test_fixed_mapping_keeps_its_validated_columns_after_input_changes() -> None:
+    """Check that a fixed-variable mapping cannot change after its construction checks.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The caller later writes into its own index and value arrays. The mapping holds copies, so
+    the free columns stay ``[0, 2]`` and the fixed values stay 10 and 20. Field reassignment
+    raises, so the computed free indices cannot become stale.
+
+    Regression: The free indices and fixed values must stay those checked at construction.
+    """
+    indices = np.array([1, 3])
+    values = np.array([10.0, 20.0])
+    fixed = FixedVariableMapping(
+        CallableMapping(lambda sample: sample, parameter_mode="omit"), 4, indices, values
+    )
+    indices[0] = 0
+    values[0] = -1.0
+    assert_array_equal(fixed.free_indices, [0, 2])
+    assert_allclose(fixed.expand(np.array([[1.0, 2.0]])), [[1.0, 10.0, 2.0, 20.0]])
+    with pytest.raises(FrozenInstanceError):
+        fixed.n_dimension = 3  # type: ignore[misc]
 
 
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
