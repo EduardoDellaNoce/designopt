@@ -630,6 +630,8 @@ Trial copies for box and hull regions:
 
 - Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 - Built-in box and hull regions report the exact trial membership with `trial_membership` instead, so their proposals are ranked without a trial copy.
+  For a built-in hull, the search builds that trial copy once, reads its labels, and keeps it with the best offers.
+  When such an offer is selected, its copy is the update, so the selected cut costs no second fit.
 - A full hull trial costs two fits: one fit of the kept rows restricts the prior inside evidence, and one fit of the merged rows gives the membership.
 - By default (`fast_trial_membership=False`), every hull trial runs both fits.
   A trial fit that fails therefore always drops its proposal and makes the search incomplete, also when another component wins.

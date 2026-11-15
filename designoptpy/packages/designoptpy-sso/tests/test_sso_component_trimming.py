@@ -2279,8 +2279,8 @@ def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
     Parameters
     ----------
     monkeypatch : pytest.MonkeyPatch
-        Wraps ``ConvexHullRegion.trial_membership`` with a recorder and restores it after
-        the test.
+        Wraps ``ConvexHullRegion.apply_trimming`` with a recorder and restores it after the
+        test.
 
     Returns
     -------
@@ -2291,38 +2291,48 @@ def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
     -----
     Thirty seeded rows in four coordinates are trimmed by two 2-D hull components in one
     removal order. Several proposals of the pass retain the same labels of one region, so
-    their trials repeat. The recorder keys each call by the region object and the labels. Each
-    key must occur once.
+    their trials repeat. The recorder keys each trial fit (``trial=True``) by the region object
+    and the labels. Each key must occur once.
 
     Regression: Prevents single passes in one removal order from running a repeated hull trial
     again, without the membership cache of the other pass modes.
     """
     calls: list[tuple[int, bytes]] = []
-    original = ConvexHullRegion.trial_membership
+    original = ConvexHullRegion.apply_trimming
 
     def recorded(
-        self: ConvexHullRegion, samples: ArrayLike, is_inside: ArrayLike
-    ) -> BoolArray | None:
-        """Record the region and the labels of one trial, then run the trial.
+        self: ConvexHullRegion,
+        samples: ArrayLike,
+        is_inside: ArrayLike,
+        information: Sequence[object],
+        *,
+        trial: bool = False,
+    ) -> ConvexHullRegion:
+        """Record the region and the labels of one trial fit, then run the update.
 
         Parameters
         ----------
         self : ConvexHullRegion
-            Region of the trial.
+            Region of the update.
         samples : array_like, shape (n_samples, 2)
-            Trial rows in component coordinates.
+            Update rows in component coordinates.
         is_inside : array_like, shape (n_samples,)
-            Trial labels.
+            Update labels.
+        information : sequence of object
+            Proposal descriptions, passed on unchanged.
+        trial : bool, default=False
+            True for a trial fit, which the recorder records.
 
         Returns
         -------
-        BoolArray or None
+        ConvexHullRegion
             The result of the original method.
         """
-        calls.append((id(self), np.asarray(is_inside, dtype=bool).tobytes()))
-        return original(self, samples, is_inside)
+        if trial:
+            calls.append((id(self), np.asarray(is_inside, dtype=bool).tobytes()))
+        return original(self, samples, is_inside, information, trial=trial)
 
-    monkeypatch.setattr(ConvexHullRegion, "trial_membership", recorded)
+    monkeypatch.setattr(ConvexHullRegion, "apply_trimming", recorded)
     rng = np.random.default_rng(1)
     samples = rng.uniform(-1.0, 1.0, (30, 4))
     viable = np.sum(samples**2, axis=1) <= 1.5
