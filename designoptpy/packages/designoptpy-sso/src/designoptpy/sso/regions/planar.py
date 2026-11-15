@@ -860,6 +860,16 @@ class PlanarRegion(ImmutableArrayRecord):
         favor shape rows.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
+    move_witnesses_with_growth : bool
+        If true, :meth:`expanded` moves each stored non-redundancy witness with the anchor of
+        its cut instead of discarding it. The default false keeps the reference policy: the
+        first detailed check after growth starts without witnesses, so every cut enters its
+        linear programs. With plane-direction growth a moved witness usually still holds, and
+        that check then solves programs mainly for the new cuts. Every moved point is tested
+        again before it keeps a cut, so in exact arithmetic the retained cuts are the same.
+        Tradeoff: in floating-point arithmetic a cut within rounding of redundancy can stay
+        where a linear program would remove it, and later checks solve other programs. Cut
+        counts, evidence, and seeded later iterations can then differ at rounding level.
 
     Notes
     -----
@@ -869,7 +879,8 @@ class PlanarRegion(ImmutableArrayRecord):
     and is not compared. The next update passes the witnesses back, so a detailed check
     solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
     Each witness is checked again before use, so in exact arithmetic the state changes only
-    the run time, not the results.
+    the run time, not the results. Growth discards the witnesses, unless
+    ``move_witnesses_with_growth`` is true.
     Coordinate-bound optima are also retained after a sampling-box solve, so later updates
     can keep bounds with feasible optima. ``dataclasses.replace`` and the other construction
     routes start without witnesses or coordinate-bound optima.
@@ -895,6 +906,7 @@ class PlanarRegion(ImmutableArrayRecord):
     redundancy_check_count: int = 0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     shape_definition: str = "none"
+    move_witnesses_with_growth: bool = False
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
@@ -961,6 +973,7 @@ class PlanarRegion(ImmutableArrayRecord):
             "check_duplicate_points_update",
             "perform_detailed_redundancy_check",
             "compute_variant_score",
+            "move_witnesses_with_growth",
         ):
             object.__setattr__(self, name, _binary_logical(getattr(self, name), name))
         normalized_growth = self.growth_direction_type.casefold().replace("_", "-")
@@ -1794,7 +1807,10 @@ class PlanarRegion(ImmutableArrayRecord):
 
         A moved cut that retains the whole domain is dropped. With
         ``check_redundant_trimming_growth``, cuts with exactly equal unit normals then keep only
-        the strictest one. Growth runs no detailed linear-program check.
+        the strictest one. Growth runs no detailed linear-program check. The grown region keeps
+        no non-redundancy witness by default. With ``move_witnesses_with_growth``, each witness
+        moves by the unit-domain displacement of its anchor and stays aligned with the
+        retained cuts (see :meth:`_moved_witnesses`).
 
         With ``plane-direction``, retained anchors that need no domain clipping move every
         plane outward by the full step. Moving each old coordinate-bound optimum along its
@@ -1867,13 +1883,25 @@ class PlanarRegion(ImmutableArrayRecord):
         full_plane_growth = self.growth_direction_type == "plane-direction" and not np.any(
             clipped_anchor[np.asarray(keep_cut, dtype=bool)]
         )
-        # Moved cuts are new half-spaces, so earlier witnesses do not apply to them.
+        # By default the moved cuts start without witnesses. With move_witnesses_with_growth,
+        # each witness moves by the displacement of its anchor; the next detailed check tests
+        # every moved point again before it keeps a cut.
         witnesses: tuple[FloatArray | None, ...] = ()
+        if self.move_witnesses_with_growth and self._redundancy_witnesses:
+            witnesses = tuple(
+                witness
+                for witness, keep in zip(
+                    self._moved_witnesses(clipped_anchor_unit - anchor_unit), keep_cut, strict=True
+                )
+                if keep
+            )
         check_count = self.redundancy_check_count
         if self.check_redundant_trimming_growth and len(grown) > 1:
             # Growth applies only the exact equal-normal rule. The detailed proof and its
             # cadence wait for an update that adds cuts.
-            grown, witnesses = prune_planar_cuts(grown, self.bounds, detailed=False)
+            grown, witnesses = prune_planar_cuts(
+                grown, self.bounds, detailed=False, witnesses=witnesses or None
+            )
         earlier = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if self.definition is None
@@ -1927,6 +1955,46 @@ class PlanarRegion(ImmutableArrayRecord):
                 region, "_sampling_points", read_only_array(optima, dtype=np.float64)
             )
         return region
+
+    def _moved_witnesses(self, displacement: FloatArray) -> tuple[FloatArray | None, ...]:
+        """Return the stored non-redundancy witnesses moved with the anchors of their cuts.
+
+        Parameters
+        ----------
+        displacement : FloatArray, shape (n_cuts, dimension)
+            Unit-domain displacement of each anchor of this region during growth, after the
+            anchor was clipped to the domain.
+
+        Returns
+        -------
+        tuple of FloatArray or None
+            One entry per cut of this region. A witness moves by the displacement of its
+            anchor in unit-domain coordinates and is clipped to the domain; the result is a
+            read-only design point. None stays None.
+
+        Notes
+        -----
+        Plane-direction growth moves each plane outward by ``growth_rate`` along its unit
+        normal ``n_i`` in unit-domain coordinates. A witness that moves with its anchor keeps
+        its projection relative to its own plane. Its slack to another plane ``j`` grows by
+        ``growth_rate * (1 - n_j @ n_i)``, which is not negative for unit normals. So a moved
+        witness stays a witness when no anchor is clipped. A clipped anchor, a clipped
+        witness, or away-from-center growth can break this property. The next detailed check
+        tests every point again (see :func:`prune_planar_cuts`), so a point that fails costs
+        only the linear program that the cut would need without it.
+        """
+        present = [witness is not None for witness in self._redundancy_witnesses]
+        if not any(present):
+            return tuple(None for _ in present)
+        stacked = np.vstack(
+            [witness for witness in self._redundancy_witnesses if witness is not None]
+        )
+        shift = displacement[np.asarray(present, dtype=bool)]
+        unit = np.clip(self.bounds.unit_coordinates(stacked) + shift, 0.0, 1.0)
+        points = self.bounds.interpolate(unit)
+        points.setflags(write=False)
+        moved = iter(points)
+        return tuple(next(moved) if has_witness else None for has_witness in present)
 
     def convex_hull(
         self,
@@ -2394,9 +2462,7 @@ def planar_trimming_candidates(
             with np.errstate(over="ignore", invalid="ignore"):
                 magnitude = np.abs(distance) @ np.abs(coefficients).T
             allowance: FloatArray | float = (
-                planar_rounding_factor(points.shape[1])
-                * np.finfo(float).eps
-                * magnitude[limiting]
+                planar_rounding_factor(points.shape[1]) * np.finfo(float).eps * magnitude[limiting]
             )
         else:
             allowance = float(tolerance)

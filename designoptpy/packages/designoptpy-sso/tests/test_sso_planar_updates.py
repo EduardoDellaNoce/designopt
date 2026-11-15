@@ -13,6 +13,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
+from scipy.optimize import linprog
 
 from designoptpy.core.geometry import Box
 from designoptpy.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
@@ -304,3 +305,92 @@ def test_shifted_masks_preserve_unavailable_tolerance_arithmetic() -> None:
             trimming_slack=1.0,
             membership_tolerance=1.5e308,
         )
+
+
+def _octagon_cuts(radius: float) -> tuple[PlanarCut, ...]:
+    """Return eight cuts tangent to a circle around the center of the unit square.
+
+    Parameters
+    ----------
+    radius : float
+        Distance of each plane from the point ``(0.5, 0.5)``, in ``(0, 0.5)``.
+
+    Returns
+    -------
+    tuple of PlanarCut
+        Cuts with outward directions at the angles ``k * pi / 4``; each keeps the center.
+    """
+    angles = np.arange(8) * np.pi / 4
+    outward = np.column_stack((np.cos(angles), np.sin(angles)))
+    return tuple(PlanarCut(0.5 + radius * row, -row, np.ones(2)) for row in outward)
+
+
+def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solver_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Witnesses moved with growth keep the same cuts and shrink the next detailed check.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its constraint rows, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the retained cuts and the solver rows of both settings of
+        ``move_witnesses_with_growth``.
+
+    Notes
+    -----
+    The octagon needs every cut. Plane-direction growth moves each plane outward by the same
+    step, so a witness moved with its anchor keeps its own projection and gains slack to the
+    other planes. The added cut lies beyond every octagon vertex and every moved witness, so it
+    is redundant and excludes no witness. With moved witnesses only the added cut enters a
+    linear program: one program with the eight other cuts as rows. Without them, every cut
+    enters the joint programs, each with the other cuts as rows.
+
+    Regression: Prevents growth from discarding the witnesses under the option, and prevents
+    the moved witnesses from changing the cuts that the check keeps.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    angle = np.pi / 8
+    outward = np.array([np.cos(angle), np.sin(angle)])
+    added = PlanarCut(0.5 + 0.42 * outward, -outward, np.ones(2))
+    rows: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Record the constraint rows of one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        constraints = kwargs.get("A_ub")
+        rows.append(0 if constraints is None else int(constraints.shape[0]))  # type: ignore[attr-defined]
+        return solver(*args, **kwargs)  # type: ignore[arg-type]
+
+    retained: dict[bool, np.ndarray] = {}
+    solver_rows: dict[bool, int] = {}
+    for move in (False, True):
+        region = PlanarRegion(
+            domain, check_redundancy_cadence=1, move_witnesses_with_growth=move
+        ).generated(domain.as_array(), envelope=domain)
+        grown = region.updated(_octagon_cuts(0.3)).expanded(0.02)
+        rows.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            checked = grown.updated((added,))
+        retained[move] = np.stack([cut.anchor for cut in checked.cuts])
+        solver_rows[move] = sum(rows)
+        np.testing.assert_array_equal(retained[move], np.stack([cut.anchor for cut in grown.cuts]))
+    np.testing.assert_array_equal(retained[True], retained[False])
+    assert solver_rows[True] == 8
+    assert solver_rows[False] > solver_rows[True]

@@ -244,3 +244,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, each access divided `inward_normal` by `normalization` and returned a new writable array.
   The values are the same. Membership queries, trimming proposals, and growth read the direction of every cut in every call,
   so they no longer divide and allocate again. A caller that needs a writable array copies it.
+- Add `PlanarRegion.move_witnesses_with_growth`, default false.
+  With true, `expanded` moves each stored non-redundancy witness by the unit-domain displacement of its anchor instead of discarding it.
+  Under plane-direction growth the moved point keeps its distance to its own plane and gains slack to the other planes, so it usually still holds.
+  The next detailed check tests every moved point again and solves linear programs mainly for the new cuts.
+  The default keeps the earlier results. Tradeoff: the retained cuts are the same in exact arithmetic, but a cut within rounding of redundancy
+  can stay where a linear program would remove it, so cut counts, evidence, and seeded later iterations can differ at rounding level.
+  Measured (growth plus one detailed check, median): 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms; 30 cuts in 3 coordinates, 25 to 18 ms.
