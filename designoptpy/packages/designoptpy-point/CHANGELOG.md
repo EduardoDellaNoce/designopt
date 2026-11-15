@@ -204,8 +204,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - New option `GoldenSectionOptions.reuse_bracket_point` (default False).
   Before, sectioning always evaluated two new interior samples and ignored the interior middle sample of the bracket.
   With the option, the middle sample is one sectioning point and one new sample divides the larger subinterval at the golden fraction, one objective call fewer per search.
-  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1076 objective rows and quasi-Newton from 564 to 532.
-  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change; in the same comparison, modified Newton ended with `STALLED` instead of `CONVERGED`.
+  Each later reduction places its new sample beside the retained sample in the same way, so a middle at any position keeps the minimizer inside the interval.
+  On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1041 objective rows, quasi-Newton from 564 to 544, and modified Newton from 765 to 759, with the same statuses.
+  Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change.
 - Result-signal change: `augmented_lagrangian` reuses known observations (decision LEV-17), with the new option `AugmentedLagrangianOptions.reuse_observations` (default True).
   Before, every inner solve evaluated its start, the accepted design whose values the outer loop held, and the outer loop evaluated the returned design again after the inner solver had evaluated it.
   Now an observation memo of each inner solve answers both, and any repeated design, without a callback; a batched request sends only its unknown rows.
