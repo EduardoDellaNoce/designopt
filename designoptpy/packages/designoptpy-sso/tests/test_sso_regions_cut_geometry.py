@@ -898,8 +898,8 @@ def test_planar_label_query_stops_at_first_removing_cut() -> None:
     weight ``1e308``. The row ``(-0.9, -0.9)`` violates the first cut, and its projection on
     the second cut overflows. Both cuts lie in one chunk of the query. The row ``(0.5, 0.5)``
     passes the first cut, so the query needs the finite second projection, which removes it.
-    The row ``(0.5, 0.95)`` passes both cuts. The row ``(0.5, -0.9)`` passes the first cut, so its overflow on the second cut is needed
-    label arithmetic and raises, as in ``classify``.
+    The row ``(0.5, 0.95)`` passes both cuts. The row ``(0.5, -0.9)`` passes the first cut, so
+    its overflow on the second cut is needed label arithmetic and raises, as in ``classify``.
     """
     bounds = Box([-1.0, -1.0], [1.0, 1.0])
     first = PlanarCut([0.0, 0.0], [1.0, 0.0], [1.0, 1.0])
