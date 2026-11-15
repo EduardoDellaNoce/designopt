@@ -602,8 +602,11 @@ The Dormand-Prince method therefore uses its fifth-order weights on the supplied
   and the function is called only once more, at the last time.
   `reuse_first_stage_outputs=False` instead runs a separate pass that calls the function once per stored time.
   With `n` times and `s` stages, the reuse needs `(n - 1) * s + 1` calls instead of `(n - 1) * s + n`.
-  The reuse assumes a deterministic function: the outputs are then the same, but the call order and the error order differ.
-  Set `False` for a function that can change between calls.
+  The reuse assumes a deterministic function that treats `-0.0` and `+0.0` alike and does not depend on the type of the time.
+  For such a function, the outputs are the same, but the call order and the error order differ.
+  The first stage passes `y + 0.0` and `t + 0.0 * h`, so a stored `-0.0` in the state or the time arrives as `+0.0`.
+  The time also arrives as a NumPy float instead of a Python float.
+  Set `False` for a function that can change between calls, distinguishes signed zero, or depends on the time type.
 - Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
   Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 
