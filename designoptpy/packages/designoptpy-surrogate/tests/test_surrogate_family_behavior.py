@@ -2045,20 +2045,10 @@ def test_stepwise_selection_reproduces_the_affine_fixture() -> None:
     assert_allclose(model.predict(x).mean[:, 0], y, rtol=0.0, atol=1e-10)
 
 
-@pytest.mark.parametrize(
-    "options",
-    [{"p_enter": 0.1, "p_remove": 0.05}, {"p_enter": 0.0}, {"upper": "quadratic"}],
-)
-def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
-    options: dict[str, float | str],
-) -> None:
-    """Entry must be stricter than removal, and the largest model must be supported.
+def test_stepwise_projection_screening_takes_the_refit_steps() -> None:
+    """Projection screening takes the steps of refit screening with fewer least-squares fits.
 
-    Parameters
-    ----------
-    options : dict[str, float | str]
-        Case value: ``{'p_enter': 0.1, 'p_remove': 0.05}``, ``{'p_enter': 0.0}``, ``{'upper':
-        'quadratic'}``.
+    No inputs.
 
     Returns
     -------
@@ -2067,10 +2057,63 @@ def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
 
     Notes
     -----
-    Regression: Prevent invalid stepwise thresholds or unsupported largest models from reaching
-    fitting.
+    The response ``1 + 2 x1 - x2 + 0.5 x1 x3 + 0.3 x4`` with noise standard deviation 0.1 separates
+    the true terms from the others by many orders of magnitude in p-value, so both screenings
+    choose the same moves. Each chosen move is refitted by the same least-squares solve, so the
+    steps, their p-values, and the coefficients agree exactly. The fifth column repeats the first,
+    so its orthogonal part vanishes after ``x1`` enters: it gets a least-squares refit, its rank
+    does not grow, and it never enters.
+
+    Regression: Prevent projection screening from taking another step than its refit, from
+    admitting a dependent column, or from losing its saving in least-squares fits.
     """
-    with pytest.raises(ValueError, match=r"p_enter|upper"):
+    rng = np.random.default_rng(4)
+    x = rng.uniform(-1.0, 1.0, size=(60, 5))
+    x[:, 4] = x[:, 0]
+    y = 1 + 2 * x[:, 0] - x[:, 1] + 0.5 * x[:, 0] * x[:, 2] + 0.3 * x[:, 3]
+    y = y + 0.1 * rng.normal(size=60)
+    refit = stepwise_linear_surrogate().fit(x, y).fitted_models[0]
+    projection = stepwise_linear_surrogate(screening="projection").fit(x, y).fitted_models[0]
+    assert refit.selected_terms_ == projection.selected_terms_
+    assert (4,) not in projection.selected_terms_
+    assert refit.steps_ == projection.steps_
+    np.testing.assert_array_equal(refit.coefficients_, projection.coefficients_)
+    assert refit.screening_projections_ == 0
+    assert projection.screening_projections_ > 0
+    assert projection.least_squares_fits_ < refit.least_squares_fits_
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"p_enter": 0.1, "p_remove": 0.05},
+        {"p_enter": 0.0},
+        {"upper": "quadratic"},
+        {"screening": "exact"},
+    ],
+)
+def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
+    options: dict[str, float | str],
+) -> None:
+    """Entry must be stricter than removal, and the largest model and screening must exist.
+
+    Parameters
+    ----------
+    options : dict[str, float | str]
+        Case value: ``{'p_enter': 0.1, 'p_remove': 0.05}``, ``{'p_enter': 0.0}``, ``{'upper':
+        'quadratic'}``, ``{'screening': 'exact'}``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent invalid stepwise thresholds, unsupported largest models, or unknown
+    screenings from reaching fitting.
+    """
+    with pytest.raises(ValueError, match=r"p_enter|upper|screening"):
         stepwise_linear_surrogate(**options)  # type: ignore[arg-type]
 
 

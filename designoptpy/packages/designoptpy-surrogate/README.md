@@ -113,6 +113,11 @@ Other factories:
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
   It is classical stepwise regression with partial F-tests.
   It starts from the constant model and adds or removes one linear or pairwise-interaction term per step (`p_enter=0.05`, `p_remove=0.10`, `upper="interactions"`).
+  `screening="refit"` (default) scores each candidate by its own least-squares fit.
+  `screening="projection"` scores a sweep from a QR factorization of the current model: an addition by the squared projection of the residual on the new column's orthogonal part, a removal by `beta_j**2 / [(X'X)^-1]_jj`.
+  It refits only the chosen move, whose refit p-value decides the step; a nearly dependent candidate (orthogonal part at most `sqrt(eps)` times its norm) gets a refit.
+  Tradeoff: screened p-values differ by rounding, so a near tie can select another term.
+  Each fitted model reports `least_squares_fits_` and `screening_projections_`.
 - Construct the cascade-forward network directly with `CascadeForwardSurrogate`.
   Its `rng` field (default 0) sets the initial weights. An integer seed gives equal networks for equal data.
 - Support-vector classifiers fit boundaries using selected training points called support vectors.

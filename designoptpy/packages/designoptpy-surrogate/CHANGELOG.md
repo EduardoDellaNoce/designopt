@@ -99,3 +99,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and takes 0.002 s and 0.043 s without the search. Tradeoff: the reused settings belong to the earlier rows, so predictions
   and the designs of a learning loop can change. The default keeps the full search. `train_active` fits a new model in every
   round, so the option does not reach it.
+- `stepwise_linear_surrogate` and its estimator accept `screening` (default `"refit"`, present behavior) with the alternative
+  `"projection"`. Projection screening scores each sweep from a thin QR factorization of the current weighted design:
+  an addition by the squared projection of the residual on the candidate's normalized orthogonal part, a removal by
+  `beta_j**2 / [(X'X)^-1]_jj`. It refits only the chosen move by least squares, and the refit p-value decides the step.
+  A candidate whose orthogonal part is at most `sqrt(eps)` times its norm, and every sweep of a rank-deficient model, get
+  least-squares refits. Each fitted estimator now reports `least_squares_fits_` and `screening_projections_`.
+  Reason: on 2,000 rows with 12 variables, a fit made 102 least-squares fits and takes 11 with projection screening
+  (29 -> 17 ms). Tradeoff: screened p-values differ by rounding, so a near tie can select another term and change
+  `selected_terms_` and `steps_`. The refit default now forms each weighted term column once; its results are bit-identical.

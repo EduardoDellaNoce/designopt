@@ -260,8 +260,10 @@ class _DeferredRegressor:
         return {"requires_y": True}
 
 
-def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> None:
-    """Check the stepwise thresholds and the largest candidate model.
+def _validate_stepwise_options(
+    p_enter: float, p_remove: float, upper: str, screening: str = "refit"
+) -> None:
+    """Check the stepwise thresholds, the largest candidate model, and the screening.
 
     Parameters
     ----------
@@ -269,6 +271,8 @@ def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> N
         Entry and removal p-value thresholds.
     upper : str
         Largest candidate model name.
+    screening : str, default="refit"
+        Candidate screening name.
 
     Returns
     -------
@@ -278,14 +282,20 @@ def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> N
     Raises
     ------
     ValueError
-        If ``0 < p_enter < p_remove < 1`` fails or ``upper`` is not ``"linear"`` or
-        ``"interactions"``.
+        If ``0 < p_enter < p_remove < 1`` fails, ``upper`` is not ``"linear"`` or
+        ``"interactions"``, or ``screening`` is not ``"refit"`` or ``"projection"``.
     """
 
     if not (0.0 < p_enter < p_remove < 1.0):
         raise ValueError("p_enter and p_remove must satisfy 0 < p_enter < p_remove < 1")
     if upper not in ("linear", "interactions"):
         raise ValueError("upper must be 'linear' or 'interactions'")
+    if screening not in ("refit", "projection"):
+        raise ValueError("screening must be 'refit' or 'projection'")
+
+
+# One scored stepwise move: p-value, term, and its refitted model (None when screened).
+type _ScoredStep = tuple[float, tuple[int, ...], tuple[float, int, FloatArray] | None]
 
 
 class _StepwiseLinearRegressor(_DeferredRegressor):
@@ -301,6 +311,14 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
     upper : {"linear", "interactions"}, default="interactions"
         Largest candidate model: every linear term, plus every pairwise product with
         ``"interactions"``.
+    screening : {"refit", "projection"}, default="refit"
+        How a sweep scores its candidates. ``"refit"`` fits one least-squares model per
+        candidate, the nested-fit definition of the test. ``"projection"`` scores the
+        candidates from a QR factorization of the current model (see Notes) and refits
+        only the chosen move. Tradeoff: the screened p-values differ from the refit
+        p-values by rounding, so a near tie can choose another term, and
+        ``selected_terms_`` and ``steps_`` can change, mostly on noise-free or degenerate
+        data. The refit p-value of the chosen move always decides the step.
 
     Attributes
     ----------
@@ -315,6 +333,11 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         Intercept followed by the coefficients of ``selected_terms_``.
     steps_ : tuple of (str, tuple of int, float)
         Each step: ``"add"`` or ``"remove"``, the term, and its p-value.
+    least_squares_fits_ : int
+        Singular-value-decomposition (SVD) least-squares fits of the last fit, from
+        :func:`numpy.linalg.lstsq`.
+    screening_projections_ : int
+        Candidates scored by projection in the last fit. 0 with ``screening="refit"``.
 
     Notes
     -----
@@ -363,15 +386,35 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
     residual sums of squares reach roundoff level, so the F-statistics are large.
     A step can then add a term whose coefficient is at roundoff level. The predictions
     still stay exact to roundoff.
+
+    Cost. The fit forms each weighted term column once and reuses it in every trial
+    design. With ``screening="refit"``, one sweep costs one least-squares fit per
+    candidate, about ``O(n * p**2)`` each for ``n`` rows and ``p`` model columns.
+
+    Projection screening. Let ``X`` be the weighted design of the current model, with the
+    thin QR factorization ``X = Q R``, the residual ``r``, and the coefficients ``beta``.
+    Adding a column ``c`` reduces the residual sum of squares by
+    ``(r @ c_perp)**2 / (c_perp @ c_perp)``, where ``c_perp = c - Q (Q' c)`` is the part
+    of ``c`` orthogonal to the current columns (the Frisch-Waugh-Lovell theorem).
+    Removing column ``j`` raises it by ``beta_j**2 / [(X'X)^-1]_jj``, with
+    ``(X'X)^-1 = R^-1 R^-T``; this is the square of the t-statistic numerator. A sweep
+    then costs ``O(n * p)`` per candidate. The screening assumes that an added column
+    raises the rank by one. A candidate whose orthogonal part is below ``sqrt(eps)``
+    times its own norm gets a least-squares refit instead, so the rank decision stays
+    with the solver. A rank-deficient current design refits the whole sweep. The chosen
+    move of each sweep is refitted by least squares, and its refit p-value decides
+    whether the step runs, also when the screened value lies on the other side of the
+    threshold.
     """
 
-    _parameter_names = ("p_enter", "p_remove", "upper")
+    _parameter_names = ("p_enter", "p_remove", "upper", "screening")
 
     def __init__(
         self,
         p_enter: float = 0.05,
         p_remove: float = 0.10,
         upper: Literal["linear", "interactions"] = "interactions",
+        screening: Literal["refit", "projection"] = "refit",
     ) -> None:
         """Configure stepwise term selection without fitting an estimator.
 
@@ -383,6 +426,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             Term-removal p-value threshold.
         upper : {"linear", "interactions"}, default="interactions"
             Largest candidate basis. Interactions adds pairwise products.
+        screening : {"refit", "projection"}, default="refit"
+            Candidate scoring of each sweep; see the class parameters.
 
         Returns
         -------
@@ -394,6 +439,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         self.p_enter = p_enter
         self.p_remove = p_remove
         self.upper = upper
+        self.screening = screening
 
     @staticmethod
     def _design_matrix(designs: FloatArray, terms: Sequence[tuple[int, ...]]) -> FloatArray:
@@ -446,9 +492,10 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             If a step returns to an earlier term set.
         """
 
+        from scipy.linalg import solve_triangular
         from scipy.stats import f as f_distribution
 
-        _validate_stepwise_options(self.p_enter, self.p_remove, self.upper)
+        _validate_stepwise_options(self.p_enter, self.p_remove, self.upper, self.screening)
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures").reshape(-1)
         if x.ndim != 2 or x.shape[0] != y.shape[0]:
@@ -469,6 +516,45 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
                 for second in range(first + 1, n_dimensions)
             )
 
+        # Weighted least squares scales each row by sqrt(weight). The weighted target and
+        # each weighted term column are formed once and reused in every trial design.
+        weighted_target = y * root_weights
+        weighted_columns: dict[tuple[int, ...], FloatArray] = {}
+        fit_count = 0
+        projection_count = 0
+
+        def weighted_column(term: tuple[int, ...]) -> FloatArray:
+            """Return the weighted column of one term, formed at its first use.
+
+            Parameters
+            ----------
+            term : tuple of int
+                Zero-based design columns of the term.
+
+            Returns
+            -------
+            ndarray of shape (n_samples,)
+                ``prod(x[:, term], axis=1) * sqrt(weights)``.
+            """
+            if term not in weighted_columns:
+                weighted_columns[term] = np.prod(x[:, list(term)], axis=1) * root_weights
+            return weighted_columns[term]
+
+        def weighted_design(terms: Sequence[tuple[int, ...]]) -> FloatArray:
+            """Return the weighted intercept column followed by one column per term.
+
+            Parameters
+            ----------
+            terms : sequence of tuple of int
+                Model terms besides the intercept.
+
+            Returns
+            -------
+            ndarray of shape (n_samples, 1 + n_terms)
+                Weighted design matrix of the model.
+            """
+            return np.column_stack([root_weights, *(weighted_column(term) for term in terms)])
+
         def least_squares(terms: Sequence[tuple[int, ...]]) -> tuple[float, int, FloatArray]:
             """Fit the weighted least-squares model of the listed terms.
 
@@ -482,10 +568,11 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             tuple of (float, int, ndarray)
                 Residual sum of squares, design rank, and coefficients.
             """
-            design = self._design_matrix(x, terms) * root_weights[:, None]
-            target = y * root_weights
-            coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
-            residual = target - design @ coefficients
+            nonlocal fit_count
+            design = weighted_design(terms)
+            coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_target, rcond=None)
+            fit_count += 1
+            residual = weighted_target - design @ coefficients
             return float(residual @ residual), int(rank), coefficients
 
         def p_value(
@@ -517,6 +604,73 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         current = least_squares(selected)
         steps: list[tuple[str, tuple[int, ...], float]] = []
         visited = {frozenset(selected)}
+        no_coefficients = np.empty(0)
+
+        def screened_additions(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
+            """Score additions by the projection of the residual on each new column.
+
+            Parameters
+            ----------
+            eligible : sequence of tuple of int
+                Candidate terms that the hierarchy rule admits.
+
+            Returns
+            -------
+            list of (float, tuple of int, tuple or None)
+                Finite p-value, term, and refitted model (None when screened).
+            """
+            nonlocal projection_count
+            design = weighted_design(selected)
+            basis, _ = np.linalg.qr(design)
+            residual = weighted_target - design @ current[2]
+            scored: list[_ScoredStep] = []
+            for term in eligible:
+                column = weighted_column(term)
+                orthogonal = column - basis @ (basis.T @ column)
+                squared_norm = float(orthogonal @ orthogonal)
+                trial: tuple[float, int, FloatArray] | None = None
+                if squared_norm <= np.finfo(np.float64).eps * float(column @ column):
+                    # A nearly dependent column: the solver decides the rank.
+                    trial = least_squares([*selected, term])
+                    probability = p_value(current, trial)
+                else:
+                    projection_count += 1
+                    reduction = float(residual @ orthogonal) ** 2 / squared_norm
+                    screened = (current[0] - reduction, current[1] + 1, no_coefficients)
+                    probability = p_value(current, screened)
+                if np.isfinite(probability):
+                    scored.append((probability, term, trial))
+            return scored
+
+        def screened_removals(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
+            """Score removals by the downdate ``beta_j**2 / [(X'X)^-1]_jj``.
+
+            Parameters
+            ----------
+            eligible : sequence of tuple of int
+                Included terms that the hierarchy rule admits for removal.
+
+            Returns
+            -------
+            list of (float, tuple of int, None)
+                Finite screened p-value and term.
+            """
+            nonlocal projection_count
+            design = weighted_design(selected)
+            _, upper_factor = np.linalg.qr(design)
+            inverse_factor = solve_triangular(upper_factor, np.eye(design.shape[1]))
+            # diag((X'X)^-1) = diag(R^-1 R^-T): the squared row norms of R^-1.
+            inverse_diagonal = np.sum(inverse_factor**2, axis=1)
+            scored: list[_ScoredStep] = []
+            for term in eligible:
+                index = 1 + selected.index(term)
+                projection_count += 1
+                increase = float(current[2][index]) ** 2 / float(inverse_diagonal[index])
+                screened = (current[0] + increase, current[1] - 1, no_coefficients)
+                probability = p_value(screened, current)
+                if np.isfinite(probability):
+                    scored.append((probability, term, None))
+            return scored
 
         def record(action: str, term: tuple[int, ...], probability: float) -> None:
             """Record one step and reject a return to an earlier term set.
@@ -547,40 +701,62 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             visited.add(state)
 
         while True:
+            # Projection screening needs a full-rank current design; otherwise it refits.
+            screen = self.screening == "projection" and current[1] == 1 + len(selected)
             # Step 2: add the candidate with the smallest p-value below p_enter.
-            additions: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
-            for term in candidates:
-                if term in selected or (
-                    len(term) > 1 and any((column,) not in selected for column in term)
-                ):
-                    continue
-                trial = least_squares([*selected, term])
-                probability = p_value(current, trial)
-                if np.isfinite(probability):
-                    additions.append((probability, term, trial))
+            eligible = [
+                term
+                for term in candidates
+                if term not in selected
+                and not (len(term) > 1 and any((column,) not in selected for column in term))
+            ]
+            additions: list[_ScoredStep] = []
+            if screen:
+                additions = screened_additions(eligible)
+            else:
+                for term in eligible:
+                    trial = least_squares([*selected, term])
+                    probability = p_value(current, trial)
+                    if np.isfinite(probability):
+                        additions.append((probability, term, trial))
             if additions:
-                probability, term, trial = min(additions, key=lambda entry: entry[0])
+                probability, term, chosen = min(additions, key=lambda entry: entry[0])
+                if chosen is None:
+                    # A screened move: its refit p-value decides the step.
+                    chosen = least_squares([*selected, term])
+                    probability = p_value(current, chosen)
                 if probability < self.p_enter:
                     selected.append(term)
-                    current = trial
+                    current = chosen
                     record("add", term, probability)
                     continue
             # Step 3: remove the included term with the largest p-value above p_remove.
-            removals: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
-            for term in selected:
-                if len(term) == 1 and any(
-                    len(other) > 1 and term[0] in other for other in selected
-                ):
-                    continue
-                reduced = least_squares([other for other in selected if other != term])
-                probability = p_value(reduced, current)
-                if np.isfinite(probability):
-                    removals.append((probability, term, reduced))
+            removable = [
+                term
+                for term in selected
+                if not (
+                    len(term) == 1
+                    and any(len(other) > 1 and term[0] in other for other in selected)
+                )
+            ]
+            removals: list[_ScoredStep] = []
+            if screen:
+                removals = screened_removals(removable)
+            else:
+                for term in removable:
+                    reduced = least_squares([other for other in selected if other != term])
+                    probability = p_value(reduced, current)
+                    if np.isfinite(probability):
+                        removals.append((probability, term, reduced))
             if removals:
-                probability, term, reduced = max(removals, key=lambda entry: entry[0])
+                probability, term, chosen = max(removals, key=lambda entry: entry[0])
+                if chosen is None:
+                    # A screened move: its refit p-value decides the step.
+                    chosen = least_squares([other for other in selected if other != term])
+                    probability = p_value(chosen, current)
                 if probability > self.p_remove:
                     selected.remove(term)
-                    current = reduced
+                    current = chosen
                     record("remove", term, probability)
                     continue
             # Step 4: no step applies.
@@ -589,6 +765,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         self.term_names_ = tuple(":".join(f"x{column + 1}" for column in term) for term in selected)
         self.coefficients_ = current[2]
         self.steps_ = tuple(steps)
+        self.least_squares_fits_ = fit_count
+        self.screening_projections_ = projection_count
         return self
 
     def predict(self, design_samples: FloatArray) -> FloatArray:
@@ -2278,6 +2456,7 @@ def stepwise_linear_surrogate(
     p_enter: float = 0.05,
     p_remove: float = 0.10,
     upper: Literal["linear", "interactions"] = "interactions",
+    screening: Literal["refit", "projection"] = "refit",
 ) -> SklearnRegressorSurrogate:
     """Create a stepwise linear regression that selects terms by partial F-tests.
 
@@ -2294,17 +2473,24 @@ def stepwise_linear_surrogate(
     upper : {"linear", "interactions"}, default="interactions"
         Largest candidate model: every linear term, plus every pairwise product
         ``x_i * x_j`` with ``"interactions"``.
+    screening : {"refit", "projection"}, default="refit"
+        ``"refit"`` scores each candidate by its own least-squares fit. ``"projection"``
+        scores the candidates of a sweep from a QR factorization of the current model and
+        refits only the chosen move, whose refit p-value decides the step. Tradeoff: the
+        screened p-values differ by rounding, so a near tie can select another term; see
+        :class:`_StepwiseLinearRegressor`.
 
     Returns
     -------
     SklearnRegressorSurrogate
         Unfitted stepwise-linear adapter. Each entry of ``fitted_models`` reports its
-        ``selected_terms_``, ``term_names_``, ``coefficients_``, and ``steps_``.
+        ``selected_terms_``, ``term_names_``, ``coefficients_``, ``steps_``,
+        ``least_squares_fits_``, and ``screening_projections_``.
 
     Raises
     ------
     ValueError
-        If the thresholds or ``upper`` lie outside their domains.
+        If the thresholds, ``upper``, or ``screening`` lie outside their domains.
 
     Notes
     -----
@@ -2324,10 +2510,13 @@ def stepwise_linear_surrogate(
     A term is one column of the linear model, such as ``x1`` or ``x1:x2``. A partial
     F-test asks whether adding a term reduces the residual sum of squares more than
     noise alone would. Its p-value is the probability of that reduction under noise.
-    Each step costs a few small least-squares fits, so the selection is cheap.
+    Each sweep fits one least-squares model per candidate term with ``"refit"``. With
+    many candidates, ``"projection"`` replaces these fits by projections.
     """
 
-    _validate_stepwise_options(p_enter, p_remove, upper)
+    _validate_stepwise_options(p_enter, p_remove, upper, screening)
     return SklearnRegressorSurrogate(
-        _StepwiseLinearRegressor(p_enter=p_enter, p_remove=p_remove, upper=upper)
+        _StepwiseLinearRegressor(
+            p_enter=p_enter, p_remove=p_remove, upper=upper, screening=screening
+        )
     )
