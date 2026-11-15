@@ -1655,25 +1655,24 @@ class PlanarRegion(ImmutableArrayRecord):
             prune_redundant and self.check_redundant_trimming_update and len(combined) > 1
         )
         if should_prune:
-            combined, witnesses = prune_planar_cuts(
-                combined, self.bounds, detailed=False, witnesses=witnesses
-            )
             # Only new cuts can make earlier cuts redundant at an update.
             check_count += int(bool(cuts))
-            if bool(cuts) and check_count >= self.check_redundancy_cadence:
+            opportunity = bool(cuts) and check_count >= self.check_redundancy_cadence
+            if opportunity:
                 check_count = 0
-                if (
-                    len(combined) > 1
-                    and detailed_redundancy
-                    and self.perform_detailed_redundancy_check
-                ):
-                    combined, witnesses = prune_planar_cuts(
-                        combined,
-                        self.bounds,
-                        redundancy_margin=redundancy_margin,
-                        detailed=True,
-                        witnesses=witnesses,
-                    )
+            detailed = (
+                opportunity and detailed_redundancy and self.perform_detailed_redundancy_check
+            )
+            # One call applies the equal-normal rule and, when the check runs, the detailed
+            # proof. The proof needs at least two cuts after the equal-normal rule. The margin
+            # matters only for the proof; zero is a valid placeholder otherwise.
+            combined, witnesses = prune_planar_cuts(
+                combined,
+                self.bounds,
+                redundancy_margin=redundancy_margin if detailed else 0.0,
+                detailed=detailed,
+                witnesses=witnesses,
+            )
         # The evidence holds the anchors of the retained cuts only.
         evidence = np.vstack((earlier, new_points, *(cut.anchor[None, :] for cut in combined)))
         if self.check_duplicate_points_update:
