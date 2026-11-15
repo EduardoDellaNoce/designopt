@@ -1061,13 +1061,15 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
 
         Notes
         -----
-        The method runs three steps on blocks of query rows: it standardizes the rows,
-        maps them to the random features, and applies the linear model. The prediction of
-        a row does not depend on the other rows. A block holds at most 64 MiB of features
-        (``8 * D`` bytes per row; at least one row), so the peak memory does not grow with
-        the query count. With the default ``D`` of at most 32768, a block holds at least
-        256 rows. A matrix-vector product can round differently for another row count, so
-        a prediction can change in its last bits with the batch size.
+        The method runs three steps. It standardizes all query rows at once. Then, for each
+        block of standardized rows, it maps the block to the random features and applies
+        the linear model. The prediction of a row does not depend on the other rows. A
+        block holds at most 64 MiB of features (``8 * D`` bytes per row; at least one row),
+        so the feature workspace does not grow with the query count. The standardized rows
+        and the predictions still grow with the query count. With the default ``D`` of at
+        most 32768, a block holds at least 256 rows. A matrix-vector product can round
+        differently for another row count, so a prediction can change in its last bits
+        with the batch size.
         """
 
         svr = getattr(self, "svr_", None)
