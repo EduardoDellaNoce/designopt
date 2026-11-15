@@ -57,6 +57,7 @@ from designoptpy.sso.family.search_adapters import (
     DEFAULT_FEASIBILITY_TOLERANCE,
     BoundedOptimizer,
     _inequality_values,
+    _remembered,
     _solve_bounded_subproblem,
     _validate_feasibility_tolerance,
     scipy_bounded_optimizer,
@@ -645,9 +646,11 @@ class CommonDesignOptions(ImmutableArrayRecord):
         Whether one search scores each distinct design row once (exact observation reuse). The
         solver requests the objective and the inequalities at the same points, and the result
         steps score the returned design again; these requests then reuse the stored scores.
-        ``evaluations`` counts the rows that were actually scored. The membership check of the
-        verification still classifies again. The reuse assumes deterministic regions and a
-        deterministic ``score_function``. Set False for a model that can change between calls.
+        Within the score solve, ``constraint_function`` and ``membership_residual_function``
+        also run once per distinct design. ``evaluations`` counts the rows that were actually
+        scored. The membership check of the verification still classifies again, and
+        ``cancellation`` is still checked before every request. The reuse assumes deterministic
+        regions and callbacks. Set False for a model that can change between calls.
     linear_program_before_score_search : bool, default=False
         Whether the linear-program test of step 5 runs before the score search, when step 2
         retains no witness. A checked emptiness certificate then returns
@@ -801,9 +804,11 @@ def find_common_design(
        the diagnostic row clipped to the bounds, else the bound midpoint. The solver objective
        is the membership-signed optimization score. The solver inequalities are the physical
        residuals, the same signed score, and the optional membership guidance columns, in this
-       order. The function verifies the start and the solver proposal independently: exact
-       bounds, membership in every region, and inequality residuals at most
-       ``feasibility_tolerance``.
+       order. The function verifies the start and the solver proposal: exact bounds,
+       membership in every region, and inequality residuals at most
+       ``feasibility_tolerance``. The verification is independent of the solver unless
+       ``reuse_observations`` is on (the default): then it reads the scores and residuals
+       that the solver observed at the same design, and membership classifies again.
     4. It keeps the retained witness unless the verified refinement has a strictly lower
        optimization score.
     5. Without a witness, and with ``check_with_linear_program``, it runs the linear-program
@@ -1012,6 +1017,40 @@ def _find_common_design(
             constraint_function(design, **constraint_kwargs), "constraint_function"
         )
 
+    def guidance(design: FloatArray) -> FloatArray:
+        """Return the membership guidance columns of one design for the solver.
+
+        Parameters
+        ----------
+        design : ndarray of shape (n_dimensions,)
+            One common-design candidate.
+
+        Returns
+        -------
+        ndarray
+            Flat finite residuals of ``membership_residual_function`` for the one design row.
+
+        Raises
+        ------
+        ValueError
+            If a guidance residual is not finite.
+        """
+        assert guidance_function is not None
+        values = as_float_array(
+            guidance_function(design[None, :], selected, **guidance_kwargs),
+            name="membership_residual_function",
+        ).reshape(-1)
+        if not np.all(np.isfinite(values)):
+            raise ValueError("membership_residual_function must return finite residuals")
+        return values
+
+    # With reuse_observations, the score solve of step 3 computes the physical residuals and the
+    # guidance columns once per distinct design. Its scores come from scored_rows, whose memo
+    # follows the cancellation check. The solve step itself therefore keeps no memo, so every
+    # solver request and every check of the verification checks cancellation first.
+    solve_physical = _remembered(physical) if settings.reuse_observations else physical
+    solve_guidance = _remembered(guidance) if settings.reuse_observations else guidance
+
     def solver_score(design: FloatArray) -> float:
         """Return the signed score of one design with ``+inf`` as ``1`` and ``-inf`` as ``-1``.
 
@@ -1046,15 +1085,9 @@ def _find_common_design(
             final acceptance still checks exact region membership.
         """
         values = np.asarray(design, dtype=np.float64)
-        parts = [physical(values), scored_rows(values[None, :])[0]]
+        parts = [solve_physical(values), scored_rows(values[None, :])[0]]
         if guidance_function is not None:
-            guidance = as_float_array(
-                guidance_function(values[None, :], selected, **guidance_kwargs),
-                name="membership_residual_function",
-            ).reshape(-1)
-            if not np.all(np.isfinite(guidance)):
-                raise ValueError("membership_residual_function must return finite residuals")
-            parts.append(guidance)
+            parts.append(solve_guidance(values))
         return np.concatenate(parts)
 
     def membership(design: FloatArray) -> bool:
@@ -1292,7 +1325,8 @@ def _find_common_design(
             None,
             membership=membership,
             feasibility_tolerance=tolerance,
-            reuse_observations=settings.reuse_observations,
+            # The memos of this search sit behind the cancellation check (see solve_physical).
+            reuse_observations=False,
         )
     except _CommonDesignStopError as stop:
         return stopped(str(stop))

@@ -451,7 +451,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add `CommonDesignOptions.reuse_observations: bool = True`.
   Before, the score search of `find_common_design` classified a design for the objective and again for the inequality at the same
   solver point, and the result steps scored the returned design once more.
-  Now one search scores each distinct row once and reuses the stored scores. The membership check of the verification still classifies again.
+  Now one search scores each distinct row once and reuses the stored scores. The membership check of the verification still classifies again,
+  and `cancellation` is still checked before every solver request and every check.
   Witnesses, scores, reasons, and outcomes are identical for deterministic regions and score functions.
   Result-signal change: `CommonDesignResult.evaluations` and `SearchDiagnostics.design_point_evaluations` count only the rows that
   were actually scored, so they fall, and a custom `score_function` runs fewer times.

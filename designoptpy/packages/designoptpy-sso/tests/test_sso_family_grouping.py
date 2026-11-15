@@ -1473,6 +1473,78 @@ def test_score_reuse_keeps_the_witness_and_counts_only_scored_rows() -> None:
     assert 0 < reused.evaluations < fresh.evaluations
 
 
+def test_score_reuse_checks_cancellation_before_a_stored_request() -> None:
+    """A cancellation after the solver scored the start stops the verification of the start.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default observation reuse of ``find_common_design`` from
+    answering a stored solver request without the cancellation check. The verification then
+    accepted the start after the cancellation and reported a witness.
+
+    The optimizer requests the objective and the inequality at the start, requests
+    cancellation, and proposes the start. The verification of the start requests the same
+    design again, so it must stop with a cancelled search miss.
+    """
+    cancelled = False
+
+    def optimizer(
+        objective: Callable[[FloatArray], float],
+        initial: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
+    ) -> SubproblemResult:
+        """Score the start, request cancellation, and propose the start.
+
+        Parameters
+        ----------
+        objective : callable
+            Solver score.
+        initial : FloatArray
+            Start design.
+        lower, upper : FloatArray
+            Bounds; unused.
+        constraint : callable or None
+            Solver inequalities.
+        equality_constraint : callable or None
+            Equalities; unused.
+
+        Returns
+        -------
+        SubproblemResult
+            The start as the proposal.
+        """
+        nonlocal cancelled
+        del lower, upper, equality_constraint
+        assert constraint is not None
+        value = objective(initial)
+        constraint(initial)
+        cancelled = True
+        return SubproblemResult(initial.copy(), value)
+
+    result = find_common_design(
+        [BoundingBoxRegion(Box([0.0], [1.0]))],
+        CommonDesignOptions(
+            check_existing_samples=False,
+            check_with_linear_program=False,
+            cancellation=lambda: cancelled,
+            score_optimizer=optimizer,
+        ),
+    )
+    assert result.search_miss
+    assert result.reason == "cancelled"
+    assert result.design is None
+
+
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
     """Cancellation returns an unresolved result even when known rows are supplied.
 
