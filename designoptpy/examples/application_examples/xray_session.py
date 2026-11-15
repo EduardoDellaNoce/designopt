@@ -196,7 +196,11 @@ def run(
 
         from designoptpy.xray import create_xray_gui
 
-        controller = create_xray_gui(domain, session, show=False, rng=generator)
+        # An optimization replaces the initial projections, so an optimized run skips them.
+        # The controller still draws their child seed, so the seeded result stays the same.
+        controller = create_xray_gui(
+            domain, session, show=False, rng=generator, initial_evaluation=not optimize
+        )
         try:
             # A controller keeps model errors for its window; a script must stop on them.
             if controller.last_error is not None:

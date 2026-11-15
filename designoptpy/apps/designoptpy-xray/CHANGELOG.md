@@ -120,3 +120,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   0.54 instead of 5.6 megapixels, a full draw takes 0.07 s instead of 0.69 s, and a step takes 0.1 s instead of 5 ms.
   In its matrix view (20 projections), the canvas holds 0.54 instead of 11.1 megapixels, and a full draw takes 0.08 s
   instead of 1.3 s.
+- New option `initial_evaluation` of `create_xray_gui` and `XRayController` (default True, the present behavior). False
+  builds the window without the initial projections and submits no job, so a script that optimizes next skips one
+  projection evaluation and one figure draw whose result the optimization replaces. The skipped evaluation still draws
+  its child seed from `rng`, so seeded results do not change. The two X-Ray examples use it when `optimize` is true:
+  the car-crash run with export calls the model on 14,000 instead of 24,000 rows, and its controller construction takes
+  1.5 s instead of 2.0 s. Their seeded boxes and projections stay the same.

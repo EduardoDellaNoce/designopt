@@ -1,11 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check X-Ray controller creation, retained failures, asynchronous startup, and closure.
+"""Check X-Ray controller creation, retained failures, startup choices, and closure.
 
 The controller requires a domain with at least one design variable. A model failure leaves a
-usable controller and keeps the original exception as its last error. Window closure shuts down
-the background job service, which runs model work on a worker thread.
+usable controller and keeps the original exception as its last error. Construction can skip the
+initial evaluation without changing a seeded result. Window closure shuts down the background
+job service, which runs model work on a worker thread.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from xray_domains import (
 )
 
 from designoptpy.core import DesignEvaluation
-from designoptpy.sso.xray import DesignVariable, XRayDomain, XRaySession
+from designoptpy.sso import BoxSsoOptions, LeannessPolicy
+from designoptpy.sso.xray import DesignVariable, QuantityOfInterest, XRayDomain, XRaySession
 from designoptpy.xray import create_xray_gui
 
 
@@ -74,6 +76,38 @@ class _SwitchableEvaluator(RadialDeficits):
         """
         if self.fail:
             raise self.error
+        return super().evaluate(samples)
+
+
+class _CountingDeficits(RadialDeficits):
+    """Return radial deficits and record the number of rows of each model call."""
+
+    def __init__(self) -> None:
+        """Start with an empty call record.
+
+        No inputs.
+
+        Returns
+        -------
+        None
+            No value is returned. The instance stores an empty ``rows`` list.
+        """
+        self.rows: list[int] = []
+
+    def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+        """Record the row count and return the radial deficits of the parent class.
+
+        Parameters
+        ----------
+        samples : np.ndarray
+            Finite real design matrix with one sample per row and two columns.
+
+        Returns
+        -------
+        DesignEvaluation
+            Squared radius minus 0.5 as the one performance deficit.
+        """
+        self.rows.append(len(samples))
         return super().evaluate(samples)
 
 
@@ -230,6 +264,69 @@ def test_controller_retains_optimization_failure() -> None:
         assert controller.runtime.optimization is None
     finally:
         controller.close()
+
+
+def test_skipped_initial_evaluation_keeps_the_seeded_optimization() -> None:
+    """A controller without the initial evaluation optimizes to the same seeded result.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The default controller evaluates its one projection of 12 samples and then optimizes.
+    The other controller skips that evaluation, submits no job, and calls the model on 12
+    fewer rows. It still draws the child seed of the skipped evaluation, so both optimizations
+    and the projections after them use the same child seeds and give the same samples.
+
+    Regression: a skip that changes a seeded result, or that still evaluates the model.
+    """
+    options = BoxSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=1,
+        number_samples=20,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    outcomes: dict[bool, tuple[np.ndarray, np.ndarray, int]] = {}
+    for initial in (True, False):
+        evaluator = _CountingDeficits()
+        domain = XRayDomain(
+            evaluator,
+            (DesignVariable("x", -1, 1, -0.25, 0.25), DesignVariable("y", -1, 1, -0.25, 0.25)),
+            (QuantityOfInterest("radius", upper=0.5),),
+            number_samples_per_plot=12,
+            optimization_options=options,
+        )
+        controller = create_xray_gui(
+            domain, show=False, rng=5, synchronous_initial=False, initial_evaluation=initial
+        )
+        try:
+            if not initial:
+                assert controller.active_job is None
+                assert evaluator.rows == []
+                assert not controller.ready
+            else:
+                handle = controller.active_job
+                assert handle is not None
+                assert controller.job_service.wait(handle, 5)
+                controller.poll_jobs()
+            controller.optimize()
+            assert controller.last_error is None
+            assert controller.ready
+            outcomes[initial] = (
+                domain.solution_box.as_array(),
+                controller.runtime.projections[0].samples,
+                sum(evaluator.rows),
+            )
+        finally:
+            controller.close()
+    np.testing.assert_array_equal(outcomes[False][0], outcomes[True][0])
+    np.testing.assert_array_equal(outcomes[False][1], outcomes[True][1])
+    assert outcomes[False][2] == outcomes[True][2] - 12
 
 
 def test_async_startup_uses_worker_and_exposes_cancel() -> None:

@@ -118,6 +118,11 @@ Without it, the application creates an unseeded random generator, as the library
 - By default, `create_xray_gui(..., show=True)` submits the initial work to a background worker.
 - With `show=False`, it computes the initial projections synchronously. They are complete before the function returns.
 - The argument `synchronous_initial` overrides this choice.
+- `initial_evaluation=False` skips the initial projections: the window starts without samples, and no job starts.
+  Use it when the next call replaces them, for example `controller.optimize()` in a script.
+  The skipped evaluation still draws its child seed (see [Random numbers](#random-numbers)),
+  so a seeded optimization and the projections after it are the same with and without the skip.
+  `ready` stays False until a later evaluation.
 - `controller.ready`, `active_job`, and `last_error` report completion and failure.
 - A running Qt event loop polls jobs automatically.
 - Asynchronous calculations continue after the function returns.

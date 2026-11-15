@@ -383,6 +383,11 @@ class XRayController:
         Whether direct controller construction completes its first evaluation before
         returning. :func:`create_xray_gui` selects its default from its ``show`` argument
         instead.
+    initial_evaluation : bool, default=True
+        Whether construction evaluates the projections of the first view. False draws the
+        figure without samples and submits no job; ``synchronous_initial`` then has no
+        effect. Use it when the next call, such as :meth:`optimize`, replaces those
+        projections anyway.
 
     Attributes
     ----------
@@ -410,7 +415,8 @@ class XRayController:
     projection before returning; false starts a background job. The public factory defaults
     to asynchronous initial work when ``show=True`` and synchronous work when ``show=False``.
     Inspect ``ready``, ``active_job`` and ``last_error``; a Qt event loop polls automatically,
-    while a caller without an event loop uses ``poll_jobs()``.
+    while a caller without an event loop uses ``poll_jobs()``. ``initial_evaluation=False``
+    skips this first evaluation: ``ready`` stays False until a later evaluation.
 
     Every model computation, synchronous or in the background, draws one child seed from
     the supplied random number generator (RNG) and computes with a new generator from that
@@ -551,6 +557,7 @@ class XRayController:
     _axes_pool: dict[tuple[int, int], Axes] = field(init=False, default_factory=dict, repr=False)
 
     synchronous_initial: bool = True
+    initial_evaluation: bool = True
 
     def __post_init__(self) -> None:
         """Validate domain state, claim the session, build controls, and evaluate projections.
@@ -558,7 +565,8 @@ class XRayController:
         No explicit inputs.
 
         The method reads the domain, runtime, rng, selection callbacks, job service, render
-        policy, and synchronous_initial fields documented by XRayController.
+        policy, synchronous_initial, and initial_evaluation fields documented by
+        XRayController.
 
         Returns
         -------
@@ -616,9 +624,16 @@ class XRayController:
             self.runtime.bind_domain(self.domain)
         try:
             self._build_window()
-            self.refresh(evaluate=self.synchronous_initial)
-            if not self.synchronous_initial:
-                self._start_job(XRayJobKind.PROJECTION_EVALUATION)
+            if not self.initial_evaluation:
+                # The skipped evaluation still draws its child seed, so every later
+                # computation gets the same child seed as after an initial evaluation. A
+                # seeded optimization and its projections then do not depend on the skip.
+                self._child_rng()
+                self.refresh(evaluate=False)
+            else:
+                self.refresh(evaluate=self.synchronous_initial)
+                if not self.synchronous_initial:
+                    self._start_job(XRayJobKind.PROJECTION_EVALUATION)
         except Exception:
             self.close()
             raise
@@ -5112,6 +5127,7 @@ def create_xray_gui(
     rng: np.random.Generator | int | None = None,
     synchronous_initial: bool | None = None,
     render_policy: XRayRenderPolicy | None = None,
+    initial_evaluation: bool = True,
 ) -> XRayController:
     """Create a validated Box X-Ray graphical user interface (GUI) controller.
 
@@ -5152,6 +5168,13 @@ def create_xray_gui(
         Panel sizes and the window and export resolutions in dots per inch (DPI). ``None``
         uses the default policy. The size and resolution check runs before a canvas is
         created or exported; no panel or raster-memory limit applies.
+    initial_evaluation : bool, default=True
+        Evaluate the projections of the first view during construction. False builds the
+        window without samples and submits no job, so ``synchronous_initial`` has no effect.
+        A caller that optimizes or evaluates next then saves one projection evaluation and
+        one figure draw of samples, whose result it would replace. The skipped evaluation
+        still draws its child seed from ``rng``, so a seeded optimization and the projections
+        after it are the same with and without the skip.
 
     Returns
     -------
@@ -5182,6 +5205,7 @@ def create_xray_gui(
         rng,
         synchronous_initial=not show if synchronous_initial is None else synchronous_initial,
         render_policy=XRayRenderPolicy() if render_policy is None else render_policy,
+        initial_evaluation=initial_evaluation,
     )
     if show:
         controller.show(block=block)
