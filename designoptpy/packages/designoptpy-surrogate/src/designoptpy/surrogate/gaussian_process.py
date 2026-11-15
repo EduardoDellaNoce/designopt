@@ -153,6 +153,10 @@ _GRADIENT_FREE_METHODS = frozenset({"nelder-mead", "powell", "cobyla", "cobyqa"}
 # Prediction splits query rows into blocks whose pairwise temporaries use about 32 MiB.
 # The block size is fixed, so it is not a limit and never refuses a query.
 _PREDICTION_BLOCK_BYTES = 32 * 1024**2
+# A single-output fit keeps the raw coordinate differences of its training designs for the
+# likelihood gradient when they use at most 32 MiB (8 * n_dimensions * n_samples**2 bytes).
+# Larger fits form them again in every evaluation, with the same bits.
+_GRADIENT_DIFFERENCE_BYTES = 32 * 1024**2
 
 
 class _OptimizerConfigurationError(ValueError):
@@ -728,6 +732,7 @@ def _native_kernel_log_gradient(
     signal_variance: float,
     prior_covariance: FloatArray,
     weight_matrix: FloatArray,
+    differences: FloatArray | None = None,
 ) -> tuple[FloatArray, float | None]:
     """Contract the length-scale and shape derivatives of a native covariance with a weight matrix.
 
@@ -747,6 +752,9 @@ def _native_kernel_log_gradient(
         Noise-free training covariance ``K = sigma_f**2 * R``, with the correlation ``R``.
     weight_matrix : ndarray of shape (n_samples, n_samples)
         Symmetric finite matrix ``W`` of the contraction.
+    differences : ndarray of shape (n_dimensions, n_samples, n_samples) or None, default=None
+        Raw coordinate differences ``x_j - x'_j`` of ``designs``, as the caller's cache.
+        None forms them again for each coordinate. Both give the same bits.
 
     Returns
     -------
@@ -781,47 +789,82 @@ def _native_kernel_log_gradient(
     so a large ``u`` does not overflow.
     The sum of an elementwise product, ``sum(W * T)``, is the Frobenius inner product.
     ``numpy.vdot`` evaluates it without a temporary matrix.
-    The function forms each coordinate matrix ``D_j`` twice, once for ``r**2`` and once
-    for the contraction, so it stores only one at a time.
+
+    Cost. The function forms each coordinate matrix ``D_j`` once for the contraction, and
+    once more for ``r**2`` when the kernel reads ``r`` or ``r**2``. The squared-exponential
+    factor ``g = R`` is the correlation itself, so that kernel skips the ``r**2`` pass.
+    One shared buffer holds the current ``D_j``. A caller that fits one design set many
+    times can pass the raw ``differences`` once; the subtraction then does not repeat.
+    The division by the length scale always comes before the square, so a large or small
+    raw difference cannot overflow or underflow before scaling.
     """
     n_samples = designs.shape[0]
-    squared_distance = np.zeros((n_samples, n_samples))
-    with np.errstate(over="ignore"):
-        for coordinate, scale in enumerate(length_scale):
-            difference = np.subtract(designs[:, None, coordinate], designs[None, :, coordinate])
-            difference /= scale
-            squared_distance += np.square(difference, out=difference)
+    buffer = np.empty((n_samples, n_samples))
+
+    def scaled_squared_difference(coordinate: int, scale: float) -> FloatArray:
+        """Write ``D_j = ((x_j - x'_j) / length_scale_j)**2`` into the shared buffer.
+
+        Parameters
+        ----------
+        coordinate : int
+            Design coordinate ``j``.
+        scale : float
+            Positive finite length scale of the coordinate.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_samples)
+            The shared buffer. The next call replaces its values.
+        """
+        if differences is None:
+            np.subtract(designs[:, None, coordinate], designs[None, :, coordinate], out=buffer)
+            np.divide(buffer, scale, out=buffer)
+        else:
+            np.divide(differences[coordinate], scale, out=buffer)
+        return np.square(buffer, out=buffer)
+
     log_u = np.empty(0)
     log_one_plus_u = np.empty(0)
-    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        distance = np.sqrt(squared_distance)
-        if kernel == "squared_exponential":
-            factor = prior_covariance.copy()
-        elif kernel == "exponential":
-            factor = prior_covariance / distance
-            factor[distance == 0.0] = 0.0
-        elif kernel == "matern32":
-            factor = 3.0 * signal_variance * np.exp(-np.sqrt(3.0) * distance)
-        elif kernel == "matern52":
-            decay = np.exp(-np.sqrt(5.0) * distance)
-            factor = (5.0 / 3.0) * signal_variance * (1.0 + np.sqrt(5.0) * distance) * decay
-            factor[decay == 0.0] = 0.0
-        elif kernel == "rational_quadratic":
-            assert rational_quadratic_alpha is not None
-            log_u = np.log(squared_distance) - (np.log(2.0) + np.log(rational_quadratic_alpha))
-            log_one_plus_u = np.logaddexp(log_u, 0.0)
-            factor = prior_covariance * np.exp(-log_one_plus_u)
-        else:
-            raise ValueError("kernel is not supported")
+    if kernel == "squared_exponential":
+        # g = R: the factor is the prior covariance; it is only read below.
+        factor = prior_covariance
+    else:
+        squared_distance = np.zeros((n_samples, n_samples))
+        with np.errstate(over="ignore"):
+            for coordinate, scale in enumerate(length_scale):
+                squared_distance += scaled_squared_difference(coordinate, scale)
+        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+            if kernel == "exponential":
+                distance = np.sqrt(squared_distance)
+                factor = prior_covariance / distance
+                factor[distance == 0.0] = 0.0
+            elif kernel == "matern32":
+                distance = np.sqrt(squared_distance)
+                factor = 3.0 * signal_variance * np.exp(-np.sqrt(3.0) * distance)
+            elif kernel == "matern52":
+                distance = np.sqrt(squared_distance)
+                decay = np.exp(-np.sqrt(5.0) * distance)
+                factor = (5.0 / 3.0) * signal_variance * (1.0 + np.sqrt(5.0) * distance) * decay
+                factor[decay == 0.0] = 0.0
+            elif kernel == "rational_quadratic":
+                assert rational_quadratic_alpha is not None
+                log_u = np.log(squared_distance) - (
+                    np.log(2.0) + np.log(rational_quadratic_alpha)
+                )
+                log_one_plus_u = np.logaddexp(log_u, 0.0)
+                factor = prior_covariance * np.exp(-log_one_plus_u)
+            else:
+                raise ValueError("kernel is not supported")
+    # The limit of g(r) * D_j is 0 where the factor underflows, also for D_j = inf.
+    vanishing = factor == 0.0
+    any_vanishing = bool(np.any(vanishing))
     length_gradient = np.empty(length_scale.size)
     with np.errstate(over="ignore", invalid="ignore"):
         for coordinate, scale in enumerate(length_scale):
-            term = np.subtract(designs[:, None, coordinate], designs[None, :, coordinate])
-            term /= scale
-            np.square(term, out=term)
+            term = scaled_squared_difference(coordinate, scale)
             term *= factor
-            # The limit of g(r) * D_j is 0 where the factor underflows, also for D_j = inf.
-            term[factor == 0.0] = 0.0
+            if any_vanishing:
+                term[vanishing] = 0.0
             length_gradient[coordinate] = 0.5 * float(np.vdot(weight_matrix, term))
     if kernel != "rational_quadratic":
         return length_gradient, None
@@ -2058,6 +2101,17 @@ class GaussianProcessSurrogate:
                 return None
             return length, alpha, signal, noise
 
+        # The raw coordinate differences of the fixed training designs, once per fit, for
+        # the length-scale and shape gradient of a native kernel.
+        differences: FloatArray | None = None
+        if (
+            not callable(kernel)
+            and (optimize_length or optimize_shape)
+            and 8 * n_dimensions * n_samples**2 <= _GRADIENT_DIFFERENCE_BYTES
+        ):
+            with np.errstate(over="ignore"):
+                differences = xs.T[:, :, None] - xs.T[:, None, :]
+
         last_parameters: FloatArray | None = None
         last_evaluation: tuple[float, FloatArray] = (float(np.inf), np.zeros(first_start.size))
 
@@ -2124,7 +2178,7 @@ class GaussianProcessSurrogate:
                 parts: list[FloatArray] = []
                 if optimize_length or optimize_shape:
                     length_gradient, shape_gradient = _native_kernel_log_gradient(
-                        xs, kernel, length, alpha, signal**2, prior, weight_matrix
+                        xs, kernel, length, alpha, signal**2, prior, weight_matrix, differences
                     )
                     if optimize_length:
                         parts.append(length_gradient)
