@@ -32,6 +32,7 @@ from weakref import ReferenceType, WeakKeyDictionary, WeakValueDictionary, ref
 import matplotlib as mpl
 import matplotlib.image as mpimg
 import numpy as np
+from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import Event, MouseButton, MouseEvent
 from matplotlib.collections import Collection, PathCollection
@@ -48,7 +49,11 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
-from designoptpy.core.configuration import capture_configuration, configuration_status
+from designoptpy.core.configuration import (
+    ConfigurationCapture,
+    capture_configuration,
+    configuration_status,
+)
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
 from designoptpy.sso.xray import (
@@ -211,6 +216,29 @@ class _RenderStamp:
     projection_result: XRayProjectionResult | None
 
 
+@dataclass(frozen=True, slots=True)
+class _Freshness:
+    """Record the freshness of the retained results, from one capture of the current inputs.
+
+    One user-interface event, such as one pointer move of a bound drag, changes no input after
+    its edit. Every freshness check of that event therefore reads this record, instead of
+    capturing the domain again and comparing it again with the producing inputs.
+
+    Attributes
+    ----------
+    current : ConfigurationCapture
+        Capture of the domain after the last edit of the event.
+    projection : dict[str, bool | str]
+        :meth:`XRaySession.result_configuration_status` of the projection result.
+    optimization_current : bool
+        :meth:`XRaySession.is_current` of the optimization result; False without one.
+    """
+
+    current: ConfigurationCapture
+    projection: dict[str, bool | str]
+    optimization_current: bool
+
+
 @dataclass(eq=False, slots=True, weakref_slot=True)
 class XRayController:
     """Coordinate an X-Ray domain, session, and Qt graphical user interface (GUI).
@@ -353,6 +381,10 @@ class XRayController:
     _selection_markers: dict[tuple[int, int], tuple[Line2D, ...]] = field(
         init=False, default_factory=dict, repr=False
     )
+    # The overlay artists of each projection in draw order: the bound rectangles, the bound
+    # lines, the box outline, and the selection rings. A redraw of some projections then visits
+    # only their overlays.
+    _overlays: dict[Axes, list[Artist]] = field(init=False, default_factory=dict, repr=False)
     # Duration of the job whose result the next redraw shows, or None outside a job result.
     _job_seconds: float | None = field(init=False, default=None, repr=False)
     _job_started: float = field(init=False, default=0.0, repr=False)
@@ -692,7 +724,9 @@ class XRayController:
             self._selected_marker = None
             self.window.clear_selection()
         projections = self.runtime.projections
-        self._update_freshness_notice()
+        # The redraw changes no input, so one capture serves every freshness check below.
+        freshness = self._freshness()
+        self._update_freshness_notice(freshness)
         drawn_result = self.runtime.projection_result
         rendered = True
         projection_map = {item.dimensions: item for item in projections}
@@ -700,6 +734,7 @@ class XRayController:
         self._boundary_patches.clear()
         self._box_outlines.clear()
         self._selection_markers.clear()
+        self._overlays.clear()
         self._background = None
         for pair, axes in self.axes.items():
             axes.clear()
@@ -748,7 +783,7 @@ class XRayController:
             self.last_error = error
             rendered = False
         if self.last_error is None:
-            if projections and not self.runtime.is_current("projection"):
+            if projections and not self.runtime.is_current("projection", current=freshness.current):
                 self._set_status("Plot update required before saving", warning=True)
             else:
                 outcome, message, warning = self._completion_message(
@@ -761,7 +796,7 @@ class XRayController:
         else:
             self._pending_optimization_outcome = None
             self._set_status(str(self.last_error), error=True)
-        self._update_optimization_state()
+        self._update_optimization_state(freshness)
         try:
             # Render now, not at the next idle event: Matplotlib parses texts such as legend
             # labels only while it draws, so only a completed draw proves the figure.
@@ -772,7 +807,7 @@ class XRayController:
             rendered = False
         if rendered:
             self._render_stamp = _RenderStamp(drawn_result)
-        self._update_save_state()
+        self._update_save_state(freshness)
         return projections
 
     def _completion_message(
@@ -954,17 +989,30 @@ class XRayController:
             )
         return fraction
 
-    def _update_optimization_state(self) -> None:
+    def _update_optimization_state(self, freshness: _Freshness | None = None) -> None:
         """Show on the Export tab whether an optimization result is stored and current.
 
-        The method has no inputs and returns None. A stored result that no longer matches the
-        inputs blocks a combined export, so the text tells the user how to continue.
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`. None checks the stored
+            optimization result directly.
+
+        Returns
+        -------
+        None
+            No return value. A stored result that no longer matches the inputs blocks a
+            combined export, so the text tells the user how to continue.
         """
         reason = getattr(self.runtime.optimization, "termination_reason", None)
         code = "" if reason is None else f" Its termination reason code is {reason}."
         if self.runtime.optimization_result is None:
             self.window.show_optimization_state("No optimization result is stored.", False)
-        elif self.runtime.is_current("optimization"):
+        elif (
+            self.runtime.is_current("optimization")
+            if freshness is None
+            else freshness.optimization_current
+        ):
             self.window.show_optimization_state(
                 "An optimization result is stored. It matches the current inputs, so a save "
                 f"includes it.{code}",
@@ -1279,7 +1327,33 @@ class XRayController:
         scale = np.ptp([self.axes[pair].get_xlim(), self.axes[pair].get_ylim()], axis=1)
         target = np.asarray([x, y])
         distance = np.linalg.norm((projection.samples[:, dimensions] - target) / scale, axis=1)
-        row = int(np.argmin(distance))
+        return self._select_row(pair, projection, int(np.argmin(distance)))
+
+    def _select_row(
+        self, pair: tuple[int, int], projection: ProjectionEvaluation, row: int
+    ) -> np.ndarray:
+        """Select one sample row of a shown projection and report it.
+
+        Parameters
+        ----------
+        pair : tuple[int, int]
+            Design-variable dimensions of the projection.
+        projection : ProjectionEvaluation
+            Retained projection of ``pair`` with at least one sample.
+        row : int
+            Zero-based sample row in ``projection``.
+
+        Returns
+        -------
+        ndarray of shape (n_variables,)
+            Defensive copy of the selected full design.
+
+        Notes
+        -----
+        The method retains the row and its quantities, updates the Inspect tab, places the
+        selection rings, and calls each function in ``selection_callbacks`` with its own copy.
+        The caller checks that selection is available; see :meth:`select_nearest`.
+        """
         selected = cast(np.ndarray, projection.samples[row].copy())
         self.runtime.selected_values = selected.copy()
         metadata = projection.evaluation_metadata
@@ -1399,9 +1473,10 @@ class XRayController:
             np.flatnonzero(along > 0),
         ):
             if candidates.size:
-                row = int(candidates[np.argmin(distance[candidates])])
-                x, y = projection.samples[row, dimensions]
-                self.select_nearest(pair, float(x), float(y))
+                # The availability check above holds for the whole step, so the found row is
+                # selected directly. It is the first row with the smallest step distance, which
+                # is also the row that a click on its coordinates selects.
+                self._select_row(pair, projection, int(candidates[np.argmin(distance[candidates])]))
                 return
 
     def _select_first_sample(self) -> None:
@@ -1749,8 +1824,8 @@ class XRayController:
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
         with self._export_layout():
-            self._admit_save_canvases()
-            self._write_export(folder)
+            extents = self._admit_save_canvases()
+            self._write_export(folder, extents)
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
@@ -1806,13 +1881,16 @@ class XRayController:
             self._background = None
             cast(Any, figure.canvas).draw()
 
-    def _write_export(self, folder: Path) -> None:
+    def _write_export(self, folder: Path, extents: Mapping[tuple[int, int], Bbox]) -> None:
         """Write the images, the results table, and the archive into a new export folder.
 
         Parameters
         ----------
         folder : pathlib.Path
             New timestamped destination. A staged folder receives the files first.
+        extents : Mapping[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, from
+            :meth:`_admit_save_canvases`.
 
         Returns
         -------
@@ -1826,7 +1904,7 @@ class XRayController:
             for ring in markers:
                 ring.set_visible(False)
             try:
-                self._save_images(staging)
+                self._save_images(staging, extents)
             finally:
                 for ring, visible in zip(markers, shown, strict=True):
                     ring.set_visible(visible)
@@ -1883,15 +1961,17 @@ class XRayController:
         self.refresh(evaluate=False)
         self._set_status("Optimization result discarded: current box and projections preserved")
 
-    def _admit_save_canvases(self) -> None:
+    def _admit_save_canvases(self) -> dict[tuple[int, int], Bbox]:
         """Validate the size and resolution of every export image of a save before writing.
 
         No explicit inputs.
 
         Returns
         -------
-        None
-            No return value.
+        dict[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, keyed by its pair, from one draw of
+            the export layout at the current figure resolution. A projection without a box has
+            no entry. The images of the save crop these boxes.
 
         Raises
         ------
@@ -1902,7 +1982,9 @@ class XRayController:
         Notes
         -----
         Validating every image first means that a save with an invalid image size fails
-        before any file is written. No pixel or memory limit applies.
+        before any file is written. No pixel or memory limit applies. The layout does not
+        change until the save ends, so the image writer uses these boxes and needs no second
+        draw. The selection rings are clipped to their axes, so they cannot enlarge a box.
         """
         self._admit_canvas()
         dpi = self.render_policy.export_dpi
@@ -1913,17 +1995,20 @@ class XRayController:
             float(figure_size[1]),
             dpi=dpi,
         )
+        extents: dict[tuple[int, int], Bbox] = {}
         if self.axes:
             self.figure.canvas.draw()
             renderer = cast(Any, self.figure.canvas).get_renderer()
-            for axes in self.axes.values():
+            for pair, axes in self.axes.items():
                 bbox = axes.get_tightbbox(renderer)
                 if bbox is None:
                     continue
                 extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
                 self.render_policy.plan(1, extent.width, extent.height, dpi=dpi)
+                extents[pair] = extent
+        return extents
 
-    def _save_images(self, folder: Path) -> None:
+    def _save_images(self, folder: Path, extents: Mapping[tuple[int, int], Bbox]) -> None:
         """Save the combined figure and one cropped Portable Network Graphics (PNG) image per axes.
 
         The method renders the whole figure once at ``render_policy.export_dpi``, which
@@ -1937,6 +2022,9 @@ class XRayController:
         ----------
         folder : pathlib.Path
             Existing staging folder that receives the images.
+        extents : Mapping[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, from
+            :meth:`_admit_save_canvases`. A pair without a box gets no image.
 
         Returns
         -------
@@ -1956,9 +2044,10 @@ class XRayController:
 
         Each projection image holds the pixels of the render inside the tight bounding box of
         its axes. This box is the smallest rectangle around the axes, its labels, and its tick
-        labels. The box comes from a draw at the current figure resolution and is converted to
-        export pixels. Its corner is rounded to the nearest pixel, and its width and height
-        are truncated, as Matplotlib sizes an image with ``bbox_inches``. A crop therefore
+        labels. The box comes from the draw of ``_admit_save_canvases`` at the current figure
+        resolution and is converted to export pixels. Its corner is rounded to the nearest
+        pixel, and its width and height are truncated, as Matplotlib sizes an image with
+        ``bbox_inches``. A crop therefore
         matches a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel
         of position, and it costs no second render.
 
@@ -1987,17 +2076,12 @@ class XRayController:
             mpimg.imsave(folder / "projections.png", image, format="png", origin="upper", dpi=dpi)
         else:
             self.figure.savefig(folder / "projections.png", dpi=dpi)
-        if not self.axes:
-            return
-        self.figure.canvas.draw()
-        renderer = cast(Any, self.figure.canvas).get_renderer()
         names = tuple(item.name for item in self.domain.variables)
         used_filenames: set[str] = set()
-        for pair, axes in self.axes.items():
-            bbox = axes.get_tightbbox(renderer)
-            if bbox is None:
+        for pair in self.axes:
+            extent = extents.get(pair)
+            if extent is None:
                 continue
-            extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
             x_name = _filename_component(names[pair[0]])
             y_name = _filename_component(names[pair[1]])
             stem = f"plot_axis_x-{x_name}_y-{y_name}"
@@ -2109,6 +2193,7 @@ class XRayController:
         self._boundary_patches.clear()
         self._box_outlines.clear()
         self._selection_markers.clear()
+        self._overlays.clear()
         self._applied_marker_scale.clear()
         self._legend_entries = ([], [])
         self._background = None
@@ -2142,8 +2227,8 @@ class XRayController:
         Notes
         -----
         Cancellation is cooperative: projection work checks the request between evaluation
-        batches and between variable pairs. Optimization can finish internally, but its
-        proposal is discarded after cancellation.
+        batches and between variable pairs. Optimization checks it before each evaluator
+        batch and after the optimizer returns; the job then ends without a proposal.
         """
         if self._active_job is None:
             return False
@@ -2361,6 +2446,10 @@ class XRayController:
         The outcome of a model optimization waits until the plot update that follows it
         completes. The status then reports both, so the redraw does not hide the termination
         reason of the optimization.
+
+        An optimization changes only the solution box, and the projection job that follows it
+        redraws the figure with new samples. The method therefore moves the box overlays of the
+        shown samples and does not rebuild the figure in between.
         """
         before = self._box_coverage()
         shown = self.runtime.projection_result
@@ -2382,7 +2471,10 @@ class XRayController:
             self._show_stored_optimization_outcome()
             return
         self._pending_optimization_outcome = self._optimization_outcome(seconds, before)
-        self.refresh(evaluate=False)
+        self.last_error = None
+        self.window.show_domain(self.domain)
+        self._update_optimization_state()
+        self._move_boundaries()
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
 
     def _show_stored_optimization_outcome(self) -> None:
@@ -2672,13 +2764,21 @@ class XRayController:
             return
         pairs = self._view_pairs(matrix)
         shown = self.runtime.projection_result
-        candidates = [self._view_results.get(matrix)]
-        if shown is not None:
-            candidates.append(self.runtime.rearranged_result(shown, pairs))
-        usable = [item for item in candidates if item is not None and item.work_plan.pairs == pairs]
-        chosen = next((item for item in usable if self._is_current(item)), None)
-        if chosen is None and usable:
-            chosen = usable[0]
+        # Candidate order: the current cached result, the current rearranged result, then the
+        # first usable outdated one. The rearrangement copies the transposed pairs, so it is
+        # built only when the cached result is missing, holds other pairs, or is outdated.
+        cached = self._view_results.get(matrix)
+        if cached is not None and cached.work_plan.pairs != pairs:
+            cached = None
+        chosen = cached if cached is not None and self._is_current(cached) else None
+        if chosen is None:
+            rearranged = None if shown is None else self.runtime.rearranged_result(shown, pairs)
+            if rearranged is not None and rearranged.work_plan.pairs != pairs:
+                rearranged = None
+            if rearranged is not None and self._is_current(rearranged):
+                chosen = rearranged
+            else:
+                chosen = cached if cached is not None else rearranged
         if chosen is None:
             # No retained samples hold these pairs, so a job evaluates them. The plots change
             # when the job completes; see _apply_background_result.
@@ -2832,13 +2932,16 @@ class XRayController:
         """
         return self._window is not None and self._window.single_projection_view()
 
-    def _on_grid_changed(self, rows: int, columns: int) -> None:
+    def _on_grid_changed(self, rows: int, columns: int, resized: bool) -> None:
         """Place the tiles on the grid that a shown window chose for its panel size.
 
         Parameters
         ----------
         rows, columns : int
             Positive grid shape. The grid holds every projection.
+        resized : bool
+            True when the visible canvas changes size right after this report. Its resize
+            event then places the tiles at the new size.
 
         Returns
         -------
@@ -2849,12 +2952,16 @@ class XRayController:
         -----
         A narrow panel uses fewer columns of readable tiles, and a short panel uses more columns,
         so the tiles stay as large as the panel allows. The canvas size usually changes with the
-        grid, and its resize event redraws. The method also requests a redraw for an unchanged
+        grid, and its resize event places the tiles and redraws, so the method stores only the
+        shape. For an unchanged size, or a hidden canvas, the method places the tiles and
+        requests a redraw itself. One layout pass therefore runs per grid change, at the final
         size. Until that draw finishes, the render stamp stays suspended, as after any resize.
         """
         if self._closed or (rows, columns) == self._grid_shape:
             return
         self._grid_shape = (rows, columns)
+        if resized:
+            return
         self._on_canvas_resized(None)
         cast(Any, self.figure.canvas).draw_idle()
 
@@ -3325,7 +3432,6 @@ class XRayController:
             lower, upper = record.lower, record.upper
             formatter = tick_formatter(lower, upper)
             span = (upper - lower) * (1.0 + 2.0 * _AXIS_PADDING)
-            ticks = tick_values(lower, upper, 1)
             for count in range(most, 0, -1):
                 candidate = tick_values(lower, upper, count)
                 if len(candidate) < 2:
@@ -3342,6 +3448,9 @@ class XRayController:
                 if spacing >= needed:
                     ticks = candidate
                     break
+            else:
+                # No interval count keeps the labels apart: one interval shows the two limits.
+                ticks = tick_values(lower, upper, 1)
             axis.set_major_locator(FixedLocator(ticks))
 
     def _plot_boundaries(self, axes: Axes, pair: tuple[int, int]) -> None:
@@ -3406,6 +3515,7 @@ class XRayController:
         outline.set_label("_nolegend_")
         outline.set_animated(True)
         self._box_outlines[outline] = pair
+        self._overlays.setdefault(axes, []).extend((*lines, outline))
 
     def _draggable_style(self, linewidth: float) -> dict[str, Any]:
         """Return the line style of the current solution box.
@@ -3477,6 +3587,7 @@ class XRayController:
         )
         mark.set_animated(True)
         self._selection_markers[pair] = (rings[0], rings[1], mark)
+        self._overlays.setdefault(axes, []).extend((rings[0], rings[1], mark))
 
     def _place_selection_markers(self) -> None:
         """Move the selection rings to the selected design, or hide them without a selection.
@@ -3559,6 +3670,7 @@ class XRayController:
         rectangle.set_animated(True)
         axes.add_patch(rectangle)
         self._boundary_patches[rectangle] = boundary
+        self._overlays.setdefault(axes, []).append(rectangle)
 
     def _on_draw(self, _event: Event) -> None:
         """Keep the canvas pixels of a finished draw, then draw the bound lines on them.
@@ -3600,11 +3712,15 @@ class XRayController:
         -------
         None
             No return value.
+
+        Notes
+        -----
+        Each projection keeps its overlays in draw order, so the method visits only the
+        overlays of the requested projections. Every overlay is clipped to its axes, so the
+        order between projections does not change a pixel.
         """
-        rings = [ring for pair in self._selection_markers.values() for ring in pair]
-        for artist in (*self._boundary_patches, *self._boundary_lines, *self._box_outlines, *rings):
-            axes = cast(Axes, artist.axes)
-            if only is None or axes in only:
+        for axes in self._overlays if only is None else only:
+            for artist in self._overlays.get(axes, ()):
                 axes.draw_artist(artist)
 
     def _blit_overlays(self, only: set[Axes] | None = None) -> None:
@@ -3684,14 +3800,18 @@ class XRayController:
             self._set_ticks(axes, pair)
             self._rescale_auto_markers(axes)
 
-    def _move_boundaries(self) -> None:
+    def _move_boundaries(self, freshness: _Freshness | None = None) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
-
-        No explicit inputs.
 
         Each boundary record identifies its variable, endpoint, and orientation. Shared-variable
         projections therefore move together. Patches keep their width or height so the visible
         selection area follows its line. The notice about input changes is also updated.
+
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`, passed to the notice. None
+            computes it.
 
         Returns
         -------
@@ -3726,7 +3846,7 @@ class XRayController:
         box = self.domain.solution_box
         for outline, (x, y) in self._box_outlines.items():
             outline.set_data(*_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]))
-        self._update_freshness_notice()
+        self._update_freshness_notice(freshness)
         if changed:
             self._blit_overlays(changed)
 
@@ -3765,6 +3885,7 @@ class XRayController:
         """
         if self._closed:
             return
+        report = False
         if self._active_job is None:
             revision, shown = self.domain.revision, self.window.status_field.text()
             # The edit reports its own outcome, such as an adjustment, so the note of an earlier
@@ -3792,19 +3913,26 @@ class XRayController:
             else:
                 self.window.mark_invalid(None)
                 self._rejected_note = ""
-                if self.domain.revision != revision and self.window.status_field.text() == shown:
-                    self._set_status(self._edit_message(target), rich=True)
+                report = (
+                    self.domain.revision != revision and self.window.status_field.text() == shown
+                )
+        # The rest of the event changes no input, so one capture serves every check.
+        freshness = self._freshness()
+        if report:
+            self._set_status(self._edit_message(target, freshness), rich=True)
         self.window.show_domain(self.domain)
-        self._update_optimization_state()
-        self._move_boundaries()
+        self._update_optimization_state(freshness)
+        self._move_boundaries(freshness)
 
-    def _edit_message(self, target: str) -> str:
+    def _edit_message(self, target: str, freshness: _Freshness) -> str:
         """Return the status message of an accepted edit, with the steps that it makes available.
 
         Parameters
         ----------
         target : str
             Rich-text name of the edited value.
+        freshness : _Freshness
+            Freshness of the edit event from :meth:`_freshness`.
 
         Returns
         -------
@@ -3819,7 +3947,7 @@ class XRayController:
         only the change, so it never asks for an update that is not needed.
         """
         message = f"Changed {target}."
-        if self.runtime.result_configuration_status("projection")["inputs_changed"]:
+        if freshness.projection["inputs_changed"]:
             # The notice above the projections already asks for Update Plot, so the status
             # names only the consequence for Save.
             message += " Save needs a plot update first."
@@ -4462,14 +4590,44 @@ class XRayController:
         if changed:
             self._blit_overlays(changed)
 
-    def _update_freshness_notice(self) -> None:
+    def _freshness(self) -> _Freshness:
+        """Capture the current inputs once and compare them with both retained results.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        _Freshness
+            The capture, the projection status, and whether a stored optimization is current.
+
+        Notes
+        -----
+        Call this method after the last input change of an event. The checks of the event then
+        share one capture and one comparison per result. A later event takes a new record, so
+        a declared collaborator edit that bypasses the domain setters is seen at the next event.
+        """
+        current = capture_configuration(self.domain)
+        return _Freshness(
+            current,
+            self.runtime.result_configuration_status("projection", current=current),
+            self.runtime.is_current("optimization", current=current),
+        )
+
+    def _update_freshness_notice(self, freshness: _Freshness | None = None) -> None:
         """Show whether current inputs changed since the last retained plot update.
 
-        The method has no explicit inputs and returns None. It reads the session's projection
-        configuration evidence and updates the persistent text above the projections. An
-        unchanged opaque model remains unverifiable because its hidden inputs cannot be
-        inspected. While a job runs, the notice states what the job does, because Update Plot is
-        then disabled.
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`. None computes it.
+
+        Returns
+        -------
+        None
+            No return value. The method reads the session's projection configuration evidence
+            and updates the persistent text above the projections. An unchanged opaque model
+            remains unverifiable because its hidden inputs cannot be inspected. While a job
+            runs, the notice states what the job does, because Update Plot is then disabled.
 
         Notes
         -----
@@ -4486,9 +4644,11 @@ class XRayController:
         if job is not None:
             key = "optimizing" if job.kind is XRayJobKind.OPTIMIZATION else "updating"
             self.window.show_freshness(*messages[key])
-            self._update_save_state()
+            self._update_save_state(freshness)
             return
-        status = self.runtime.result_configuration_status("projection")
+        if freshness is None:
+            freshness = self._freshness()
+        status = freshness.projection
         tooltip = ""
         if not status["producing_inputs_available"]:
             key = "empty"
@@ -4508,7 +4668,7 @@ class XRayController:
         self.window.show_freshness(
             *messages[key], revert=any(any(flags) for flags in changed), tooltip=tooltip
         )
-        self._update_save_state(bool(status["inputs_match"]))
+        self._update_save_state(freshness)
 
     def _notice_messages(self) -> dict[str, tuple[str, str]]:
         """Return every text of the notice above the projections, with its color state.
@@ -4589,14 +4749,14 @@ class XRayController:
             for index, variable in enumerate(self.domain.variables)
         ]
 
-    def _update_save_state(self, inputs_match: bool | None = None) -> None:
+    def _update_save_state(self, freshness: _Freshness | None = None) -> None:
         """Enable Save only when a save can succeed, and state the reason otherwise.
 
         Parameters
         ----------
-        inputs_match : bool or None, default=None
-            Whether the inputs of the shown samples match the current inputs, when the caller
-            already computed it. None computes it.
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`, when the caller already
+            computed it. None computes it when the decision needs it.
 
         Returns
         -------
@@ -4612,22 +4772,18 @@ class XRayController:
         """
         if self._closed:
             return
-        if inputs_match is None:
-            inputs_match = bool(
-                self.runtime.result_configuration_status("projection")["inputs_match"]
-            )
+        if freshness is None:
+            freshness = self._freshness()
         if self._active_job is not None:
             available, reason = False, "a background job is running."
-        elif not self.runtime.projections or not inputs_match:
+        elif not self.runtime.projections or not freshness.projection["inputs_match"]:
             available, reason = (
                 False,
                 "the plot does not show the current inputs. Press Update Plot.",
             )
         elif not self._figure_shows_retained_projections():
             available, reason = False, "the figure is not drawn completely yet."
-        elif self.runtime.optimization_result is not None and not self.runtime.is_current(
-            "optimization"
-        ):
+        elif self.runtime.optimization_result is not None and not freshness.optimization_current:
             available = False
             reason = "the optimization result is out of date. Discard it or optimize again."
         else:

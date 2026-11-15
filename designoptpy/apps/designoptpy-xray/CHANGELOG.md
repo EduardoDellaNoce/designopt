@@ -91,3 +91,16 @@ The [README](README.md) states the controller behavior, the exports, and the inp
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- One edit event, such as one pointer move of a bound drag, and one redraw now capture the inputs once and compare them once
+  with each retained result. Before, the status message, the notice, the Export tab, and the Save state each captured
+  and compared again, two to four times per event. The statuses do not change, because the event changes no input
+  after its edit. A declared collaborator edit that bypasses the domain setters is seen at the next event.
+  Commits, saves, and export checks still capture the inputs directly.
+- A cancelled or timed-out optimization job now stops before its next evaluator batch. Before, the optimizer ran all
+  its remaining iterations, and the job discarded the proposal afterwards. The final event type stays the same; only its
+  time changes. A request during the trimming or the final steps of one iteration takes effect at the next batch or at
+  the end. The window then unlocks earlier, and a closed window no longer waits for the rest of the optimization.
+- After a background optimization, the controller moves the box overlays of the shown samples and starts the projection
+  job, instead of rebuilding the whole figure first. The projection job redraws the figure with the new samples, as
+  before. With 15 projections of 500 samples, the step between the two jobs takes 4 ms instead of 1.7 s.

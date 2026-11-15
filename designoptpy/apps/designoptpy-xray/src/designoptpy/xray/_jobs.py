@@ -129,8 +129,8 @@ class XRayJobCancelled:
 class XRayJobTimedOut:
     """Report that a job reached its deadline; its result is discarded.
 
-    A projection job stops at its next cancellation check after the deadline. An
-    optimization cannot stop inside the optimizer, so it runs to its end first.
+    A job stops at its next cancellation check after the deadline: a projection job between
+    pairs and evaluation batches, an optimization job before its next evaluator batch.
 
     Attributes
     ----------
@@ -177,10 +177,12 @@ class XRayJobService:
     Notes
     -----
     Cancellation is cooperative: the worker stops at its next check. Projection evaluation
-    checks between evaluation batches and between variable pairs. The domain limit
+    checks between evaluation batches and between variable pairs. An optimization checks
+    before each evaluator batch and after the optimizer returns. The domain limit
     ``maximum_wall_time_seconds`` is the job deadline; after it, the checks stop the job as
-    a cancellation does. No check can interrupt evaluator code that is already running, and
-    an optimization has no checks. A late result is then discarded.
+    a cancellation does. No check can interrupt evaluator code that is already running, or
+    the trimming and final steps of one optimization iteration. A late result is then
+    discarded.
     """
 
     # Finished jobs whose handles stay valid for wait() and cancel().
@@ -328,35 +330,37 @@ class XRayJobService:
 
         Notes
         -----
-        The optimizer cannot stop early. A cancellation or a passed deadline discards its
-        proposal after it returns.
+        A cancellation or a passed deadline stops the optimizer before its next evaluator
+        batch. A request during the trimming or the final steps of one iteration takes effect
+        at the next batch or when the optimizer returns. The job then ends without a result.
         """
         session.plan_optimization(options)
         domain = session.domain.snapshot()
         worker_rng = np.random.default_rng() if rng is None else rng
 
         def operation(
-            _stop_requested: Callable[[], bool],
+            stop_requested: Callable[[], bool],
             progress: Callable[[int, int], None],
         ) -> XRayJobResult:
             """Optimize the box in an isolated session, report one completed unit, and return.
 
-            The optimizer has no cancellation checks, so ``_stop_requested`` is unused.
-
             Parameters
             ----------
-            _stop_requested : Callable[[], bool]
-                Cancellation predicate accepted by the job contract but unused by the optimizer.
+            stop_requested : Callable[[], bool]
+                No-argument cancellation/deadline predicate checked before each evaluator batch
+                of the optimizer and after it returns.
             progress : Callable[[int, int], None]
                 Callback receiving (1, 1) after optimization completes.
 
             Returns
             -------
             XRayJobResult
-                Isolated optimization proposal. The outer worker discards it after cancellation or
-                an expired deadline.
+                Isolated optimization proposal. Cancellation propagates as
+                XRayEvaluationCancelledError to the worker wrapper.
             """
-            result = XRaySession(domain).compute_optimization(options=options, rng=worker_rng)
+            result = XRaySession(domain).compute_optimization(
+                options=options, rng=worker_rng, cancel_requested=stop_requested
+            )
             progress(1, 1)
             return result
 

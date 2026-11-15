@@ -397,8 +397,8 @@ def test_projection_job_cancellation_is_terminal_and_transactional() -> None:
         service.shutdown()
 
 
-def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
-    """A running optimizer may finish internally but its cancelled result is hidden.
+def test_optimization_cancellation_stops_before_the_next_batch_and_hides_the_proposal() -> None:
+    """A cancelled optimizer runs no further evaluator batch, and no proposal reaches the session.
 
     No inputs.
 
@@ -409,17 +409,19 @@ def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
 
     Notes
     -----
-    The optimizer may finish a blocked call after cancellation. Its isolated proposal must
-    remain unavailable to the live session.
+    The first evaluator batch blocks while the cancellation arrives. The blocked batch then
+    finishes, and the check before the second batch ends the job, although ten iterations
+    were scheduled. The live session keeps no optimization.
 
-    Regression: cancelled optimization proposals becoming visible in the live session.
+    Regression: a cancelled optimization runs its remaining model batches, or its proposal
+    becomes visible in the live session.
     """
     evaluator = _BlockingEvaluator()
     session = _session(evaluator, dimensions=2)
     service = XRayJobService()
     options = BoxSsoOptions(
-        maximum_exploration_iterations=1,
-        maximum_consolidation_iterations=1,
+        maximum_exploration_iterations=5,
+        maximum_consolidation_iterations=5,
         number_samples=20,
         apply_leanness=LeannessPolicy.NEVER,
     )
@@ -433,6 +435,7 @@ def test_optimization_cancellation_discards_the_isolated_proposal() -> None:
         assert any(isinstance(event, XRayJobCancelled) for event in events)
         assert not any(isinstance(event, XRayJobCompleted) for event in events)
         assert session.optimization is None
+        assert evaluator.calls == 1
     finally:
         evaluator.release.set()
         service.shutdown()

@@ -36,6 +36,7 @@ from PySide6.QtCore import (
     QEvent,
     QPoint,
     QRect,
+    QSize,
     Qt,
     QThread,
     QTimer,
@@ -1216,8 +1217,10 @@ class _ProjectionArea(QScrollArea):
     maximum_columns : int
         Positive largest number of columns of the automatic rules, from the domain setting.
     report_grid : callable
-        Function that receives the rows and the columns before the canvas changes size. The
-        controller places the axes with them.
+        Function that receives the rows, the columns, and whether the canvas changes size,
+        before the canvas changes size. The controller places the axes with them. A visible
+        canvas that changes size sends its own resize event, which places the axes again at the
+        new size, so the controller then needs no layout pass of its own.
 
     Notes
     -----
@@ -1233,7 +1236,7 @@ class _ProjectionArea(QScrollArea):
         canvas: FigureCanvasQTAgg,
         tiles: int,
         maximum_columns: int,
-        report_grid: Callable[[int, int], None],
+        report_grid: Callable[[int, int, bool], None],
     ) -> None:
         """Store the grid limits, show the canvas, and create the resize timer.
 
@@ -1425,12 +1428,15 @@ class _ProjectionArea(QScrollArea):
             else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
         self._columns, self._side = columns, side
-        self._report_grid(rows, columns)
         canvas_width = side * columns
         if self._focus is not None:
             # The single-projection view fills the panel width, so its tile is wider than tall.
             canvas_width = max(width, side)
-        self._canvas.setFixedSize(max(int(canvas_width), 1), max(int(side * rows), 1))
+        size = QSize(max(int(canvas_width), 1), max(int(side * rows), 1))
+        # Qt delivers the resize event of a hidden canvas only when it is shown.
+        resized = self._canvas.isVisible() and size != self._canvas.size()
+        self._report_grid(rows, columns, resized)
+        self._canvas.setFixedSize(size)
         if self._focus is not None:
             self.verticalScrollBar().setValue(int(self._focus // max(columns, 1) * side))
 
@@ -1527,7 +1533,7 @@ class XRayWindow(QMainWindow):
     color_edited = Signal(int, object)
     samples_edited = Signal(str)
     save_path_edited = Signal(str)
-    grid_changed = Signal(int, int)
+    grid_changed = Signal(int, int, bool)
     matrix_view_requested = Signal(bool)
     marker_scale_changed = Signal(object)
     revert_requested = Signal()
@@ -1580,7 +1586,9 @@ class XRayWindow(QMainWindow):
         self._row_reverts: dict[tuple[int, bool], QToolButton] = {}
         self._error_actions: dict[QLineEdit, QAction] = {}
         self._notice_texts: list[str] = []
-        self._reserved: tuple[object, ...] = ()
+        # The last measured state of each reserved label, and one hidden measuring label each.
+        self._reserved: dict[QLabel, tuple[object, ...]] = {}
+        self._probes: dict[QLabel, QLabel] = {}
         self._invalid_field: QLineEdit | None = None
         # The view that the plots show, and the layout of the normal view. The Layout box can
         # name the matrix view before the plots show it, while its projections are evaluated.
@@ -2413,6 +2421,9 @@ class XRayWindow(QMainWindow):
         notice.addWidget(self._notice_buttons)
         self._fit_notice_buttons()
         layout.addWidget(self.notice_frame)
+        # Qt parses a style sheet and polishes the widgets again at each assignment, so the
+        # notice assigns its color sheets only when its state changes.
+        self._notice_state: str | None = None
         self.show_freshness("No samples are shown.", "neutral")
         self.legend_strip = LegendStrip()
         layout.addWidget(self.legend_strip)
@@ -2862,6 +2873,12 @@ class XRayWindow(QMainWindow):
         self.progress_bar.hide()
         frame_layout.addWidget(self.progress_bar)
         layout.addWidget(self._status_frame, 1)
+        self.status_field.setStyleSheet(
+            "QLabel { background: transparent; border: none; padding: 0 2px; }"
+        )
+        # The last shown status and border, so a repeated status changes no widget.
+        self._shown_status: tuple[str, str, int] | None = None
+        self._status_border: str | None = None
         self.show_status("Ready.", None)
         if domain.sample_data is not None:
             self.data_points_label = _label(f"Data points: {domain.sample_data.number_rows:,}")
@@ -3271,6 +3288,12 @@ class XRayWindow(QMainWindow):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        A drag repeats the same status at each pointer move. A status equal to the shown one,
+        at the same field width, changes no widget: the text, the style sheet, the icon, and the
+        fitted height are already in place. A width change refits the height.
         """
         main = text if rich else html.escape(text)
         second = detail if rich else html.escape(detail)
@@ -3286,16 +3309,19 @@ class XRayWindow(QMainWindow):
                 f'<span style="color:{_STATUS_TEXT.get(color, color)};"><b>{lead}{dot}</b></span>'
                 f"{joint}{rest}"
             )
-        content = main if not second else f"{main}<br>{second}"
-        self.status_field.setText(content.replace("\n", "<br>"))
+        content = (main if not second else f"{main}<br>{second}").replace("\n", "<br>")
         border = _NEUTRAL_BORDER if color is None else color
-        self._status_frame.setStyleSheet(
-            "QFrame#statusFrame { background: #fafafa; border: 1px solid #d9dce0; "
-            f"border-left: 4px solid {border}; border-radius: 3px; }}"
-        )
-        self.status_field.setStyleSheet(
-            "QLabel { background: transparent; border: none; padding: 0 2px; }"
-        )
+        shown = (content, border, self.status_field.width())
+        if shown == self._shown_status:
+            return
+        self._shown_status = shown
+        self.status_field.setText(content)
+        if border != self._status_border:
+            self._status_border = border
+            self._status_frame.setStyleSheet(
+                "QFrame#statusFrame { background: #fafafa; border: 1px solid #d9dce0; "
+                f"border-left: 4px solid {border}; border-radius: 3px; }}"
+            )
         icon = {
             ERROR_COLOR: QStyle.StandardPixmap.SP_MessageBoxCritical,
             WARNING_COLOR: QStyle.StandardPixmap.SP_MessageBoxWarning,
@@ -3439,24 +3465,25 @@ class XRayWindow(QMainWindow):
         -----
         A label with word wrap takes the height of its current text, so a longer text would push
         the projections down. The method measures every text that the label can show, at the
-        current width, and keeps the largest height. It measures again only after the width or
-        the texts changed, because each measurement lays out text.
+        current width, and keeps the largest height. It measures a label again only after its
+        width, its style sheet, or its texts changed, because each measurement lays out text. A
+        step in the single-projection view changes only the hint texts, so only the hint is
+        measured again. Each label has one hidden measuring label, which takes the font and the
+        style sheet once per measurement.
         """
         targets = (
             (self.freshness_label, self._notice_texts or [self.freshness_label.text()]),
             (self.hint_label, self._hint_texts()),
         )
-        key = tuple(
-            (label.width(), label.isVisible(), label.styleSheet(), tuple(texts))
-            for label, texts in targets
-        )
-        if key == self._reserved:
-            return
-        self._reserved = key
         for label, texts in targets:
+            key = (label.width(), label.isVisible(), label.styleSheet(), tuple(texts))
+            if key == self._reserved.get(label):
+                continue
+            self._reserved[label] = key
             if not label.isVisible() or label.width() < 50:
                 continue
-            height = max(_text_height(label, text, label.width()) for text in texts)
+            probe = self._probes.setdefault(label, QLabel())
+            height = _text_height(probe, label, texts, label.width())
             if label.minimumHeight() != height:
                 label.setMinimumHeight(height)
 
@@ -3481,17 +3508,24 @@ class XRayWindow(QMainWindow):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The color style sheets depend only on ``state``, so they are assigned only when the
+        state changes. A drag that keeps the state then repolishes no widget.
         """
-        background, border, color = _NOTICE_COLORS[state]
         self.freshness_label.setText(text)
         self.freshness_label.setToolTip(tooltip)
-        self.notice_frame.setStyleSheet(
-            f"QFrame#notice {{ background: {background}; border: 1px solid {border}; "
-            "border-radius: 4px; }"
-        )
-        self.freshness_label.setStyleSheet(
-            f"QLabel {{ color: {color}; padding: 4px 0px; font-weight: 600; }}"
-        )
+        if state != self._notice_state:
+            self._notice_state = state
+            background, border, color = _NOTICE_COLORS[state]
+            self.notice_frame.setStyleSheet(
+                f"QFrame#notice {{ background: {background}; border: 1px solid {border}; "
+                "border-radius: 4px; }"
+            )
+            self.freshness_label.setStyleSheet(
+                f"QLabel {{ color: {color}; padding: 4px 0px; font-weight: 600; }}"
+            )
         self.buttons["revert"].setVisible(revert)
         self._reserve_text_heights()
 
@@ -3950,31 +3984,42 @@ def _align_decimals(labels: list[QLabel]) -> None:
         label.setFixedWidth(column + 4)
 
 
-def _text_height(template: QLabel, text: str, width: int) -> int:
-    """Return the height that a word-wrapped label needs for a text at a width.
+def _text_height(probe: QLabel, template: QLabel, texts: Sequence[str], width: int) -> int:
+    """Return the largest height that a word-wrapped label needs for its texts at a width.
 
     Parameters
     ----------
+    probe : QLabel
+        Hidden label that performs the measurement. It takes the settings of ``template``.
     template : QLabel
         Label whose font, style sheet, and text format the measurement uses.
-    text : str
-        Text to measure.
+    texts : Sequence[str]
+        Nonempty texts to measure.
     width : int
         Label width in pixels.
 
     Returns
     -------
     int
-        Height in pixels, including the padding and the border of the style sheet.
+        Largest height in pixels, including the padding and the border of the style sheet.
+
+    Notes
+    -----
+    The probe takes the font and the style sheet once, so only the text layout repeats for
+    each text. An unchanged style sheet is not assigned again, because each assignment
+    polishes the label again.
     """
-    probe = QLabel()
     probe.setTextFormat(template.textFormat())
     probe.setWordWrap(True)
     probe.setFont(template.font())
-    probe.setStyleSheet(template.styleSheet())
-    probe.setText(text)
+    if probe.styleSheet() != template.styleSheet():
+        probe.setStyleSheet(template.styleSheet())
     probe.ensurePolished()
-    return probe.heightForWidth(width)
+    heights = []
+    for text in texts:
+        probe.setText(text)
+        heights.append(probe.heightForWidth(width))
+    return max(heights)
 
 
 def _show_text(field: QLineEdit, text: str) -> None:

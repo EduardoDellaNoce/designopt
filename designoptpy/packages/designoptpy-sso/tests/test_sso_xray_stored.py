@@ -77,6 +77,76 @@ def test_stored_panels_keep_input_row_indices_without_sampling() -> None:
         session.evaluate_projections(number_samples=2)
 
 
+def test_stored_freshness_follows_the_stored_values_through_the_declared_digest() -> None:
+    """Protect stored-data freshness after the digest moved into the sample record.
+
+    Regression: a freshness check misses a change of the stored observations.
+
+    Notes
+    -----
+    An equal copy of the observations has the same digest, so the projections stay current.
+    One changed measure changes the digest. An array whose write flag was enabled again is
+    hashed again at each check, so an edit through it is also detected.
+    """
+    domain = _stored_domain()
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=0)
+    original = domain.sample_data
+    assert original is not None
+    domain.sample_data = replace(original)
+    assert session.is_current()
+    changed = original.performance_measures.copy()
+    changed[0, 0] = 0.25
+    domain.sample_data = replace(original, performance_measures=changed)
+    assert session.result_configuration_status()["inputs_changed"]
+    domain.sample_data = original
+    assert session.is_current()
+    measures = original.performance_measures
+    measures.setflags(write=True)
+    try:
+        measures[0, 0] = 0.25
+        assert not session.is_current()
+        measures[0, 0] = 0.5
+        assert session.is_current()
+    finally:
+        measures.setflags(write=False)
+
+
+def test_stored_panels_select_the_rows_of_the_sampled_panel_bounds() -> None:
+    """Protect the stored panel rule: displayed coordinates in the space, others in the box.
+
+    Regression: the one-pass panel selection gives other rows or counts than the bound rule.
+
+    Notes
+    -----
+    Random rows on ``[-0.2, 1.2]`` lie outside the unit design space and outside the
+    solution box ``[0.3, 0.7]`` in zero to four coordinates, so every case of the rule occurs.
+    The expected rows apply the bounds of a sampled panel to each pair directly.
+    """
+    generator = np.random.default_rng(5)
+    designs = generator.uniform(-0.2, 1.2, (400, 4))
+    names = ("a", "b", "c", "d")
+    domain = XRayDomain.from_sample_data(
+        XRaySampleData(designs, designs[:, :1], None, names, ("q",)),
+        design_space=np.array([[0.0] * 4, [1.0] * 4]),
+        solution_box=np.array([[0.3] * 4, [0.7] * 4]),
+    )
+    pairs = [(i, j) for i in range(4) for j in range(4) if i != j]
+    session = XRaySession(domain)
+    projections = session.evaluate_projections(pairs=pairs)
+    for pair, projection in zip(pairs, projections, strict=True):
+        lower, upper = np.full(4, 0.3), np.full(4, 0.7)
+        lower[list(pair)], upper[list(pair)] = 0.0, 1.0
+        expected = np.flatnonzero(np.all((designs >= lower) & (designs <= upper), axis=1))
+        metadata = projection.evaluation_metadata
+        assert isinstance(metadata, Mapping)
+        assert_array_equal(metadata["source_row_indices"], expected)
+    assert session.projection_result is not None
+    assert session.projection_result.work_plan.per_pair_counts == tuple(
+        len(item.samples) for item in projections
+    )
+
+
 def test_stored_default_bounds_use_the_range_or_a_half_width_for_a_constant_column() -> None:
     """A varying column gets 2 percent per end, and a constant one a half-width.
 

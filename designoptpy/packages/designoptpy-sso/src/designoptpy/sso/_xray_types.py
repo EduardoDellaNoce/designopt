@@ -41,10 +41,11 @@ _MAXIMUM_TOTAL_PROJECTION_SAMPLES = 2_000_000
 
 
 class XRayEvaluationCancelledError(RuntimeError):
-    """Report that projection evaluation observed a cancellation request.
+    """Report that projection evaluation or box optimization observed a cancellation request.
 
     Projection evaluation raises this error when its ``cancel_requested`` function returns
-    True. The checks run between evaluation batches and between projection pairs.
+    True. The checks run between evaluation batches and between projection pairs. Box
+    optimization checks before each evaluator batch and after the optimizer returns.
 
     Notes
     -----

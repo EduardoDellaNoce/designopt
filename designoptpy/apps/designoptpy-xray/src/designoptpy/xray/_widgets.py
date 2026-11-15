@@ -11,6 +11,7 @@ the sliders and the projections share, so one value has one tick text everywhere
 
 from __future__ import annotations
 
+from functools import lru_cache
 from math import ceil
 from typing import cast, override
 
@@ -103,7 +104,10 @@ def tick_formatter(lower: float, upper: float) -> Formatter | None:
     return None
 
 
-def tick_values(lower: float, upper: float, count: int) -> list[float]:
+# The ticks depend only on the three inputs, and each slider repaint and each projection axis
+# asks for them again, so the results of the recent inputs are kept.
+@lru_cache(maxsize=1024)
+def tick_values(lower: float, upper: float, count: int) -> tuple[float, ...]:
     """Return round tick values, and include both limits when a round step allows it.
 
     Parameters
@@ -115,8 +119,9 @@ def tick_values(lower: float, upper: float, count: int) -> list[float]:
 
     Returns
     -------
-    list of float
-        Tick values inside the limits, in increasing order.
+    tuple of float
+        Tick values inside the limits, in increasing order. The tuple is immutable, because
+        later calls with the same inputs return the same cached tuple.
 
     Notes
     -----
@@ -125,10 +130,14 @@ def tick_values(lower: float, upper: float, count: int) -> list[float]:
     and ends at the limits. Limits that no round step reaches keep the ticks of ``count``
     intervals. The sliders and the projection axes use this function, so one bound shows the same
     ticks on both.
+
+    The function is pure, so a cache of the 1,024 most recent inputs returns the same values
+    without new Matplotlib locator searches. Equal float inputs share an entry; ``0.0`` and
+    ``-0.0`` give the same ticks.
     """
     tolerance = 1e-9 * (upper - lower)
 
-    def inside(intervals: int) -> list[float]:
+    def inside(intervals: int) -> tuple[float, ...]:
         """Return the round ticks of one interval count that lie inside the limits.
 
         Parameters
@@ -138,11 +147,13 @@ def tick_values(lower: float, upper: float, count: int) -> list[float]:
 
         Returns
         -------
-        list of float
+        tuple of float
             Tick values inside the limits. Rounding can place a tick just outside a limit.
         """
         ticks = MaxNLocator(nbins=intervals, steps=list(_TICK_STEPS)).tick_values(lower, upper)
-        return [float(tick) for tick in ticks if lower - tolerance <= tick <= upper + tolerance]
+        return tuple(
+            float(tick) for tick in ticks if lower - tolerance <= tick <= upper + tolerance
+        )
 
     for intervals in range(count, 0, -1):
         ticks = inside(intervals)

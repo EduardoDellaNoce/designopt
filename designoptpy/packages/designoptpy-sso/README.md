@@ -1712,6 +1712,10 @@ Results also keep their declared producing inputs.
 `is_current(kind)` is true while a retained result belongs to the current identity, revision, and declared inputs.
 `result_configuration_status(kind)` separates known input changes, verified matches, unverifiable matches, and unavailable records.
 A changed model coefficient makes a result stale even if the revision did not change. Counter updates alone do not.
+Both methods accept `current=`, one capture of the domain from `capture_configuration`. Several checks of one event then share one capture.
+Stored observations enter a capture as their row and column counts, their column names, and one SHA-256 digest of their exact bits.
+`XRaySampleData` computes this digest once at construction, because its arrays are read-only copies, so a check does not hash the stored rows again.
+An array whose write flag was enabled again is hashed again at each check. An accidental digest collision is negligible.
 `projection_rows_current()` is the weaker check for one retained row: it ignores the design-space and solution-box bounds.
 A bound decides only where samples are drawn, so after a bound edit each retained row still holds the model values of its design.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
@@ -1719,6 +1723,7 @@ A bound decides only where samples are drawn, so after a bound edit each retaine
 
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
+`export_npz(..., compressed=False)` stores the same members without compression: the file is larger and the write is faster.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
 Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.

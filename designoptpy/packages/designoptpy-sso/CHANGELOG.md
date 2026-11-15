@@ -490,3 +490,21 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   enumeration of seven variants and two components falls from 2.5 MB to 0.7 MB.
 - Assignments with a certified-infeasible group now share one read-only `SubproblemResult` record instead of a new equal record
   each. `SubproblemResult` compares by identity, so two such candidates now compare equal.
+
+- Result-signal change: `XRaySampleData` declares `configuration_snapshot()`. A configuration capture of a stored-data domain
+  now holds the row count, the column counts, the column names, and one SHA-256 digest of the exact stored bits.
+  Before, each capture hashed every stored array again through the record fields. The digest is computed once at
+  construction, because the arrays are read-only copies; an array whose write flag was enabled again is hashed again.
+  The capture text in `session_record()` and in the archives changes form; old session files need not match.
+  Freshness statuses do not change. With 200,000 rows and 8 variables, one capture drops from 16.7 ms to 0.5 ms.
+- `XRaySession.result_configuration_status` and `XRaySession.is_current` accept `current=`, a capture of the domain.
+  Several checks of one event can then share one capture. `result_configuration_status` captures nothing when no producing
+  record exists, because the status is then unavailable for every input. `session_record()` captures once for its four
+  freshness fields. The statuses do not change.
+- `XRaySession.compute_optimization` accepts `cancel_requested`, a zero-argument function, as `compute_projections` does.
+  It is checked before the optimization, before each evaluator batch of a model optimization, and after the optimizer
+  returns. True raises `XRayEvaluationCancelledError`. The default `None` keeps the optimization unchanged.
+- `XRaySession.export_npz` accepts `compressed=True`. False writes the archive with `numpy.savez` instead of
+  `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
+  and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
+  keeps the compressed archive.
