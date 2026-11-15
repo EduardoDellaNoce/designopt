@@ -2093,7 +2093,10 @@ class GaussianProcessSurrogate:
            Additional starts draw length scales and noise from the search ranges that
            the ``optimizer_starts`` parameter documents.
         5. The method factors the final covariance with the fitted settings and keeps the
-           profiled basis coefficients for prediction.
+           profiled basis coefficients for prediction. For a native kernel whose returned
+           settings equal an evaluated vector exactly, it reuses the factor, coefficients,
+           and weights of that evaluation: the same expressions give the same bits. A
+           callable kernel is caller code, so its covariance is evaluated again.
 
         A setting outside the floating-point range, such as a length scale that
         underflows to zero, gets an infinite objective value, so the optimizer steps back.
@@ -2235,6 +2238,9 @@ class GaussianProcessSurrogate:
 
         last_parameters: FloatArray | None = None
         last_evaluation: tuple[float, FloatArray] = (float(np.inf), np.zeros(first_start.size))
+        # The profile fit (factor, coefficients, weights) of the lowest finite value that
+        # evaluate returned for a native kernel, with its parameter vector and value.
+        best_profile: tuple[FloatArray, float, FloatArray, FloatArray, FloatArray] | None = None
 
         def evaluate(parameters: FloatArray) -> tuple[float, FloatArray]:
             """Evaluate the negative profiled log marginal likelihood and its gradient.
@@ -2270,9 +2276,11 @@ class GaussianProcessSurrogate:
               shape.
 
             The optimizer asks for the value and the gradient of one vector in separate
-            calls, so the function keeps and reuses the last result.
+            calls, so the function keeps and reuses the last result. For a native kernel it
+            also keeps the profile fit of the lowest finite value that it returned, so the
+            final step can reuse the fit of the returned settings.
             """
-            nonlocal last_parameters, last_evaluation
+            nonlocal last_parameters, last_evaluation, best_profile
             parameters = np.asarray(parameters, dtype=np.float64)
             if last_parameters is not None and np.array_equal(parameters, last_parameters):
                 return last_evaluation
@@ -2286,7 +2294,9 @@ class GaussianProcessSurrogate:
             covariance = prior.copy()
             covariance.flat[:: n_samples + 1] += noise**2
             try:
-                value, factor, _, weights = _profile_fit(covariance, basis_matrix, response)
+                value, factor, coefficients, weights = _profile_fit(
+                    covariance, basis_matrix, response
+                )
             except np.linalg.LinAlgError:
                 return last_evaluation
             if not np.isfinite(value):
@@ -2314,6 +2324,8 @@ class GaussianProcessSurrogate:
                 gradient = np.concatenate(parts)
                 if not np.all(np.isfinite(gradient)):
                     return last_evaluation
+                if best_profile is None or value < best_profile[1]:
+                    best_profile = (last_parameters, value, factor, coefficients, weights)
             last_evaluation = (value, gradient)
             return last_evaluation
 
@@ -2390,6 +2402,7 @@ class GaussianProcessSurrogate:
 
         # Step 4: maximum marginal likelihood from each start.
         settings = decode(first_start)
+        final_parameters: FloatArray | None = None
         if first_start.size:
             starts = [first_start]
             if optimize_length or optimize_noise:
@@ -2431,7 +2444,8 @@ class GaussianProcessSurrogate:
                 raise _OptimizerConvergenceError(
                     failure_message or "Gaussian-process optimizer did not converge"
                 )
-            settings = decode(_real_numeric_array(best.x, "x"))
+            final_parameters = _real_numeric_array(best.x, "x")
+            settings = decode(final_parameters)
             if settings is None:
                 raise _OptimizerConvergenceError(
                     "Gaussian-process optimizer returned settings outside the floating-point range"
@@ -2442,10 +2456,19 @@ class GaussianProcessSurrogate:
         at_bounds = optimize_noise and (
             noise - lower_bound <= _NOISE_BOUND_RELATIVE_TOLERANCE * lower_bound
         )
-        # Step 5: the final factorization and the profiled basis coefficients.
-        covariance = _covariance_matrix(xs, xs, kernel, length, alpha, signal)
-        covariance.flat[:: n_samples + 1] += noise**2
-        value, factor, coefficients, weights = _profile_fit(covariance, basis_matrix, response)
+        # Step 5: the final factorization and the profiled basis coefficients. For a native
+        # kernel, the kept evaluation of exactly the returned settings already holds them,
+        # with the same bits; every other case factors the covariance again.
+        if (
+            best_profile is not None
+            and final_parameters is not None
+            and np.array_equal(best_profile[0], final_parameters)
+        ):
+            _, value, factor, coefficients, weights = best_profile
+        else:
+            covariance = _covariance_matrix(xs, xs, kernel, length, alpha, signal)
+            covariance.flat[:: n_samples + 1] += noise**2
+            value, factor, coefficients, weights = _profile_fit(covariance, basis_matrix, response)
         return _GaussianOutputFit(
             kernel=kernel,
             basis=basis,
