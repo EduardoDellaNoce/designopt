@@ -29,6 +29,13 @@ The solver's reported cost is not evidence, so the workflow ignores it. The prop
 the start only for a strictly lower recomputed cost. Equal costs keep the start. The evidence
 record names the returned point and the reason for each rejection.
 
+The two checks are independent of the solver unless the workflow's ``reuse_observations``
+option is on (the default). With it, each solve keeps the cost and the residuals of every
+design that the solver requested, keyed by the exact design bits, and a check at the same
+design reads them instead of new callback calls (exact observation reuse). The tests of the
+check, region membership included, still run fresh. The reuse assumes deterministic callbacks;
+a model that can change between calls needs the option off.
+
 The feasibility tolerance is an absolute allowance. A local solver such as SLSQP stops on an
 active constraint within its own tolerance, often with a small positive residual. A zero
 allowance therefore rejects many valid proposals and silently returns the start. The default
@@ -636,8 +643,9 @@ def _solve_bounded_subproblem(
     *,
     membership: MembershipCheck | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
+    reuse_observations: bool = False,
 ) -> SubproblemResult:
-    """Solve one bounded family subproblem and verify the start and the proposal independently.
+    """Solve one bounded family subproblem and verify the start and the proposal.
 
     Every family cost subproblem and the common-design score search use this one step.
 
@@ -652,6 +660,12 @@ def _solve_bounded_subproblem(
        finite recomputed cost. It ignores the solver's reported cost.
     3. It returns the accepted start, unless the accepted proposal has a strictly lower
        recomputed cost. Equal costs keep the start.
+
+    Without ``reuse_observations``, the checks call every function again, independently of the
+    solver. With it, the cost and residual functions keep one value per distinct design for
+    this solve, so a check at a design that the solver requested reads the solver's
+    observation, and repeated solver requests reuse it too. The membership check and the
+    tolerance tests still run.
 
     Parameters
     ----------
@@ -674,6 +688,10 @@ def _solve_bounded_subproblem(
         Authoritative region-membership check, or ``None`` when the bounds already decide.
     feasibility_tolerance : float, default=1e-6, keyword-only
         Absolute residual allowance of the verification. Bounds and membership have none.
+    reuse_observations : bool, default=False, keyword-only
+        Whether the cost, inequality, and equality functions reuse exact observations within
+        this solve. The memo holds one entry per distinct requested design and ends with the
+        solve. It assumes deterministic functions of the design.
 
     Returns
     -------
@@ -689,11 +707,16 @@ def _solve_bounded_subproblem(
 
     Notes
     -----
-    Independent verification keeps an infeasible low-cost proposal from replacing a feasible
-    start. A solver's convergence report is not a certificate of feasibility, and verification
-    does not prove that the solver found a global optimum. The tolerance applies once, at this
+    Verification keeps an infeasible low-cost proposal from replacing a feasible start. A
+    solver's convergence report is not a certificate of feasibility, and verification does not
+    prove that the solver found a global optimum. The tolerance applies once, at this
     comparison; the solver residuals contain no allowance.
     """
+    if reuse_observations:
+        # One memo per function and solve: the checks below read what the solver observed.
+        objective = _remembered(objective)
+        inequality = None if inequality is None else _remembered(inequality)
+        equality = None if equality is None else _remembered(equality)
     configurable_optimizer = cast(Callable[..., SubproblemResult], optimizer)
     proposal = configurable_optimizer(
         _checked_objective(objective),

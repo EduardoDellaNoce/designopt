@@ -1260,7 +1260,8 @@ Start and objective:
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.
   Every score optimizer, built-in or supplied, receives them.
-- The workflow verifies the start and the solver proposal independently. A feasible point that the solver only visits is never returned.
+- The workflow verifies the start and the solver proposal, independently of the solver unless the reuse option is on (see Bounded subproblems).
+  A feasible point that the solver only visits is never returned.
 
 Solver choice and ranking:
 
@@ -1329,8 +1330,12 @@ Bounded subproblems:
 - Exact observation reuse: with `reuse_observations=True` (the default of the cost workflows), a cost subproblem scores each group block,
   and computes its `constraint_function` residuals, once per distinct block value within one solve.
   A finite-difference step of the solver changes one coordinate, so it repeats the blocks of the other groups.
-  The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
-  Set `reuse_observations=False` for a model that can change between calls.
+  One `family_constraint_function` call per design serves its inequalities and its equalities.
+- The checks of the start and the proposal are independent unless the reuse option is on.
+  With it, each solve keeps the cost and the residuals of every design that the solver requested, keyed by the exact design bits,
+  and a check at the same design reads them instead of new calls. Region membership and the tolerance tests still run fresh.
+- The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
+  Set `reuse_observations=False` for fully independent checks or for a model that can change between calls.
 
 Clique grouping has several candidate searches. `AUTO` selects one by the input variant count:
 

@@ -1292,6 +1292,7 @@ def _find_common_design(
             None,
             membership=membership,
             feasibility_tolerance=tolerance,
+            reuse_observations=settings.reuse_observations,
         )
     except _CommonDesignStopError as stop:
         return stopped(str(stop))

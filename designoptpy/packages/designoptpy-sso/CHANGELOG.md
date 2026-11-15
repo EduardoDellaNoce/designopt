@@ -249,6 +249,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change: `constraint_function` and `classify` run fewer times. For `G` groups of `d` coordinates, one finite-difference
   constraint Jacobian evaluates each group block about `d + 1` times instead of `G * d + 1` times.
   Set `reuse_observations=False` for a model that can change between calls.
+- With `reuse_observations=True` (the default), the checks of the start and the proposal of a family cost subproblem, and of the
+  score search of `find_common_design`, read the cost and the residuals that the solver observed at the same design bits.
+  Before, these checks called every callback again, independently of the solver, and the default SciPy optimizer also evaluated
+  the cost once more at its result. One `family_constraint_function` call per design now also serves both its inequality and its
+  equality part. Region membership and the tolerance tests still run fresh. Results are identical for deterministic callbacks.
+  Result-signal change: cost, constraint, and family constraint callbacks run fewer times. `reuse_observations=False` restores
+  fully independent checks.
 - Add `reuse_search_misses: bool = False` to `optimize_component_product_family_exhaustive`,
   `optimize_component_product_family_metaheuristic`, and `CliqueSearchOptions`.
   Before, every query of a group whose witness search missed ran the complete search again, also when the search is deterministic.

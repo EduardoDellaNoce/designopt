@@ -268,11 +268,15 @@ def optimize_component_product_family_exhaustive(
         Whether a cost subproblem reuses an exact observation at the same design instead of a
         new call. Within one solve, each group block is scored, and its ``constraint_function``
         residuals are computed, once per distinct value: a finite-difference step of the solver
-        changes one block and repeats the others. The reuse assumes deterministic regions and
+        changes one block and repeats the others. One ``family_constraint_function`` call per
+        design serves its inequalities and its equalities. The checks of the start and the
+        proposal read the cost and the residuals that the solver observed at the same design;
+        region membership is still checked fresh. The reuse assumes deterministic regions and
         callbacks whose values depend on the design alone. Results are then identical, and
-        only the callback calls drop. Set False for a model that can change between calls, or
-        for a callback that must see every request. False also switches off the reuse of the
-        built-in witness search (``CommonDesignOptions.reuse_observations``).
+        only the callback calls drop. Set False for fully independent checks, for a model that
+        can change between calls, or for a callback that must see every request. False also
+        switches off the reuse of the built-in witness search
+        (``CommonDesignOptions.reuse_observations``).
     reuse_search_misses : bool, default=False
         Whether a repeated query of a group whose witness search missed returns the stored
         miss of this call without a new search. The default search is deterministic, so it
@@ -826,6 +830,7 @@ class _ComponentFamilyProblem:
             None if family_values is None else equality,
             membership=self._membership(assignment),
             feasibility_tolerance=self.feasibility_tolerance,
+            reuse_observations=self.reuse_observations,
         )
         if result.design is not None:
             memo.store_subproblem(assignment, result)
@@ -1036,7 +1041,10 @@ class _ComponentFamilyProblem:
         -------
         Callable[[FloatArray], tuple[FloatArray, FloatArray]] | None
             Function that maps a packed design to its flat inequality and equality residuals,
-            or ``None`` without ``family_constraint_function``.
+            or ``None`` without ``family_constraint_function``. The inequality and the
+            equality callbacks of the solve read the same pair. With ``reuse_observations``,
+            one family constraint call per distinct design serves both; the memo keeps the
+            designs of one finite-difference sweep, ``2 * (width + 1)`` for the packed width.
         """
         family_function = self.family_constraint_function
         if family_function is None:
@@ -1059,6 +1067,8 @@ class _ComponentFamilyProblem:
             values = np.asarray(design, dtype=np.float64).reshape(-1)
             return _family_constraint_values(family_function(values, assignment, **family_kwargs))
 
+        if self.reuse_observations:
+            return _remembered(evaluate, 2 * (self.dimension * assignment.number_of_groups + 1))
         return evaluate
 
 

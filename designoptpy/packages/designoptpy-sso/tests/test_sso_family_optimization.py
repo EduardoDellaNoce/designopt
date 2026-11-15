@@ -2286,6 +2286,108 @@ def test_observation_reuse_keeps_family_results_with_fewer_constraint_calls(kind
     assert reused_calls < fresh_calls
 
 
+def test_start_and_proposal_checks_are_independent_only_without_observation_reuse() -> None:
+    """With reuse the checks read the solver's observations; without it they call again.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``reuse_observations=False`` from losing the independent checks of
+    the start and the proposal, and prevents the default from calling the cost again.
+
+    The cost model changes after the solver has evaluated the start and its proposal: every
+    later call returns positive infinity. With reuse, the checks read the finite costs that
+    the solver observed and accept the proposal. Without reuse, the checks call the changed
+    model and reject both points with ``"invalid-cost"``.
+    """
+
+    def solve(reuse: bool) -> SubproblemResult:
+        """Run a one-variant box family with a model that changes after the solve.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_observations``.
+
+        Returns
+        -------
+        SubproblemResult
+            Verified result of the only assignment.
+        """
+        changed = False
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return ``(x - 0.3) ** 2`` before the change and positive infinity after it.
+
+            Parameters
+            ----------
+            design : FloatArray
+                Design of one coordinate.
+            assignment : AssignmentScheme
+                Grouping; unused.
+
+            Returns
+            -------
+            float
+                Cost of the current model.
+            """
+            del assignment
+            return np.inf if changed else float((design[0] - 0.3) ** 2)
+
+        def optimizer(
+            objective: Callable[[FloatArray], float],
+            initial: FloatArray,
+            lower: FloatArray,
+            upper: FloatArray,
+            constraint: Callable[[FloatArray], FloatArray] | None,
+            equality_constraint: Callable[[FloatArray], FloatArray] | None,
+        ) -> SubproblemResult:
+            """Evaluate the start and the proposal 0.3, then change the model.
+
+            Parameters
+            ----------
+            objective : callable
+                Raw family cost.
+            initial : FloatArray
+                Start design.
+            lower, upper : FloatArray
+                Bounds; unused.
+            constraint, equality_constraint : callable or None
+                Residual functions; unused.
+
+            Returns
+            -------
+            SubproblemResult
+                The proposal 0.3 with its observed cost.
+            """
+            nonlocal changed
+            del lower, upper, constraint, equality_constraint
+            objective(initial)
+            proposal = np.array([0.3])
+            value = objective(proposal)
+            changed = True
+            return SubproblemResult(proposal, value)
+
+        result = optimize_box_product_family_exhaustive(
+            cost, np.array([[[0.0]], [[1.0]]]), optimizer=optimizer, reuse_observations=reuse
+        )
+        return result.components[0].candidates[0].optimization
+
+    reused = solve(True)
+    assert reused.evidence is not None and reused.evidence.source == "candidate"
+    assert reused.cost == 0.0
+    fresh = solve(False)
+    assert fresh.design is None
+    assert fresh.evidence is not None and fresh.evidence.candidate is not None
+    assert fresh.evidence.candidate.rejection_reason == "invalid-cost"
+
+
 def test_search_miss_reuse_keeps_outcomes_and_searches_each_missed_group_once() -> None:
     """With ``reuse_search_misses``, a missed group is searched once per call, not per query.
 

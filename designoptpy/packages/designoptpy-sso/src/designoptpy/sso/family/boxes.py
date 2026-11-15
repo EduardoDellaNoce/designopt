@@ -465,10 +465,13 @@ def optimize_box_product_family_exhaustive(
     reuse_observations : bool, default=True
         Whether a cost subproblem reuses an exact observation at the same design instead of a
         new call. Within one solve, ``constraint_function`` runs once per distinct group block:
-        a finite-difference step of the solver changes one block and repeats the others. The
-        reuse assumes deterministic callbacks whose values depend on the design alone. Results
-        are then identical, and only the callback calls drop. Set False for a model that can
-        change between calls, or for a callback that must see every request.
+        a finite-difference step of the solver changes one block and repeats the others. One
+        ``family_constraint_function`` call per design serves its inequalities and equalities,
+        and the checks of the start and the proposal read the cost and the residuals that the
+        solver observed at the same design. The reuse assumes deterministic callbacks whose
+        values depend on the design alone. Results are then identical, and only the callback
+        calls drop. Set False for fully independent checks, for a model that can change
+        between calls, or for a callback that must see every request.
 
     Returns
     -------
@@ -611,6 +614,7 @@ def optimize_box_product_family_exhaustive(
                     inequality,
                     equality,
                     feasibility_tolerance=tolerance,
+                    reuse_observations=reuse,
                 )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(
@@ -951,6 +955,31 @@ def _box_constraints(
         for _ in range(assignment.number_of_groups)
     )
 
+    def family_pair(design: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the raw complete-family inequality and equality residuals of one design.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Packed group designs of the checked width.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Flat inequality and equality residuals without NaN.
+        """
+        assert family_constraint_function is not None
+        return _family_constraint_values(
+            family_constraint_function(design, assignment, **family_kwargs)
+        )
+
+    # The inequality and the equality callbacks read one family call per design with reuse.
+    family_values = (
+        _remembered(family_pair, 2 * (dimension * assignment.number_of_groups + 1))
+        if reuse_observations
+        else family_pair
+    )
+
     def packed(design: FloatArray) -> FloatArray:
         """Return the design as a flat vector after its width check.
 
@@ -993,11 +1022,7 @@ def _box_constraints(
                 for group, block in enumerate(blocks)
             )
         if family_constraint_function is not None:
-            parts.append(
-                _family_constraint_values(
-                    family_constraint_function(values, assignment, **family_kwargs)
-                )[0]
-            )
+            parts.append(family_values(values)[0])
         return np.concatenate(parts) if parts else np.empty(0, dtype=np.float64)
 
     if family_constraint_function is None:
@@ -1017,8 +1042,6 @@ def _box_constraints(
             Flat complete-family equality residuals. Zero is exact satisfaction; the
             solver applies its feasibility tolerance separately.
         """
-        return _family_constraint_values(
-            family_constraint_function(packed(design), assignment, **family_kwargs)
-        )[1]
+        return family_values(packed(design))[1]
 
     return inequality, equality
