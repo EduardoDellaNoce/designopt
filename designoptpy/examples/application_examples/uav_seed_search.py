@@ -25,6 +25,7 @@ folder below the current folder. To write no file, import :func:`run` and call i
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from collections.abc import Callable
@@ -325,6 +326,12 @@ def uav_variant_evaluator(
     ------
     ValueError
         If ``variant`` is not an integer row index of the problem.
+
+    Notes
+    -----
+    The model call is a :func:`functools.partial` of the module-level function
+    :func:`_product_responses`, not a local closure. The evaluator can therefore be pickled
+    and sent to a worker process (``workers`` of the product-family study).
     """
 
     count = len(problem.variant_names)
@@ -332,37 +339,53 @@ def uav_variant_evaluator(
         raise ValueError("variant must be an integer product row")
     if not 0 <= variant < count:
         raise ValueError(f"variant must lie in [0, {count - 1}]")
-    payload = float(problem.payloads[variant])
-
-    def responses(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Return the quadrotor performance measures and catalogue-hull scores.
-
-        Parameters
-        ----------
-        designs : FloatArray
-            Finite real quadrotor design matrix of shape (n_samples, 13), in quadrotor_uav_model
-            column order.
-
-        Returns
-        -------
-        tuple[FloatArray, FloatArray]
-            Performance matrix of shape (n_samples, 5) and catalogue-hull scores of shape
-            (n_samples, 5).
-            The captured product determines payload, supply voltage, and catalogue-data folder.
-        """
-        result = quadrotor_uav_model(
-            designs,
-            payload,
-            feasibility_data_folder=feasibility_data_folder,
-            battery_voltage=problem.battery_voltage,
-        )
-        return result.performance, result.physical_feasibility
-
+    responses = functools.partial(
+        _product_responses,
+        payload=float(problem.payloads[variant]),
+        battery_voltage=problem.battery_voltage,
+        feasibility_data_folder=feasibility_data_folder,
+    )
     return MappingEvaluator(
         responses,
         performance_lower=problem.performance_lower[variant],
         performance_upper=problem.performance_upper[variant],
     )
+
+
+def _product_responses(
+    designs: FloatArray,
+    *,
+    payload: float,
+    battery_voltage: float,
+    feasibility_data_folder: Path | None,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the quadrotor performance measures and catalogue-hull scores of one product.
+
+    Parameters
+    ----------
+    designs : FloatArray
+        Finite real quadrotor design matrix of shape (n_samples, 13), in quadrotor_uav_model
+        column order.
+    payload : float
+        Payload of the product in grams.
+    battery_voltage : float
+        Supply voltage in volts.
+    feasibility_data_folder : pathlib.Path or None
+        Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Performance matrix of shape (n_samples, 5) and catalogue-hull scores of shape
+        (n_samples, 5).
+    """
+    result = quadrotor_uav_model(
+        designs,
+        payload,
+        feasibility_data_folder=feasibility_data_folder,
+        battery_voltage=battery_voltage,
+    )
+    return result.performance, result.physical_feasibility
 
 
 def bridged_deficits(evaluation: DesignEvaluation) -> FloatArray:

@@ -269,14 +269,26 @@ Defaults and run time:
 - The default call runs the full study: 300 exploration and 300 consolidation iterations with 300 samples each, padding of 1,000 to 10,000 rows per component iteration, five metaheuristic runs, and random seed 4.
 - The component searches of step 2 take about four fifths of the time, and the metaheuristic study about one eighth.
   The default run is very long; the [examples README](../README.md#relative-run-times) gives the measured ratio.
-- In the default run (random seed 4), the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
+- In a default run with random seed 4 and the former single random generator, the box family cost 10.36 percent less and the component family 9.67 percent less than the independent designs.
   Every commonality pattern was decided (none unresolved), and every genetic algorithm run found a finite family.
+  The per-product streams of step 2 (see below) change the seeded draws, so a new default run gives other percentages within sampling variation.
   The box family is the cheaper one here: the box frame regions of the cinematic product and the surveyor overlap, but their component frame regions do not.
   Each product grows its component regions in a separate search, so they need not contain its box regions.
 - `run(FAST_FIRST_RUN)` runs every step with small budgets and writes no file.
   `uv run python examples/application_examples/uav_product_family.py --fast-first-run` records it below `RESULTS`.
   Its regions are small, so few products can share a design.
 - `run(UavFamilyOptions(run_optimization=False))` only evaluates the stored designs.
+
+Random streams and workers:
+
+- Each product of step 2 draws from its own random stream, derived from `random_seed` and the product index (`unit_stream`).
+  The other randomized steps draw from one study stream of `random_seed` in step order.
+- `workers` (default 1) sets the worker processes of step 2. With more workers, a process pool grows the solution spaces of the products at the same time.
+  The streams do not depend on the order of the products, so the results do not depend on the worker count.
+- With more workers, the progress block of a product prints when that product ends.
+  The total work stays the same, and the search times include the contention of the other processes.
+  In one measurement with 3 iterations of 40 samples per phase, five workers cut step 2 from about 15 s to about 8 s, including the start of the processes.
+- The evaluators of `uav_variant_evaluator` can be pickled, so a worker process receives the evaluator of its product.
 
 Figures:
 

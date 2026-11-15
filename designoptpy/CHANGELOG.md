@@ -116,3 +116,14 @@ Each component distribution and the X-Ray application has its own changelog:
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- **Result-signal change:** in `application_examples.uav_product_family`, each product of step 2 draws from its own random stream,
+  derived from `random_seed` and the product index (`unit_stream`). Before, the ten searches of step 2 drew from the one generator of the run
+  in product order, and the later steps continued that generator. The seeded regions, family costs, and cost percentages of the study change once,
+  within sampling variation; the search budgets are the same. Reason: independent streams make the products independent units.
+- Add `UavFamilyOptions.workers` (default 1) to the product-family study. More workers grow the step 2 solution spaces of the products
+  in a process pool. The results do not depend on the worker count. The progress block of a product prints when that product ends,
+  and the search times include the contention of the other processes. With 3 iterations of 40 samples per phase,
+  five workers cut step 2 from about 15 s to about 8 s. `grow_solution_spaces` takes the run entropy instead of a generator.
+- `uav_seed_search.uav_variant_evaluator` returns an evaluator that can be pickled: its model call is a `functools.partial`
+  of a module-level function instead of a local closure. The responses do not change.

@@ -53,10 +53,12 @@ from __future__ import annotations
 import argparse
 import copy
 import functools
+import io
 import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import nullcontext
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Literal
@@ -166,6 +168,9 @@ COMPONENT_NAMES: Final[tuple[ComponentName, ...]] = tuple(QUADROTOR_COMPONENTS)
 A_SPACE_MASK: Final[NDArray[np.bool_]] = np.array([True] * 10 + [False] * 3)
 #: Largest number usable as an unlimited pattern-search evaluation allowance.
 _UNLIMITED_EVALUATIONS: Final[int] = 2**62
+#: First spawn-key entry of the random stream of each product in step 2 (see
+#: :func:`unit_stream`).
+SOLUTION_SPACE_STREAM: Final[int] = 0
 
 
 def _is_integer(value: object, minimum: int) -> bool:
@@ -207,8 +212,10 @@ class UavFamilyOptions:
     Attributes
     ----------
     random_seed : int or None, default=4
-        Seed of the one random generator of the run. ``None`` draws fresh operating-system
-        entropy. Every randomized step draws from this generator in step order.
+        Seed of the random streams of the run. ``None`` draws fresh operating-system entropy.
+        Each product of step 2 draws from its own stream, derived from this seed and the
+        product index (:func:`unit_stream`). The other randomized steps draw from one study
+        stream of this seed in step order.
     create_figures : bool, default=True
         Draw the summary figures after the run: for each component, the solution spaces and
         the family cost against the number of component designs, and with step 6 a
@@ -286,6 +293,13 @@ class UavFamilyOptions:
         Genetic algorithm population size.
     metaheuristic_generations : int, default=20
         Largest number of genetic algorithm generations.
+    workers : int, default=1
+        Worker processes of step 2. ``1`` grows the solution spaces of the products one after
+        another in this process. A larger value grows them in a process pool, at most one
+        process per product. Each product draws from its own stream, so the results do not
+        depend on this value. With more workers, the progress block of a product (its start
+        and end lines and its SSO records) prints when that product ends, and the search times
+        include the contention of the other processes. The total work does not fall.
 
     Raises
     ------
@@ -326,6 +340,7 @@ class UavFamilyOptions:
     number_metaheuristic_runs: int = 5
     metaheuristic_population_size: int = 5
     metaheuristic_generations: int = 20
+    workers: int = 1
 
     def __post_init__(self) -> None:
         """Validate the counts, rates, and tolerances.
@@ -353,6 +368,7 @@ class UavFamilyOptions:
             "compensation_max_iterations",
             "number_metaheuristic_runs",
             "metaheuristic_generations",
+            "workers",
         )
         for name in positive:
             if not _is_integer(getattr(self, name), 1):
@@ -1097,12 +1113,39 @@ def component_layout(names: Sequence[ComponentName]) -> ComponentLayout:
     return ComponentLayout(indices, dimension=int(sum(index.size for index in indices)))
 
 
+def unit_stream(entropy: int, *key: int) -> np.random.Generator:
+    """Return the random generator of one independent unit of the study.
+
+    Parameters
+    ----------
+    entropy : int
+        Nonnegative entropy of the run: ``random_seed``, or the operating-system entropy that
+        :class:`numpy.random.SeedSequence` drew for ``random_seed=None``.
+    *key : int
+        Nonnegative identity of the unit. Step 2 uses ``(SOLUTION_SPACE_STREAM, product)``.
+
+    Returns
+    -------
+    numpy.random.Generator
+        New generator whose stream depends only on ``entropy`` and ``key``.
+
+    Notes
+    -----
+    :class:`numpy.random.SeedSequence` mixes the entropy with the spawn key, so units with
+    different keys get independent streams. The study stream of the run has the empty key, so
+    no unit shares it. A stream that depends only on the seed and the unit identity does not
+    depend on the order in which the units run. A process pool therefore gives the same
+    result as the serial loop.
+    """
+    return np.random.default_rng(np.random.SeedSequence(entropy, spawn_key=key))
+
+
 def grow_solution_spaces(
     problem: UavProblem,
     evaluators: Sequence[MappingEvaluator],
     seeds: FloatArray,
     settings: UavFamilyOptions,
-    rng: np.random.Generator,
+    entropy: int,
 ) -> tuple[ProductSolutionSpaces, ...]:
     """Grow a box and a component solution space around the seed of each product (step 2).
 
@@ -1111,18 +1154,20 @@ def grow_solution_spaces(
     problem : UavProblem
         Product definitions and design bounds.
     evaluators : sequence of MappingEvaluator
-        Deficit evaluator of each product.
+        Deficit evaluator of each product. With ``settings.workers > 1`` each evaluator must
+        pickle, as the evaluators of :func:`~uav_seed_search.uav_variant_evaluator` do.
     seeds : ndarray of shape (n_products, 13)
         Qualified seed of each product.
     settings : UavFamilyOptions
-        Study settings (:func:`sso_options`).
-    rng : numpy.random.Generator
-        Generator of the run; each search draws from it in product order.
+        Study settings (:func:`sso_options`), including ``workers``.
+    entropy : int
+        Entropy of the run (:func:`unit_stream`). Product ``p`` draws from
+        ``unit_stream(entropy, SOLUTION_SPACE_STREAM, p)``.
 
     Returns
     -------
     tuple of ProductSolutionSpaces
-        Box and component search of each product, with run times.
+        Box and component search of each product in product order, with run times.
 
     Notes
     -----
@@ -1133,33 +1178,141 @@ def grow_solution_spaces(
     cut by planes (planar trimming). A plane is redundant when the other planes already exclude
     everything it excludes; the regions check their planes for redundancy at every
     ``check_redundancy_cadence``-th update that adds cuts.
+
+    No search reads the result of another search, and each product draws from its own stream.
+    The products are therefore independent units. With ``settings.workers > 1``, a process
+    pool runs them, and each process returns the result and the progress text of its product.
+    The progress text holds the printed lines, the warnings, and, when the root logger of this
+    process has a handler, the log records in the :data:`logging.BASIC_FORMAT` layout. This
+    function prints the text of a product when its process ends.
+    """
+    design_space = Box(problem.design_lower, problem.design_upper)
+    names = problem.variant_names
+    streams = [unit_stream(entropy, SOLUTION_SPACE_STREAM, index) for index in range(len(names))]
+    if settings.workers == 1:
+        return tuple(
+            _product_solution_spaces(
+                evaluators[variant], seeds[variant], design_space, name, settings, streams[variant]
+            )
+            for variant, name in enumerate(names)
+        )
+    root = logging.getLogger()
+    log_level = root.getEffectiveLevel() if root.handlers else None
+    spaces: dict[int, ProductSolutionSpaces] = {}
+    with ProcessPoolExecutor(max_workers=min(settings.workers, len(names))) as pool:
+        futures = {
+            pool.submit(
+                _run_with_captured_progress,
+                log_level,
+                _product_solution_spaces,
+                evaluators[variant],
+                seeds[variant],
+                design_space,
+                name,
+                settings,
+                streams[variant],
+            ): variant
+            for variant, name in enumerate(names)
+        }
+        for future in as_completed(futures):
+            product, progress = future.result()
+            print(progress, end="", flush=True)
+            spaces[futures[future]] = product
+    return tuple(spaces[variant] for variant in range(len(names)))
+
+
+def _product_solution_spaces(
+    evaluator: MappingEvaluator,
+    seed: FloatArray,
+    design_space: Box,
+    name: str,
+    settings: UavFamilyOptions,
+    rng: np.random.Generator,
+) -> ProductSolutionSpaces:
+    """Grow the box and then the component solution space of one product (one unit of step 2).
+
+    Parameters
+    ----------
+    evaluator : MappingEvaluator
+        Deficit evaluator of the product.
+    seed : ndarray of shape (13,)
+        Qualified seed of the product.
+    design_space : Box
+        Design bounds of the study.
+    name : str
+        Product name of the progress lines.
+    settings : UavFamilyOptions
+        Study settings (:func:`sso_options`).
+    rng : numpy.random.Generator
+        Stream of the product; the box search draws from it first.
+
+    Returns
+    -------
+    ProductSolutionSpaces
+        Box and component search of the product, with run times.
     """
     box_options, component_options = sso_options(settings)
-    design_space = Box(problem.design_lower, problem.design_upper)
-    layout = component_layout(COMPONENT_NAMES)
-    spaces: list[ProductSolutionSpaces] = []
-    for variant, name in enumerate(problem.variant_names):
-        started = time.perf_counter()
-        print(f"Box solution space of {name}: started.", flush=True)
-        box = optimize_box(
-            evaluators[variant], seeds[variant], design_space, options=box_options, rng=rng
-        )
-        box_seconds = time.perf_counter() - started
-        print(f"Box solution space of {name}: {box_seconds:.1f} s.", flush=True)
-        started = time.perf_counter()
-        print(f"Component solution space of {name}: started.", flush=True)
-        component = optimize_components(
-            evaluators[variant],
-            seeds[variant],
-            design_space,
-            layout,
-            options=component_options,
-            rng=rng,
-        )
-        component_seconds = time.perf_counter() - started
-        print(f"Component solution space of {name}: {component_seconds:.1f} s.", flush=True)
-        spaces.append(ProductSolutionSpaces(box, component, box_seconds, component_seconds))
-    return tuple(spaces)
+    started = time.perf_counter()
+    print(f"Box solution space of {name}: started.", flush=True)
+    box = optimize_box(evaluator, seed, design_space, options=box_options, rng=rng)
+    box_seconds = time.perf_counter() - started
+    print(f"Box solution space of {name}: {box_seconds:.1f} s.", flush=True)
+    started = time.perf_counter()
+    print(f"Component solution space of {name}: started.", flush=True)
+    component = optimize_components(
+        evaluator,
+        seed,
+        design_space,
+        component_layout(COMPONENT_NAMES),
+        options=component_options,
+        rng=rng,
+    )
+    component_seconds = time.perf_counter() - started
+    print(f"Component solution space of {name}: {component_seconds:.1f} s.", flush=True)
+    return ProductSolutionSpaces(box, component, box_seconds, component_seconds)
+
+
+def _run_with_captured_progress[T](
+    log_level: int | None, task: Callable[..., T], *arguments: object
+) -> tuple[T, str]:
+    """Run one unit of the study in a worker process and keep its progress text.
+
+    Parameters
+    ----------
+    log_level : int or None
+        Level of the root logger of the parent process, or ``None`` when that logger has no
+        handler. With a level, the log records of the task join the progress text.
+    task : callable
+        Module-level function of one unit, called as ``task(*arguments)``.
+    *arguments : object
+        Picklable arguments of ``task``.
+
+    Returns
+    -------
+    tuple
+        The result of ``task`` and the text that it printed, warned, and logged.
+
+    Notes
+    -----
+    A worker process does not share the console capture of a run archive, and its records
+    would interleave with those of the other workers. The parent prints the returned text as
+    one block, so the run archive records it and each block stays readable.
+    """
+    buffer = io.StringIO()
+    root = logging.getLogger()
+    handler: logging.Handler | None = None
+    if log_level is not None:
+        handler = logging.StreamHandler(buffer)
+        handler.setFormatter(logging.Formatter(logging.BASIC_FORMAT))
+        root.addHandler(handler)
+        root.setLevel(log_level)
+    try:
+        with redirect_stdout(buffer), redirect_stderr(buffer):
+            result = task(*arguments)
+    finally:
+        if handler is not None:
+            root.removeHandler(handler)
+    return result, buffer.getvalue()
 
 
 def _cost_function(
@@ -3308,7 +3461,8 @@ def run(
 
     Notes
     -----
-    The run draws from one random generator seeded with ``random_seed``, in step order.
+    Each product of step 2 draws from its own stream of ``random_seed``; the other randomized
+    steps draw from one study stream of ``random_seed`` in step order (:func:`unit_stream`).
     With a run folder, every figure is saved there and closed. Without one, the summary
     figures stay open (``keep_figures``) and the caller shows them with ``plt.show()``.
     The case figures (one per assignment and the convergence figures of every search) are
@@ -3350,7 +3504,11 @@ def run(
             )
             for variant in range(len(problem.variant_names))
         )
-        rng = np.random.default_rng(settings.random_seed)
+        seed_sequence = np.random.SeedSequence(settings.random_seed)
+        # An integer seed, or the integer entropy that SeedSequence drew for None.
+        entropy = seed_sequence.entropy
+        assert isinstance(entropy, int)
+        rng = np.random.default_rng(seed_sequence)
         start_state: Mapping[str, object] = copy.deepcopy(rng.bit_generator.state)
         steps: dict[str, float] = {}
 
@@ -3363,7 +3521,7 @@ def run(
 
         # Step 2: box and component solution spaces of each product.
         step_started = time.perf_counter()
-        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, rng)
+        spaces = grow_solution_spaces(problem, evaluators, seed_designs, settings, entropy)
         steps["solution_spaces"] = time.perf_counter() - step_started
         print(f"Step 2: grew the solution spaces in {steps['solution_spaces']:.1f} s.", flush=True)
         regions = [
@@ -3471,11 +3629,20 @@ if __name__ == "__main__":
         action="store_true",
         help="run the small settings of FAST_FIRST_RUN instead of the full study",
     )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=1,
+        help="worker processes of step 2 (default 1); the results do not depend on it",
+    )
     arguments = parser.parse_args()
     # The library writes progress records but adds no log handlers. Display the INFO records,
     # one per SSO iteration, while the searches run.
     logging.basicConfig(level=logging.INFO)
     run(
-        FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+        replace(
+            FAST_FIRST_RUN if arguments.fast_first_run else UavFamilyOptions(),
+            workers=arguments.workers,
+        ),
         results_folder="RESULTS",
     )
