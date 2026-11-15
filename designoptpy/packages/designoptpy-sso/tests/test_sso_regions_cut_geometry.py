@@ -877,6 +877,44 @@ def test_planar_label_query_returns_classify_labels_without_unused_arithmetic() 
     assert unavailable.value.status == "arithmetic-unavailable"
 
 
+def test_planar_label_query_stops_at_first_removing_cut() -> None:
+    """A planar label query ignores the projection of a cut after the first removing cut.
+
+    No call-time inputs.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents ``PlanarRegion.contains`` from raising the arithmetic error of a later
+    cut in the same chunk after an earlier cut already removed the row.
+
+    The first cut keeps ``x >= 0``. The second cut keeps ``y >= 0.9`` with the direction
+    weight ``1e308``. The row ``(-0.9, -0.9)`` violates the first cut, and its projection on
+    the second cut overflows. Both cuts lie in one chunk of the query. The row ``(0.5, 0.5)``
+    passes the first cut, so the query needs the finite second projection, which removes it.
+    The row ``(0.5, 0.95)`` passes both cuts. The row ``(0.5, -0.9)`` passes the first cut, so its overflow on the second cut is needed
+    label arithmetic and raises, as in ``classify``.
+    """
+    bounds = Box([-1.0, -1.0], [1.0, 1.0])
+    first = PlanarCut([0.0, 0.0], [1.0, 0.0], [1.0, 1.0])
+    second = PlanarCut([0.0, 0.9], [0.0, 1e308], [1.0, 1.0])
+    region = PlanarRegion(bounds, cuts=(first, second), sampling_bounds=bounds)
+
+    np.testing.assert_array_equal(region.contains([[-0.9, -0.9]]), [False])
+    np.testing.assert_array_equal(
+        region.contains([[-0.9, -0.9], [0.5, 0.5], [0.5, 0.95]]), [False, False, True]
+    )
+    with pytest.raises(GeometryUnavailableError) as unavailable:
+        region.contains([[-0.9, -0.9], [0.5, -0.9]])
+    assert unavailable.value.status == "arithmetic-unavailable"
+
+
 @pytest.mark.parametrize("width", [1e-16, 1e-9, 1.0])
 def test_redundant_cut_preserves_analytic_interval(width: float) -> None:
     """A plane behind the lower bound cannot inflate or empty the interval.

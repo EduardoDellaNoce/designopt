@@ -380,7 +380,8 @@ Subclasses and custom regions keep `classify`, because a subclass can change it.
 The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
 The cut and facet tests run only on the rows inside the selected box.
 A planar query tests its cuts in chunks, in stored order, and stops testing a row after the first chunk that removes it.
-So a cut projection that is not finite raises `GeometryUnavailableError` only for a row and a cut that the query tests.
+When a chunk holds a projection that is not finite, the query retests that chunk one cut at a time, so each row stops at its first removing cut.
+So a cut projection that is not finite raises `GeometryUnavailableError` only for a row inside the selected box and a cut up to the first removing cut of that row.
 
 Planar and corner scores:
 
