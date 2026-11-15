@@ -22,6 +22,7 @@ from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil,
     InverseUpdateForm,
 )
 from designoptpy.point.evaluation import EvaluationOptions
@@ -319,6 +320,15 @@ class LocalOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller, for example near zero.
+    first_derivative_stencil : {"three-point", "two-point"}
+        Stencil of the finite-difference gradient; default ``"three-point"``.
+        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
+        numerical first derivative costs about half the rows. Tradeoff: the truncation error
+        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
+        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
+        test then uses the less accurate derivative, so iterates, counts, and statuses near a
+        tolerance can change.
     batch_derivative_probes : bool
         False (default) evaluates each finite-difference probe of the gradient and of the
         modified-Newton Hessian in its own objective call, with one design row. True sends all
@@ -366,6 +376,7 @@ class LocalOptions(ImmutableArrayRecord):
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     two_probe_mixed_derivatives: bool = False
     typical_x: float | FloatArray = 1.0
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-12
     inverse_update_form: InverseUpdateForm = "product"
@@ -407,6 +418,8 @@ class LocalOptions(ImmutableArrayRecord):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.inverse_update_form not in ("product", "rank-two"):
             raise ValueError('inverse_update_form must be "product" or "rank-two".')
         if not isinstance(self.line_search, GoldenSectionOptions):

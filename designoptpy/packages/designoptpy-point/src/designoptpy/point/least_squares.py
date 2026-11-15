@@ -22,7 +22,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
-from designoptpy.point.differentiation import finite_difference_jacobian
+from designoptpy.point.differentiation import FirstDerivativeStencil, finite_difference_jacobian
 from designoptpy.point.problem import (
     Bounds,
     EvaluationBudget,
@@ -247,6 +247,13 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     design. A failed test reports ``STALLED``. ``jacobian_step`` (default ``cbrt(eps)``) controls
     relative central finite differences.
 
+    ``first_derivative_stencil`` (default ``"three-point"``) selects the finite-difference
+    Jacobian stencil. ``"two-point"`` uses one one-sided probe per free coordinate instead of
+    two. Tradeoff: the truncation error grows from ``O(h**2)`` to ``O(h)``; set
+    ``jacobian_step`` to ``sqrt(eps)`` for a relative error near ``1e-8``. The stationarity test
+    then uses ``J.T @ r`` from the less accurate Jacobian, so a run near the tolerance can end
+    with another status.
+
     ``batch_derivative_probes`` (default False) selects how the finite-difference Jacobian
     evaluates its probes. False makes one residual call per probe, two per free coordinate. True
     sends all probe designs of one Jacobian to the residual callback in one call, as rows. The
@@ -278,6 +285,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-8
     step_tolerance: float = 1e-12
     jacobian_step: float = np.cbrt(np.finfo(np.float64).eps)
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
     history_stride: int = 1
     history_limit: int | None = None
@@ -312,6 +320,8 @@ class LeastSquaresOptions(ImmutableArrayRecord):
             raise ValueError("jacobian_step must be finite and positive.")
         if not isinstance(self.batch_derivative_probes, bool):
             raise TypeError("batch_derivative_probes must be a boolean.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -346,7 +356,12 @@ class _LeastSquaresEvaluator:
     """
 
     def __init__(
-        self, problem: LeastSquaresProblem, relative_step: float, *, batched: bool = False
+        self,
+        problem: LeastSquaresProblem,
+        relative_step: float,
+        *,
+        batched: bool = False,
+        stencil: FirstDerivativeStencil = "three-point",
     ) -> None:
         """Initialize residual work accounting and the optional hard row cap.
 
@@ -360,6 +375,9 @@ class _LeastSquaresEvaluator:
             True sends all probes of one finite-difference Jacobian to the residual callback in
             one call (``LeastSquaresOptions.batch_derivative_probes``); False (default) sends
             one probe per call.
+        stencil : {"three-point", "two-point"}
+            Finite-difference stencil of the Jacobian
+            (``LeastSquaresOptions.first_derivative_stencil``).
 
         Returns
         -------
@@ -370,6 +388,7 @@ class _LeastSquaresEvaluator:
         self.problem = problem
         self.relative_step = relative_step
         self.batched = batched
+        self.stencil: FirstDerivativeStencil = stencil
         budget = problem.evaluation_budget
         self.row_limit: int | None = None if budget is None else budget.total
         self.residual_count: int | None = None
@@ -477,6 +496,7 @@ class _LeastSquaresEvaluator:
                 bounds=self.problem.bounds,
                 value_at_point=residuals,
                 batched=self.batched,
+                stencil=self.stencil,
             )
         else:
             value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")

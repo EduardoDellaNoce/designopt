@@ -304,7 +304,10 @@ def gauss_newton(
     if not isinstance(options, GaussNewtonOptions):
         raise TypeError("options must be GaussNewtonOptions.")
     evaluator = _LeastSquaresEvaluator(
-        problem, options.jacobian_step, batched=options.batch_derivative_probes
+        problem,
+        options.jacobian_step,
+        batched=options.batch_derivative_probes,
+        stencil=options.first_derivative_stencil,
     )
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper

@@ -62,6 +62,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.point.differentiation import (
     DerivativePolicy,
+    FirstDerivativeStencil,
     finite_difference_jacobian,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -203,6 +204,7 @@ def _constraint_jacobians(
     point: FloatArray,
     values: ConstraintValues,
     policy: DerivativePolicy | None = None,
+    stencil: FirstDerivativeStencil = "three-point",
 ) -> tuple[FloatArray, FloatArray]:
     """Estimate inequality and equality Jacobians at one bounded point in one stencil sweep.
 
@@ -226,6 +228,8 @@ def _constraint_jacobians(
         One-row residuals at ``point``.
     policy : DerivativePolicy | None
         Relative-step policy, or None for the defaults.
+    stencil : {"three-point", "two-point"}
+        Finite-difference stencil; default ``"three-point"``.
 
     Returns
     -------
@@ -266,6 +270,7 @@ def _constraint_jacobians(
         relative_step=policy.jacobian_relative_step,
         value_at_point=stacked(values)[0],
         batched=policy.batch_derivative_probes,
+        stencil=stencil,
     )
     return jacobian[:inequality_count], jacobian[inequality_count:]
 
@@ -276,6 +281,7 @@ def _jacobians(
     values: ConstraintValues,
     jacobian_function: JacobianFunction | None,
     policy: DerivativePolicy | None = None,
+    stencil: FirstDerivativeStencil = "three-point",
 ) -> tuple[FloatArray, FloatArray]:
     """Return validated inequality and equality Jacobians for one design.
 
@@ -304,6 +310,10 @@ def _jacobians(
         differences.
     policy : DerivativePolicy | None
         Relative-step policy of the numerical route, or None for the defaults.
+    stencil : {"three-point", "two-point"}
+        Finite-difference stencil of the numerical route; default ``"three-point"``. SLP, SQP,
+        and MMA pass ``policy.first_derivative_stencil`` in their iterations; the final
+        stationarity check keeps the default.
 
     Returns
     -------
@@ -319,7 +329,7 @@ def _jacobians(
     """
     _required_constraints(problem)
     matrices = (
-        _constraint_jacobians(problem, point, values, policy)
+        _constraint_jacobians(problem, point, values, policy, stencil)
         if jacobian_function is None
         else jacobian_function(problem, point.copy())
     )

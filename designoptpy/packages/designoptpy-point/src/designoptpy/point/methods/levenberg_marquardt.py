@@ -235,7 +235,10 @@ def levenberg_marquardt(
     if not isinstance(options, LevenbergMarquardtOptions):
         raise TypeError("options must be LevenbergMarquardtOptions.")
     evaluator = _LeastSquaresEvaluator(
-        problem, options.jacobian_step, batched=options.batch_derivative_probes
+        problem,
+        options.jacobian_step,
+        batched=options.batch_derivative_probes,
+        stencil=options.first_derivative_stencil,
     )
     bounds = problem.design_bounds
     movable = bounds.lower < bounds.upper

@@ -1124,6 +1124,16 @@ f''(x) ~ (f(x + h) - 2 f(x) + f(x - h)) / h**2
 Near a bound, the probes `(x, x + h, x + 2 h)` or `(x - 2 h, x - h, x)` stay inside the box, and `h` shrinks to half the available span.
 When neither side holds the central stencil, as in an interval narrower than `2 h`, the stencil uses the side with more room. Ties use the upper side.
 
+Two-point first differences:
+
+- `stencil="two-point"` of `finite_difference_gradient` and `finite_difference_jacobian` (solver option `first_derivative_stencil` of `LocalOptions`,
+  `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`, and `DerivativePolicy`, default `"three-point"`) uses `(f(x + h) - f(x)) / h`,
+  or `(f(x) - f(x - h)) / h` for a variable without room above. A numerical first derivative then costs one probe per free variable instead of two.
+- The truncation error grows from `O(h**2)` to `O(h)`. The matching step is `TWO_POINT_GRADIENT_STEP = sqrt(eps)`, with a relative error near `1e-8` instead of about `4e-11`.
+  With the default step `cbrt(eps)` the two-point error is near `6e-6`.
+- The stationarity test of a method then uses the less accurate derivative, so iterates, counts, and statuses near a tolerance can change.
+  The final stationarity check of SLP, SQP, MMA, the penalty method, and the SciPy adapter keeps the three-point stencil, and Hessians keep their three-point stencils.
+
 Weights and fixed variables:
 
 - A fixed variable has zero derivatives. Mixed Hessian entries multiply the first-derivative weights of two variables.

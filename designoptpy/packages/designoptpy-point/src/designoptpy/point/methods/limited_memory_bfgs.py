@@ -71,7 +71,7 @@ import numpy as np
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
-from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP
+from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, FirstDerivativeStencil
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods._gradient import (
@@ -138,6 +138,15 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller.
+    first_derivative_stencil : {"three-point", "two-point"}
+        Stencil of the finite-difference gradient; default ``"three-point"``.
+        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
+        numerical first derivative costs about half the rows. Tradeoff: the truncation error
+        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
+        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
+        test then uses the less accurate derivative, so iterates, counts, and statuses near a
+        tolerance can change.
     batch_derivative_probes : bool
         False (default) evaluates each finite-difference probe of the gradient in its own
         objective call. True sends all probe designs of one sweep to the objective in
@@ -186,6 +195,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     typical_x: float | FloatArray = 1.0
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-10
     sufficient_decrease_fraction: float = 1e-4
@@ -249,6 +259,8 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -392,6 +404,7 @@ def limited_memory_bfgs(
                     value_at_point=current_value,
                     typical_x=options.typical_x,
                     objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -517,6 +530,7 @@ def limited_memory_bfgs(
                         objective_rows=evaluator.values
                         if options.batch_derivative_probes
                         else None,
+                        stencil=options.first_derivative_stencil,
                     )
                     gradient_count += 1
                 except EvaluationBudgetExceededError as error:

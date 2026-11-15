@@ -62,6 +62,7 @@ from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
+    FirstDerivativeStencil,
     finite_difference_hessian,
 )
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
@@ -136,6 +137,15 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. Coordinate i of both stencils
         uses the step scale ``max(|x_i|, typical_x[i])``.
+    first_derivative_stencil : {"three-point", "two-point"}
+        Stencil of the finite-difference gradient; default ``"three-point"``.
+        ``"two-point"`` uses one one-sided probe per free coordinate instead of two, so a
+        numerical first derivative costs about half the rows. Tradeoff: the truncation error
+        grows from ``O(h**2)`` to ``O(h)``. Set the step to
+        :data:`~designoptpy.point.differentiation.TWO_POINT_GRADIENT_STEP` (``sqrt(eps)``) for a
+        relative error near ``1e-8``; the default step gives about ``6e-6``. The stationarity
+        test then uses the less accurate derivative, so iterates, counts, and statuses near a
+        tolerance can change.
     batch_derivative_probes : bool
         False (default) evaluates each finite-difference probe of the gradient and the Hessian
         in its own objective call. True sends all probe designs of one sweep to the objective in
@@ -172,6 +182,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     two_probe_mixed_derivatives: bool = False
     typical_x: float | FloatArray = 1.0
+    first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
     initial_radius: float = 1.0
     maximum_radius: float = 100.0
@@ -232,6 +243,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
         for name in ("batch_derivative_probes", "two_probe_mixed_derivatives"):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
+        if self.first_derivative_stencil not in ("three-point", "two-point"):
+            raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -360,6 +373,7 @@ def trust_region(
                     value_at_point=current_value,
                     typical_x=options.typical_x,
                     objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -559,6 +573,7 @@ def trust_region(
                     value_at_point=current_value,
                     typical_x=options.typical_x,
                     objective_rows=evaluator.values if options.batch_derivative_probes else None,
+                    stencil=options.first_derivative_stencil,
                 )
                 gradient_count += 1
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)

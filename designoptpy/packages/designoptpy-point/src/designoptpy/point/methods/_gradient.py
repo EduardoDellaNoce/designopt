@@ -40,6 +40,7 @@ import numpy as np
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.point.differentiation import (
+    FirstDerivativeStencil,
     finite_difference_gradient,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -351,6 +352,7 @@ def _gradient(
     value_at_point: float | None = None,
     typical_x: float | FloatArray = 1.0,
     objective_rows: Callable[[FloatArray], FloatArray] | None = None,
+    stencil: FirstDerivativeStencil = "three-point",
 ) -> FloatArray:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
@@ -388,6 +390,9 @@ def _gradient(
         differences evaluate all probe designs in one call (the ``batch_derivative_probes``
         option of the solvers). None (default) evaluates one probe per ``objective`` call. A
         ``gradient_function`` replaces both.
+    stencil : {"three-point", "two-point"}
+        Finite-difference stencil, the ``first_derivative_stencil`` option of the solvers;
+        default ``"three-point"``. Final stationarity checks keep the default.
 
     Returns
     -------
@@ -410,6 +415,7 @@ def _gradient(
             bounds=bounds,
             value_at_point=value_at_point,
             batched=objective_rows is not None,
+            stencil=stencil,
         )
         if gradient_function is None
         else gradient_function(objective, point.copy())

@@ -30,6 +30,7 @@ from designoptpy.point import (
     sequential_quadratic_programming,
 )
 from designoptpy.point.differentiation import (
+    TWO_POINT_GRADIENT_STEP,
     DerivativePolicy,
     bfgs_inverse_update,
     damped_bfgs_hessian_update,
@@ -819,6 +820,65 @@ def test_two_probe_mixed_formula_is_exact_for_a_quadratic_with_fewer_rows() -> N
         for flag in (False, True)
     ]
     assert np.array_equal(at_bound[0][1], at_bound[1][1])
+
+
+def test_two_point_stencil_uses_one_probe_per_coordinate_inside_the_bounds() -> None:
+    """The two-point stencil differences a linear function exactly with one probe each.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    A one-sided first difference is exact for a linear function, so the gradient of
+    3 x0 - 2 x1 + x2 is (3, -2, 1) up to rounding. With the known value at the point, each free
+    coordinate costs one probe. x1 lies at its upper bound, so its probe lies below the point,
+    and x2 is fixed, so it costs none. A step below the float spacing of 1 gives no two distinct
+    probes.
+
+    Regression: Prevent the two-point option from adding probes, from leaving the box, or from
+    losing the domain check of its probes.
+    """
+    probes: list[FloatArray] = []
+
+    def linear(point: FloatArray) -> float:
+        """Record the design and evaluate the linear function.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (3,).
+
+        Returns
+        -------
+        float
+            ``3 x0 - 2 x1 + x2``.
+        """
+        probes.append(point.copy())
+        return float(3.0 * point[0] - 2.0 * point[1] + point[2])
+
+    bounds = Bounds([-1.0, -1.0, 0.5], [1.0, 0.4, 0.5])
+    point = np.array([0.2, 0.4, 0.5])
+    gradient = finite_difference_gradient(
+        linear,
+        point,
+        bounds=bounds,
+        value_at_point=linear(point),
+        stencil="two-point",
+        relative_step=TWO_POINT_GRADIENT_STEP,
+    )
+    assert_allclose(gradient, [3.0, -2.0, 0.0], rtol=1e-7)
+    assert len(probes) == 1 + 2
+    assert probes[1][0] > point[0] and probes[2][1] < point[1]
+    assert all(np.all(bounds.contains(probe)) for probe in probes)
+    with pytest.raises(ValueError, match="two distinct finite probes for design variable 0"):
+        finite_difference_gradient(
+            lambda x: float(x[0]), [1.0], relative_step=1e-20, stencil="two-point"
+        )
 
 
 def test_derivative_beyond_float64_range_raises_value_error_naming_its_entry() -> None:

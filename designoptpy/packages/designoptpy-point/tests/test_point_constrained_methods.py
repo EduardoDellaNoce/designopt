@@ -22,7 +22,7 @@ from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import StationarityOptions
-from designoptpy.point.differentiation import DerivativePolicy
+from designoptpy.point.differentiation import TWO_POINT_GRADIENT_STEP, DerivativePolicy
 from designoptpy.point.evaluation import inverse_barrier, logarithmic_barrier
 from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods.active_set import (
@@ -3147,3 +3147,48 @@ def test_sqp_armijo_merit_search_restores_feasibility_against_the_objective_slop
     first_search = result.history[0].line_search
     assert first_search is not None
     assert all(trial.search_type == "backtracking" for trial in first_search.iterations)
+
+
+def test_two_point_derivatives_keep_the_slp_solution_with_fewer_rows() -> None:
+    """SLP with two-point derivatives reaches the same design with fewer callback rows.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0**2 + x1**2 <= 2 is
+    (1, 2) / sqrt(2.5) * sqrt(2). One-sided differences with the matching step sqrt(eps) have a
+    relative error near 1e-8, enough for the same converged design. Each iteration then needs one
+    probe per variable instead of two for the objective and for the constraint.
+
+    Regression: Prevent the two-point stencil option from failing to reach the SLP iterations
+    or from changing the converged solution.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+        [[0.2, 0.3]],
+        Bounds([-3.0, -3.0], [3.0, 3.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 + x[:, 1:] ** 2 - 2.0),
+    )
+    three_point = sequential_linear_programming(problem)
+    two_point = sequential_linear_programming(
+        problem,
+        options=SlpOptions(
+            derivative_policy=DerivativePolicy(
+                first_derivative_stencil="two-point",
+                gradient_relative_step=TWO_POINT_GRADIENT_STEP,
+                jacobian_relative_step=TWO_POINT_GRADIENT_STEP,
+            )
+        ),
+    )
+    expected = np.array([1.0, 2.0]) * np.sqrt(2.0 / 5.0)
+    assert three_point.success and two_point.success
+    assert_allclose(two_point.point, expected, atol=1e-3)
+    assert_allclose(two_point.point, three_point.point, atol=1e-6)
+    assert two_point.counts.constraints < three_point.counts.constraints
+    assert two_point.counts.objective < three_point.counts.objective

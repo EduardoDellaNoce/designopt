@@ -151,3 +151,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, every L-BFGS record copied the stored curvature pairs, the gradient, the direction, the Armijo search, and a decomposition record.
   With the switches off, the records keep empty arrays or None, and a 200-variable, 55-iteration run kept 0.18 MB of history arrays instead of 1.94 MB.
   Results, counts, and statuses do not change. The working memory stays `O(m * n)`; the records still keep the designs.
+- New option `first_derivative_stencil` (default `"three-point"`) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`, `LeastSquaresOptions`,
+  and `DerivativePolicy`, the new keyword `stencil` of `finite_difference_gradient` and `finite_difference_jacobian`, and the constant `TWO_POINT_GRADIENT_STEP` (`sqrt(eps)`).
+  Before, every numerical first derivative used a three-point stencil with two probes per free variable.
+  `"two-point"` uses a one-sided difference with one probe per free variable. The final stationarity checks and the Hessians keep three-point stencils.
+  With the matching step, SLP on a three-variable problem with a sphere constraint fell from 129 to 81 objective rows and from 130 to 82 constraint rows, with the same 16 iterations and status.
+  Tradeoff: the truncation error grows from `O(h**2)` to `O(h)`, so iterates, counts, and statuses near a tolerance can change.
