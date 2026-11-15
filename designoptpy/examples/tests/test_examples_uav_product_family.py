@@ -46,7 +46,9 @@ from examples.application_examples.uav_product_family import (
     UavFamilyResult,
     _cost_function,
     assignment_cost,
+    box_family_search,
     candidate_regions,
+    component_family_search,
     component_hull_rows,
     grow_solution_spaces,
     hull_constraint,
@@ -54,7 +56,6 @@ from examples.application_examples.uav_product_family import (
     memoized_common_design,
     metaheuristic_study,
     run,
-    separable_box_family,
     unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
@@ -439,7 +440,8 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     tiny_study : UavFamilyResult
         Shared result of the tiny study; it supplies the regions and the exhaustive family.
     monkeypatch : pytest.MonkeyPatch
-        Counts the searches of the shared finder and restores the module afterwards.
+        Records the region subset of each search of the shared finder and restores the module
+        afterwards.
 
     Returns
     -------
@@ -457,9 +459,12 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     assignments, so a later run records only the common-design searches that it still needs:
     each of them is a search of the independent run with the same answer, and the counted
     searches of a run do not grow. The searches that the shared finder actually runs are fewer,
-    because the second run reuses the answers of the first.
+    because the second run reuses the answers of the first. The shared finder memoizes its
+    answers, so it searches no region subset twice. The solved assignments alone also give
+    fewer searches, so only the subset record detects a finder that searches a subset again.
 
-    Regression: a shared step 6 finder that changes a run, or that repeats every search.
+    Regression: a shared step 6 finder that changes a run, or that searches a region subset
+    again in a later run.
     """
     spaces = tiny_study.solution_spaces
     family = tiny_study.component_family
@@ -468,17 +473,17 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
         tuple(candidate_regions(space.component)[index] for space in spaces)
         for index in range(len(COMPONENT_NAMES))
     ]
-    searches = 0
+    # The region identities of each actual search; the regions stay alive during the test.
+    searched_subsets: list[tuple[int, ...]] = []
 
-    def counting_search(
+    def recording_search(
         members: Sequence[RegionQuery], options: CommonDesignOptions
     ) -> CommonDesignResult:
-        """Count one search of the shared finder and return its result."""
-        nonlocal searches
-        searches += 1
+        """Record the region subset of one search of the shared finder and return its result."""
+        searched_subsets.append(tuple(id(region) for region in members))
         return find_common_design(members, options)
 
-    monkeypatch.setattr(uav_product_family, "find_common_design", counting_search)
+    monkeypatch.setattr(uav_product_family, "find_common_design", recording_search)
     independent = metaheuristic_study(
         tiny_study.problem,
         regions,
@@ -486,7 +491,7 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
         replace(_TINY_STUDY, number_metaheuristic_runs=2),
         _TINY_STUDY.random_seed,
     )
-    searches = 0
+    searched_subsets.clear()
     shared = metaheuristic_study(
         tiny_study.problem,
         regions,
@@ -515,7 +520,8 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
             first_count = first.diagnostics.common_design_evaluations
             assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
-    assert 0 < searches < requested
+    assert 0 < len(searched_subsets) < requested
+    assert len(set(searched_subsets)) == len(searched_subsets)
 
 
 def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
@@ -619,12 +625,13 @@ def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
 def test_separable_group_searches_give_each_group_one_checked_design(
     tiny_study: UavFamilyResult,
 ) -> None:
-    """With separable group searches, every assignment uses the one design of each group.
+    """With separable group searches, both step 3 searches join one checked design per group.
 
     Parameters
     ----------
     tiny_study : UavFamilyResult
-        Shared result of the tiny study; the box of its first product forms every product box.
+        Shared result of the tiny study; the box of its first product forms the product boxes
+        and the product regions.
 
     Returns
     -------
@@ -633,42 +640,79 @@ def test_separable_group_searches_give_each_group_one_checked_design(
 
     Notes
     -----
-    Five equal ESC boxes make every group intersection nonempty, so all 52 assignments are
-    available and the 31 groups occur in 1 to 15 assignments each. The family cost is a sum of
-    group costs, so one search per group serves all of them: each group must have the same
-    block in every checked assembled design. The family check verified every returned design
-    against its box and the hull, and the recomputed cost must match the assignment cost.
+    The study option ``separable_group_searches`` must reach both family searches of step 3.
+    The box search (:func:`box_family_search`) gets five products with the spaces of the first
+    product. The component search (:func:`component_family_search`) gets five distinct motor
+    regions: the motor box of the first product, shrunk by 20 percent of its width and shifted
+    along its diagonal from product to product. Every group intersection is nonempty, so all
+    52 assignments are available, and the 31 groups occur in 1 to 15 assignments each. The
+    family cost is a sum of group costs, so one search per group serves all assignments. Each
+    group must therefore have the same block in every assembled design, and each record must
+    hold the check of the assembled design (``"assembled-group-designs"``), not a joint search
+    output. Each block must lie in the box or the region of every member and inside the hull at
+    the step 3 family tolerance ``1e-6``. The recomputed cost must match the assignment cost.
+    In the component search, the search of a group starts at the witness of its pattern and
+    keeps a design only when it is cheaper. So no group block may cost more than its witness,
+    and at least one block must cost less, which shows that the group searches ran.
 
-    Regression: a separable route that searches a group again per assignment, mixes the
-    blocks of different groups, or returns an unchecked design.
+    Regression: a study search that ignores the option; a separable route that searches a group
+    again per assignment, mixes the blocks of different groups, or keeps the witnesses instead
+    of the group designs; or an unchecked design.
     """
+    problem = tiny_study.problem
     assert tiny_study.solution_spaces is not None
-    name = "esc"
-    columns = list(QUADROTOR_COMPONENTS[name].indices)
-    box = tiny_study.solution_spaces[0].box.candidate_box.as_array()[:, columns]
-    component_boxes = np.repeat(box[:, :, None], 5, axis=2)
-    family = separable_box_family(
-        tiny_study.problem,
-        name,
-        component_boxes,
-        {"max_evaluations": 60, "refinement_iterations": 10},
-        hull_constraint(name),
+    first = tiny_study.solution_spaces[0]
+    settings = replace(_TINY_STUDY, separable_group_searches=True)
+    columns = list(QUADROTOR_COMPONENTS["motor"].indices)
+    lower, upper = first.box.candidate_box.as_array()[:, columns]
+    shrink = 0.2 * (upper - lower)
+    domain = Box(problem.design_lower[columns], problem.design_upper[columns])
+    motor_regions = tuple(
+        BoundingBoxRegion(domain, Box(lower + shrink * shift, upper - shrink * (1.0 - shift)))
+        for shift in np.linspace(0.0, 1.0, 5)
     )
-    assert len(family.candidates) == 52
-    blocks: dict[tuple[int, ...], np.ndarray] = {}
-    checked = 0
-    for candidate in family.candidates:
-        design = candidate.optimization.design
-        if design is None:
-            continue
-        checked += 1
-        assert candidate.optimization.cost == pytest.approx(
-            _cost_function(tiny_study.problem, name)(design, candidate.assignment), rel=1e-12
-        )
-        for group, members in enumerate(candidate.assignment.memberships):
-            block = design[group * len(columns) : (group + 1) * len(columns)]
-            np.testing.assert_array_equal(blocks.setdefault(members, block), block)
-    assert checked == 52 and len(blocks) == 31
+    families = (
+        *box_family_search(problem, [first] * 5, settings).components,
+        *component_family_search(problem, [motor_regions], ("motor",), settings),
+    )
+    for family in families:
+        width = len(QUADROTOR_COMPONENTS[family.name].indices)
+        hull = hull_constraint(family.name)
+        cost = _cost_function(problem, family.name)
+        regions = family.regions
+        blocks: dict[tuple[int, ...], np.ndarray] = {}
+        assert len(family.finite_candidates) == len(family.result.candidates) == 52
+        for candidate in family.finite_candidates:
+            design = candidate.optimization.design
+            assert design is not None
+            assert candidate.optimization.output == "assembled-group-designs"
+            assert candidate.optimization.cost == pytest.approx(
+                cost(design, candidate.assignment), rel=1e-12
+            )
+            for group, members in enumerate(candidate.assignment.memberships):
+                block = design[group * width : (group + 1) * width]
+                np.testing.assert_array_equal(blocks.setdefault(members, block), block)
+                assert hull(block)[0] <= 1e-6
+                for member in members:
+                    if isinstance(regions, np.ndarray):
+                        assert np.all(regions[0][:, member] <= block)
+                        assert np.all(block <= regions[1][:, member])
+                    else:
+                        assert regions[member].classify(block[None, :]).is_inside[0]
+        assert len(blocks) == 31
+        if family.validation is not None:
+            # Each group search starts at the witness of its pattern and keeps a cheaper design.
+            savings: list[float] = []
+            for pattern, witness in zip(
+                family.validation.patterns, family.validation.designs, strict=True
+            ):
+                members = tuple(int(index) for index in np.flatnonzero(pattern))
+                group_cost = _cost_function(problem, family.name, members)
+                one_group = AssignmentScheme((0,) * len(members))
+                savings.append(
+                    group_cost(witness, one_group) - group_cost(blocks[members], one_group)
+                )
+            assert min(savings) >= 0.0 and max(savings) > 0.0
 
 
 def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:
