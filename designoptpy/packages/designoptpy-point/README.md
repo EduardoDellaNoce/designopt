@@ -505,6 +505,12 @@ Constraint selection:
 - Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
 - Each iteration record keeps the excess that selection used in `population_constraint_excess`.
 - A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
+- `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
+  Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
+  A skipped row has the value positive infinity (unavailable), and its positive excess marks it.
+  Two infeasible designs with equal excess then no longer compare objectives, so the result can differ.
+  The supported criteria are the default one, `population_objective_range`, and `best_objective_change`. Another `convergence_function` and a custom genetic `fitness_function` raise `ValueError`.
+  Under a finite budget, the final check can need a new constraint query. In the mapped workflows the option adds model rows, so keep it off there.
 
 Differential evolution:
 

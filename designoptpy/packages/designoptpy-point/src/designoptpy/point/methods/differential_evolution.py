@@ -99,7 +99,8 @@ from designoptpy.point.methods.population import (
     _population_has_converged,
     _population_result,
     _ranks_before,
-    _selection_excess,
+    _validate_skipped_objectives,
+    _values_and_excess,
 )
 from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
@@ -265,6 +266,9 @@ def differential_evolution(
         feasible. A convergence decision remains subject to final feasibility. If omitted, the
         solver compares the objective range of the current population with
         ``options.population_tolerance``.
+        With ``options.skip_infeasible_objectives``, only the default criterion,
+        :func:`population_objective_range`, and :func:`best_objective_change` are accepted;
+        another criterion raises ValueError before any evaluation.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
         keywords. The criterion does not receive the method's option record. Without
@@ -297,6 +301,7 @@ def differential_evolution(
     """
 
     options = DifferentialEvolutionOptions() if options is None else options
+    _validate_skipped_objectives(options, convergence_function)
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -310,15 +315,10 @@ def differential_evolution(
     )
     initial_population = population.copy()
     # The optional exact-design store serves repeated rows from their first observation.
-    store = (
-        _DesignObservationStore(options.constraint_selection)
-        if options.reuse_evaluated_designs
-        else None
-    )
+    store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, constraints = evaluator.values_and_constraints(population)
-            excess = _selection_excess(constraints, options.constraint_selection)
+            values, excess = _values_and_excess(evaluator, population, options)
         else:
             values, excess, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
@@ -331,7 +331,11 @@ def differential_evolution(
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
     history: list[DifferentialEvolutionIteration] = []
     # No generation can change a design of a fixed domain.
-    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    fixed_status = _fixed_domain_status(
+        problem,
+        best_objective_value,
+        objective_skipped=options.skip_infeasible_objectives and excess[best_index] > 0.0,
+    )
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     generations = options.max_iterations if fixed_status is None else 0
     # Declare the extents as int; ndarray.shape is typed as a tuple of Any.
@@ -374,11 +378,8 @@ def differential_evolution(
         if np.any(is_new):
             try:
                 if store is None:
-                    trial_values[is_new], trial_constraints = evaluator.values_and_constraints(
-                        trials[is_new]
-                    )
-                    trial_excess[is_new] = _selection_excess(
-                        trial_constraints, options.constraint_selection
+                    trial_values[is_new], trial_excess[is_new] = _values_and_excess(
+                        evaluator, trials[is_new], options
                     )
                 else:
                     (
@@ -436,6 +437,7 @@ def differential_evolution(
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
             constraint_excess=excess,
+            skip_infeasible_objectives=options.skip_infeasible_objectives,
         ):
             status = OptimizationStatus.CONVERGED
             break

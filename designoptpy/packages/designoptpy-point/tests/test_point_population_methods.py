@@ -59,6 +59,7 @@ from designoptpy.point.problem import Bounds, NonlinearConstraints
 from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
+    PopulationIteration,
     PopulationOptimizationResult,
 )
 from designoptpy.point.workflow_logging import ObjectiveLog
@@ -2681,3 +2682,135 @@ def test_reuse_evaluated_designs_evaluates_each_distinct_design_once(
             assert_array_equal(source[origin_row], getattr(record, candidates)[row])
     with pytest.raises(TypeError, match="boolean"):
         controls(reuse_evaluated_designs=1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "solver,controls",
+    [
+        (particle_swarm, ParticleSwarmOptions),
+        (differential_evolution, DifferentialEvolutionOptions),
+        (genetic_algorithm, GeneticAlgorithmOptions),
+        (covariance_matrix_adaptation, CovarianceMatrixAdaptationOptions),
+    ],
+)
+def test_skip_infeasible_objectives_evaluates_only_feasible_rows(
+    solver: Callable[..., OptimizationResult],
+    controls: type[PopulationOptions] | type[CovarianceMatrixAdaptationOptions],
+) -> None:
+    """The objective skip keeps a tie-free seeded run and calls the objective at feasible rows.
+
+    Regression: ``skip_infeasible_objectives`` must send only feasible designs to the objective,
+    mark every skipped row with an unavailable value and a positive excess, and keep the
+    designs and the status of a run without exact excess ties.
+
+    Parameters
+    ----------
+    solver : Callable[..., OptimizationResult]
+        Population method under test. Cases: particle swarm, differential evolution, the
+        genetic algorithm, and CMA-ES.
+    controls : type[PopulationOptions] | type[CovarianceMatrixAdaptationOptions]
+        Options class of that method.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The feasible set is the disk ``x0**2 + x1**2 <= 1`` inside the box ``[-2, 2]**2``. Random
+    continuous designs have distinct excess values, so feasible-first selection never reads an
+    infeasible objective, and both runs draw the same random numbers.
+    """
+    objective_rows: list[FloatArray] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the rows and return the squared distance to (1.5, 1.5).
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            ``(x0 - 1.5)**2 + (x1 - 1.5)**2`` per row.
+        """
+        objective_rows.append(points.copy())
+        return np.sum((points - 1.5) ** 2, axis=1)
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [[-1.5, -1.5]],
+        [-2.0, -2.0],
+        [2.0, 2.0],
+        constraints=NonlinearConstraints(inequality=lambda points: np.sum(points**2, axis=1) - 1.0),
+    )
+    options = (
+        controls(max_iterations=15, rng=4)
+        if controls is CovarianceMatrixAdaptationOptions
+        else controls(population_size=8, max_iterations=15, rng=4)
+    )
+    plain = solver(problem, options=options)
+    objective_rows.clear()
+    skipped = solver(problem, options=replace(options, skip_infeasible_objectives=True))
+    assert skipped.status is plain.status
+    assert_array_equal(skipped.point, plain.point)
+    assert skipped.objective_value == plain.objective_value
+    assert skipped.counts.constraints == plain.counts.constraints
+    assert skipped.counts.objective < plain.counts.objective
+    rows = np.vstack(objective_rows)
+    assert np.all(np.sum(rows**2, axis=1) <= 1.0 + 1e-6)
+    for record in skipped.history:
+        assert isinstance(record, PopulationIteration)
+        assert record.population_constraint_excess is not None
+        infeasible = record.population_constraint_excess > 0.0
+        assert np.all(np.isposinf(record.population_objectives[infeasible]))
+        assert np.all(np.isfinite(record.population_objectives[~infeasible]))
+
+
+def test_skip_infeasible_objectives_continues_without_a_feasible_member() -> None:
+    """A population without a feasible member continues, and unsupported combinations fail.
+
+    Regression: with ``skip_infeasible_objectives`` the genetic algorithm must not stop with
+    NO_FINITE_CANDIDATE when every objective is unavailable, and the option must reject the
+    scalar merit, a custom criterion, and a custom fitness function.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The constraint residual is one at every design, so no design is feasible and the objective
+    never runs. Ranking by excess still has weights, so all three generations run, and the
+    incumbent keeps the unavailable value positive infinity.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        np.zeros((0, 2)),
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
+    )
+    options = GeneticAlgorithmOptions(
+        population_size=6, max_iterations=3, rng=2, skip_infeasible_objectives=True
+    )
+    result = genetic_algorithm(problem, options=options)
+    assert result.status is OptimizationStatus.MAX_ITERATIONS
+    assert result.n_iterations == 3
+    assert result.counts.objective == 0
+    assert np.isposinf(result.objective_value)
+    assert result.feasible is False
+    with pytest.raises(ValueError, match="feasible-first"):
+        GeneticAlgorithmOptions(
+            constraint_selection="scalar-merit", skip_infeasible_objectives=True
+        )
+    with pytest.raises(ValueError, match="criterion"):
+        genetic_algorithm(problem, options=options, convergence_function=lambda state: False)
+    with pytest.raises(ValueError, match="normalized_fitness"):
+        genetic_algorithm(problem, options=options, fitness_function=inverse_fitness)

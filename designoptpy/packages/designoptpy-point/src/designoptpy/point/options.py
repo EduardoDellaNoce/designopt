@@ -157,6 +157,39 @@ def _validate_constraint_selection(selection: object, evaluation: EvaluationOpti
         )
 
 
+def _validate_skip_infeasible_objectives(skip: object, selection: str) -> None:
+    """Validate the objective-skip option of the population methods.
+
+    The skip is valid only under feasible-first selection: that rule reads the objective of an
+    infeasible design only to break an exact excess tie, while the scalar merit reads it always.
+
+    Parameters
+    ----------
+    skip : object
+        Value of ``skip_infeasible_objectives``.
+    selection : str
+        Value of ``constraint_selection``, already validated.
+
+    Returns
+    -------
+    None
+        The function returns nothing for a valid combination.
+
+    Raises
+    ------
+    TypeError
+        The skip value is not a boolean.
+    ValueError
+        The skip is True under ``"scalar-merit"``.
+    """
+    if not isinstance(skip, bool):
+        raise TypeError("skip_infeasible_objectives must be a boolean.")
+    if skip and selection != "feasible-first":
+        raise ValueError(
+            "skip_infeasible_objectives requires constraint_selection='feasible-first'."
+        )
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class FeasibleStartOptions(ImmutableArrayRecord):
     """Scoped recovery controls used before a wrapper's main solver.
@@ -551,6 +584,27 @@ class PopulationOptions(ImmutableArrayRecord):
         values. Tradeoff: the objective and constraint row counts drop, so a run under an
         evaluation budget can continue further and return another result. The random stream
         does not change. Memory grows with the number of distinct evaluated designs.
+    skip_infeasible_objectives : bool
+        False (default) evaluates the objective and then the constraints of every design. True
+        evaluates the constraints of each batch first and the objective only at the feasible
+        designs, the rows with zero excess. It requires ``constraint_selection="feasible-first"``,
+        which reads the objective of an infeasible design only to break an exact excess tie. A
+        skipped design has the objective value positive infinity, which here means unavailable,
+        not rejected; its positive ``population_constraint_excess`` marks it. Changed signals:
+        two infeasible designs with equal excess no longer compare objectives, so the accepted
+        designs and the result can differ. The best objective, ``initial_objective_value``, and
+        the population objectives are positive infinity while their design is infeasible.
+        ``counts.objective`` counts only the evaluated rows, and the callback order becomes
+        constraints first. A population without a feasible member continues and ranks by excess.
+        Supported convergence criteria: the default criterion, ``population_objective_range``,
+        and ``best_objective_change``; they read only evaluated rows, because they can pass only
+        when every member is feasible. Another ``convergence_function`` and a custom genetic
+        ``fitness_function`` raise ValueError. Under a finite evaluation budget, a batch with an
+        infeasible design gives the accounting boundary no matched objective and constraint
+        rows, so the final check can query the constraints again, and a denied query gives
+        ``feasible=None``. Contract: a row-independent objective callback. In the mapped
+        workflows the objective and the constraints share one cached model response, so the
+        option adds model rows there; keep it off. The random stream does not change.
     """
 
     history_limit: int | None = None
@@ -563,6 +617,7 @@ class PopulationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
     constraint_selection: ConstraintSelection = "feasible-first"
     reuse_evaluated_designs: bool = False
+    skip_infeasible_objectives: bool = False
 
     def __post_init__(self) -> None:
         """Validate population size, work limits, stopping controls, and the random generator.
@@ -596,4 +651,7 @@ class PopulationOptions(ImmutableArrayRecord):
             raise TypeError("stop_callback must be callable when supplied.")
         if not isinstance(self.reuse_evaluated_designs, bool):
             raise TypeError("reuse_evaluated_designs must be a boolean.")
+        _validate_skip_infeasible_objectives(
+            self.skip_infeasible_objectives, self.constraint_selection
+        )
         ImmutableArrayRecord.__post_init__(self)

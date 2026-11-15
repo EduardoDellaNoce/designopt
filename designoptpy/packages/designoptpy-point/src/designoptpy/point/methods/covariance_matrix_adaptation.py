@@ -90,6 +90,7 @@ from designoptpy.point.options import (
     ConstraintSelection,
     _validate_constraint_selection,
     _validate_rng,
+    _validate_skip_infeasible_objectives,
 )
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
@@ -140,6 +141,19 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     eigendecomposition per generation. Tradeoff: the sampled offspring change at rounding
     level, so a seeded run can follow another path after many generations; the sampling
     distribution is the same.
+
+    skip_infeasible_objectives (default False) evaluates the constraints of each generation
+    first and the objective only at the feasible offspring, the rows with zero excess. It
+    requires ``constraint_selection="feasible-first"``, which reads the objective of an
+    infeasible design only to break an exact excess tie. A skipped design has the objective
+    value positive infinity (unavailable, not rejected); its positive
+    ``population_constraint_excess`` marks it. Changed signals: two infeasible offspring with
+    equal excess no longer compare objectives, so the selected parents, the search path, and
+    the result can differ. The incumbent objective and ``initial_objective_value`` are positive
+    infinity while their design is infeasible. ``counts.objective`` counts only the evaluated
+    rows, the callback order becomes constraints first, and ``max_evaluations`` still reserves
+    ``1 + problem.constraints.callback_count`` rows per design. Contract: a row-independent
+    objective callback. In the mapped workflows the option adds model rows; keep it off there.
     """
 
     max_iterations: int = 300
@@ -155,6 +169,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
     constraint_selection: ConstraintSelection = "feasible-first"
     reuse_eigendecomposition: bool = False
+    skip_infeasible_objectives: bool = False
 
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
@@ -195,6 +210,9 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
         if not isinstance(self.reuse_eigendecomposition, bool):
             raise TypeError("reuse_eigendecomposition must be a boolean.")
         _validate_constraint_selection(self.constraint_selection, self.evaluation)
+        _validate_skip_infeasible_objectives(
+            self.skip_infeasible_objectives, self.constraint_selection
+        )
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable.")
@@ -354,13 +372,35 @@ def _bounded_covariance_matrix_adaptation(
         used = evaluator.objective_evaluations + evaluator.constraint_evaluations
         return (options.max_evaluations - used) // rows_per_design
 
+    def evaluate(designs: FloatArray) -> tuple[FloatArray, ConstraintValues]:
+        """Return the merits and the constraint values of a batch.
+
+        With ``skip_infeasible_objectives`` the evaluator calls the constraints first and the
+        objective only at the feasible rows; an infeasible row has the unavailable merit
+        positive infinity.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            One design vector or design rows, shape (n_rows, n_variables).
+
+        Returns
+        -------
+        tuple[FloatArray, ConstraintValues]
+            Merits, shape (n_rows,), and the constraint values of the same rows.
+        """
+        if options.skip_infeasible_objectives:
+            values, constraints, _ = evaluator.constraints_then_feasible_values(designs)
+            return values, constraints
+        return evaluator.values_and_constraints(designs)
+
     initial_values: FloatArray | None = None
     # The one-row batch of the initial mean gives its constraint witness directly.
     initial_witness: ConstraintValues | None = None
     unevaluated_message = "max_evaluations admits no complete design evaluation."
     if remaining_designs() >= 1:
         try:
-            initial_values, initial_witness = evaluator.values_and_constraints(initial_point)
+            initial_values, initial_witness = evaluate(initial_point)
         except EvaluationBudgetExceededError as error:
             unevaluated_message = (
                 f"Evaluation budget denied the initial {error.callback_kind} batch."
@@ -456,9 +496,7 @@ def _bounded_covariance_matrix_adaptation(
             offspring = np.tile(initial_point, (population_size, 1))
             offspring[:, free] = lower[free] + normalized_population * width[free]
             try:
-                offspring_values, offspring_constraints = evaluator.values_and_constraints(
-                    offspring
-                )
+                offspring_values, offspring_constraints = evaluate(offspring)
             except EvaluationBudgetExceededError as error:
                 # Keep the last evaluated population; the denied generation has no values.
                 status = OptimizationStatus.MAX_EVALUATIONS
@@ -535,10 +573,11 @@ def _bounded_covariance_matrix_adaptation(
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
                 break
             sampling_scale = step_size * np.sqrt(eigenvalues[-1])
+            # The excess test runs first, so the spread never reads an unavailable value.
             if (
-                sampling_scale <= options.point_tolerance
+                not np.any(excess > 0.0)
+                and sampling_scale <= options.point_tolerance
                 and np.ptp(values) <= options.objective_tolerance
-                and not np.any(excess > 0.0)
             ):
                 status, message = (
                     OptimizationStatus.CONVERGED,

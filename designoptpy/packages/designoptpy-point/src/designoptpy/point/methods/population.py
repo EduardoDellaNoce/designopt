@@ -26,6 +26,15 @@ constrained problem. Under ``"scalar-merit"`` every excess is zero, so the same 
 only the scalar merit, and a test can stop any population. The methods evaluate the constraints
 with every objective batch in both modes, so the mode does not change the callback cost of a batch.
 
+Objective skip. Under ``"feasible-first"`` the objective of an infeasible design decides only an
+exact excess tie. ``skip_infeasible_objectives=True`` therefore evaluates the constraints of each
+batch first and the objective only at the rows with zero excess. A skipped row has the value
+positive infinity, which means unavailable, and its positive excess marks it. Two infeasible
+designs with equal excess then no longer compare objectives. The supported convergence criteria
+(the default, ``population_objective_range``, and ``best_objective_change``) can pass only when
+every member is feasible, so they read only evaluated rows. The options records state the
+complete list of changed signals.
+
 Exact-design reuse. By default every requested design row is evaluated, also a row that the run
 evaluated before. ``reuse_evaluated_designs=True`` keeps one store per run that maps the exact
 bits of each evaluated design to its first observation (merit and selection excess). Only the
@@ -95,6 +104,7 @@ from numpy.typing import NDArray
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
@@ -349,6 +359,86 @@ def _selection_excess(constraints: ConstraintValues, selection: str) -> FloatArr
     return constraints.violation(None)
 
 
+def _values_and_excess(
+    evaluator: ObjectiveEvaluator, designs: FloatArray, options: PopulationOptions
+) -> tuple[FloatArray, FloatArray]:
+    """Evaluate a batch and return the merit and the selection excess of each row.
+
+    By default the evaluator calls the objective and then the constraints of every row. With
+    ``options.skip_infeasible_objectives``, it calls the constraints first and the objective
+    only at the feasible rows; an infeasible row then has the unavailable merit positive
+    infinity and a positive excess.
+
+    Parameters
+    ----------
+    evaluator : ObjectiveEvaluator
+        Evaluator of the run.
+    designs : FloatArray
+        Projected design rows, shape (n_rows, n_variables).
+    options : PopulationOptions
+        Options of the run; they select the excess rule and the objective skip.
+
+    Returns
+    -------
+    values : FloatArray
+        Merit of each row, shape (n_rows,).
+    excess : FloatArray
+        Selection excess of each row, shape (n_rows,).
+
+    Raises
+    ------
+    EvaluationBudgetExceededError
+        The evaluation budget denied a callback batch.
+    ValueError
+        The evaluator rejected a callback output.
+    """
+    if options.skip_infeasible_objectives:
+        values, constraints, _ = evaluator.constraints_then_feasible_values(designs)
+    else:
+        values, constraints = evaluator.values_and_constraints(designs)
+    return values, _selection_excess(constraints, options.constraint_selection)
+
+
+def _validate_skipped_objectives(
+    options: PopulationOptions, convergence_function: PopulationConvergence | None
+) -> None:
+    """Reject a convergence criterion that has no definition for skipped objectives.
+
+    With ``skip_infeasible_objectives`` an infeasible member has no objective value. The
+    default criterion, :func:`population_objective_range`, and :func:`best_objective_change`
+    are defined on the evaluated rows: they can pass only when every member is feasible, so
+    every member is evaluated. Another criterion could read the unavailable values, so the
+    method rejects it before any evaluation.
+
+    Parameters
+    ----------
+    options : PopulationOptions
+        Options of the run.
+    convergence_function : PopulationConvergence | None
+        Supplied criterion, or None for the default criterion.
+
+    Returns
+    -------
+    None
+        The function returns nothing when the combination is supported.
+
+    Raises
+    ------
+    ValueError
+        ``skip_infeasible_objectives`` is True and ``convergence_function`` is another
+        criterion.
+    """
+    if options.skip_infeasible_objectives and convergence_function not in (
+        None,
+        population_objective_range,
+        best_objective_change,
+    ):
+        raise ValueError(
+            "skip_infeasible_objectives supports only the default criterion, "
+            "population_objective_range, and best_objective_change."
+        )
+
+
 class _DesignObservationStore:
     """Serve the repeated designs of one population run from their first observation.
 
@@ -377,21 +467,21 @@ class _DesignObservationStore:
         repeats inside one batch.
     """
 
-    def __init__(self, constraint_selection: str) -> None:
+    def __init__(self, options: PopulationOptions) -> None:
         """Create an empty store.
 
         Parameters
         ----------
-        constraint_selection : str
-            ``"feasible-first"`` or ``"scalar-merit"``, already validated; it sets the stored
-            selection excess.
+        options : PopulationOptions
+            Options of the run; they set the excess rule and the objective skip of the new
+            designs (see :func:`_values_and_excess`).
 
         Returns
         -------
         None
             The constructor creates an empty store with ``reused_rows`` zero.
         """
-        self.constraint_selection = constraint_selection
+        self.options = options
         self.reused_rows = 0
         self._entry_of_design: dict[bytes, int] = {}
         self._values: list[float] = []
@@ -455,8 +545,7 @@ class _DesignObservationStore:
             entries[index] = entry
         # Step 2: Evaluate the new distinct designs as one batch and store their observations.
         if new_rows:
-            values, constraints = evaluator.values_and_constraints(designs[new_rows])
-            excess = _selection_excess(constraints, self.constraint_selection)
+            values, excess = _values_and_excess(evaluator, designs[new_rows], self.options)
             self._values.extend(values.tolist())
             self._excess.extend(excess.tolist())
             self._origins.extend((generation, int(rows[index])) for index in new_rows)
@@ -543,7 +632,7 @@ def _domain_is_fixed(problem: OptimizationProblem) -> bool:
 
 
 def _fixed_domain_status(
-    problem: OptimizationProblem, best_objective_value: float
+    problem: OptimizationProblem, best_objective_value: float, *, objective_skipped: bool = False
 ) -> OptimizationStatus | None:
     """Return the stop status of a fixed domain, or None when generations can change a design.
 
@@ -553,16 +642,20 @@ def _fixed_domain_status(
         Problem with finite bounds.
     best_objective_value : float
         Evaluator scalar of the best initial row.
+    objective_skipped : bool
+        True when ``skip_infeasible_objectives`` skipped the objective of the best row, which is
+        then infeasible and has the unavailable value positive infinity. Default False.
 
     Returns
     -------
     OptimizationStatus | None
         None for a domain with more than one design. Otherwise CONVERGED, or
-        NO_FINITE_CANDIDATE when the only design has no finite objective.
+        NO_FINITE_CANDIDATE when the only design has an evaluated objective that is not finite.
+        A skipped objective gives CONVERGED; the final check then reports the infeasible design.
     """
     if not _domain_is_fixed(problem):
         return None
-    if not np.isfinite(best_objective_value):
+    if not np.isfinite(best_objective_value) and not objective_skipped:
         return OptimizationStatus.NO_FINITE_CANDIDATE
     return OptimizationStatus.CONVERGED
 
@@ -608,6 +701,7 @@ def _population_has_converged(
     population_previous: FloatArray | None,
     objective_value_population_previous: FloatArray | None,
     constraint_excess: FloatArray,
+    skip_infeasible_objectives: bool = False,
 ) -> bool:
     """Apply default or custom population convergence.
 
@@ -624,6 +718,11 @@ def _population_has_converged(
     supplied criterion, so the default route copies no arrays. A true value of a supplied criterion
     also counts only while no member has a positive ``constraint_excess``. Under
     ``"scalar-merit"`` every excess is zero, so this rule has no effect there.
+
+    With ``skip_infeasible_objectives``, an infeasible member has the unavailable value
+    positive infinity. The function then returns False without a call while a member has a
+    positive excess, so the supported criteria (:func:`_validate_skipped_objectives`) read only
+    evaluated rows. These criteria have no state, so the skipped call changes no later verdict.
 
     The default criterion also receives ``convergence_options``. Both default rules accept only
     ``tolerance``. It replaces ``tolerance`` (the ``population_tolerance`` option) for two or more
@@ -654,6 +753,8 @@ def _population_has_converged(
         Selection excess of the current population, shape (n_population,). A positive entry
         blocks convergence for the default and for a supplied criterion. The supplied criterion
         still runs in every generation, so a stateful criterion sees each generation.
+    skip_infeasible_objectives : bool
+        True when infeasible members have no evaluated objective; default False.
 
     Returns
     -------
@@ -694,6 +795,9 @@ def _population_has_converged(
                 and abs(optimum_objective_value - previous) <= selected_tolerance
             )
         return _population_converged(values, selected_tolerance)
+    if skip_infeasible_objectives and np.any(constraint_excess > 0.0):
+        # The supported criteria are stateless; a skipped member has no objective to read.
+        return False
     state = PopulationState(
         iteration=iteration,
         optimum_candidate=optimum_candidate,

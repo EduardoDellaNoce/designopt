@@ -52,7 +52,10 @@ NO_FINITE_CANDIDATE (success False). This status names the stop reason only. An 
 make every member infinite after a finite incumbent was found. The run then returns that finite
 incumbent with this status. The iteration limit did not end such a run, so MAX_ITERATIONS would be
 false. The status is also NO_FINITE_CANDIDATE whenever the incumbent has no finite objective, for
-example with max_iterations=0.
+example with max_iterations=0. With ``skip_infeasible_objectives=True`` an infeasible member has
+no evaluated objective. The stop test then reads only the evaluated (feasible) members, so a
+population without a feasible member continues and ranks by excess. An infeasible incumbent keeps
+the unavailable value positive infinity and the stop reason of the loop.
 
 GeneticIteration separates parent fitness and indices, crossover offspring,
 mutated candidates, reused objective values, and final survivors.
@@ -114,7 +117,8 @@ from designoptpy.point.methods.population import (
     _population_has_converged,
     _population_result,
     _ranks_before,
-    _selection_excess,
+    _validate_skipped_objectives,
+    _values_and_excess,
 )
 from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar, _normalize_real_fields
@@ -545,6 +549,9 @@ def genetic_algorithm(
         :func:`normalized_fitness` applies while every member is feasible; rank weights replace
         it, and its ``fitness_options``, while a member is infeasible. A supplied function always
         applies and receives only the objectives.
+        ``options.skip_infeasible_objectives`` requires the default function, because a
+        supplied function would receive unavailable values; another function raises
+        ValueError.
     selection_function : SelectionFunction
         Callback that receives the fitness vector, the run's random generator ``rng``, and
         ``selection_options`` and returns zero-based (first index is 0) parent-index pairs.
@@ -590,6 +597,9 @@ def genetic_algorithm(
         the current population with ``options.population_tolerance``. A one-member population
         has no range, so the default then compares successive best objectives with tolerance
         1e-6 (the rule of :func:`best_objective_change`).
+        With ``options.skip_infeasible_objectives``, only the default criterion,
+        :func:`population_objective_range`, and :func:`best_objective_change` are accepted;
+        another criterion raises ValueError before any evaluation.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
         keywords. The criterion does not receive the method's option record. Without
@@ -624,6 +634,10 @@ def genetic_algorithm(
     """
 
     options = GeneticAlgorithmOptions() if options is None else options
+    _validate_skipped_objectives(options, convergence_function)
+    if options.skip_infeasible_objectives and fitness_function is not normalized_fitness:
+        # A custom fitness function receives the stored values, also the unavailable ones.
+        raise ValueError("skip_infeasible_objectives requires the default normalized_fitness.")
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -643,15 +657,10 @@ def genetic_algorithm(
     )
     initial_population = population.copy()
     # The optional exact-design store serves repeated rows from their first observation.
-    store = (
-        _DesignObservationStore(options.constraint_selection)
-        if options.reuse_evaluated_designs
-        else None
-    )
+    store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
         if store is None:
-            values, constraints = evaluator.values_and_constraints(population)
-            excess = _selection_excess(constraints, options.constraint_selection)
+            values, excess = _values_and_excess(evaluator, population, options)
         else:
             values, excess, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
@@ -668,13 +677,22 @@ def genetic_algorithm(
     initial_objective_value = best_objective_value
     history: list[GeneticIteration] = []
     # No generation can change a design of a fixed domain.
-    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    fixed_status = _fixed_domain_status(
+        problem,
+        best_objective_value,
+        objective_skipped=options.skip_infeasible_objectives and best_excess > 0.0,
+    )
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     generations = options.max_iterations if fixed_status is None else 0
     for iteration in range(1, generations + 1):
         # A fully rejected population cannot supply finite selection weights. The status names
         # this stop reason; the incumbent can still hold a finite value of an earlier generation.
-        if not np.any(np.isfinite(values)):
+        # The test reads only evaluated rows: with skip_infeasible_objectives an infeasible row
+        # has no value, and a population without a feasible row continues and ranks by excess.
+        evaluated = np.ones(excess.shape, dtype=bool)
+        if options.skip_infeasible_objectives:
+            evaluated = excess == 0.0
+        if np.any(evaluated) and not np.any(np.isfinite(values[evaluated])):
             status = OptimizationStatus.NO_FINITE_CANDIDATE
             break
         previous_population = population.copy()
@@ -787,11 +805,8 @@ def genetic_algorithm(
         if np.any(is_evaluated):
             try:
                 if store is None:
-                    candidate_values[is_evaluated], candidate_constraints = (
-                        evaluator.values_and_constraints(mutated[is_evaluated])
-                    )
-                    candidate_excess[is_evaluated] = _selection_excess(
-                        candidate_constraints, options.constraint_selection
+                    candidate_values[is_evaluated], candidate_excess[is_evaluated] = (
+                        _values_and_excess(evaluator, mutated[is_evaluated], options)
                     )
                 else:
                     (
@@ -871,11 +886,14 @@ def genetic_algorithm(
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
             constraint_excess=excess,
+            skip_infeasible_objectives=options.skip_infeasible_objectives,
         ):
             status = OptimizationStatus.CONVERGED
             break
     # An incumbent without a finite objective is no usable candidate, whatever ended the loop.
-    if not np.isfinite(best_objective_value):
+    # An infeasible incumbent with a skipped objective keeps the stop reason of the loop.
+    objective_skipped = options.skip_infeasible_objectives and best_excess > 0.0
+    if not np.isfinite(best_objective_value) and not objective_skipped:
         status = OptimizationStatus.NO_FINITE_CANDIDATE
     return _population_result(
         problem,

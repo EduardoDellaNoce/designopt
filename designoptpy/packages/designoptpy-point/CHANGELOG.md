@@ -331,3 +331,19 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   row-independent callbacks and a row-independent scalarization policy, because the callbacks receive smaller batches in another
   composition. A run under an evaluation budget can continue further and return another result. Memory grows with the number of
   distinct designs. The default keeps the present behavior.
+- Population methods: `DifferentialEvolutionOptions`, `GeneticAlgorithmOptions`, `ParticleSwarmOptions` (through `PopulationOptions`),
+  and `CovarianceMatrixAdaptationOptions` accept `skip_infeasible_objectives` (default False). Before, every batch called the objective and then
+  the constraints of every row. With the option on, a batch calls the constraints first and the objective only at the rows with zero excess.
+  `ObjectiveEvaluator.constraints_then_feasible_values` gives the merits, the constraint values, and the mask of evaluated rows.
+  Reason: feasible-first selection reads the objective of an infeasible design only to break an exact excess tie.
+  On a four-variable problem with a small feasible disk (20 members, 80 generations), the objective rows fell from 1620 to 731
+  (particle swarm), from 1620 to 670 (differential evolution), from 376 to 60 (genetic algorithm), and from 641 to 417 (CMA-ES),
+  with the same designs, values, and statuses. Changed signals with the option on: a skipped row has the objective value positive infinity
+  (unavailable), so the best objective and `initial_objective_value` are positive infinity while their design is infeasible;
+  two infeasible designs with equal excess no longer compare objectives; `counts.objective` counts only the evaluated rows; and the
+  callback order becomes constraints first. The genetic NO_FINITE_CANDIDATE test reads only the evaluated rows, so a population without a
+  feasible member continues and ranks by excess, and an infeasible incumbent keeps the stop reason of the loop.
+  The option requires `constraint_selection="feasible-first"`, the default criterion, `population_objective_range`, or
+  `best_objective_change`, and the default genetic fitness; other combinations raise `ValueError`. Under a finite evaluation budget,
+  the final check can need a new constraint query. Contract: a row-independent objective callback. In the mapped workflows the
+  option adds model rows; keep it off there. The default keeps the present behavior.
