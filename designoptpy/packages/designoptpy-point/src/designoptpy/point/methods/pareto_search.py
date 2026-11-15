@@ -613,16 +613,62 @@ def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.nd
         raise ValueError("objectives must contain only finite values.")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
-    mask = np.ones(values.shape[0], dtype=bool)
-    for index, candidate in enumerate(values):
-        other = np.arange(values.shape[0]) != index
-        # Require exact weak dominance to prevent cycles in the dominance relation.
-        # Use tolerance only to decide whether strict improvement is sufficient.
-        weakly_better = np.all(values[other] <= candidate, axis=1)
-        strictly_better = np.any(values[other] < candidate - tolerance, axis=1)
-        if np.any(weakly_better & strictly_better):
-            mask[index] = False
-    return mask
+    # A row never dominates itself, so every row can compete with every row, itself included.
+    return _dominator_counts(values, values, tolerance) == 0
+
+
+_DOMINANCE_BLOCK_PAIRS = 2**20
+"""Largest number of competitor-candidate pairs that one dominance block compares at once."""
+
+
+def _dominator_counts(
+    competitors: FloatArray, candidates: FloatArray, tolerance: float
+) -> np.ndarray:
+    """Count, for each candidate row, the competitor rows that dominate it.
+
+    A competitor dominates a candidate when it is exactly no worse in every objective (weak
+    dominance) and better by more than ``tolerance`` in at least one objective. A row never
+    dominates itself, because ``value < value - tolerance`` is false for ``tolerance >= 0``.
+    Equal rows therefore do not dominate each other.
+
+    The function builds the pairwise relation one objective column at a time: a weak matrix
+    accumulates ``competitor <= candidate`` with a logical and, and a strict matrix accumulates
+    ``competitor < candidate - tolerance`` with a logical or. A pair is a dominance when both
+    hold. The work is ``O(n_competitors * n_candidates * n_objectives)`` comparisons in
+    ``n_objectives`` array passes per block. Blocks of competitor rows keep each pairwise matrix
+    at about ``_DOMINANCE_BLOCK_PAIRS`` entries.
+
+    Parameters
+    ----------
+    competitors : FloatArray
+        Objective rows that can dominate, shape (n_competitors, n_objectives).
+    candidates : FloatArray
+        Objective rows that can be dominated, shape (n_candidates, n_objectives).
+    tolerance : float
+        Nonnegative margin of strict improvement.
+
+    Returns
+    -------
+    np.ndarray
+        Integer count of dominating competitors per candidate, shape (n_candidates,). Zero
+        marks a candidate that no competitor dominates.
+    """
+    counts = np.zeros(candidates.shape[0], dtype=np.int64)
+    if competitors.shape[0] == 0 or candidates.shape[0] == 0:
+        return counts
+    shifted = candidates - tolerance
+    block_size = max(1, _DOMINANCE_BLOCK_PAIRS // candidates.shape[0])
+    for start in range(0, competitors.shape[0], block_size):
+        block = competitors[start : start + block_size]
+        weakly_better = np.ones((block.shape[0], candidates.shape[0]), dtype=bool)
+        strictly_better = np.zeros_like(weakly_better)
+        for column in range(candidates.shape[1]):
+            # Exact weak dominance keeps the relation acyclic. The tolerance only decides
+            # whether a strict improvement is large enough.
+            weakly_better &= block[:, column, None] <= candidates[None, :, column]
+            strictly_better |= block[:, column, None] < shifted[None, :, column]
+        counts += np.count_nonzero(weakly_better & strictly_better, axis=0)
+    return counts
 
 
 _SMALLEST_NORMAL = float(np.finfo(np.float64).tiny)
