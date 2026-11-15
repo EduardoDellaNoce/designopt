@@ -66,3 +66,15 @@ The [README](README.md) states the models, the active-learning rules, the budget
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` is new.
+  It returns the means of `predict` bit for bit, with `standard_deviation=None`, and skips the variance step.
+  Old behavior: every caller that reads only the means called `predict` and paid the Cholesky solve of the variance,
+  about `2 * n_query * n_train**2` operations per output.
+  New behavior: the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
+  the region checks of `train_top_down`, the plots, and the GP family selection call `predict_mean` when the model provides it.
+  `AcquisitionModel` forwards the capability. Results, statuses, and random streams do not change.
+  Reason: 100,000 query rows with 2 outputs predicted 1.4 times faster with 100 training rows and 2.0 times faster with 400.
+  `SurrogateMapping` keeps its full `predict` call; pass `performance_model=model.predict_mean` to use the mean-only route there.
+  Limit: the mean-only route does not evaluate the prior diagonal of a callable kernel, so it does not check that kernel's
+  symmetry on the query designs.

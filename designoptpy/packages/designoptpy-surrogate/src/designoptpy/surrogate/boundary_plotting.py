@@ -23,7 +23,11 @@ from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
-from designoptpy.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+from designoptpy.surrogate.model_protocols import (
+    RetainedPredictionModel,
+    _mean_prediction,
+    _real_numeric_array,
+)
 
 
 def plot_surrogate_boundary(
@@ -140,7 +144,7 @@ def plot_surrogate_boundary(
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
         complete[:, free[0]] = intervals[0]
-        prediction = model.predict(complete).mean[:, measure_index]
+        prediction = _mean_prediction(model, complete).mean[:, measure_index]
         response_scale = max(float(np.max(np.abs(prediction))), abs(performance_limit)) or 1.0
         residual = prediction / response_scale - performance_limit / response_scale
         crossings = np.flatnonzero(
@@ -173,7 +177,9 @@ def plot_surrogate_boundary(
         complete = np.tile(fixed, (grids[0].size, 1))
         for values, index in zip(grids, free, strict=True):
             complete[:, index] = values.ravel()
-        prediction = model.predict(complete).mean[:, measure_index].reshape(grids[0].shape)
+        prediction = (
+            _mean_prediction(model, complete).mean[:, measure_index].reshape(grids[0].shape)
+        )
         triangles = marching_tetrahedra(
             grids[0],
             grids[1],
@@ -192,7 +198,7 @@ def plot_surrogate_boundary(
     complete = np.tile(fixed, (first.size, 1))
     complete[:, free[0]] = first.ravel()
     complete[:, free[1]] = second.ravel()
-    prediction = model.predict(complete).mean[:, measure_index].reshape(first.shape)
+    prediction = _mean_prediction(model, complete).mean[:, measure_index].reshape(first.shape)
     options = cast(dict[str, Any], artist_options)
     if not np.min(prediction) <= performance_limit <= np.max(prediction):
         return ()

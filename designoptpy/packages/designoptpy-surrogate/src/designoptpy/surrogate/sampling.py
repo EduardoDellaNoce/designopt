@@ -51,6 +51,7 @@ from designoptpy.surrogate.model_protocols import (
     Prediction,
     RetainedPredictionModel,
     _acquisition_prediction,
+    _mean_prediction,
     _real_numeric_array,
     validate_prediction_batch,
 )
@@ -703,7 +704,8 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     ValueError
         If the prediction is not one finite row per design or has no column ``index``.
     """
-    prediction = validate_prediction_batch(model.predict(designs), designs.shape[0]).mean
+    # Only the mean is read, so a model with predict_mean skips its uncertainty step.
+    prediction = validate_prediction_batch(_mean_prediction(model, designs), designs.shape[0]).mean
     if index >= prediction.shape[1]:
         raise ValueError("model prediction does not contain the requested measure")
     return prediction[:, index]

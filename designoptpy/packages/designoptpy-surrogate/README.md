@@ -166,6 +166,17 @@ Latent and response uncertainty:
 - Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
   An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
 
+Mean-only prediction:
+
+- `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` returns the means of `predict` bit for bit, with `standard_deviation=None`.
+  It skips the variance step, which costs about `2 * n_query * n_train**2` operations per output.
+  The mean alone costs about `n_query * n_train * n_dimensions`.
+- Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
+  These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
+  the region checks of `train_top_down`, the plots, and the family selection of the GP.
+- `SurrogateMapping` accepts a callable model. Pass `performance_model=model.predict_mean` for the same saving.
+  The mapping metadata then holds predictions without standard deviations.
+
 ### Gaussian-process training
 
 Gaussian process (GP) training selects covariance settings from observation density after integrating over unknown function values.
