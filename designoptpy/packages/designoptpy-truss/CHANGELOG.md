@@ -58,3 +58,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The stored sparse matrices have read-only data and index arrays, and record comparison ignores them.
   A pickled `TrussGeometry` now holds only its source fields, and loading rebuilds and checks the derived fields.
   Results are bit-identical. The two-bar tube evaluator with 200 designs ran about 14 percent faster.
+- Add the keyword `material_feasibility_estimator_batch` to `evaluate_truss_bar_properties` and `evaluate_truss_bar_properties_fixed_material`.
+  It is called once per batch with the `(n_samples, n_elements)` modulus and density matrices and returns scores of that shape.
+  The per-design `material_feasibility_estimator` stays and keeps its contract; supplying both raises `ValueError`.
+  Reason: one call replaces one estimator call per design. A batch estimator must score each row as it would score it alone.

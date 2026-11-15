@@ -132,6 +132,7 @@ def evaluate_truss_bar_properties(
     definition: TrussApplicationDefinition,
     *,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
     condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
     """Evaluate variable tube geometry and material properties per truss bar.
@@ -150,6 +151,12 @@ def evaluate_truss_bar_properties(
         Called as ``estimator(modulus, density)`` for each design and must return one finite
         score per element. Nonpositive scores satisfy the material conditions. Only ``None``
         omits this output group; a callable object whose Boolean value is false still counts.
+    material_feasibility_estimator_batch : callable, optional
+        Batch form of the material estimator: called once as ``estimator(modulus, density)``
+        with the ``(n_samples, n_elements)`` matrices of the batch, and must return finite
+        scores of the same shape. One call replaces ``n_samples`` calls of the per-design form.
+        Each row must get the score that it would get alone; an estimator that normalizes over
+        the batch would change the scores. Supply at most one of the two forms.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         Condition-number method of every equilibrium solve, passed to
         :func:`~designoptpy.truss.analysis.analyze_truss`. The estimate saves solves on large
@@ -177,8 +184,9 @@ def evaluate_truss_bar_properties(
     Raises
     ------
     ValueError
-        If the design layout is invalid, a design value is NaN or infinite, the material
-        estimator returns an invalid result, or ``condition_method`` is not a method name.
+        If the design layout is invalid, a design value is NaN or infinite, both estimator
+        forms are supplied, a material estimator returns an invalid result, or
+        ``condition_method`` is not a method name.
         Also if the tube section area or second moment of area of an element with a valid
         section is not positive and finite. Also if the Euler load of an evaluated design is not
         positive and finite. Also if a performance value of an evaluated design is not finite.
@@ -252,6 +260,7 @@ def evaluate_truss_bar_properties(
         density,
         yield_strength,
         material_feasibility_estimator,
+        material_feasibility_estimator_batch,
         condition_method,
     )
 
@@ -263,6 +272,7 @@ def evaluate_truss_bar_properties_fixed_material(
     density: ArrayLike,
     yield_strength: ArrayLike,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None = None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None = None,
     condition_method: ConditionMethod = "exact",
 ) -> MappingResult:
     """Evaluate radius/thickness/modulus designs with fixed density and yield strength.
@@ -279,7 +289,7 @@ def evaluate_truss_bar_properties_fixed_material(
         Positive finite scalar, per-element vector, or sample-by-element matrix. Density uses
         mass per volume; yield strength uses force per area. Scalar and per-element values are
         validated even for an empty design batch.
-    material_feasibility_estimator : callable, optional
+    material_feasibility_estimator, material_feasibility_estimator_batch : callable, optional
         As in :func:`evaluate_truss_bar_properties`.
     condition_method : {"exact", "hager-higham-estimate"}, default="exact"
         As in :func:`evaluate_truss_bar_properties`.
@@ -317,6 +327,7 @@ def evaluate_truss_bar_properties_fixed_material(
         _element_property(density, rows, number_elements, "density"),
         _element_property(yield_strength, rows, number_elements, "yield_strength"),
         material_feasibility_estimator,
+        material_feasibility_estimator_batch,
         condition_method,
     )
 
@@ -548,6 +559,7 @@ def _evaluate_tubes(
     density: FloatArray,
     yield_strength: FloatArray,
     material_feasibility_estimator: MaterialFeasibilityEstimator | None,
+    material_feasibility_estimator_batch: MaterialFeasibilityEstimator | None,
     condition_method: ConditionMethod,
 ) -> MappingResult:
     """Evaluate tube designs given as sample-by-element property matrices.
@@ -562,6 +574,9 @@ def _evaluate_tubes(
     material_feasibility_estimator : callable or None
         Called as ``estimator(modulus_row, density_row)``; it must return one finite score per
         element. ``None`` omits the material columns.
+    material_feasibility_estimator_batch : callable or None
+        Called once as ``estimator(modulus, density)`` with the sample-by-element matrices; it
+        must return finite scores of the same shape. At most one of the two forms is given.
     condition_method : {"exact", "hager-higham-estimate"}
         Condition-number method of each equilibrium solve (see
         :func:`~designoptpy.truss.analysis.analyze_truss`).
@@ -604,13 +619,26 @@ def _evaluate_tubes(
     4. It solves equilibrium for each kept design. A rejected solve keeps the ``+inf`` row.
        Each accepted solve is marked as satisfied (``-inf``) in the structural-rejection
        column. Every other design keeps ``+inf`` there.
-    5. It calls the material-feasibility estimator for every design, when one is supplied.
+    5. It calls the material-feasibility estimator for every design, or the batch estimator
+       once for the batch, when one is supplied.
        The estimator depends only on the materials, so it also scores designs with an
        invalid tube. Its scores never gate the solve of step 4.
     """
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
-    material_columns = 0 if material_feasibility_estimator is None else number_elements
+    if (
+        material_feasibility_estimator is not None
+        and material_feasibility_estimator_batch is not None
+    ):
+        raise ValueError(
+            "supply material_feasibility_estimator or material_feasibility_estimator_batch, "
+            "not both"
+        )
+    has_material = (
+        material_feasibility_estimator is not None
+        or material_feasibility_estimator_batch is not None
+    )
+    material_columns = number_elements if has_material else 0
     # Step 1: fixed geometry, loads, and supports. Unit areas and moduli only build a model
     # that validates them once; they do not matter.
     unit = np.ones(number_elements)
@@ -674,8 +702,19 @@ def _evaluate_tubes(
             )
         )
         _require_finite_performance(performance[index], names)
-    # Step 5: material scores.
-    if material_feasibility_estimator is not None:
+    # Step 5: material scores, from one batch call or from one call per design.
+    if material_feasibility_estimator_batch is not None:
+        scores = as_float_array(
+            material_feasibility_estimator_batch(modulus, density),
+            name="material_feasibility_estimator_batch",
+        )
+        if scores.shape != (number_samples, number_elements) or np.any(~np.isfinite(scores)):
+            raise ValueError(
+                "material_feasibility_estimator_batch must return one finite score per sample "
+                "and element"
+            )
+        feasibility[:, number_elements:-1] = scores
+    elif material_feasibility_estimator is not None:
         for index in range(number_samples):
             score = as_float_array(
                 material_feasibility_estimator(modulus[index], density[index]),

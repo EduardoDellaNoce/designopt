@@ -129,6 +129,8 @@ The group ends with one structural-rejection column (see the next section).
 Each tube evaluator retains every supplied `material_feasibility_estimator`.
 This includes callable objects whose Boolean value is false. A callable object supports calls with parentheses, like a function.
 Only `None` omits the material-feasibility output group.
+The keyword `material_feasibility_estimator_batch` is the batch form: one call with the sample-by-element modulus and density matrices returns all scores.
+Supply at most one of the two forms. Each row must get the score that it would get alone.
 Empty batches retain the defined output widths.
 
 Movable-node models return physical `stress[index]` columns in force-per-area units.

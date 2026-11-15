@@ -527,6 +527,65 @@ def test_fixed_material_wrapper_forwards_material_feasibility() -> None:
     assert_allclose(fixed.physical_feasibility, expected.physical_feasibility, atol=1e-12)
 
 
+def test_batch_material_estimator_gives_the_per_design_scores_in_one_call() -> None:
+    """Verify that the batch material estimator gives the per-design scores with one call.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Regression: Prevent the batch estimator from changing a material score, from being
+        called more than once per batch, or from accepting a wrongly shaped result or both
+        estimator forms.
+
+    Notes
+    -----
+    The estimator ``modulus / density - 5`` depends only on its own row, so the batch call and
+    the per-design calls must give the same matrix.
+    """
+    definition = _definition()
+    designs = [[1.0, 1.0, 10.0, 1.0, 10.0], [2.0, 1.0, 20.0, 2.0, 10.0]]
+    calls: list[int] = []
+
+    def batch(modulus: np.ndarray, density: np.ndarray) -> np.ndarray:
+        """Return one score per sample and element and count the calls.
+
+        Parameters
+        ----------
+        modulus, density : ndarray of shape (n_samples, n_elements)
+            Material matrices of the batch.
+
+        Returns
+        -------
+        ndarray of shape (n_samples, n_elements)
+            ``modulus / density - 5``.
+        """
+        calls.append(len(modulus))
+        return modulus / density - 5.0
+
+    per_design = evaluate_truss_bar_properties(
+        designs, definition, material_feasibility_estimator=lambda e, d: e / d - 5.0
+    )
+    batched = evaluate_truss_bar_properties(
+        designs, definition, material_feasibility_estimator_batch=batch
+    )
+    assert calls == [2]
+    np.testing.assert_array_equal(batched.physical_feasibility, per_design.physical_feasibility)
+    np.testing.assert_array_equal(batched.performance, per_design.performance)
+    with pytest.raises(ValueError, match="material_feasibility_estimator_batch"):
+        evaluate_truss_bar_properties(
+            designs, definition, material_feasibility_estimator_batch=lambda e, d: e[:1]
+        )
+    with pytest.raises(ValueError, match="not both"):
+        evaluate_truss_bar_properties(
+            designs,
+            definition,
+            material_feasibility_estimator=lambda e, d: e,
+            material_feasibility_estimator_batch=batch,
+        )
+
+
 def test_evaluators_forward_and_validate_the_condition_method() -> None:
     """Verify that the evaluators accept the condition-method option and reject unknown names.
 
