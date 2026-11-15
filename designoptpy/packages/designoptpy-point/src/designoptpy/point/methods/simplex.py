@@ -1475,21 +1475,20 @@ def _simplex_coordinate_limits(
         Nonnegative movement limit per coordinate, shape (n_variables,); infinite when no width
         or eligible row limits the coordinate.
     """
-    limits = widths.copy()
-    for rows, rhs, is_equality in (
-        (inequalities, inequality_rhs, False),
-        (equalities, equality_rhs, True),
-    ):
-        for row, value in zip(rows, rhs, strict=True):
-            if is_equality and np.all(row <= 0.0):
-                row, value = -row, -value
-            if value < 0.0 or not np.all(row >= 0.0):
-                continue
-            positive = row > 0.0
-            with np.errstate(over="ignore", divide="ignore"):
-                implied = np.nextafter(value / row[positive], np.inf)
-            limits[positive] = np.minimum(limits[positive], implied)
-    return limits
+    # Flip each equality row whose coefficients are all nonpositive.
+    flip = np.all(equalities <= 0.0, axis=1)
+    rows = np.vstack((inequalities, np.where(flip[:, None], -equalities, equalities)))
+    rhs = np.concatenate((inequality_rhs, np.where(flip, -equality_rhs, equality_rhs)))
+    # Keep the rows with a >= 0 and b >= 0; ``~(rhs < 0)`` keeps a NaN right side, as before.
+    eligible = ~(rhs < 0.0) & np.all(rows >= 0.0, axis=1)
+    rows, rhs = rows[eligible], rhs[eligible]
+    # Each positive coefficient implies y_i <= b / a_i; other entries imply no limit.
+    positive = rows > 0.0
+    implied = np.full(rows.shape, np.inf)
+    with np.errstate(over="ignore"):
+        np.divide(np.broadcast_to(rhs[:, None], rows.shape), rows, out=implied, where=positive)
+    implied[positive] = np.nextafter(implied[positive], np.inf)
+    return np.minimum(widths, np.min(implied, axis=0, initial=np.inf))
 
 
 def _simplex_coordinate_scale(bounds: Bounds) -> FloatArray:
