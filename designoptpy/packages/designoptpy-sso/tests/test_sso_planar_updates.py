@@ -573,7 +573,7 @@ def test_screened_proof_removes_only_proven_cuts_when_programs_fail(
             return OptimizeResult(success=False, status=4, message="injected failure")
         return solver(objective, *args, **kwargs)
 
-    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", failing_solver)
+    monkeypatch.setattr("scipy.optimize.linprog", failing_solver)
     retained, _ = prune_planar_cuts(cuts, bounds)
     assert [cuts.index(cut) for cut in retained] == expected
 

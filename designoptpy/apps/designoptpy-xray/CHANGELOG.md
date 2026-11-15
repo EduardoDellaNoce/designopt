@@ -104,3 +104,20 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - After a background optimization, the controller moves the box overlays of the shown samples and starts the projection
   job, instead of rebuilding the whole figure first. The projection job redraws the figure with the new samples, as
   before. With 15 projections of 500 samples, the step between the two jobs takes 4 ms instead of 1.7 s.
+- A stored-data session retains each observation once: every panel holds only the indices of its rows into one shared
+  evaluation (`StoredProjectionEvaluation` of `designoptpy-sso`). The window draws a stored panel from one copy of its
+  rows. The saved `data.npz` of a stored-data session uses session schema version 3: the observations and their labels are
+  written once as `stored_<name>` members, and each panel as its dimensions and source row indices. The drawn points,
+  classes, and counts do not change.
+- Add the Update Options menu beside Samples per projection, for a model source. Its first choice, "Reuse unchanged
+  projections after a bound edit", sets `XRayDomain.reuse_unchanged_projections` (default off). With it, Update Plot after
+  a bound edit copies each projection whose sampling box did not change and evaluates only the other pairs; the status
+  states how many projections keep the samples of the last update. The worker of a projection job now holds the retained
+  projection result of the session, an immutable record, so that it can copy these pairs.
+- Add the Relabel command beside Update Plot, for a model source. After a limit edit or an Apply limits toggle, it labels
+  the shown samples again without a model run (`XRaySession.compute_relabeled_projections`), on the controller thread.
+  The samples and the model evaluation counts stay those of the last update, and the status states this. Any other edit
+  leaves the plot unchanged with a warning that Update Plot draws new samples. Update Plot does not change.
+- Add the Update Options choice "Evaluate all projections in shared batches", which sets
+  `XRayDomain.batch_across_pairs` (default off): Update Plot then evaluates the samples of all projections in batches that
+  span projections, so a model with a notable cost per call gets fewer calls.

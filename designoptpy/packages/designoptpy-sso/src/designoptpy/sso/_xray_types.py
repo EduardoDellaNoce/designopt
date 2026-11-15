@@ -74,16 +74,19 @@ class XRayWorkPlan:
         one data row per sample row.
     evaluation_count : int
         Total evaluator rows: the samples per pair times the pairs that are evaluated, so
-        it is below ``sample_count`` when pairs reuse the samples of their transposes. Zero
-        in stored mode. The separate field states the evaluator work directly.
+        it is below ``sample_count`` when pairs reuse the samples of their transposes or copy
+        an earlier projection. Zero in stored mode. The separate field states the evaluator
+        work directly.
     figure_count : int
         Projection panels that a display renders, one per pair.
     numeric_array_layout : tuple[tuple[str, int, int], ...]
         Name, column count, and bytes per element of each numeric array. The first
         validated evaluator batch supplies this layout. Empty before that batch.
     retained_numeric_bytes : int
-        Bytes of the retained numeric arrays of all sample rows: the bytes per row of the
-        layout times ``sample_count``. Zero before the first batch.
+        Bytes of the retained numeric arrays. Model mode: the bytes per row of the layout
+        times ``sample_count``. Stored mode: the layout arrays other than
+        ``source_row_indices`` once per stored observation, in the one shared evaluation,
+        plus the 8-byte ``source_row_indices`` of each panel row. Zero before the first batch.
     source_mode : {"model", "stored"}
         Whether rows are sampled and evaluated or selected from stored observations.
     per_pair_counts : tuple[int, ...]
@@ -92,6 +95,11 @@ class XRayWorkPlan:
         Pairs whose samples are the samples of an earlier transposed pair, with the axes
         swapped. They need no evaluator rows.
         Stored mode uses ``samples_per_pair=0`` and ``evaluation_count=0``.
+    copied_pair_count : int
+        Pairs copied from the retained projections of an earlier model run, because their
+        sampling box did not change (``XRayDomain.reuse_unchanged_projections``). They need
+        no sampler call and no evaluator rows. A transposed pair of a copied pair counts in
+        ``reused_pair_count``. Zero without that option and in stored mode.
 
     Notes
     -----
@@ -111,6 +119,7 @@ class XRayWorkPlan:
     source_mode: Literal["model", "stored"] = "model"
     per_pair_counts: tuple[int, ...] = ()
     reused_pair_count: int = 0
+    copied_pair_count: int = 0
 
     def __post_init__(self) -> None:
         """Require nonnegative counts that agree with the pairs and samples per pair.
@@ -125,9 +134,9 @@ class XRayWorkPlan:
         Notes
         -----
         Model rows equal the pair count times samples per pair. Evaluator rows equal the
-        samples per pair times the pairs that do not reuse a transposed pair. Stored rows
-        equal the sum of panel counts and need no evaluator rows. Panel count equals pair
-        count.
+        samples per pair times the pairs that neither reuse a transposed pair nor copy an
+        earlier projection. Stored rows equal the sum of panel counts and need no evaluator
+        rows. Panel count equals pair count.
         """
         normalized_pairs = tuple(tuple(pair) for pair in self.pairs)
         if any(
@@ -170,13 +179,18 @@ class XRayWorkPlan:
         if self.source_mode == "stored":
             if len(counts) != len(self.pairs) or self.samples_per_pair != 0:
                 raise ValueError("stored work needs one count per pair and samples_per_pair=0")
-            if self.sample_count != sum(counts) or self.evaluation_count != 0:
+            if (
+                self.sample_count != sum(counts)
+                or self.evaluation_count != 0
+                or self.copied_pair_count != 0
+            ):
                 raise ValueError("stored sample counts must match the panels with no evaluations")
         elif (
             self.sample_count != expected
-            or self.reused_pair_count > len(self.pairs)
+            or self.reused_pair_count + self.copied_pair_count > len(self.pairs)
             or self.evaluation_count
-            != self.samples_per_pair * (len(self.pairs) - self.reused_pair_count)
+            != self.samples_per_pair
+            * (len(self.pairs) - self.reused_pair_count - self.copied_pair_count)
             or counts
         ):
             raise ValueError(

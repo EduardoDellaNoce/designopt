@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QProgressBar,
     QProxyStyle,
     QPushButton,
@@ -250,6 +251,28 @@ def layout_choices(
         )
     return tuple(choices)
 
+
+# Choices of the Update Options menu of a model source: the domain option, the menu text, and
+# the tooltip. Each choice changes how Update Plot computes, not a declared input.
+_UPDATE_OPTIONS = (
+    (
+        "reuse_unchanged_projections",
+        "Reuse unchanged projections after a bound edit",
+        "Update Plot copies each projection whose sampling box did not change after a bound "
+        "edit, instead of drawing and evaluating its samples again. A projection samples its two "
+        "variables over the design space, so a box edit of a shown variable leaves it unchanged. "
+        "Turn this on only when the model responses do not depend on the bounds. Copied "
+        "projections keep their earlier samples, so a seeded update differs from a full update.",
+    ),
+    (
+        "batch_across_pairs",
+        "Evaluate all projections in shared batches",
+        "Update Plot draws the samples of all projections first and evaluates them in batches "
+        "that span projections, so the model gets fewer calls. This helps a model with a notable "
+        "cost per call. Turn this on only when the result of a sample does not depend on the "
+        "other samples of its batch. With random marker colors, the markers change.",
+    ),
+)
 
 # Marker size choices: the label and the factor on the configured marker areas.
 # None selects Auto, which the controller resolves per projection from the marker coverage.
@@ -1513,6 +1536,9 @@ class XRayWindow(QMainWindow):
         Show hints: shows or hides the explanations.
     samples_field : QLineEdit or None
         Samples per projection field, or None with stored samples.
+    update_options : dict[str, QAction]
+        Checkable actions of the Update Options menu, keyed by domain option name. Each toggle
+        emits ``update_option_toggled``. Empty with stored samples, which call no model.
     data_points_label : QLabel or None
         Data points label with stored samples, or None otherwise.
 
@@ -1532,6 +1558,7 @@ class XRayWindow(QMainWindow):
     active_toggled = Signal(int, bool)
     color_edited = Signal(int, object)
     samples_edited = Signal(str)
+    update_option_toggled = Signal(str, bool)
     save_path_edited = Signal(str)
     grid_changed = Signal(int, int, bool)
     matrix_view_requested = Signal(bool)
@@ -1601,6 +1628,7 @@ class XRayWindow(QMainWindow):
         self.buttons: dict[str, QPushButton | QToolButton] = {}
         self.tabs = QTabWidget()
         self.samples_field: QLineEdit | None = None
+        self.update_options: dict[str, QAction] = {}
         self.data_points_label: QLabel | None = None
         self._export_page = self._build_export_page(save_path)
         self.build_tabs()
@@ -2902,12 +2930,44 @@ class XRayWindow(QMainWindow):
             )
             self._report_text(self.samples_field, self.samples_edited.emit)
             layout.addWidget(self.samples_field)
+            options = QToolButton()
+            options.setText("Update Options")
+            options.setFixedHeight(_FIELD_HEIGHT)
+            options.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            options.setToolTip("Choose how Update Plot computes the projections.")
+            menu = QMenu(options)
+            menu.setToolTipsVisible(True)
+            for name, text, tooltip in _UPDATE_OPTIONS:
+                action = menu.addAction(text)
+                action.setCheckable(True)
+                action.setChecked(bool(getattr(domain, name)))
+                action.setToolTip(tooltip)
+                action.toggled.connect(partial(self.update_option_toggled.emit, name))
+                self.update_options[name] = action
+            options.setMenu(menu)
+            layout.addWidget(options)
+            self.buttons["update_options"] = options
+        relabel = (
+            ()
+            if domain.sample_data is not None
+            else (
+                (
+                    "relabel",
+                    "Relabel",
+                    "Label the shown samples again for the current limits and Apply limits "
+                    "boxes, without a model run. The samples stay those of the last update. "
+                    "A limit edit needs a model that returns raw measures. Any other edit needs "
+                    "Update Plot.",
+                ),
+            )
+        )
         for name, text, tooltip in (
             (
                 "update",
                 "Update Plot (U)",
                 "Evaluate the current inputs and redraw the projections.",
             ),
+            *relabel,
             ("optimize", "Optimize (O)", "Optimize the solution box, then update the plot."),
             ("cancel", "Cancel (Esc)", "Request that the running background job stops."),
             (
@@ -3791,6 +3851,11 @@ class XRayWindow(QMainWindow):
         if self.samples_field is not None:
             count = domain.number_samples_per_plot
             _show_text(self.samples_field, "" if count is None else str(count))
+        for name, action in self.update_options.items():
+            if action.isChecked() != bool(getattr(domain, name)):
+                action.blockSignals(True)
+                action.setChecked(bool(getattr(domain, name)))
+                action.blockSignals(False)
         if self.data_points_label is not None and domain.sample_data is not None:
             self.data_points_label.setText(f"Data points: {domain.sample_data.number_rows:,}")
 

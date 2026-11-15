@@ -1742,6 +1742,9 @@ It assigns each bad row the violated requirement that the domain's `marker_color
 `compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
 The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
 Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluation_metadata`.
+A stored-data session labels its observations once, in one `StoredRowsEvaluation`.
+Each of its panels is a `StoredProjectionEvaluation` that holds only `source_row_indices` into that shared record, so the result stores each observation once.
+Its properties have the names and values of the `ProjectionEvaluation` fields, and `as_projection_evaluation()` returns all arrays of one panel at once.
 That metadata holds the raw measures and the other named numeric arrays; the `*_measure` fields stay `None`, so the measures are stored once.
 `reset_for_new_domain` and `bind_domain` clear results that belong to another domain and keep the save directory.
 
@@ -1756,6 +1759,19 @@ Its arrays keep their elements in immutable `bytes` objects, and NumPy refuses t
 A copy restored by `pickle` or `copy.deepcopy` holds ordinary read-only arrays, and each check hashes them again. An accidental digest collision is negligible.
 `projection_rows_current()` is the weaker check for one retained row: it ignores the design-space and solution-box bounds.
 A bound decides only where samples are drawn, so after a bound edit each retained row still holds the model values of its design.
+The domain option `reuse_unchanged_projections` (default `False`) uses this fact to save model work after a bound edit.
+A pair samples its two variables over the design space and the others inside the solution box (`projection_box`), so a box edit of variable `k` leaves the sampling box of every pair that shows `k` unchanged.
+With the option, `compute_projections` copies each such retained model pair with the current bounds and evaluates only the other pairs.
+It copies nothing without a bound edit, after any other declared input edit, or with other evaluation options.
+Turning the option on declares that the model responses do not depend on the bounds; the evaluator receives the whole configuration, so the computation cannot check this.
+A copied pair draws nothing from the generator, so a seeded result differs from a full recomputation, and a stateful custom sampler gets fewer calls.
+`XRayProjectionResult.reused` names the copied pairs and the generator state and producing inputs of the runs that drew them, `XRayWorkPlan.copied_pair_count` counts them, and `session_record()` writes them as `projection_reused`.
+`compute_relabeled_projections()` labels the retained model samples again after a quantity-limit or activation edit, without a sampler or model call.
+After an activation edit it labels the retained deficits again. After a limit edit it converts the retained raw measures with the new limits, as a new evaluation of the same rows does; this needs a model that returns raw measures, not one with its own `evaluate` method.
+Any other declared input edit needs `compute_projections`.
+The result keeps the samples and the generator state of the model run, and `XRayProjectionResult.relabel` records the scope, the relabel generator state, and the inputs of that run.
+The domain option `batch_across_pairs` (default `False`) evaluates the samples of all pairs that need new samples in batches that span pairs, as the keyword of `evaluate_selective_projection` does.
+It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator; with the `"random"` marker criterion the markers change.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 
@@ -1763,7 +1779,8 @@ A bound decides only where samples are drawn, so after a bound edit each retaine
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
 `export_npz(..., compressed=False)` stores the same members without compression: the file is larger and the write is faster.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
-Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
+Stored-data NPZ archives (session schema `designoptpy.xray.session.v3`) write the complete input observations and their shared labels, deficits, and normalization factors once, as `stored_<name>` members.
+Each stored panel then writes only `projection_<index>_dimensions` and its zero-based `projection_<index>_source_row_indices` into these members.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.

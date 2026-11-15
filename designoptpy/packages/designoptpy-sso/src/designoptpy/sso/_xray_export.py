@@ -32,9 +32,17 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from designoptpy.core import DesignEvaluation
 from designoptpy.core.configuration import capture_configuration
 
-from .models import BoxOptimizationResult, BoxSsoOptions, ProjectionEvaluation
+from .models import (
+    BoxOptimizationResult,
+    BoxSsoOptions,
+    ProjectionEvaluation,
+    ProjectionPanel,
+    StoredProjectionEvaluation,
+    StoredRowsEvaluation,
+)
 
 if TYPE_CHECKING:
     from ._xray_runtime import XRaySession
@@ -63,13 +71,22 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        Strict-JSON record with schema ``"designoptpy.xray.session.v2"``. Status fields are
-        ``"current"``, ``"stale"``, or ``"unavailable"``.
+        Strict-JSON record with schema ``"designoptpy.xray.session.v3"``. Status fields are
+        ``"current"``, ``"stale"``, or ``"unavailable"``. Version 3 archives write the
+        evaluation of stored observations once and each stored panel as its source row
+        indices; see :func:`_export_npz`.
 
     Notes
     -----
     A result is current when ``session.is_current`` accepts it, stale otherwise, and
-    unavailable when absent. The producing configuration records how the results arose
+    unavailable when absent. ``projection_reused`` lists the pairs that the retained
+    projections copy from earlier model runs, with the generator state and the producing
+    inputs of each such run; it is empty when the computation drew every pair.
+    ``projection_relabel`` is unavailable for a computation that drew or selected its rows. For
+    a relabeled result it holds the scope, the relabel generator state, and the inputs of the
+    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count
+    and batch size of ``projection_effective_options`` then describe that model run.
+    The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
     All four freshness entries compare one capture of the current inputs, because the record
@@ -82,7 +99,7 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     projection_freshness = session.result_configuration_status("projection", current=current)
     optimization_freshness = session.result_configuration_status("optimization", current=current)
     return {
-        "schema": "designoptpy.xray.session.v2",
+        "schema": "designoptpy.xray.session.v3",
         "domain_identity": domain.identity,
         "domain_revision": domain.revision,
         "source_mode": "stored" if domain.sample_data is not None else "model",
@@ -129,6 +146,8 @@ def _session_record(session: XRaySession) -> dict[str, object]:
         "projection_work_plan": _portable_value(
             None if projection is None else projection.work_plan
         ),
+        "projection_reused": _portable_value(() if projection is None else projection.reused),
+        "projection_relabel": _portable_value(None if projection is None else projection.relabel),
         "optimization_work_plan": _portable_value(
             None if optimization is None else optimization.work_plan
         ),
@@ -175,12 +194,12 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     }
 
 
-def _mapping_auxiliary_output(projection: ProjectionEvaluation) -> object | None:
+def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
     """Return the bottom-up mapping output of one projection, per batch when it has several.
 
     Parameters
     ----------
-    projection : ProjectionEvaluation
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
         Projection whose evaluator metadata is read.
 
     Returns
@@ -189,17 +208,29 @@ def _mapping_auxiliary_output(projection: ProjectionEvaluation) -> object | None
         The ``response_metadata`` entry of a one-batch projection, or ``None`` when it
         is absent. A projection evaluated in several batches stores the metadata of each
         batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
-        batch order.
+        batch order. A projection of batches that span pairs (``batch_across_pairs``) reads
+        the combined evaluation in its ``source_evaluation`` entry, so it returns the entries
+        of every batch of that evaluation.
     """
-    batches = _metadata_value(projection, "batch_metadata")
-    if isinstance(batches, tuple):
-        return tuple(
-            item.get("response_metadata")
-            if isinstance(item, Mapping)
-            else getattr(item, "response_metadata", None)
-            for item in batches
+
+    def entry(metadata: object, name: str) -> object | None:
+        """Return one named entry of a metadata mapping or object, or None."""
+        return (
+            metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
         )
-    return _metadata_value(projection, "response_metadata")
+
+    source = _metadata_value(projection, "source_evaluation")
+    metadata = (
+        source.metadata
+        if isinstance(source, DesignEvaluation)
+        else projection.evaluation_metadata
+        if isinstance(projection, ProjectionEvaluation)
+        else None
+    )
+    batches = entry(metadata, "batch_metadata")
+    if isinstance(batches, tuple):
+        return tuple(entry(item, "response_metadata") for item in batches)
+    return entry(metadata, "response_metadata")
 
 
 def _portable_value(
@@ -332,6 +363,13 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
     which NumPy would store with pickle; then write a temporary sibling file and rename it.
     The temporary file is always removed. An existing destination raises ``FileExistsError``
     before writing. A reader can therefore load the archive with ``allow_pickle=False``.
+
+    A model panel writes its arrays as ``projection_<index>_<name>`` members. A stored source
+    writes its observations once: ``stored_design_samples`` and the raw measures, and, with
+    retained projections, the shared labels, scores, markers, rejections, deficits, and
+    normalization factors as ``stored_<name>`` members. Each stored panel writes only
+    ``projection_<index>_dimensions`` and ``projection_<index>_source_row_indices``; its rows
+    are these rows of the ``stored_<name>`` members. This layout is session schema version 3.
     """
     path = Path(filename)
     _require_new_destination(path)
@@ -362,8 +400,14 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
             if stored.physical_measures is None
             else stored.physical_measures
         )
+    stored_rows = _shared_stored_rows(session.projections)
+    if stored_rows is not None:
+        data.update(_stored_rows_arrays(stored_rows))
     for index, projection in enumerate(session.projections):
         data[f"projection_{index}_dimensions"] = np.asarray(projection.dimensions)
+        if isinstance(projection, StoredProjectionEvaluation):
+            data[f"projection_{index}_source_row_indices"] = projection.source_row_indices
+            continue
         data[f"projection_{index}_samples"] = projection.samples
         data[f"projection_{index}_score"] = projection.score
         data[f"projection_{index}_is_good"] = projection.is_good
@@ -393,6 +437,70 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
     finally:
         staged.unlink(missing_ok=True)
     return path
+
+
+def _shared_stored_rows(projections: tuple[ProjectionPanel, ...]) -> StoredRowsEvaluation | None:
+    """Return the one shared evaluation of the stored panels, or None without stored panels.
+
+    Parameters
+    ----------
+    projections : tuple of ProjectionEvaluation or StoredProjectionEvaluation
+        Retained projections of one result.
+
+    Returns
+    -------
+    StoredRowsEvaluation or None
+        The ``rows`` record that every stored panel holds, or None when no panel is stored.
+
+    Raises
+    ------
+    ValueError
+        If two stored panels hold different ``rows`` records. One result labels its
+        observations once, so its panels share one record.
+    """
+    shared = {
+        id(item.rows): item.rows
+        for item in projections
+        if isinstance(item, StoredProjectionEvaluation)
+    }
+    if len(shared) > 1:
+        raise ValueError("stored panels of one result must share one evaluation")
+    return next(iter(shared.values()), None)
+
+
+def _stored_rows_arrays(rows: StoredRowsEvaluation) -> dict[str, object]:
+    """Return the archive members of the shared evaluation of stored observations.
+
+    Parameters
+    ----------
+    rows : StoredRowsEvaluation
+        Shared evaluation of a current stored-data projection result.
+
+    Returns
+    -------
+    dict[str, object]
+        ``stored_<name>`` members with one row per observation: the score, the labels, the
+        marker requirement, the rejection flags, the deficits, and the normalization factors.
+
+    Notes
+    -----
+    The raw measures are not written again. The result is current, so its measures equal the
+    ``stored_performance_measures`` and ``stored_physical_measures`` members of the domain.
+    """
+    arrays: dict[str, object] = {
+        "stored_score": rows.score,
+        "stored_is_good": rows.is_good,
+        "stored_is_feasible": rows.is_feasible,
+        "stored_requirement_violated": rows.requirement_violated,
+        "stored_model_rejected": rows.model_rejected,
+        "stored_performance_deficit": rows.performance_deficit,
+        "stored_physical_feasibility_deficit": rows.physical_feasibility_deficit,
+    }
+    for name in _ARCHIVED_ARRAYS:
+        value = rows.row_metadata.get(name)
+        if value is not None and not name.endswith("_measure"):
+            arrays[f"stored_{name}"] = value
+    return arrays
 
 
 def _optimization_arrays(session: XRaySession) -> dict[str, object]:
@@ -608,7 +716,12 @@ def _projection_row_count(session: XRaySession) -> int:
         Sum of projection sample-row counts. Rows repeated across pairs count once
         for each retained projection; an empty session contributes zero.
     """
-    return sum(int(projection.samples.shape[0]) for projection in session.projections)
+    return sum(
+        int(projection.source_row_indices.size)
+        if isinstance(projection, StoredProjectionEvaluation)
+        else int(projection.samples.shape[0])
+        for projection in session.projections
+    )
 
 
 def _validate_export_freshness(session: XRaySession, *, include_optimization: bool = True) -> None:
@@ -744,9 +857,16 @@ def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[l
     Each block converts its slice of every array with one ``tolist`` call, so the cost per
     row is the text formatting, not one NumPy call per value. The class follows this
     precedence: ``Rejected``, then ``PhysicallyInfeasible``, then ``Valid`` for a good row,
-    and ``Bad`` otherwise.
+    and ``Bad`` otherwise. A stored panel is read once with
+    :meth:`StoredProjectionEvaluation.as_projection_evaluation`, because each of its
+    properties selects a new copy of its rows.
     """
-    for projection in session.projections:
+    for panel in session.projections:
+        projection = (
+            panel.as_projection_evaluation()
+            if isinstance(panel, StoredProjectionEvaluation)
+            else panel
+        )
         rows = projection.samples.shape[0]
         deficit = (
             np.zeros((rows, 0))
@@ -789,7 +909,7 @@ def _iter_csv_blocks(session: XRaySession, block_rows: int = 8192) -> Iterator[l
             ]
 
 
-def _metadata_value(projection: ProjectionEvaluation, name: str) -> object | None:
+def _metadata_value(projection: ProjectionPanel, name: str) -> object | None:
     """Return one named entry of the evaluator metadata, or None when it is absent.
 
     The metadata can be a mapping or an object with attributes. None keeps an absent
@@ -797,7 +917,7 @@ def _metadata_value(projection: ProjectionEvaluation, name: str) -> object | Non
 
     Parameters
     ----------
-    projection : ProjectionEvaluation
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
         Projection whose evaluator metadata is read.
     name : str
         Channel name.
@@ -805,22 +925,28 @@ def _metadata_value(projection: ProjectionEvaluation, name: str) -> object | Non
     Returns
     -------
     object | None
-        The named value, or ``None`` when it is absent.
+        The named value, or ``None`` when it is absent. A stored panel selects only the
+        requested array, not every metadata array.
     """
+    if isinstance(projection, StoredProjectionEvaluation):
+        if name == "source_row_indices":
+            return projection.source_row_indices
+        value = projection.rows.row_metadata.get(name)
+        return None if value is None else value[projection.source_row_indices]
     metadata = projection.evaluation_metadata
     if isinstance(metadata, Mapping):
         return metadata.get(name)
     return getattr(metadata, name, None)
 
 
-def _metadata_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
+def _metadata_matrix(projection: ProjectionPanel, name: str) -> np.ndarray:
     """Return a numeric metadata array as a row-aligned float matrix.
 
     An absent array gives shape ``(rows, 0)``: no columns, and no invented values.
 
     Parameters
     ----------
-    projection : ProjectionEvaluation
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
         Projection whose evaluator metadata is read.
     name : str
         Channel name.
@@ -835,7 +961,11 @@ def _metadata_matrix(projection: ProjectionEvaluation, name: str) -> np.ndarray:
     ValueError
         If the array is not a matrix with one row per projection sample.
     """
-    rows = projection.samples.shape[0]
+    rows = (
+        projection.source_row_indices.size
+        if isinstance(projection, StoredProjectionEvaluation)
+        else projection.samples.shape[0]
+    )
     value = _metadata_value(projection, name)
     if value is None:
         return np.empty((rows, 0))

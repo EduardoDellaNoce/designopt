@@ -597,3 +597,56 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   before. Regions, memberships, rankings, and counters do not change; only `apply_seconds` falls. In a hull trimming of
   150 rows in two 2-D components with reduced passes, the hull updates fall from 243 to 224 and the median run from 3.2 s
   to 2.8 s (interleaved runs).
+- Interface and result-signal change: a stored-data X-Ray result labels its observations once, in one new
+  `StoredRowsEvaluation`, and each panel is a new `StoredProjectionEvaluation` that holds only its pair, its bounds, and
+  `source_row_indices` into that shared record. Before, each panel was a `ProjectionEvaluation` with its own copy of the
+  samples, labels, deficits, and measures of every row it shows. The panel properties keep the field names and values of
+  `ProjectionEvaluation`, and `as_projection_evaluation()` returns all arrays of one panel at once. The new type alias
+  `ProjectionPanel` names both kinds. `evaluation_metadata` of a stored panel no longer holds `source_evaluation_metadata`;
+  the shared record holds the measures. `XRayWorkPlan.retained_numeric_bytes` of a stored result now counts the shared
+  arrays once per observation plus 8 bytes of indices per panel row. The session schema becomes
+  `designoptpy.xray.session.v3`: a stored-data archive writes the shared labels, scores, markers, rejections, deficits,
+  and normalization factors once as `stored_<name>` members, and each stored panel as `projection_<index>_dimensions` and
+  `projection_<index>_source_row_indices` only. Model archives do not change. Old session files need no compatibility path.
+  For 50,000 observations of 8 variables and all 28 pairs, the retained arrays fall from 229.4 MB to 19.0 MB, the
+  uncompressed archive from 232.8 MB to 19.1 MB, and the projection computation from 0.150 s to 0.037 s.
+- Add the X-Ray domain option `reuse_unchanged_projections: bool = False`. Before, every model update drew and evaluated
+  every pair again, except a transposed pair. With the option, `XRaySession.compute_projections` copies each retained
+  model pair whose sampling box did not change after a bound edit, with the current bounds, and calls neither the sampler
+  nor the model for it. A pair samples its two variables over the design space, so a box edit of variable `k` leaves
+  every pair that shows `k` unchanged. Copies need at least one bound edit, equal evaluation options, and equal declared
+  inputs other than the bounds; otherwise every pair draws new samples. Turning the option on declares that the model
+  responses do not depend on the bounds; the computation cannot check this. Result-signal change with the option: the new
+  `XRayProjectionResult.reused` names the copied pairs and the generator state and producing inputs of the runs that drew
+  them; the new `XRayWorkPlan.copied_pair_count` counts them, and `evaluation_count` drops. Copied pairs draw nothing from
+  the generator, so a seeded result differs from a full recomputation, and a stateful custom sampler gets fewer calls.
+  `session_record()` gains `projection_reused`. The option is a computation choice, not a declared input, so a change of it
+  leaves every result current. The new `projection_box` function states the sampling box of one pair. With 3,000 samples
+  per pair and an edit of one box bound, one update evaluates 9,000 instead of 18,000 model rows for 4 variables (0.070 s
+  instead of 0.110 s), and 63,000 instead of 84,000 for 8 variables (0.433 s instead of 0.702 s).
+- Add `XRaySession.compute_relabeled_projections(requirement_space=..., rng=...)`. Before, a quantity-limit or
+  activation edit needed a full plot update, which draws new samples and calls the model for every pair. The new method
+  keeps the retained model samples and calls neither the sampler nor the model. After an activation edit it labels the
+  retained deficits again; after a limit edit it first converts the retained raw measures with the new limits, as a new
+  evaluation of the same rows does. It refuses a stored source, copied pairs, any other declared input edit, and a limit
+  edit when the evaluator owns its limits or a projection holds no raw measures. `compute_projections` does not change.
+  Result-signal change for a relabeled result: the new `XRayProjectionResult.relabel` record holds the scope (`"labels"`
+  or `"labels_and_limits"`), the relabel generator state, and the inputs of the model run; `initial_rng_state`,
+  `work_plan`, and the sample count and batch size of `evaluation_options` then describe that model run; the
+  performance normalization factor of the metadata is the factor of the new deficits. `session_record()` gains
+  `projection_relabel`. Every result now records `producing_quantities`, the quantity records of its labels. A relabeled
+  result is never copied by `reuse_unchanged_projections`. With the `"random"` marker criterion, a relabel draws new
+  markers from `rng`. For 8 variables, 28 pairs, and 84,000 samples, a relabel after a limit edit takes 0.084 s and no
+  model rows, and a full update 0.743 s and 84,000 model rows with a cheap model.
+- Add the X-Ray domain option `batch_across_pairs: bool = False`, the session form of the `batch_across_pairs` keyword of
+  `evaluate_selective_projection`. Before, `XRaySession.compute_projections` made at least one evaluator call per evaluated
+  pair. With the option, it draws the samples of every pair that needs new samples first, in pair order, evaluates them in
+  batches of `maximum_evaluation_batch_size` rows that span pairs, labels them once, and splits the rows by pair.
+  Transposed and copied pairs keep their rules, and the cancellation check still runs before each batch. The option
+  requires a row-independent evaluator. Tradeoffs: with the `"random"` marker criterion the random stream and the markers
+  change; the progress callback reports the pairs after the last batch; the samples of all evaluated pairs are in memory at
+  once; the metadata of a pair holds its rows of the known arrays, `source_row_indices`, and `source_evaluation`, the one
+  combined `DesignEvaluation` with the complete evaluator metadata, which every pair shares. With the default `"worst"`
+  criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
+  pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
+  one update from 1.44 s to 0.65 s.

@@ -11,6 +11,7 @@ Mouse gestures use canvas events at data coordinates, so the tests do not depend
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, get_ident
 
@@ -1485,5 +1486,98 @@ def test_reverted_bound_returns_the_notice_to_unchanged_inputs(tmp_path: Path) -
         controller.window.row_revert_requested.emit(0, True)
         assert "Inputs unchanged since the last plot update" in displayed_text(controller)
         assert controller.runtime.is_current("projection")
+    finally:
+        controller.close()
+
+
+def test_update_option_reuses_the_unchanged_pairs_after_a_box_edit(tmp_path: Path) -> None:
+    """The Update Options menu turns on the copy of projections whose sampling box is unchanged.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for the save folder.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The window shows the pairs ``(0, 1)`` and ``(0, 2)``. A box edit of variable ``a`` leaves
+    the sampling box of both pairs unchanged, because each samples ``a`` over the design space.
+    With the option, the next update therefore copies both pairs and evaluates no model row.
+
+    Regression: a menu toggle that does not reach the domain, marks the samples historical, or
+    an update that ignores the option.
+    """
+    variables = tuple(DesignVariable(name, 0, 1, 0.2, 0.8) for name in ("a", "b", "c"))
+    domain = XRayDomain(
+        RadialDeficits(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        desired_pairs=((0, 1), (0, 2)),
+        number_samples_per_plot=12,
+    )
+    runtime = XRaySession(domain, save_directory=tmp_path)
+    controller = create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(5))
+    try:
+        first = controller.runtime.projection_result
+        assert first is not None
+        action = controller.window.update_options["reuse_unchanged_projections"]
+        action.trigger()
+        assert controller.domain.reuse_unchanged_projections
+        assert controller.runtime.is_current("projection")
+        records = list(controller.domain.variables)
+        records[0] = replace(records[0], box_upper=0.7)
+        controller.domain.set_design_variables(records)
+        controller.window.buttons["update"].click()
+        handle = controller.active_job
+        assert handle is not None
+        assert controller.job_service.wait(handle, 5)
+        controller.poll_jobs()
+        second = controller.runtime.projection_result
+        assert second is not None and second is not first
+        assert second.work_plan.copied_pair_count == 2
+        assert second.work_plan.evaluation_count == 0
+        assert second.reused[0].pairs == ((0, 1), (0, 2))
+        assert "keep the samples of the last update" in displayed_text(controller)
+    finally:
+        controller.close()
+
+
+def test_relabel_command_labels_the_shown_samples_for_a_new_limit_without_a_job() -> None:
+    """Relabel makes the shown samples current after a limit edit, with no model run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Every raw measure is 0.25. The upper limit 0.2 makes every shown sample bad, so the
+    relabeled projection must have no good row and the same samples as before.
+
+    Regression: a Relabel command that starts a model job, keeps the old labels, or leaves
+    the plot marked historical.
+    """
+    controller = create_xray_gui(constant_measure_domain(), show=False)
+    try:
+        first = controller.runtime.projection_result
+        assert first is not None
+        quantity = controller.domain.quantities_of_interest[0]
+        controller.domain.set_quantities_of_interest([replace(quantity, upper=0.2)])
+        controller.window.buttons["relabel"].click()
+        assert controller.active_job is None
+        second = controller.runtime.projection_result
+        assert second is not None and second.relabel is not None
+        np.testing.assert_array_equal(second.projections[0].samples, first.projections[0].samples)
+        assert not np.any(second.projections[0].is_good)
+        assert controller.runtime.is_current("projection")
+        assert "Plot relabeled" in displayed_text(controller)
     finally:
         controller.close()

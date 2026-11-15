@@ -109,6 +109,8 @@ _VALIDATED_OPTIONS = (
     "physical_upper",
     "initial_view",
     "reuse_transposed_pair_samples",
+    "reuse_unchanged_projections",
+    "batch_across_pairs",
 )
 # Views that an application can show first: one projection per selected pair, or the matrix
 # of every ordered pair.
@@ -183,6 +185,34 @@ class XRayDomain:
         axes swapped, so each unordered pair is evaluated once. False evaluates every
         ordered pair with its own samples. Both sample the same distribution; True saves
         model evaluations.
+    reuse_unchanged_projections : bool
+        False, the default, draws and evaluates the samples of every pair at each model
+        computation. True lets :meth:`XRaySession.compute_projections` copy a retained model
+        projection whose sampling box did not change after a bound edit, instead of drawing
+        and evaluating it again. Turning it on declares that the model responses do not
+        depend on the design-space and solution-box bounds. The evaluator receives the whole
+        configuration, so a model could read them, and the computation cannot check this. A
+        copied pair keeps its earlier draws, so a seeded result differs from a full
+        recomputation, and a stateful custom sampler gets fewer calls. The result records the
+        copied pairs and the runs that drew them. A computation choice, not an input: a
+        change of this option leaves every retained result current.
+    batch_across_pairs : bool
+        False, the default, samples, evaluates, and labels one model pair at a time, so each
+        evaluated pair needs at least one evaluator call. True draws the samples of every
+        evaluated pair first, in pair order, evaluates them in batches of
+        ``maximum_evaluation_batch_size`` rows that span pairs, labels them once, and then
+        splits the rows by pair. The evaluator calls drop to
+        ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
+        with a notable fixed cost per call. The option requires a row-independent
+        evaluator: the deficits of a row must not depend on the other rows of its batch.
+        Tradeoffs: with ``marker_colors_criterion="random"`` the marker draws follow all
+        sample draws, so the random stream and the markers change; with ``"worst"`` and a
+        sampler that only draws from the generator, the samples stay the same. The samples
+        of all evaluated pairs are in memory at once. The pairs complete together after the
+        last batch, so progress reports them then. Threads over pairs are not offered: Python
+        threads share the interpreter lock, and an evaluator without
+        ``clone_configuration`` would be shared between threads. A computation choice, not
+        an input: a change of this option leaves every retained result current.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples
@@ -283,6 +313,8 @@ class XRayDomain:
     sample_data: XRaySampleData | None = None
     initial_view: str = "normal"
     reuse_transposed_pair_samples: bool = True
+    reuse_unchanged_projections: bool = False
+    batch_across_pairs: bool = False
 
     _revision: int = field(default=0, init=False, repr=False)
     _identity: str = field(default_factory=lambda: uuid.uuid4().hex, init=False, repr=False)
@@ -1150,7 +1182,11 @@ class XRayDomain:
             if view not in _INITIAL_VIEWS:
                 raise ValueError("initial_view must be 'normal' or 'matrix'")
             return view
-        if name == "reuse_transposed_pair_samples":
+        if name in (
+            "reuse_transposed_pair_samples",
+            "reuse_unchanged_projections",
+            "batch_across_pairs",
+        ):
             return _boolean(value, name)
         return value
 

@@ -264,6 +264,14 @@ The lower row holds these controls:
 
 - The status area shows the outcome of the last operation, and during a job its progress. The application opens no outcome dialogs.
 - **Samples per projection** sets the samples of each projection. An empty field selects the automatic count. With stored data, **Data points: N** replaces it.
+- **Update Options** (model sources only) chooses how Update Plot computes.
+  **Reuse unchanged projections after a bound edit** (default off) copies each projection whose sampling box did not change, instead of drawing and evaluating it again.
+  A projection samples its two variables over the design space, so a box edit of a shown variable leaves it unchanged.
+  Turn it on only when the model responses do not depend on the bounds. Copied projections keep their earlier samples, so a seeded update differs from a full update.
+  **Evaluate all projections in shared batches** (default off) evaluates the samples of all projections in batches that span projections, so a model with a notable cost per call gets fewer calls.
+  Turn it on only when the result of a sample does not depend on the other samples of its batch. With random marker colors, the markers change.
+- **Relabel** (model sources only) labels the shown samples again after a limit edit or an Apply limits toggle, without a model run.
+  The samples and the model evaluation counts stay those of the last update. A limit edit needs a model that returns raw measures. Any other edit needs Update Plot.
 - **Update Plot (U)** evaluates the current inputs. **Optimize (O)** optimizes the box. **Cancel (Esc)** requests that a running job stops.
 - **Save (S)** writes the exports. It is disabled, with the reason in its tooltip, while a save cannot succeed: during a job, while the plot does not show the current inputs, or while a stored optimization result is out of date.
   The S key then writes the reason to the status as a warning.
@@ -427,6 +435,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
   A heading that starts with a formula character, such as `=`, `+`, `-`, or `@`, receives an apostrophe prefix.
   Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
+  A stored-data session writes its observations and their labels once, and each panel as its source row indices.
 
 Use `designoptpy.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
 A full repository checkout includes `designoptpy/examples/application_examples/xray_session.py` with workbook and export examples.

@@ -54,7 +54,7 @@ from designoptpy.core.configuration import (
     capture_configuration,
     configuration_status,
 )
-from designoptpy.sso.models import ProjectionEvaluation
+from designoptpy.sso.models import ProjectionPanel, StoredProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
 from designoptpy.sso.xray import (
     XRayDomain,
@@ -659,7 +659,7 @@ class XRayController:
             and self.runtime.projection_rows_current()
         )
 
-    def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
+    def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionPanel, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
 
         Parameters
@@ -671,7 +671,7 @@ class XRayController:
 
         Returns
         -------
-        tuple[ProjectionEvaluation, ...]
+        tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
             The drawn projection records in the runtime's configured order: new records
             after a successful evaluation, otherwise the retained records.
 
@@ -838,13 +838,14 @@ class XRayController:
         duration = "" if seconds is None else f" in {_duration(seconds)}"
         result = self.runtime.projection_result
         reused = 0 if result is None else result.work_plan.reused_pair_count
-        # Transposed pairs show the samples of their pair, so the text states that they needed
+        copied = 0 if result is None else result.work_plan.copied_pair_count
+        # Transposed and copied pairs show earlier samples, so the text states that they needed
         # no model evaluation.
-        shared = (
-            f" ({reused} show the samples of their transposed pair)"
-            if reused and not self._stored_source
-            else ""
-        )
+        notes = [
+            *([f"{reused} show the samples of their transposed pair"] if reused else []),
+            *([f"{copied} keep the samples of the last update"] if copied else []),
+        ]
+        shared = f" ({'; '.join(notes)})" if notes and not self._stored_source else ""
         message = (
             f"Plot completed{duration}: {count} projections ready{shared}. "
             f"{self._inside_box_summary()}"
@@ -1330,7 +1331,7 @@ class XRayController:
         return self._select_row(pair, projection, int(np.argmin(distance)))
 
     def _select_row(
-        self, pair: tuple[int, int], projection: ProjectionEvaluation, row: int
+        self, pair: tuple[int, int], projection: ProjectionPanel, row: int
     ) -> np.ndarray:
         """Select one sample row of a shown projection and report it.
 
@@ -1338,7 +1339,7 @@ class XRayController:
         ----------
         pair : tuple[int, int]
             Design-variable dimensions of the projection.
-        projection : ProjectionEvaluation
+        projection : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection of ``pair`` with at least one sample.
         row : int
             Zero-based sample row in ``projection``.
@@ -1656,12 +1657,12 @@ class XRayController:
         if not self._closed and self._active_job is None:
             self.refresh(evaluate=False)
 
-    def _selected_class(self, projection: ProjectionEvaluation, row: int) -> tuple[str, str]:
+    def _selected_class(self, projection: ProjectionPanel, row: int) -> tuple[str, str]:
         """Return the class text of one projection row and the legend label of its marker.
 
         Parameters
         ----------
-        projection : ProjectionEvaluation
+        projection : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection that holds the row.
         row : int
             Zero-based row index.
@@ -2584,9 +2585,12 @@ class XRayController:
         window.active_toggled.connect(self._on_active_toggled)
         window.color_edited.connect(self._on_color_edited)
         window.samples_edited.connect(self._on_samples_edited)
+        window.update_option_toggled.connect(self._on_update_option_toggled)
         window.save_path_edited.connect(self._on_save_path_edited)
         window.closing.connect(self._on_window_closing)
         window.buttons["update"].clicked.connect(self._on_update)
+        if "relabel" in window.buttons:
+            window.buttons["relabel"].clicked.connect(self._on_relabel)
         window.buttons["optimize"].clicked.connect(self._on_optimize)
         window.buttons["cancel"].clicked.connect(self._on_cancel)
         window.buttons["save"].clicked.connect(self._on_save)
@@ -3032,16 +3036,17 @@ class XRayController:
                 collection.set_sizes(np.asarray(collection.get_sizes()) * (scale / applied))
         self._applied_marker_scale[axes] = scale
 
-    def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
+    def _plot_projection(self, axes: Axes, panel: ProjectionPanel) -> None:
         """Draw one projection with the sample categories of ``plot_projection``.
 
         Parameters
         ----------
         axes : matplotlib.axes.Axes
             Destination axes for the selected dimension pair.
-        projection : ProjectionEvaluation
+        panel : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection: samples, labels, model rejections, and the one-based
-            ``requirement_violated`` index of each bad row.
+            ``requirement_violated`` index of each bad row. A stored panel is read once into
+            a ``ProjectionEvaluation`` of its rows for the drawing.
 
         Returns
         -------
@@ -3074,6 +3079,11 @@ class XRayController:
         every marker area.
         """
 
+        projection = (
+            panel.as_projection_evaluation()
+            if isinstance(panel, StoredProjectionEvaluation)
+            else panel
+        )
         quantities = self.domain.quantities_of_interest
         colors: tuple[object, ...] = tuple(item.violation_color for item in quantities)
         labels = tuple(
@@ -4274,6 +4284,36 @@ class XRayController:
 
         self._apply_user_edit(edit, "Samples per projection", self.window.samples_field)
 
+    def _on_update_option_toggled(self, name: str, checked: bool) -> None:
+        """Install one choice of the Update Options menu in the domain.
+
+        Parameters
+        ----------
+        name : str
+            Domain option name, such as ``"reuse_unchanged_projections"``.
+        checked : bool
+            New option value.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The option changes how the next Update Plot computes, not a declared input, so the
+        shown projections stay current. During a job the menu is locked; a toggle that still
+        arrives is undone, because the job uses a copy of the earlier domain.
+        """
+        if self._closed:
+            return
+        if self._active_job is not None:
+            self.window.show_domain(self.domain)
+            return
+        self.domain.configure(**{name: checked})
+        text = self.window.update_options[name].text()
+        self._set_status(f"{text}: {'on' if checked else 'off'}. The next Update Plot uses it.")
+
     def _on_save_path_edited(self, text: str) -> None:
         """Store the parent folder of exports. This edit does not change any model input.
 
@@ -4301,6 +4341,44 @@ class XRayController:
             No return value.
         """
         self._start_job(XRayJobKind.PROJECTION_EVALUATION)
+
+    def _on_relabel(self) -> None:
+        """Handle Relabel: label the shown samples again without a model run.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Notes
+        -----
+        The command runs on the controller thread, because a relabel is array arithmetic on
+        the retained rows (:meth:`designoptpy.sso.xray.XRaySession.compute_relabeled_projections`).
+        It keeps the samples of the last update and labels them for the current limits and
+        activation. An edit that a relabel cannot cover, such as a bound or a parameter, leaves
+        the plot unchanged and the status says that Update Plot draws new samples.
+        """
+        if self._active_job is not None or self._closed:
+            return
+        self.last_error = None
+        started = time.perf_counter()
+        try:
+            self._require_source_mode()
+            result = self.runtime.compute_relabeled_projections(rng=self._child_rng())
+            self.runtime.commit_result(result)
+        except ValueError as error:
+            self.last_error = error
+            self._set_status(f"No relabel: {error}. Update Plot draws new samples.", warning=True)
+            return
+        self.refresh(evaluate=False)
+        self._set_status(
+            f"Plot relabeled in {_duration(time.perf_counter() - started)}: "
+            f"{len(result.projections)} projections of the shown samples. No model ran; the "
+            "samples and the model evaluation counts are those of the last update. "
+            f"{self._inside_box_summary()}"
+        )
 
     def _on_optimize(self) -> None:
         """Handle Optimize by starting an optimization job.
