@@ -1733,49 +1733,26 @@ def _minimum_distance_path(
     return np.asarray(best_order, dtype=int), np.asarray(best_distances, dtype=float)
 
 
-def _closest_witness_indices(
-    witnesses: FloatArray,
-    query: FloatArray,
-    *,
-    maximum_count: int | None,
-    normalization_box: Box | None,
-    metric: str | Callable[[np.ndarray, np.ndarray], float],
-    distance_options: Mapping[str, object],
-) -> IntArray:
-    """Select the stored witnesses nearest to one A-space query, in increasing distance order.
+class _WitnessStore:
+    """Hold the witnesses of one compensation call and select the nearest ones to an A design.
 
     A witness is a stored full design whose B coordinates can start the compensation search
-    at a nearby A design. The function returns at most ``maximum_count`` witness rows. Equal
-    distances keep the earlier witness row. A count of zero selects no rows and computes no
-    distance. One stored witness is the only candidate, so it is selected without a distance.
+    at a nearby A design. The store starts with the supplied rows and gains at most one
+    witness per A row of the call. One buffer of that size therefore holds every witness,
+    and an append is one row assignment. The store is private mutable working state of one
+    :meth:`CompensationEvaluator.evaluate` call.
 
     Parameters
     ----------
-    witnesses : FloatArray, shape (n_witnesses, n_a)
-        Finite A-space coordinates of the stored witnesses.
-    query : FloatArray, shape (n_a,)
-        Finite A-space design of the current row.
-    maximum_count : int or None
-        Nonnegative maximum number of selected witnesses; ``None`` selects every witness.
+    initial : FloatArray, shape (n_initial, n_variables)
+        Finite full designs that seed the store, in store order.
+    added_capacity : int
+        Nonnegative maximum number of witnesses that the call can append.
+    a_indices : IntArray, shape (n_a,)
+        Zero-based full-design columns of A-space.
     normalization_box : Box or None
         Box whose unit coordinates measure the distance, or ``None`` for physical
         coordinates. A fixed box dimension, with equal bounds, maps to zero for every row.
-    metric : str or callable
-        Metric accepted by :func:`scipy.spatial.distance.cdist`.
-    distance_options : mapping
-        Keyword arguments for ``cdist``. A missing V or VI is estimated from the witnesses.
-
-    Returns
-    -------
-    IntArray, shape (n_selected,)
-        Zero-based witness rows in increasing distance order.
-
-    Raises
-    ------
-    ValueError
-        If :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric options,
-        including singular or ill-conditioned statistics of two or more witnesses, or if
-        :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a coordinate.
 
     Notes
     -----
@@ -1785,33 +1762,176 @@ def _closest_witness_indices(
     also a stored witness with another value there, gets the same coordinate, so the dimension
     adds no distance.
 
-    The witnesses are the searched set, also called the reference set. So the
-    ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or covariance
-    from the witnesses. The single query row has no spread and cannot define these
-    statistics.
+    The store maps a witness to its distance coordinates when a query first needs them and
+    keeps the result. The unit-coordinate map works on each element by itself, so the kept
+    values equal a recomputation over the whole store.
     """
 
-    number_witnesses = witnesses.shape[0]
-    count = number_witnesses if maximum_count is None else min(maximum_count, number_witnesses)
-    if count == 0:
-        return np.empty(0, dtype=int)
-    if number_witnesses == 1:
-        return np.zeros(1, dtype=int)
-    points = witnesses
-    target = query[None, :]
-    if normalization_box is not None:
-        points = normalization_box.unit_coordinates(points)
-        target = normalization_box.unit_coordinates(target)
+    __slots__ = ("_coordinates", "_designs", "_measured", "a_indices", "count", "normalization_box")
+
+    def __init__(
+        self,
+        initial: FloatArray,
+        added_capacity: int,
+        a_indices: IntArray,
+        normalization_box: Box | None,
+    ) -> None:
+        """Copy the initial witnesses into a buffer with room for the appended witnesses.
+
+        Parameters
+        ----------
+        initial : FloatArray, shape (n_initial, n_variables)
+            Finite full designs that seed the store.
+        added_capacity : int
+            Nonnegative maximum number of later appends.
+        a_indices : IntArray, shape (n_a,)
+            Zero-based full-design columns of A-space.
+        normalization_box : Box or None
+            Box of the distance coordinates, or ``None`` for physical coordinates.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self.count = initial.shape[0]
+        self.a_indices = a_indices
+        self.normalization_box = normalization_box
+        self._designs = np.empty((self.count + added_capacity, initial.shape[1]), dtype=float)
+        self._designs[: self.count] = initial
+        self._coordinates = np.empty((self._designs.shape[0], a_indices.size), dtype=float)
+        self._measured = 0
+
+    @property
+    def designs(self) -> FloatArray:
+        """Return the stored full designs, in store order.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (count, n_variables)
+            View of the stored witnesses; the first rows are the initial witnesses.
+        """
+        return self._designs[: self.count]
+
+    def append(self, design: FloatArray) -> None:
+        """Store one more witness after the existing rows.
+
+        Parameters
+        ----------
+        design : FloatArray, shape (n_variables,)
+            Finite full design.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        self._designs[self.count] = design
+        self.count += 1
+
+    def _distance_coordinates(self, points: FloatArray) -> FloatArray:
+        """Map A-space points to the coordinates of the witness distance.
+
+        Parameters
+        ----------
+        points : FloatArray, shape (n_points, n_a)
+            Finite A-space coordinates.
+
+        Returns
+        -------
+        FloatArray, shape (n_points, n_a)
+            Unit coordinates of ``normalization_box``, with zero in each fixed dimension, or a
+            copy of ``points`` without a box.
+
+        Raises
+        ------
+        ValueError
+            If :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a coordinate.
+        """
+        if self.normalization_box is None:
+            return np.array(points, dtype=float, copy=True)
+        coordinates = self.normalization_box.unit_coordinates(points)
         # A fixed dimension carries no distance: give every row the same coordinate.
-        fixed = normalization_box.lower == normalization_box.upper
-        points[:, fixed] = 0.0
-        target[:, fixed] = 0.0
-    options = dict(distance_options)
-    if isinstance(metric, str):
-        metric, options = prepare_distance_metric(points, metric, options)
-    distances = cdist(target, points, metric=metric, **options)[0]
-    # A stable sort keeps the earlier witness row for equal distances.
-    return np.asarray(np.argsort(distances, kind="stable")[:count], dtype=int)
+        coordinates[:, self.normalization_box.lower == self.normalization_box.upper] = 0.0
+        return coordinates
+
+    def closest(
+        self,
+        query: FloatArray,
+        *,
+        maximum_count: int | None,
+        metric: str | Callable[[np.ndarray, np.ndarray], float],
+        distance_options: Mapping[str, object],
+    ) -> IntArray:
+        """Select the stored witnesses nearest to one A-space query, in increasing distance order.
+
+        The method returns at most ``maximum_count`` witness rows. Equal distances keep the
+        earlier witness row. A count of zero selects no rows and computes no distance. One
+        stored witness is the only candidate, so it is selected without a distance.
+
+        Parameters
+        ----------
+        query : FloatArray, shape (n_a,)
+            Finite A-space design of the current row.
+        maximum_count : int or None
+            Nonnegative maximum number of selected witnesses; ``None`` selects every witness.
+        metric : str or callable
+            Metric accepted by :func:`scipy.spatial.distance.cdist`.
+        distance_options : mapping
+            Keyword arguments for ``cdist``. A missing V or VI is estimated from the witnesses.
+
+        Returns
+        -------
+        IntArray, shape (n_selected,)
+            Zero-based store rows in increasing distance order.
+
+        Raises
+        ------
+        ValueError
+            If :func:`designoptpy.core.regions.prepare_distance_metric` rejects the metric
+            options, including singular or ill-conditioned statistics of two or more
+            witnesses, or if :meth:`designoptpy.core.geometry.Box.unit_coordinates` rejects a
+            coordinate.
+
+        Notes
+        -----
+        The witnesses are the searched set, also called the reference set. So the
+        ``"seuclidean"`` and ``"mahalanobis"`` metrics estimate their variance or covariance
+        from the witnesses. The single query row has no spread and cannot define these
+        statistics.
+
+        A count below the store size needs only the nearest rows. A partial selection
+        (``numpy.partition``) finds the distance of the last selected row. The rows at or
+        below that distance, in store order, then get a stable sort. These rows hold the
+        first rows of the full stable sort, so the result is the same. A NaN distance, which
+        a callable metric can return, keeps the full stable sort, because the partial
+        selection places NaN differently.
+        """
+        number_witnesses = self.count
+        count = number_witnesses if maximum_count is None else min(maximum_count, number_witnesses)
+        if count == 0:
+            return np.empty(0, dtype=int)
+        if number_witnesses == 1:
+            return np.zeros(1, dtype=int)
+        # Map only the witnesses stored since the last measured query.
+        self._coordinates[self._measured : self.count] = self._distance_coordinates(
+            self._designs[self._measured : self.count][:, self.a_indices]
+        )
+        self._measured = self.count
+        points = self._coordinates[: self.count]
+        target = self._distance_coordinates(query[None, :])
+        options = dict(distance_options)
+        if isinstance(metric, str):
+            metric, options = prepare_distance_metric(points, metric, options)
+        distances = cdist(target, points, metric=metric, **options)[0]
+        if count == number_witnesses or np.any(np.isnan(distances)):
+            # A stable sort keeps the earlier witness row for equal distances.
+            return np.asarray(np.argsort(distances, kind="stable")[:count], dtype=int)
+        last = np.partition(distances, count - 1)[count - 1]
+        nearest = np.flatnonzero(distances <= last)
+        return np.asarray(nearest[np.argsort(distances[nearest], kind="stable")][:count], dtype=int)
 
 
 @dataclass(slots=True, eq=False)
@@ -2573,7 +2693,6 @@ class CompensationEvaluator:
             if self.precomputed_optimal_sample is None
             else self.precomputed_optimal_sample.copy()
         )
-        cached_designs = list(initial_cached)
         # Measure witness distances in one normalized A-space for every query of this call.
         witness_box: Box | None = None
         if self.a_space_normalize_dimensions:
@@ -2583,6 +2702,8 @@ class CompensationEvaluator:
             else:
                 pooled_a = np.vstack((a_samples, initial_cached[:, self._a_indices]))
                 witness_box = Box(np.min(pooled_a, axis=0), np.max(pooled_a, axis=0))
+        # Each A row adds at most one witness to the nearest-start store.
+        store = _WitnessStore(initial_cached, a_samples.shape[0], self._a_indices, witness_box)
         # Read the B-space bounds once for this call.
         b_lower, b_upper = self.b_space_lower_bound, self.b_space_upper_bound
         # Halving a normal float64 bound is exact, so the sum rounds once: this is the
@@ -2594,17 +2715,14 @@ class CompensationEvaluator:
             witness_starts = np.empty((0, self._b_indices.size), dtype=float)
             other_starts: list[FloatArray] = []
             # Gather the enabled start sources in their defined priority order.
-            if self.use_closest_evaluated and cached_designs:
-                cached = np.vstack(cached_designs)
-                indices = _closest_witness_indices(
-                    cached[:, self._a_indices],
+            if self.use_closest_evaluated and store.count:
+                indices = store.closest(
                     a_current,
                     maximum_count=self.maximum_closest_evaluated,
-                    normalization_box=witness_box,
                     metric=self.a_space_distance_metric,
                     distance_options=self.a_space_distance_options,
                 )
-                witness_starts = cached[indices][:, self._b_indices]
+                witness_starts = store.designs[indices][:, self._b_indices]
                 # One array comparison checks every selected witness start.
                 self._validate_b_design(witness_starts, b_lower, b_upper)
             if current_b is not None and self.use_sample_current:
@@ -2802,19 +2920,19 @@ class CompensationEvaluator:
                 terminations[original_index] = "starts_exhausted"
             if successful or self.include_invalid_in_closest:
                 # The new witness stays available to the later A rows of this call.
-                cached_designs.append(self._full_design(a_current, best.design))
+                store.append(self._full_design(a_current, best.design))
 
         if self.append_new_closest:
-            if not self.noisy_repeats and cached_designs:
+            persisted = store.designs
+            if not self.noisy_repeats and persisted.shape[0]:
                 # Repeatable mode persists each full design once and keeps its first row.
-                stored = np.vstack(cached_designs)
-                _, first_rows = np.unique(stored, axis=0, return_index=True)
-                cached_designs = list(stored[np.sort(first_rows)])
+                _, first_rows = np.unique(persisted, axis=0, return_index=True)
+                persisted = persisted[np.sort(first_rows)]
             # Apply the persistent cap once, after the call: keep the most recent rows.
             if self.maximum_cached_designs is not None:
-                kept = len(cached_designs) - self.maximum_cached_designs
-                cached_designs = cached_designs[max(kept, 0) :]
-            self.precomputed_optimal_sample = np.vstack(cached_designs) if cached_designs else None
+                kept = persisted.shape[0] - self.maximum_cached_designs
+                persisted = persisted[max(kept, 0) :]
+            self.precomputed_optimal_sample = persisted.copy() if persisted.shape[0] else None
         performance = np.vstack([row for row in performance_rows if row is not None])
         physical = np.vstack([row for row in physical_rows if row is not None])
         widths = (performance.shape[1], physical.shape[1])
