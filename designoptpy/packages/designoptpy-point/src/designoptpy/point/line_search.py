@@ -437,8 +437,8 @@ def golden_section_search(
             New interior step.
         """
         if kept - left >= right - kept:
-            return kept - sectioning_ratio * (kept - left)
-        return kept + sectioning_ratio * (right - kept)
+            return float(kept - sectioning_ratio * (kept - left))
+        return float(kept + sectioning_ratio * (right - kept))
 
     # With the option, sectioning keeps the interior bracket sample. Its position is arbitrary,
     # so every reduction places the new sample beside the kept one, as the golden-section
