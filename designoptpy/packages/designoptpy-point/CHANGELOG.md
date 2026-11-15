@@ -125,3 +125,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the Newton direction is the same in exact arithmetic, but the rounding differs.
   Subproblem iterates, Newton step counts, `residual_norm`, and the outer designs can change in the last digits, and a subproblem `success` can change in a borderline case.
   The default path now writes the two diagonal blocks by index instead of through `np.diag` temporaries; its results are bit-identical. 
+- `SqpOptions.reuse_observations` (default True) answers two requests from observations at exactly the same design.
+  Before, SQP evaluated the accepted line-search endpoint again after the merit search had evaluated it as its last trial, and the numerical Hessian stencil evaluated its center, the current design, again.
+  Now the endpoint takes the objective value and residuals of the last merit trial when that trial equals it, and the Hessian stencil starts from the held objective, or the Lagrangian formed from the held objective and residuals.
+  Iterates and statuses are unchanged for a deterministic model. False restores the fresh evaluations for a model that can change between calls.
+  Result-signal change: `counts.objective`, `counts.constraints`, and the batch counts drop by up to two objective rows and two rows per constraint callback per iteration, so a run under an evaluation budget reaches the budget later.
+  In a run with 3 variables, the objective rows fell from 77 to 73 and the constraint rows from 118 to 112.

@@ -408,6 +408,9 @@ SQP merit and line search:
 
 - The merit weights are `|lambda| + max(1, |lambda|)` from the QP multipliers lambda at the first iteration, and `max(w_new, (w_old + w_new) / 2)` later. Both rules keep the weights strictly above the multipliers.
 - The merit search receives the design bounds and the known merit of the current design. This saves one row per callback in each search, and a rounded trial cannot leave the box.
+- The accepted endpoint reuses the objective value and residuals of the last merit trial when that trial is the endpoint; golden-section search evaluates its returned step last.
+  The numerical Hessian stencil starts from the known objective, or the known Lagrangian, of the current design. Each reuse saves one row per callback.
+  The reuse assumes a deterministic model. `reuse_observations=False` evaluates both designs again for a model that can change between calls.
 - A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STEP`.
   The exception is a rejected zero step where the stopping rule passes at the unchanged feasible design.
 
