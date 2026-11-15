@@ -1732,11 +1732,12 @@ def _minimum_distance_path(
     metric_options = dict(distance_options or {})
     # A named SciPy metric computes each pair by itself, so one matrix holds the same values
     # as the row queries. Every tested start then reads its rows. A callable metric keeps the
-    # row queries, because it can depend on its call sequence.
+    # row queries, because it can depend on its call sequence. A caller ``out`` buffer has the
+    # shape of one distance row, so it also keeps the row queries.
     distance_matrix: FloatArray | None = None
     if isinstance(metric, str) and number_samples > 1:
         metric, metric_options = prepare_distance_metric(points, metric, metric_options)
-        if number_samples <= _PATH_DISTANCE_MATRIX_ROWS:
+        if number_samples <= _PATH_DISTANCE_MATRIX_ROWS and "out" not in metric_options:
             distance_matrix = cdist(points, points, metric=metric, **metric_options)
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
