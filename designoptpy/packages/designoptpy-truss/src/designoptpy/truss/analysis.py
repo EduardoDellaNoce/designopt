@@ -21,7 +21,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, SupportsIndex
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -221,9 +221,20 @@ class TrussGeometry(ImmutableArrayRecord):
 
     Notes
     -----
-    Lengths, directions, and sparse assembly indices are derived fields, never caller inputs.
+    Lengths, directions, sparse assembly indices, and the compatibility matrices are derived
+    fields, never caller inputs. The compatibility matrix ``compatibility`` maps nodal
+    displacements to first-order bar extensions (see :func:`analyze_truss`).
+    ``compatibility_magnitude`` holds its entrywise absolute value, which scales the
+    recovered-force equilibrium check. With ``fixed_dofs``, ``free_compatibility_magnitude``
+    holds the absolute value of its free columns; it is ``None`` without supports or without
+    free coordinates. These three sparse matrices depend only on the geometry and the supports.
+    Their data and index arrays are read-only. They are excluded from record comparison, because
+    the source fields determine them. A pickled geometry stores only the source fields and
+    rebuilds every derived field on load.
+
     Each solve rebuilds material stiffness and its factorization. Reusing the geometry avoids
-    repeated preparation and rigidity checks for designs that share coordinates and supports.
+    repeated preparation, rigidity checks, and compatibility assembly for designs that share
+    coordinates and supports.
     """
 
     node_positions: FloatArray
@@ -234,6 +245,15 @@ class TrussGeometry(ImmutableArrayRecord):
     element_dofs: IntArray = field(init=False)
     rows: IntArray = field(init=False)
     columns: IntArray = field(init=False)
+    compatibility: csr_matrix = field(
+        init=False, compare=False, repr=False, metadata={"immutable": "opaque"}
+    )
+    compatibility_magnitude: csr_matrix = field(
+        init=False, compare=False, repr=False, metadata={"immutable": "opaque"}
+    )
+    free_compatibility_magnitude: csr_matrix | None = field(
+        init=False, compare=False, repr=False, metadata={"immutable": "opaque"}
+    )
 
     def __post_init__(self) -> None:
         """Validate geometry; derive read-only lengths, directions, and assembly indices.
@@ -243,10 +263,10 @@ class TrussGeometry(ImmutableArrayRecord):
         The method reads node positions, connectivity, and the optional fixed-coordinate
         mask. Positions are a nonempty finite matrix, and connectivity has two distinct valid
         node indices per bar. The method computes finite lengths above the
-        coordinate-resolution tolerance, unit directions, and stiffness assembly indices. A
-        supplied Boolean mask has one entry per coordinate and triggers a free-motion rank
-        check. Read-only geometry can be reused across material changes, because these
-        quantities depend on coordinates.
+        coordinate-resolution tolerance, unit directions, stiffness assembly indices, and the
+        compatibility matrices. A supplied Boolean mask has one entry per coordinate and
+        triggers a free-motion rank check. Read-only geometry can be reused across material
+        changes, because these quantities depend on coordinates and supports.
 
         Returns
         -------
@@ -277,14 +297,16 @@ class TrussGeometry(ImmutableArrayRecord):
         dofs = (connectivity[:, :, None] * dimension + np.arange(dimension)).reshape(
             -1, 2 * dimension
         )
+        compatibility = _compatibility(directions, dofs, positions.size)
+        free_magnitude = None
         fixed = self.fixed_dofs
         if fixed is not None:
             fixed = np.asarray(fixed)
             if fixed.dtype != np.bool_ or fixed.shape != (positions.size,):
                 raise ValueError("fixed_dofs must contain one Boolean per nodal coordinate")
             if np.any(~fixed):
-                compatibility = _compatibility(directions, dofs, positions.size)
                 _require_rigidity(compatibility[:, ~fixed])
+                free_magnitude = _read_only_sparse(abs(compatibility[:, ~fixed]))
         for name, value in (
             ("node_positions", positions),
             ("connectivity", connectivity),
@@ -294,9 +316,58 @@ class TrussGeometry(ImmutableArrayRecord):
             ("element_dofs", dofs),
             ("rows", np.repeat(dofs, 2 * dimension, axis=1).reshape(-1)),
             ("columns", np.tile(dofs, (1, 2 * dimension)).reshape(-1)),
+            ("compatibility_magnitude", _read_only_sparse(abs(compatibility))),
+            ("compatibility", _read_only_sparse(compatibility)),
+            ("free_compatibility_magnitude", free_magnitude),
         ):
             object.__setattr__(self, name, value)
         ImmutableArrayRecord.__post_init__(self)
+
+    def __reduce_ex__(
+        self, protocol: SupportsIndex
+    ) -> tuple[object, tuple[type[object], tuple[tuple[str, object], ...]]]:
+        """Describe how Python pickle saves this geometry: by its source fields only.
+
+        Parameters
+        ----------
+        protocol : int
+            Pickle protocol version. Every version uses the same description.
+
+        Returns
+        -------
+        tuple
+            ``(_rebuild_record, (TrussGeometry, source_fields))`` with the ``(name, value)``
+            pairs of ``node_positions``, ``connectivity``, and ``fixed_dofs``. Loading calls the
+            constructor, which validates the sources and rebuilds every derived field. The
+            sparse derived fields therefore stay read-only and consistent after a load.
+        """
+        del protocol
+        return _rebuild_record, (
+            type(self),
+            (
+                ("node_positions", self.node_positions),
+                ("connectivity", self.connectivity),
+                ("fixed_dofs", self.fixed_dofs),
+            ),
+        )
+
+
+def _rebuild_record(record_type: type[object], values: tuple[tuple[str, object], ...]) -> object:
+    """Rebuild a record from its source fields with its constructor (pickle loading).
+
+    Parameters
+    ----------
+    record_type : type
+        Record class to construct, such as :class:`TrussGeometry`.
+    values : tuple of (str, object) pairs
+        Constructor keyword arguments.
+
+    Returns
+    -------
+    object
+        New record; its constructor validates the values and derives the other fields.
+    """
+    return record_type(**dict(values))
 
 
 def prepare_truss_geometry(model: TrussModel) -> TrussGeometry:
@@ -443,7 +514,7 @@ def analyze_truss(
     ).tocsr()
     if np.any(~np.isfinite(stiffness.data)):
         raise ValueError("assembled stiffness is outside the floating-point range")
-    compatibility = _compatibility(prepared.directions, prepared.element_dofs, n_dof)
+    compatibility = prepared.compatibility
     prescribed = np.asarray(model.prescribed_displacements, dtype=np.float64).reshape(-1)
     fixed = ~np.isnan(prescribed)
     free = ~fixed
@@ -451,11 +522,13 @@ def analyze_truss(
     displacement = prescribed.copy()
     condition_estimate = 1.0
     backward_error = 0.0
+    supports_match = prepared.fixed_dofs is not None and np.array_equal(prepared.fixed_dofs, fixed)
     if np.any(free):
-        if prepared.fixed_dofs is None or not np.array_equal(prepared.fixed_dofs, fixed):
+        if not supports_match:
             _require_rigidity(compatibility[:, free])
-        free_stiffness = csr_matrix(stiffness[free][:, free])
-        right_hand_side = force[free] - stiffness[free][:, fixed] @ prescribed[fixed]
+        free_rows = stiffness[free]
+        free_stiffness = csr_matrix(free_rows[:, free])
+        right_hand_side = force[free] - free_rows[:, fixed] @ prescribed[fixed]
         # Step 1: equilibrate. The scaled system is A y = b with A = S^-1 K_ff S^-1,
         # y = S u_f, and b = S^-1 (right-hand side), where S holds sqrt(diag(K_ff)).
         scale = np.sqrt(free_stiffness.diagonal())
@@ -553,9 +626,15 @@ def analyze_truss(
         # Step 4b: check equilibrium again with the recovered axial forces, not only the solved
         # system. Scale each equation by the magnitudes of the terms summed to form t and C^T t.
         internal = compatibility.T @ axial_force
+        # The geometry stores |C| and, for its own supports, |C_f|.
+        free_magnitude = prepared.free_compatibility_magnitude
+        if not supports_match or free_magnitude is None:
+            free_magnitude = abs(compatibility[:, free])
         with np.errstate(over="ignore"):
-            recovery_scale = element_stiffness * (abs(compatibility) @ np.abs(displacement))
-            denominator = abs(compatibility[:, free]).T @ recovery_scale + np.abs(force[free])
+            recovery_scale = element_stiffness * (
+                prepared.compatibility_magnitude @ np.abs(displacement)
+            )
+            denominator = free_magnitude.T @ recovery_scale + np.abs(force[free])
         if not np.all(np.isfinite(denominator)):
             raise ValueError("recovered equilibrium force scale is not finite")
         response_error = _relative_residual(internal[free] - force[free], denominator)
@@ -715,6 +794,31 @@ def _compatibility(directions: FloatArray, element_dofs: IntArray, n_dof: int) -
         ),
         shape=(len(directions), n_dof),
     ).tocsr()
+
+
+def _read_only_sparse(matrix: csr_matrix) -> csr_matrix:
+    """Mark the data and index arrays of a sparse matrix read-only and return the matrix.
+
+    Parameters
+    ----------
+    matrix : csr_matrix
+        Matrix that a record stores as derived data.
+
+    Returns
+    -------
+    csr_matrix
+        The same matrix. A write into its stored entries or indices raises ``ValueError``.
+
+    Notes
+    -----
+    The record copying of :class:`~designoptpy.core.arrays.ImmutableArrayRecord` protects
+    NumPy arrays but not SciPy sparse objects. Read-only buffers give the derived sparse fields
+    the same protection. Operations that build new matrices, such as slicing, products, and
+    ``abs``, still work.
+    """
+    for array in (matrix.data, matrix.indices, matrix.indptr):
+        array.setflags(write=False)
+    return matrix
 
 
 def _require_rigidity(compatibility: csr_matrix) -> None:

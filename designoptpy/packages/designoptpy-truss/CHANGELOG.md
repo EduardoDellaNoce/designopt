@@ -52,3 +52,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   exact method rejects, and it can omit the `1e12` conditioning warning.
   `TrussResult` gains the field `condition_method`, which names the method of its condition numbers.
   An unknown method name raises `ValueError`, also for an empty batch.
+- `TrussGeometry` stores the compatibility matrix and its absolute values as derived fields:
+  `compatibility`, `compatibility_magnitude`, and, with supports, `free_compatibility_magnitude`.
+  Before, `analyze_truss` assembled the compatibility matrix again in every solve and formed its absolute values twice.
+  The stored sparse matrices have read-only data and index arrays, and record comparison ignores them.
+  A pickled `TrussGeometry` now holds only its source fields, and loading rebuilds and checks the derived fields.
+  Results are bit-identical. The two-bar tube evaluator with 200 designs ran about 14 percent faster.

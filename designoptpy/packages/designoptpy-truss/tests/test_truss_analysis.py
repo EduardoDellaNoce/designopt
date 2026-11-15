@@ -9,6 +9,7 @@ Rigidity tests separate structural mechanisms from ill-conditioning.
 
 from __future__ import annotations
 
+import pickle
 import warnings
 from dataclasses import replace
 
@@ -1132,6 +1133,47 @@ def test_geometry_derives_lengths_and_reuses_changed_materials() -> None:
         analyze_truss(
             replace(model, node_positions=np.array([[0.0, 0.0], [2.0, 0.0]])), geometry=geometry
         )
+
+
+def test_geometry_stores_read_only_compatibility_that_survives_pickling() -> None:
+    """Verify the stored compatibility matrices, their read-only storage, and a pickle round trip.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        Regression: Prevent the stored compatibility matrices from disagreeing with the bar
+        direction, from accepting writes, or from turning writable or stale after pickling.
+
+    Notes
+    -----
+    The bar from (0, 0) to (3, 4) has the unit direction (0.6, 0.8), so its compatibility row is
+    (-0.6, -0.8, 0.6, 0.8). Only the horizontal coordinate of the far node is free, so the
+    absolute free compatibility is the single entry 0.6.
+    """
+    model = TrussModel(
+        [[0.0, 0.0], [3.0, 4.0]],
+        [[0, 1]],
+        1.0,
+        1.0,
+        [[0.0, 0.0], [1.0, 0.0]],
+        [[True, True], [False, True]],
+    )
+    geometry = prepare_truss_geometry(model)
+    restored = pickle.loads(pickle.dumps(geometry))
+    assert restored == geometry
+    for prepared in (geometry, restored):
+        assert_allclose(prepared.compatibility.toarray(), [[-0.6, -0.8, 0.6, 0.8]], atol=1e-15)
+        assert_allclose(prepared.compatibility_magnitude.toarray(), [[0.6, 0.8, 0.6, 0.8]])
+        assert prepared.free_compatibility_magnitude is not None
+        assert_allclose(prepared.free_compatibility_magnitude.toarray(), [[0.6]], atol=1e-15)
+        with pytest.raises(ValueError, match="read-only"):
+            prepared.compatibility.data[0] = 1.0
+    np.testing.assert_array_equal(
+        analyze_truss(model, geometry=restored).displacements,
+        analyze_truss(model).displacements,
+    )
 
 
 def test_prepared_geometry_rebuilds_response_for_changed_loads() -> None:

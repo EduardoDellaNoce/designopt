@@ -222,8 +222,11 @@ The tube area uses the factored form `pi*t*(2*r - t)` instead of subtracting nea
 
 ## Prepared geometry and repeated batches
 
-`TrussGeometry` derives lengths, directions, and assembly indices from coordinates and connectivity.
+`TrussGeometry` derives lengths, directions, assembly indices, and the sparse compatibility matrices from coordinates, connectivity, and supports.
 Callers cannot supply those derived fields.
+The compatibility matrices are `compatibility`, its entrywise absolute value `compatibility_magnitude`, and, with supports, the absolute value of its free columns `free_compatibility_magnitude`.
+Their data and index arrays are read-only, and record comparison ignores them, because the source fields determine them.
+A pickled geometry stores only its source fields and rebuilds the derived fields when it is loaded.
 `prepare_truss_geometry(model)` also checks supports with QR factorization of the compatibility matrix after scaling each column to unit length.
 QR expresses a matrix as an orthogonal matrix times an upper triangular matrix.
 Column pivoting orders the columns so that the diagonal of the triangular factor reveals the numerical rank.
@@ -242,8 +245,11 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
 
 - Reuse prepared geometry with `analyze_truss(model, geometry=geometry)` when materials or loads change.
   Coordinates and connectivity must still match.
-- If supports change, the solver repeats their rigidity check.
+- If supports change, the solver repeats their rigidity check and slices the free columns of the stored compatibility matrix again.
 - Every solve rebuilds material stiffness and factorization.
+  It reuses the stored compatibility matrices, so the arithmetic and the results are those of a new assembly.
+  The stiffness itself is still assembled from its element triplets in every solve.
+  A reuse of its sparsity pattern would have to repeat the duplicate-summation order of SciPy exactly to keep the results bit-identical, so the solver does not do it.
 - The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
 
 ### Factorization choice
