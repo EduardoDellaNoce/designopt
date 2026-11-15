@@ -41,10 +41,6 @@ from designoptpy.core.io import (
     preflight_workbook_worksheets,
     validate_archive_members,
 )
-from designoptpy.core.plotting.colors import (
-    convert_base10hexcode_to_rgb,
-    convert_color_name_or_hexcode_to_rgb,
-)
 
 from ._xray_data import XRaySampleData
 from ._xray_domain import (
@@ -1596,6 +1592,12 @@ def _workbook_color(
     conversion through Matplotlib. Fill conversion resolves indexed and theme colors when
     possible.
     """
+    # The color helpers import Matplotlib, so the import waits until a workbook needs them.
+    from designoptpy.core.plotting.colors import (
+        convert_base10hexcode_to_rgb,
+        convert_color_name_or_hexcode_to_rgb,
+    )
+
     explicit = row.get("colorofpointswhereviolated")
     if not _is_empty(explicit):
         if isinstance(explicit, str):
@@ -1658,6 +1660,9 @@ def _cell_fill_rgb(
     """
     if cell is None:
         return None
+    # The color helper imports Matplotlib, so the import waits until a workbook needs it.
+    from designoptpy.core.plotting.colors import convert_color_name_or_hexcode_to_rgb
+
     source = cast(Any, cell)
     fill = source.fill
     if fill is None or fill.fill_type is None:
