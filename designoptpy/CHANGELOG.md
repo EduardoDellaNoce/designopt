@@ -162,3 +162,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With an executor, progress reports arrive in the calling process after each unit, in benchmark and repetition order.
   With four processes, the fast compensation settings with four repetitions took 4.9 s instead of 10.1 s,
   and four surrogate benchmarks with budgets (10, 12, 14) and 5,000 test designs took 28 s instead of 81 s.
+- Add the keyword `workers` (default 1) to `application_examples.continuous_area_stiffness.run`. More workers run the independent runs
+  of the study in a process pool; the study record is the same for every worker count. The model and the region factories of a run are
+  now `functools.partial` objects of module-level functions, so a run result can be pickled. With four workers, 6 runs with 20 iterations
+  per phase took 28 s instead of 46 s. The progress records of the searches stay in the worker processes.

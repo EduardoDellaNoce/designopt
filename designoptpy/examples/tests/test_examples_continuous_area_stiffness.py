@@ -194,6 +194,43 @@ def test_study_runs_every_case_and_validates_every_region() -> None:
     assert len(study.figures) == 5
 
 
+def test_study_runs_do_not_depend_on_the_worker_count() -> None:
+    """Two worker processes give the measures and validations of the serial study.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Each run builds its own evaluator, options, and generators from its seed, so the process
+    that runs it cannot change its result, and the study collects the runs in case order.
+
+    Regression: a worker count that changes, drops, or reorders a run of the study.
+    """
+    settings: ContinuousAreaSettings = {**_SMALL_STUDY, "keep_figures": False}
+    serial = run(**settings)
+    pooled = run(**settings, workers=2)
+    assert len(pooled.runs) == len(serial.runs)
+    for left, right in zip(serial.runs, pooled.runs, strict=True):
+        assert (left.divisions, left.samples, left.seed) == (
+            right.divisions,
+            right.samples,
+            right.seed,
+        )
+        for first, second in zip(left.methods, right.methods, strict=True):
+            assert first.method == second.method
+            assert first.normalized_measure == second.normalized_measure
+            assert first.validation is not None and second.validation is not None
+            assert first.validation.empirical_purity == second.validation.empirical_purity
+            np.testing.assert_array_equal(
+                first.validation.design_samples, second.validation.design_samples
+            )
+
+
 def test_recorded_study_writes_its_summary_table_and_figures(tmp_path: Path) -> None:
     """A study with a results folder records one table row per method and run, and its figures.
 

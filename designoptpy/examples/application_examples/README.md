@@ -91,6 +91,10 @@ The default study of `run()` is a batch:
 
 - Each combination of a division count (area values per bar), a sample count, and a seed is one run.
   The defaults are the division counts 1 to 4, the sample counts 100 to 500 in steps of 100, and the seed 4: 20 runs.
+- The runs are independent: each builds its own evaluator, options, and generators from its seed.
+  `workers` (default 1) runs them in a process pool; the study record is the same for every worker count.
+  The run lines then print in run order as the results arrive, and the progress records of the searches stay in the worker processes.
+  In one measurement, 6 runs with 20 iterations per phase took 28 s with four workers instead of 46 s.
 - Each run searches the box, planar-trimming, and corner-removal solution spaces with 50 exploration and 50 consolidation iterations.
   In one measurement with 4 divisions and 500 samples, 200 iterations took about 6 times as long and gave smaller regions with higher validation purity.
   Component searches use 1,000 to 10,000 padding rows per iteration.
