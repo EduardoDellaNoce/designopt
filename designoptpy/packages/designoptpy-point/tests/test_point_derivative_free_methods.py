@@ -1183,6 +1183,39 @@ def test_batch_poll_selects_the_same_rows_with_one_call_per_poll() -> None:
         PatternSearchOptions(batch_poll=True)
 
 
+def test_poll_rows_are_distinct_and_in_lexicographic_order() -> None:
+    """A poll at a bound with a signed zero lists its distinct rows in lexicographic order.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start ``[1, -0, 0.5]`` lies on the upper bound of the first coordinate, so its plus row
+    clips back to the start and is dropped. Five rows remain. ``numpy.unique`` sorts rows
+    lexicographically and removes duplicates, so it must return the poll rows unchanged. The
+    untouched second coordinate keeps its signed zero.
+
+    Regression: Prevent the poll construction from changing the row order, keeping a clipped
+    duplicate of the start, or rewriting untouched coordinates.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1), [1.0, -0.0, 0.5], [-1.0] * 3, [1.0] * 3
+    )
+    result = pattern_search(
+        problem, options=PatternSearchOptions(complete_poll=True, max_iterations=1)
+    )
+    rows = result.history[0].poll_points
+    assert rows.shape == (5, 3)
+    np.testing.assert_array_equal(rows, np.unique(rows, axis=0))
+    untouched = rows[:, 1] == 0.0
+    assert np.all(np.signbit(rows[untouched, 1]))
+
+
 @pytest.mark.parametrize("complete_poll", [False, True])
 def test_budget_truncated_unsuccessful_poll_cannot_claim_mesh_convergence(
     complete_poll: bool,

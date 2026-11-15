@@ -427,7 +427,7 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
     """Return unique bounded positive and negative coordinate trial rows.
 
     The function scales each coordinate displacement by mesh_size times its bound width.
-    It clips proposals, omits zero motion, and removes duplicate rows.
+    It clips proposals and omits zero motion. The kept rows are distinct.
     It returns a zero-row matrix when no coordinate has nonzero bounded motion.
 
     Parameters
@@ -448,19 +448,23 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
     """
 
     scale = mesh_size * problem.bounds.width
-    points: list[FloatArray] = []
-    for index, delta in enumerate(scale):
-        if delta <= 0.0:
-            continue
-        for sign in (-1.0, 1.0):
-            candidate = current.copy()
-            candidate[index] += sign * delta
-            candidate = problem.bounds.clip(candidate)[0]
-            if not np.array_equal(candidate, current):
-                points.append(candidate)
-    if not points:
-        return np.empty((0, problem.bounds.dimension), dtype=np.float64)
-    return np.unique(np.vstack(points), axis=0)
+    coordinates = np.arange(current.size)
+    # Row i of each block is a copy of the current design with only coordinate i moved by its
+    # step, down for the minus block and up for the plus block. Clipping keeps the rows inside
+    # the bounds; a row that clipping or rounding returns to the current design is dropped.
+    minus = np.tile(current, (current.size, 1))
+    minus[coordinates, coordinates] -= scale
+    minus = problem.bounds.clip(minus)
+    plus = np.tile(current, (current.size, 1))
+    plus[coordinates, coordinates] += scale
+    plus = problem.bounds.clip(plus)[::-1]
+    # The current design lies inside the bounds, so each kept row differs from it in exactly one
+    # coordinate: lower in a minus row, higher in a plus row. The lexicographic row order is
+    # therefore the minus rows by increasing coordinate, then the plus rows by decreasing
+    # coordinate, and no two rows are equal.
+    return np.vstack(
+        (minus[np.any(minus != current, axis=1)], plus[np.any(plus != current, axis=1)])
+    )
 
 
 @dataclass(frozen=True, slots=True)
