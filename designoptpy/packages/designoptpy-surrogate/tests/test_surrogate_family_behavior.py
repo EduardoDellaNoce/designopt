@@ -995,6 +995,32 @@ def test_custom_nonlinear_model_requires_initial_parameters_at_construction() ->
         NonlinearSurrogate(model_function=lambda parameters, designs: parameters[0] * designs[:, 0])
 
 
+def test_constant_nonlinear_model_with_explicit_parameters_fits_designs_without_columns() -> None:
+    """A constant custom model with explicit parameters fits a design matrix of shape (3, 0).
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The model returns its single parameter for every design, so it needs no design column.
+    The least-squares fit of the constant responses 2 gives the parameter 2.
+
+    Regression: The fit computed the design spread of the inferred seed also for explicit
+    initial parameters, and the spread of zero columns raised ``ValueError``.
+    """
+    model = NonlinearSurrogate(
+        model_function=lambda parameters, designs: np.full(designs.shape[0], parameters[0]),
+        initial_parameters=np.array([0.0]),
+    ).fit(np.empty((3, 0)), np.array([2.0, 2.0, 2.0]))
+    assert model.used_fallback == (False,)
+    assert_allclose(model.predict(np.empty((1, 0))).mean, [[2.0]], atol=1e-9)
+
+
 @pytest.mark.parametrize(
     "option,token",
     [
