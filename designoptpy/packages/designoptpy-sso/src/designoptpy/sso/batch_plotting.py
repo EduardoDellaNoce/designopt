@@ -361,6 +361,17 @@ def _sensitivity_figures(
             for index, case in enumerate(cases)
             if case.reference_id.casefold() == reference_id and index != reference_index
         ]
+        # The option names in which each derived case differs from the reference, by
+        # presence or by value. A case varies one option alone when no other name is here.
+        differences = {
+            index: {
+                name
+                for name in option_names
+                if (name in cases[index].options) != (name in reference.options)
+                or not _same_value(cases[index].options.get(name), reference.options.get(name))
+            }
+            for index in derived
+        }
         for option_name in option_names:
             if _numeric_scalar(reference.options.get(option_name)) is None:
                 continue
@@ -374,7 +385,6 @@ def _sensitivity_figures(
                 continue
             related.sort(key=lambda index: _required_numeric(cases[index].options[option_name]))
 
-            other_names = tuple(name for name in option_names if name != option_name)
             individual = [reference_index]
             individual.extend(
                 index
@@ -383,11 +393,7 @@ def _sensitivity_figures(
                     cases[index].options.get(option_name),
                     reference.options.get(option_name),
                 )
-                and all(
-                    (name in cases[index].options) == (name in reference.options)
-                    and _same_value(cases[index].options.get(name), reference.options.get(name))
-                    for name in other_names
-                )
+                and differences[index] <= {option_name}
             )
             individual = [
                 index
