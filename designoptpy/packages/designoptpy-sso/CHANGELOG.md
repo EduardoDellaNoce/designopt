@@ -651,9 +651,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `source_evaluation_metadata`, one shared record with a read-only snapshot of the complete combined evaluator metadata,
   as in `evaluate_selective_projection`. Every pair refers to the same record, so a later change of an evaluator buffer
   does not change the retained evidence, and `mapping_auxiliary_output` of `session_record()` reads this snapshot.
-  With the default `"worst"` criterion the samples, deficits, and labels do not change. Threads over pairs are not
-  offered. With 8 variables, 28 pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the
-  evaluator calls drop from 28 to 9 and one update from 1.44 s to 0.65 s.
+  With the default `"worst"` criterion the samples, deficits, and labels do not change. Every model result records
+  the option in `evaluation_options` (`projection_effective_options` of `session_record()`), because it decides the
+  order of the generator draws; a relabel keeps the value of its model run, and `reuse_unchanged_projections` copies
+  only the pairs of a run with the same value, so a change of the option draws every pair again. Threads over pairs
+  are not offered. With 8 variables, 28 pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per
+  call, the evaluator calls drop from 28 to 9 and one update from 1.44 s to 0.65 s.
 - Fix a scalar normalization factor in evaluator metadata that is neither a mapping nor a data class, for example
   `SimpleNamespace(performance_normalization_factor=1.0)`. Before, the X-Ray option `batch_across_pairs`, the
   `batch_across_pairs` keyword of `evaluate_selective_projection`, and its `design_samples` mode raised `IndexError`

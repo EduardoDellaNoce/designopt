@@ -212,7 +212,9 @@ class XRayDomain:
         last batch, so progress reports them then. Threads over pairs are not offered: Python
         threads share the interpreter lock, and an evaluator without
         ``clone_configuration`` would be shared between threads. A computation choice, not
-        an input: a change of this option leaves every retained result current.
+        an input: a change of this option leaves every retained result current. A model
+        result records the option in ``evaluation_options``, and
+        ``reuse_unchanged_projections`` copies only the pairs of a run with the same value.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples

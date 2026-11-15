@@ -84,8 +84,9 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     inputs of each such run; it is empty when the computation drew every pair.
     ``projection_relabel`` is unavailable for a computation that drew or selected its rows. For
     a relabeled result it holds the scope, the relabel generator state, and the inputs of the
-    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count
-    and batch size of ``projection_effective_options`` then describe that model run.
+    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count,
+    the batch size, and ``batch_across_pairs`` of ``projection_effective_options`` then
+    describe that model run.
     The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.

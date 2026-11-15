@@ -127,7 +127,9 @@ def test_box_edit_copies_only_the_pairs_whose_sampling_box_did_not_change() -> N
     assert session.is_current()
 
 
-@pytest.mark.parametrize("case", ["option off", "no bound edit", "limit edit"])
+@pytest.mark.parametrize(
+    "case", ["option off", "no bound edit", "limit edit", "batch option edit"]
+)
 def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> None:
     """Draw and evaluate every pair unless the option is on and only bounds changed.
 
@@ -136,15 +138,17 @@ def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> N
     case : str
         ``"option off"`` edits a box bound with the default option. ``"no bound edit"``
         updates with the option on and no edit. ``"limit edit"`` changes a quantity limit
-        together with a box bound.
+        together with a box bound. ``"batch option edit"`` turns on ``batch_across_pairs``
+        together with a box bound, so the evaluation options of the run differ.
 
     Returns
     -------
     None
         Assertions protect the full evaluation and an empty reuse record.
 
-    Regression: a default update that copies earlier samples, or a copy after an input edit
-    that changes the responses or labels of the retained rows.
+    Regression: a default update that copies earlier samples, a copy after an input edit
+    that changes the responses or labels of the retained rows, or a copy from a run whose
+    recorded evaluation options differ from those of the result.
     """
     domain, model_rows, sampler_calls = _counting_domain(reuse=case != "option off")
     session = XRaySession(domain)
@@ -153,6 +157,8 @@ def test_projection_reuse_needs_the_option_and_a_bound_only_edit(case: str) -> N
         _edit_box_upper(domain, 0, 0.7)
     if case == "limit edit":
         domain.set_quantities_of_interest([replace(domain.quantities_of_interest[0], upper=0.4)])
+    if case == "batch option edit":
+        domain.configure(batch_across_pairs=True)
     model_rows[0], sampler_calls[:] = 0, []
 
     result = session.compute_projections(rng=2)

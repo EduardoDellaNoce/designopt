@@ -5,9 +5,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from numpy.testing import assert_array_equal
 
 from designoptpy.core import DesignEvaluation
@@ -99,6 +102,65 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
     for projection, value in zip(result.projections, (0.3, 0.4, 0.5), strict=True):
         assert_array_equal(projection.samples, np.full((4, 3), value))
         assert_array_equal(projection.is_good, np.full(4, value < 0.45))
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_batch_across_pairs_is_recorded_in_the_projection_provenance(batch: bool) -> None:
+    """Record the option with the result, keep it after a relabel, and repeat the draws.
+
+    Parameters
+    ----------
+    batch : bool
+        Value of the domain option ``batch_across_pairs``.
+
+    Returns
+    -------
+    None
+        Assertions protect the recorded option of the result, of its relabel, and of the
+        session record, and the samples of a repeat from the recorded options.
+
+    Regression: provenance without ``batch_across_pairs``, although the option changes the
+    order of the generator draws with the ``"random"`` marker criterion.
+
+    Notes
+    -----
+    Both quantities are always violated, so every row draws one random marker. The repeat
+    builds a domain from the recorded option and restores the recorded generator state.
+    """
+
+    def domain_with(option: object) -> XRayDomain:
+        """Return the three-variable domain with the given ``batch_across_pairs``."""
+        return XRayDomain(
+            lambda samples: samples[:, :2] + 1.0,
+            tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+            (QuantityOfInterest("a", upper=0.5), QuantityOfInterest("b", upper=0.5)),
+            number_samples_per_plot=4,
+            marker_colors_criterion="random",
+            batch_across_pairs=option,
+        )
+
+    session = XRaySession(domain_with(batch))
+    first = session.compute_projections(rng=3)
+    session.commit_result(first)
+    assert first.evaluation_options["batch_across_pairs"] is batch
+    assert session.session_record()["projection_effective_options"]["batch_across_pairs"] is batch
+    quantity = session.domain.quantities_of_interest[0]
+    session.domain.set_quantities_of_interest(
+        [replace(quantity, active=False), session.domain.quantities_of_interest[1]]
+    )
+    relabeled = session.compute_relabeled_projections(rng=4)
+    assert relabeled.evaluation_options["batch_across_pairs"] is batch
+    generator = np.random.default_rng()
+    generator.bit_generator.state = {
+        key: dict(value) if isinstance(value, Mapping) else value
+        for key, value in first.initial_rng_state.items()
+    }
+    repeat = XRaySession(
+        domain_with(first.evaluation_options["batch_across_pairs"])
+    ).compute_projections(rng=generator)
+    for old, new in zip(first.projections, repeat.projections, strict=True):
+        assert_array_equal(new.samples, old.samples)
+        assert_array_equal(new.requirement_violated, old.requirement_violated)
 
 
 def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> None:

@@ -310,9 +310,10 @@ class XRayProjectionResult(ImmutableArrayRecord):
         run; ``relabel`` holds the state of the relabel generator.
     evaluation_options : Mapping[str, object]
         Resolved sample count, batch size, requirement space, and marker color criterion
-        (``"worst"`` or ``"random"``) of this computation. A relabeled result keeps the
-        sample count and batch size of its model run and states the requirement space and
-        criterion of its labels.
+        (``"worst"`` or ``"random"``) of this computation. A model computation also records
+        ``batch_across_pairs``, which decides the order of the generator draws. A relabeled
+        result keeps the sample count, the batch size, and ``batch_across_pairs`` of its model
+        run and states the requirement space and criterion of its labels.
     producing_configuration : ConfigurationCapture
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
     producing_quantities : tuple[QuantityOfInterest, ...]
@@ -328,7 +329,8 @@ class XRayProjectionResult(ImmutableArrayRecord):
         None for a computation that drew or selected its rows. A record when
         :meth:`XRaySession.compute_relabeled_projections` labeled the samples of an earlier
         model run again. ``initial_rng_state``, ``work_plan``, and the sample count and batch
-        size of ``evaluation_options`` then describe that model run, not the relabel.
+        size and ``batch_across_pairs`` of ``evaluation_options`` then describe that model
+        run, not the relabel.
     """
 
     projections: tuple[ProjectionPanel, ...]
@@ -426,8 +428,9 @@ def _unchanged_projections(
     retained : XRayProjectionResult or None
         Retained projection result of the session, or None.
     evaluation_options : Mapping[str, object]
-        Resolved sample count, batch size, requirement space, and marker criterion of the
-        computation.
+        Resolved sample count, batch size, requirement space, marker criterion, and
+        ``batch_across_pairs`` of the computation. A retained run with another value of any of
+        them is not copied, so each copied pair comes from a run with these options.
 
     Returns
     -------
@@ -921,7 +924,8 @@ class XRaySession:
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
         deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
         samples of the same pair. ``None`` computes with ``"worst"``. The result records the
-        criterion that it used in ``evaluation_options``.
+        criterion and ``batch_across_pairs`` in ``evaluation_options``, so the recorded
+        options and the initial generator state repeat the computation.
 
         Quantity activation is a labeling decision, not a model result. The records keep the
         raw deficits, so an inactive quantity keeps its finite margin for inspection and
@@ -998,6 +1002,8 @@ class XRaySession:
             "maximum_evaluation_batch_size": batch_size,
             "requirement_space": str(requirement_space),
             "marker_colors_criterion": marker_colors_criterion,
+            # The option decides the order of the generator draws, so the result records it.
+            "batch_across_pairs": domain.batch_across_pairs,
         }
         retained = self.projection_result
         unchanged = (
@@ -1346,8 +1352,8 @@ class XRaySession:
         XRayProjectionResult
             The retained samples with new labels, bound to the current inputs. ``relabel``
             names the scope, the relabel generator state, and the inputs of the model run.
-            ``initial_rng_state``, ``work_plan``, and the sample count and batch size of
-            ``evaluation_options`` describe that model run.
+            ``initial_rng_state``, ``work_plan``, and the sample count, the batch size, and
+            ``batch_across_pairs`` of ``evaluation_options`` describe that model run.
 
         Raises
         ------
