@@ -423,10 +423,52 @@ class SklearnSvmClassifier:
 
         A decision score indicates the predicted boundary side. Its magnitude is not
         necessarily geometric distance.
+
+        The method calls only the estimator decision function. It does not call the
+        estimator ``predict``, whose labels a score does not need, so a two-class fit
+        evaluates its kernel once per query.
         """
-        prediction = self.predict(designs)
-        score = prediction.boundary_distance
+        _, score = self._standardized_scores(designs)
         return -score if self.one_class_label is False else score
+
+    def _standardized_scores(self, designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Validate and standardize designs, then return them with the estimator scores.
+
+        Parameters
+        ----------
+        designs : numpy.ndarray
+            Finite query matrix, one row per design, with the training width. Zero rows
+            are valid.
+
+        Returns
+        -------
+        samples : ndarray of shape (n_samples, n_dimensions)
+            The designs in the standardized coordinates of the estimator.
+        distance : ndarray of shape (n_samples,)
+            Finite estimator decision scores in the estimator's sign convention.
+
+        Raises
+        ------
+        ValueError
+            If ``designs`` is not a finite matrix with the training width, or the
+            estimator returns nonfinite or misaligned scores.
+        """
+        samples = _real_numeric_array(designs, "designs")
+        if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
+            raise ValueError("designs must match the classifier training dimension")
+        if np.any(~np.isfinite(samples)):
+            raise ValueError("designs must be finite")
+        if samples.shape[0] == 0:
+            return samples, np.empty(0)
+        if self.center is not None and self.scale is not None:
+            samples = (samples - self.center) / self.scale
+        decision_function = cast(Any, self.estimator).decision_function
+        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
+        if np.any(~np.isfinite(distance)):
+            raise ValueError("classification labels and distances must be finite and aligned")
+        if distance.shape != (samples.shape[0],):
+            raise ValueError("classification_batch must match query rows")
+        return samples, distance
 
     @property
     def support_vectors_(self) -> FloatArray:
@@ -483,23 +525,15 @@ class SklearnSvmClassifier:
         nonnegative score maps to ``one_class_label``; otherwise sklearn's two-class
         prediction is converted to Boolean.
         """
-        samples = _real_numeric_array(designs, "designs")
-        if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
-            raise ValueError("designs must match the classifier training dimension")
-        if np.any(~np.isfinite(samples)):
-            raise ValueError("designs must be finite")
-        if samples.shape[0] == 0:
+        samples, distance = self._standardized_scores(designs)
+        if distance.shape[0] == 0:
             return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
-        if self.center is not None and self.scale is not None:
-            samples = (samples - self.center) / self.scale
-        decision_function = cast(Any, self.estimator).decision_function
-        distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
         if self.one_class_label is not None:
             predicted = np.where(distance >= 0, self.one_class_label, not self.one_class_label)
         else:
             predicted = _binary_labels(cast(Any, self.estimator).predict(samples))
         return validate_classification_batch(
-            ClassificationPrediction(predicted, distance), samples.shape[0]
+            ClassificationPrediction(predicted, distance), distance.shape[0]
         )
 
 

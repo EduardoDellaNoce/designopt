@@ -133,3 +133,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   default search makes 251 SVC fits from five rows on, and a reuse fit makes one. A 20-round 2-D run took 2.2 s with
   `search_interval=5` instead of 8.1 s. Tradeoff: a reused pair was selected on fewer rows, so the classifier can be
   worse on the new rows; this trades solution quality for speed. A reuse fit reports `search_score=None`.
+- Result-signal change: `SklearnSvmClassifier.decision_function` calls only the estimator decision function. Before, it
+  called `predict`, which also ran the estimator `predict` for a two-class fit and validated its labels, which the score
+  does not use. Now a two-class fit evaluates its kernel once per query, and `decision_function` no longer raises for
+  non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
+  instead of 542 ms.
