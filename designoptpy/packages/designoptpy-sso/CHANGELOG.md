@@ -275,3 +275,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `False` classifies every state again, for a region whose classification can change between calls.
   Measured: two 2-D components, three iterations: 3.23 s without reuse, 2.28 s with reuse.
   The 2-D and 3-D renderers now run as two private steps, grid classification and drawing.
+- Add `batch_across_pairs` (default `False`) to `evaluate_selective_projection` and `plot_selective_projection`.
+  Before, every pair made at least one evaluator call. Now `True` draws the rows of all pairs first, in pair order,
+  evaluates them in batches that span pairs, classifies them once, and splits them by pair.
+  The default keeps one pair at a time. The option requires a row-independent evaluator. Tradeoffs: with the
+  `"random"` marker criterion the random stream and the markers change; the metadata of a pair becomes a row slice of
+  the combined evaluation; the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of 3,000
+  rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains nothing.
+  The X-Ray session keeps its per-pair loop.

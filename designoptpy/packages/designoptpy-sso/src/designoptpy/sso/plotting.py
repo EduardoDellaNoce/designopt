@@ -1310,6 +1310,7 @@ def evaluate_selective_projection(
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
+    batch_across_pairs: bool = False,
 ) -> tuple[ProjectionEvaluation, ...]:
     """Evaluate selected projections with configurable sampling and a performance mask.
 
@@ -1380,6 +1381,22 @@ def evaluate_selective_projection(
         One lower limit or an array that broadcasts to the data shape.
     physical_feasibility_upper_limit : float | FloatArray
         One upper limit or an array that broadcasts to the data shape.
+    batch_across_pairs : bool, default=False
+        Whether evaluator batches can span pairs. The default samples, evaluates, and
+        classifies one pair at a time, so every pair needs at least one evaluator call. True
+        draws the rows of all pairs first, in pair order, evaluates them in batches of
+        ``maximum_evaluation_batch_size`` rows across pairs, classifies them once, and then
+        splits the rows by pair. The evaluator calls drop from at least one per pair to
+        ``ceil(pairs * number_samples / maximum_evaluation_batch_size)``, which helps an
+        evaluator with a fixed cost per call. The option requires a row-independent
+        evaluator: the deficits of a row must not depend on the other rows of its batch.
+        Tradeoffs: with ``marker_colors_criterion="random"``, the marker draws follow all
+        sample draws, so the random stream and the markers change. With the default
+        ``"worst"`` and a sampler that only draws from ``rng``, the samples stay the same.
+        The retained metadata of a pair is a row slice of the combined evaluation: known
+        numeric arrays are sliced, ``source_row_indices`` gives the rows of the combined
+        batch, and ``source_evaluation_metadata`` keeps the combined metadata. The rows of
+        all pairs are in memory at once. Supplied ``design_samples`` ignore this option.
 
     maximum_evaluation_batch_size : int
         Hard rows per evaluator call; configured functions must return one row per input design.
@@ -1398,8 +1415,8 @@ def evaluate_selective_projection(
     Raises
     ------
     TypeError
-        If ``retain_full_evidence`` is not a bool, or a scoring policy is neither a
-        ``DeficitScoringPolicy`` nor ``None``.
+        If ``retain_full_evidence`` or ``batch_across_pairs`` is not a bool, or a scoring
+        policy is neither a ``DeficitScoringPolicy`` nor ``None``.
     ValueError
         If ``solution_box`` is not inside ``design_space``, a pair or count is invalid, or
         the total sample count exceeds ``maximum_total_samples``. Also if
@@ -1428,6 +1445,7 @@ def evaluate_selective_projection(
         evaluate_projection_batches,
         evaluate_projection_pair,
         projection_row_indices,
+        projection_samples,
         select_projection_evidence,
     )
 
@@ -1446,6 +1464,8 @@ def evaluate_selective_projection(
     ):
         if policy is not None and not isinstance(policy, DeficitScoringPolicy):
             raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+    if not isinstance(batch_across_pairs, bool):
+        raise TypeError("batch_across_pairs must be bool")
     generator = np.random.default_rng(rng)
     pairs = (
         tuple(combinations(range(design_space.dimension), 2))
@@ -1491,9 +1511,40 @@ def evaluate_selective_projection(
             physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
+    combined = None
+    if design_samples is None and batch_across_pairs:
+        # Draw every pair first, evaluate across pairs, classify once, then split by pair.
+        drawn = [
+            projection_samples(
+                solution_box,
+                design_space,
+                pair,
+                number_samples,
+                generator,
+                sampling_method=sampling_method,
+                sampling_options=sampling_options,
+            )
+            for pair in pairs
+        ]
+        stacked = np.vstack(drawn) if drawn else np.empty((0, design_space.dimension))
+        combined = classify_projection_evaluation(
+            stacked,
+            evaluate_projection_batches(
+                effective_evaluator, stacked, batch_size=maximum_evaluation_batch_size
+            ),
+            generator,
+            requirement_space=requirement_space,
+            performance_active=performance_active,
+            performance_scoring=performance_scoring,
+            physical_scoring=physical_scoring,
+            marker_colors_criterion=marker_colors_criterion,
+        )
     output: list[ProjectionEvaluation] = []
     for pair_index, pair in enumerate(pairs):
-        if source is None:
+        if combined is not None:
+            rows = np.arange(pair_index * number_samples, (pair_index + 1) * number_samples)
+            projection = select_projection_evidence(combined, rows)
+        elif source is None:
             projection = evaluate_projection_pair(
                 effective_evaluator,
                 solution_box,
@@ -1824,6 +1875,7 @@ def plot_selective_projection(
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
     physical_feasibility_upper_limit: float | FloatArray = 0.0,
+    batch_across_pairs: bool = False,
     columns: int = 2,
     plot_grid: tuple[int, int] | None = None,
     figure: Figure | None = None,
@@ -1866,6 +1918,10 @@ def plot_selective_projection(
         pair, or sample is made. ``None`` removes the cap.
     maximum_evaluation_batch_size : int
         Maximum sample rows passed to an evaluator that processes one design per row per call.
+    batch_across_pairs : bool, default=False
+        Whether evaluator batches can span pairs; see :func:`evaluate_selective_projection`.
+        The option requires a row-independent evaluator and changes the random stream of
+        the ``"random"`` marker criterion.
     retain_full_evidence : bool
         False retains only projected coordinates, labels and scores; raw
         arrays, deficits and configured function metadata are explicitly unavailable.
@@ -2052,6 +2108,7 @@ def plot_selective_projection(
             performance_measure_upper_limit=performance_measure_upper_limit,
             physical_feasibility_lower_limit=physical_feasibility_lower_limit,
             physical_feasibility_upper_limit=physical_feasibility_upper_limit,
+            batch_across_pairs=batch_across_pairs,
         )
         for subplot, projection in zip(axes_flat, projections, strict=False):
             first, second = projection.dimensions

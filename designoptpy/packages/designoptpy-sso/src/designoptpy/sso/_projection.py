@@ -316,6 +316,69 @@ class ProjectionPairEvaluation(NamedTuple):
     performance_active: BoolArray
 
 
+def projection_samples(
+    solution_box: Box,
+    design_space: Box,
+    pair: tuple[int, int],
+    number_samples: int,
+    rng: np.random.Generator,
+    *,
+    sampling_method: Callable[..., object] | None = None,
+    sampling_options: Mapping[str, object] | None = None,
+) -> FloatArray:
+    """Draw the full-dimensional rows of one two-variable projection.
+
+    The rows span the design space in the two ``pair`` coordinates and the solution box in
+    every other coordinate. This is the sampling step of :func:`evaluate_projection_pair`.
+
+    Parameters
+    ----------
+    solution_box : Box
+        Finite box that bounds every coordinate outside ``pair``.
+    design_space : Box
+        Finite box that bounds the two ``pair`` coordinates.
+    pair : tuple[int, int]
+        Two distinct zero-based coordinate indices.
+    number_samples : int
+        Positive number of rows.
+    rng : numpy.random.Generator
+        Random generator of the default or custom sampler. Sampling advances it.
+    sampling_method : callable, optional
+        Custom sampler ``sampling_method(projection_box, number_samples, rng, **options)``.
+        ``None`` selects uniform sampling.
+    sampling_options : Mapping[str, object], optional
+        Keywords passed unchanged to ``sampling_method``.
+
+    Returns
+    -------
+    FloatArray, shape (number_samples, n_variables)
+        Finite rows inside the projection box.
+
+    Raises
+    ------
+    ValueError
+        If a custom sampler returns a wrong shape, non-finite values, or rows outside the
+        projection box.
+    """
+    lower = solution_box.lower.copy()
+    upper = solution_box.upper.copy()
+    lower[list(pair)] = design_space.lower[list(pair)]
+    upper[list(pair)] = design_space.upper[list(pair)]
+    if sampling_method is None:
+        return rng.uniform(lower, upper, (number_samples, design_space.dimension))
+    projection_box = Box(lower, upper)
+    samples = as_float_array(
+        sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
+        name="sampling_method samples",
+        ndim=2,
+    )
+    if samples.shape != (number_samples, design_space.dimension) or np.any(~np.isfinite(samples)):
+        raise ValueError("sampling_method must return the requested finite sample-major array")
+    if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
+        raise ValueError("sampling_method samples must lie within projection bounds")
+    return samples
+
+
 def evaluate_projection_pair(
     evaluator: DesignEvaluator | Callable[..., object],
     solution_box: Box,
@@ -418,25 +481,15 @@ def evaluate_projection_pair(
     The worst criterion selects the largest active performance deficit. The random criterion
     draws one violated active column from ``rng`` for each bad row, so it advances ``rng``.
     """
-    lower = solution_box.lower.copy()
-    upper = solution_box.upper.copy()
-    lower[list(pair)] = design_space.lower[list(pair)]
-    upper[list(pair)] = design_space.upper[list(pair)]
-    if sampling_method is None:
-        samples = rng.uniform(lower, upper, (number_samples, design_space.dimension))
-    else:
-        projection_box = Box(lower, upper)
-        samples = as_float_array(
-            sampling_method(projection_box, number_samples, rng, **dict(sampling_options or {})),
-            name="sampling_method samples",
-            ndim=2,
-        )
-        if samples.shape != (number_samples, design_space.dimension) or np.any(
-            ~np.isfinite(samples)
-        ):
-            raise ValueError("sampling_method must return the requested finite sample-major array")
-        if np.any(samples < projection_box.lower) or np.any(samples > projection_box.upper):
-            raise ValueError("sampling_method samples must lie within projection bounds")
+    samples = projection_samples(
+        solution_box,
+        design_space,
+        pair,
+        number_samples,
+        rng,
+        sampling_method=sampling_method,
+        sampling_options=sampling_options,
+    )
     evaluation = evaluate_projection_batches(
         evaluator,
         samples,
