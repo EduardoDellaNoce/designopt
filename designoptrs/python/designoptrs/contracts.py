@@ -987,6 +987,7 @@ class SvmClassifierOptions(TypedDict, total=False):
     retain_history: bool
     hyperparameter_trials: int | None
     search_seed: int
+    workers: int
 
 class LogisticClassifierOptions(TypedDict, total=False):
     """Control native damped-Newton logistic fitting and optional objective history."""
@@ -4000,6 +4001,8 @@ class EnsembleTreeOptions(TypedDict, total=False):
     bootstrap: bool
     tree: RegressionTreeOptions
     seed: int
+    streams: Literal['shared', 'per-tree']
+    workers: int
 
 class NeuralNetworkOptions(TypedDict, total=False):
     """Describe checked native fields for NeuralNetworkOptions."""
@@ -4038,6 +4041,7 @@ class StepwiseLinearOptions(TypedDict, total=False):
     p_remove: float
     upper: Literal['linear', 'interactions']
     retain_history: bool
+    workers: int
 
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 
@@ -5084,6 +5088,7 @@ class RegressionFactoryOptions(TypedDict, total=False):
     seed: int
     retain_history: bool
     search_interval: int
+    workers: int
 
 class RegressionFactoryTreeParameters(TypedDict):
     """Retain the tunable tree setting selected by a regression factory."""

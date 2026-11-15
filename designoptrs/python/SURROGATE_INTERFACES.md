@@ -223,6 +223,9 @@ Native estimators and ChaCha streams differ from scikit-learn and NumPy.
 An append `update` continues the sequence, and so does each replacement fit of a learning loop.
 The other fits refit each output's earlier selected setting once and report `reused_selection=True`.
 A direct `fit` always searches. Tradeoff: the kept setting can lag behind new data, so the model can be worse.
+`workers` (default 1) fits the validation folds of several candidates at the same time on native threads.
+The losses, the selection, every count, and the first error do not depend on the worker count.
+Set `workers` at one level only. An ensemble candidate with its own `workers` multiplies the thread count.
 
 Polynomial `maximum_feature_bytes` defaults to 536,870,912.
 The estimate `8*((2*rows+3*d+2)*(terms-1)+rows)` is checked before enumeration, fit, or prediction allocation.
@@ -326,6 +329,7 @@ class RegressionFactoryOptions(TypedDict, total=False):
     seed: int
     retain_history: bool
     search_interval: int
+    workers: int
 
 RegressionFactoryParameters: TypeAlias = RegressionFactoryTreeEvidence | RegressionFactoryEnsembleEvidence | RegressionFactoryKernelEvidence | RegressionFactoryNetworkEvidence
 
@@ -490,6 +494,9 @@ The native support-vector family can begin with one observed label and later fit
 Boundary selection uses the smallest absolute signed margin among novel candidates.
 SVM defaults use 50 stratified trials, equal class priors, fold-local weighted scaling, and search seed zero.
 Fixed C/gamma requires `hyperparameter_trials=None`; applicable search fits `min(5,n)*50+1` internal estimators.
+SVM `workers` (default 1) runs several search trials at the same time on native threads.
+The selected pair, the search score, the counts, and the first error do not depend on the worker count.
+A running trial cannot skip folds with the scores of trials that are still running, so it can fit more folds than `estimator_fits` reports.
 Minority classes with fewer than two observations bypass search. Each represented class needs positive weight.
 Classifier candidate count remains explicitly 1,000 by default.
 For count C and dimension d, one retry uses `max(C, min(10*C, 2_000_000, floor(67_108_864/(3*d+8))))`.
@@ -1035,6 +1042,13 @@ Stepwise selection uses hierarchical weighted partial F-tests on raw coordinate 
 Defaults are `p_enter=0.05`, `p_remove=0.10`, and upper model `interactions`.
 Interactions require their main effects. Positive-weight rows and numerical rank determine degrees of freedom.
 Selected terms, names, coefficients, fit counts, and optional p-value history replace removed feature-count/CV interfaces.
+Stepwise `workers` (default 1) runs the trial fits of one step on native threads. The selection does not depend on it.
+A trial fit is one small least-squares solve, so several workers pay only for many rows or many candidate terms.
+Ensemble `workers` (default 1) builds the trees of each output on native threads. The forest does not depend on it.
+With `streams="shared"` (default), one random stream supplies every tree, as before.
+Several workers then draw all bootstrap weights first and need `tree.maximum_features=None`; otherwise the fit is a ValueError.
+`streams="per-tree"` gives every tree its own stream. It allows feature subsampling on several workers.
+Tradeoff: a per-tree forest differs from the shared-stream forest with the same seed, with the same sampling distribution.
 
 ```python
 SurrogateKind: TypeAlias = Literal['linear', 'polynomial', 'gaussian-process', 'radial-basis', 'kernel-ridge', 'support-vector-regression', 'regression-tree', 'ensemble-tree', 'neural-network', 'nonlinear', 'stepwise-linear', 'random-feature-kernel', 'regression-factory']
@@ -1083,6 +1097,8 @@ class EnsembleTreeOptions(TypedDict, total=False):
     bootstrap: bool
     tree: RegressionTreeOptions
     seed: int
+    streams: Literal['shared', 'per-tree']
+    workers: int
 
 class NeuralNetworkOptions(TypedDict, total=False):
     hidden_layer_sizes: list[int]
@@ -1118,6 +1134,7 @@ class StepwiseLinearOptions(TypedDict, total=False):
     p_remove: float
     upper: Literal['linear', 'interactions']
     retain_history: bool
+    workers: int
 
 SurrogateOptions: TypeAlias = 'LinearSurrogateOptions | PolynomialSurrogateOptions | GaussianProcessOptions | RadialBasisOptions | KernelRidgeOptions | SupportVectorRegressionOptions | RegressionTreeOptions | EnsembleTreeOptions | NeuralNetworkOptions | NonlinearOptions | StepwiseLinearOptions | RandomFeatureKernelOptions | RegressionFactoryOptions'
 

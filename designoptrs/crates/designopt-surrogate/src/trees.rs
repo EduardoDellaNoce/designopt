@@ -2,6 +2,7 @@
 
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
+use designopt_core::parallel::{WorkerCount, item_stream, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
@@ -120,7 +121,7 @@ impl TrainableModel for RegressionTreeSurrogate {
                 data.measures.column(j),
                 weights.view(),
                 &self.options,
-                &mut rng,
+                Some(&mut rng),
             )?);
         }
         self.node_counts = trees.iter().map(|t| t.nodes.len()).collect();
@@ -143,6 +144,35 @@ pub struct EnsembleTreeOptions {
     pub bootstrap: bool,
     pub tree: RegressionTreeOptions,
     pub seed: u64,
+    /// Random streams of the trees. Default: [`ForestStreams::Shared`], one stream for the whole forest.
+    pub streams: ForestStreams,
+    /// Threads that build the trees of each output. Default: one, the serial build on the calling thread.
+    ///
+    /// The forest does not depend on the worker count. With the shared stream, the trees draw their bootstrap
+    /// weights first, in tree order, and then build on several threads. This needs no feature subsampling
+    /// (`tree.maximum_features = None`), because each feature proposal draws from the stream during the build.
+    /// With feature subsampling, several workers need [`ForestStreams::PerTree`]; the shared stream then returns
+    /// an input error. The shared stream on several workers holds the bootstrap weights of all trees of one
+    /// output at once: `trees` times the row count values.
+    pub workers: WorkerCount,
+}
+
+/// Random-stream policy of a bootstrap forest.
+///
+/// A stream is the sequence of random numbers that one generator produces from its seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ForestStreams {
+    /// One ChaCha8 generator, seeded with `seed`, supplies the bootstrap draws and the feature proposals of every
+    /// tree, in output order and tree order.
+    #[default]
+    Shared,
+    /// Tree `t` of output `j` draws its bootstrap weights and its feature proposals from its own stream,
+    /// `designopt_core::parallel::item_stream(seed, j * trees + t)`.
+    ///
+    /// Tradeoff: the forest differs from the shared-stream forest with the same seed. Both forests follow the same
+    /// sampling distribution. The per-tree streams let trees with feature subsampling build on several workers,
+    /// and the forest still does not depend on the worker count.
+    PerTree,
 }
 
 impl Default for EnsembleTreeOptions {
@@ -152,6 +182,8 @@ impl Default for EnsembleTreeOptions {
             bootstrap: true,
             tree: RegressionTreeOptions::default(),
             seed: 0,
+            streams: ForestStreams::Shared,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -201,6 +233,10 @@ impl TrainableModel for EnsembleTreeSurrogate {
 
     /// Fit each bootstrap tree using resampled row multiplicities times supplied observation weights.
     /// Native random choices are reproducible for the configured seed; they do not reproduce scikit-learn's generator.
+    ///
+    /// The trees of one output share no state after their random draws, so `options.workers` threads can build
+    /// them. The trees keep their order, and the first error in tree order is returned. See
+    /// `EnsembleTreeOptions::workers` for the stream rules that keep the forest independent of the worker count.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -213,37 +249,94 @@ impl TrainableModel for EnsembleTreeSurrogate {
                 "forest tree count must be positive".into(),
             ));
         }
+        let workers = self.options.workers;
+        let streams = self.options.streams;
+        if streams == ForestStreams::Shared
+            && !workers.is_serial()
+            && self.options.tree.maximum_features.is_some()
+        {
+            return Err(DesignOptError::InvalidInput(
+                "a forest with feature subsampling on several workers needs per-tree streams (ForestStreams::PerTree): the shared stream supplies the feature proposals during each build".into(),
+            ));
+        }
         let data = TrainingData::from_arrays(samples, measures, weights)?;
         let base = normalized_weights(&data);
         let active: Vec<usize> = (0..base.len()).filter(|&i| base[i] > 0.0).collect();
-        let mut rng = ChaCha8Rng::seed_from_u64(self.options.seed);
+        let (bootstrap, seed, tree_count) = (
+            self.options.bootstrap,
+            self.options.seed,
+            self.options.trees,
+        );
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
         let mut forests = Vec::new();
         for j in 0..data.measures.ncols() {
-            let mut forest = Vec::new();
-            for _ in 0..self.options.trees {
-                let weights = if self.options.bootstrap {
-                    let mut multiplicity = Array1::<f64>::zeros(base.len());
-                    for _ in 0..active.len() {
-                        multiplicity[active[rng.random_range(0..active.len())]] += 1.0;
+            let samples = data.samples.view();
+            let target = data.measures.column(j);
+            let tree = &self.options.tree;
+            let forest = match streams {
+                // The serial shared stream: draw the bootstrap of a tree, then build it, in tree order.
+                ForestStreams::Shared if workers.is_serial() => {
+                    let mut forest = Vec::with_capacity(tree_count);
+                    for _ in 0..tree_count {
+                        let weights = bootstrap_weights(&base, &active, bootstrap, &mut rng);
+                        forest.push(build_tree(
+                            samples,
+                            target,
+                            weights.view(),
+                            tree,
+                            Some(&mut rng),
+                        )?);
                     }
-                    &base * &multiplicity
-                } else {
-                    base.clone()
-                };
-                forest.push(build_tree(
-                    data.samples.view(),
-                    data.measures.column(j),
-                    weights.view(),
-                    &self.options.tree,
-                    &mut rng,
-                )?);
-            }
+                    forest
+                }
+                // Without feature subsampling, a build draws nothing. Draw all bootstraps first, in tree order,
+                // so the shared stream keeps its serial order; then the builds are independent.
+                ForestStreams::Shared => {
+                    let all_weights: Vec<Array1<f64>> = (0..tree_count)
+                        .map(|_| bootstrap_weights(&base, &active, bootstrap, &mut rng))
+                        .collect();
+                    try_map_ordered(workers, &all_weights, |_, weights| {
+                        build_tree(samples, target, weights.view(), tree, None)
+                    })?
+                }
+                // Every tree draws from its own stream, so the trees are independent.
+                ForestStreams::PerTree => {
+                    let indices: Vec<usize> = (0..tree_count).collect();
+                    try_map_ordered(workers, &indices, |t, _| {
+                        let mut stream = item_stream(seed, (j * tree_count + t) as u64);
+                        let weights = bootstrap_weights(&base, &active, bootstrap, &mut stream);
+                        build_tree(samples, target, weights.view(), tree, Some(&mut stream))
+                    })?
+                }
+            };
             forests.push(forest);
         }
         self.forests = forests;
         self.data = Some(data);
         Ok(())
     }
+}
+
+/// Return the training weights of one forest tree: the base weights times bootstrap row multiplicities.
+///
+/// Inputs: the normalized base weights, the rows with positive base weight, the bootstrap flag, and the generator.
+/// With `bootstrap`, the tree draws `active.len()` rows uniformly with replacement from the active rows, and each
+/// weight is its base weight times the number of draws of its row. Without `bootstrap`, it returns the base weights
+/// and draws nothing.
+fn bootstrap_weights(
+    base: &Array1<f64>,
+    active: &[usize],
+    bootstrap: bool,
+    rng: &mut ChaCha8Rng,
+) -> Array1<f64> {
+    if !bootstrap {
+        return base.clone();
+    }
+    let mut multiplicity = Array1::<f64>::zeros(base.len());
+    for _ in 0..active.len() {
+        multiplicity[active[rng.random_range(0..active.len())]] += 1.0;
+    }
+    base * &multiplicity
 }
 
 impl SurrogateModel for EnsembleTreeSurrogate {
@@ -373,8 +466,9 @@ fn best_feature_split(
 /// Grow a tree with an explicit node stack. This avoids recursion limits for deep unpruned trees.
 ///
 /// Inputs: finite rows, one target column, nonnegative weights (zero-weight rows are left out), the options,
-/// and the generator that proposes features when `maximum_features` is set. Output: the fitted tree, or a
-/// numerical error when the weighted moments overflow.
+/// and the generator that proposes features when `maximum_features` is set. Without feature subsampling, the tree
+/// draws no random numbers, and the generator can be None. Output: the fitted tree, a numerical error when the
+/// weighted moments overflow, or an input error when feature subsampling has no generator.
 ///
 /// Each node sorts its rows by every proposed feature and scans the cuts of each sorted list.
 /// Without feature subsampling, every node uses every feature. The tree then sorts the root rows once per feature
@@ -389,7 +483,7 @@ fn build_tree(
     target: ArrayView1<'_, f64>,
     weights: ArrayView1<'_, f64>,
     options: &RegressionTreeOptions,
-    rng: &mut ChaCha8Rng,
+    mut rng: Option<&mut ChaCha8Rng>,
 ) -> Result<RegressionTree> {
     // The node rows stay in increasing row order, so the node moments add the rows in that order.
     let mut row_list: Vec<usize> = (0..samples.nrows()).filter(|&i| weights[i] > 0.0).collect();
@@ -448,6 +542,11 @@ fn build_tree(
         } else {
             let mut features: Vec<usize> = (0..samples.ncols()).collect();
             if let Some(count) = options.maximum_features {
+                let Some(rng) = rng.as_deref_mut() else {
+                    return Err(DesignOptError::InvalidInput(
+                        "tree feature subsampling needs a random stream".into(),
+                    ));
+                };
                 features.shuffle(rng);
                 features.truncate(count);
             }

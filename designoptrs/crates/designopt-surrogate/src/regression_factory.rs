@@ -13,6 +13,7 @@ use crate::{
     RegressionTreeSurrogate, SupportVectorRegressionOptions, SupportVectorSurrogate,
     SurrogateModel, TrainableModel, TrainingData,
 };
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, SeedableRng};
@@ -68,6 +69,14 @@ pub struct RegressionFactoryOptions {
     /// test other settings on the new data. The kept setting can lag behind the data, so the model can be worse.
     /// Such a fit reports `reused_selection = true`, no validation fits, and no selected validation error.
     pub search_interval: usize,
+    /// Threads for the validation fits of the candidates of each output. Default: one, the serial search.
+    ///
+    /// With more workers, several candidates fit their validation folds at the same time. The losses, the selection,
+    /// every count, and the first error do not depend on the worker count: the candidates are drawn before the
+    /// fits, each candidate model owns its seed, and the losses are compared in candidate order.
+    /// Each running candidate holds its own fold models. Set `workers` at one level only: a candidate whose own
+    /// options also ask for several workers, such as an ensemble, multiplies the thread count.
+    pub workers: WorkerCount,
 }
 
 impl Default for RegressionFactoryOptions {
@@ -80,6 +89,7 @@ impl Default for RegressionFactoryOptions {
             seed: 0,
             retain_history: false,
             search_interval: 1,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -437,47 +447,19 @@ impl RegressionFactorySurrogate {
             let mut trials = self.options.retain_history.then(Vec::new);
             let mut validation_fits = 0;
             if !one_fit {
-                for (index, candidate) in candidates.iter().enumerate() {
-                    let mut loss = 0.0;
-                    for ((validation, fold), y) in folds.iter().zip(&fold_data).zip(&fold_responses)
-                    {
-                        let mut model = construct(candidate);
-                        validation_fits += 1;
-                        model.model_mut().fit_weighted(
-                            fold.samples.view(),
-                            y.view(),
-                            fold.weights.as_ref().map(|w| w.view()),
-                        )?;
-                        let values = model.model().predict(fold.validation_samples.view())?;
-                        if values.mean.dim() != (validation.len(), 1)
-                            || !values.mean.iter().all(|v| v.is_finite())
-                        {
-                            return Err(DesignOptError::Numerical(
-                                "factory held-out predictions must be finite scalar rows".into(),
-                            ));
-                        }
-                        let fold_loss = validation
-                            .iter()
-                            .enumerate()
-                            .map(|(local, &row)| {
-                                (response[[row, 0]] - values.mean[[local, 0]]).powi(2)
-                            })
-                            .sum::<f64>()
-                            / validation.len() as f64;
-                        if !fold_loss.is_finite() {
-                            return Err(DesignOptError::Numerical(
-                                "regression factory validation MSE is not finite".into(),
-                            ));
-                        }
-                        loss += fold_loss;
-                    }
-                    // SearchCV gives every fold equal weight, including unequal fold sizes.
-                    loss /= folds.len() as f64;
-                    if !loss.is_finite() {
-                        return Err(DesignOptError::Numerical(
-                            "regression factory validation MSE is not finite".into(),
-                        ));
-                    }
+                // Each candidate fits fresh models on the fixed fold arrays and owns its seed, so the candidates are
+                // independent. The first error in candidate order is the error of the serial search.
+                let losses = try_map_ordered(self.options.workers, &candidates, |_, candidate| {
+                    validation_loss(
+                        candidate,
+                        &folds,
+                        &fold_data,
+                        &fold_responses,
+                        response.view(),
+                    )
+                })?;
+                for (index, (candidate, loss)) in candidates.iter().zip(losses).enumerate() {
+                    validation_fits += folds.len();
                     if loss < best {
                         selected = index;
                         best = loss;
@@ -678,6 +660,59 @@ fn integer_log_uniform(rng: &mut ChaCha8Rng, lower: usize, upper: usize) -> usiz
     log_uniform(rng, lower as f64, upper as f64 + 1.0)
         .floor()
         .min(upper as f64) as usize
+}
+
+/// Fit one candidate on every training fold and return the mean of its held-out mean squared errors (MSE).
+///
+/// Inputs: one complete candidate, the validation rows of each fold, the fold arrays, the training responses of each
+/// fold, and the response column of all retained rows. Output: the arithmetic mean of the fold MSE values in
+/// original response units, or the first error in fold order: a fit or prediction error, a malformed or nonfinite
+/// held-out prediction, or a nonfinite loss.
+///
+/// SearchCV gives every fold equal weight, including unequal fold sizes. The function builds fresh models and reads
+/// only its inputs, so candidates can run at the same time.
+fn validation_loss(
+    candidate: &RegressionFactoryFamily,
+    folds: &[Vec<usize>],
+    fold_data: &[FoldRows],
+    fold_responses: &[Array2<f64>],
+    response: ArrayView2<'_, f64>,
+) -> Result<f64> {
+    let mut loss = 0.0;
+    for ((validation, fold), y) in folds.iter().zip(fold_data).zip(fold_responses) {
+        let mut model = construct(candidate);
+        model.model_mut().fit_weighted(
+            fold.samples.view(),
+            y.view(),
+            fold.weights.as_ref().map(|w| w.view()),
+        )?;
+        let values = model.model().predict(fold.validation_samples.view())?;
+        if values.mean.dim() != (validation.len(), 1) || !values.mean.iter().all(|v| v.is_finite())
+        {
+            return Err(DesignOptError::Numerical(
+                "factory held-out predictions must be finite scalar rows".into(),
+            ));
+        }
+        let fold_loss = validation
+            .iter()
+            .enumerate()
+            .map(|(local, &row)| (response[[row, 0]] - values.mean[[local, 0]]).powi(2))
+            .sum::<f64>()
+            / validation.len() as f64;
+        if !fold_loss.is_finite() {
+            return Err(DesignOptError::Numerical(
+                "regression factory validation MSE is not finite".into(),
+            ));
+        }
+        loss += fold_loss;
+    }
+    loss /= folds.len() as f64;
+    if !loss.is_finite() {
+        return Err(DesignOptError::Numerical(
+            "regression factory validation MSE is not finite".into(),
+        ));
+    }
+    Ok(loss)
 }
 
 /// Training rows, their designs and weights, and the validation designs of one validation fold.

@@ -6,10 +6,12 @@ use crate::protocol::validate_weights;
 use crate::{
     Prediction, RegressionMetrics, SurrogateModel, TrainableModel, TrainingData, regression_metrics,
 };
+use designopt_core::parallel::{WorkerCount, map_ordered, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
+use std::borrow::Cow;
 use std::time::Instant;
 
 /// Cross-validation controls. One held-out prediction is produced for every accepted finite row.
@@ -37,6 +39,13 @@ pub struct CrossValidationOptions {
     /// only when every fold model reports the same count; otherwise the adjusted R-squared is unavailable.
     /// Model selection always fits the selected candidate on all rows, so it rejects false with an input error.
     pub refit_all_rows: bool,
+    /// Threads for the model fits. Default: one, every fit on the calling thread in the serial order.
+    ///
+    /// `cross_validate` and `select_model` call `FnMut` factories, which only the calling thread can call. They
+    /// reject more than one worker with an input error. `cross_validate_parallel` and `select_model_parallel` take
+    /// `Fn + Sync` factories and fit on `workers` threads. Their results, counts, and first errors do not depend
+    /// on the worker count. Each running fit holds its own model and fold arrays.
+    pub workers: WorkerCount,
 }
 
 impl Default for CrossValidationOptions {
@@ -50,6 +59,7 @@ impl Default for CrossValidationOptions {
             diagnostic_weights: None,
             retain_folds: true,
             refit_all_rows: true,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -99,6 +109,8 @@ pub struct CrossValidationResult<M> {
 /// Scoring always uses `options.diagnostic_weights`. A fold with no positive diagnostic weight has no metrics.
 /// Input filtering happens once before partitioning, so paired data, groups, and weights remain aligned.
 /// Fit errors propagate. No unsupported matrix is converted into a vector or ignored.
+/// The fits run on the calling thread in fold order, so `options.workers` must be one; more workers return an
+/// input error. [`cross_validate_parallel`] runs the same validation with a `Fn + Sync` factory on several threads.
 pub fn cross_validate<M, F>(
     mut factory: F,
     samples: ArrayView2<'_, f64>,
@@ -109,38 +121,123 @@ where
     M: TrainableModel,
     F: FnMut() -> M,
 {
-    let start = Instant::now();
-    let data = TrainingData::from_arrays(
-        samples,
-        measures,
-        options.diagnostic_weights.as_ref().map(|w| w.view()),
-    )?;
-    let groups = validation_groups(&data, samples.nrows(), options)?;
-    let mut predictions = Array2::zeros(data.measures.dim());
-    let mut fold_metrics = Vec::new();
-    let mut records = options.retain_folds.then(Vec::new);
-    let mut labels = groups.clone();
-    labels.sort_unstable();
-    labels.dedup();
-    let training_weights = prepare_training_weights(&data, samples.nrows(), options)?;
-    let mut fold_index = vec![0; data.samples.nrows()];
-    let mut model_fits = 0;
-    // Predictor count of every fold model, for the overall metrics when no all-rows model is fitted.
-    let mut fold_predictors = Vec::with_capacity(labels.len());
-    for (fold, label) in labels.iter().enumerate() {
-        let training: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] != *label).collect();
-        let validation: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] == *label).collect();
+    require_one_worker(options.workers, "cross_validate", "cross_validate_parallel")?;
+    run_cross_validation(samples, measures, options, |setup, fits| {
+        fits.iter().map(|&fit| setup.fit(fit, factory())).collect()
+    })
+}
+
+/// Run [`cross_validate`] with a factory that several threads can call, on `options.workers` threads.
+///
+/// Inputs and outputs are those of [`cross_validate`]. The factory must create an independent unfitted model for
+/// each call, and the models must be able to move to the calling thread (`Send`). Every fold fit and the final fit
+/// use fixed row sets and fresh models, so the fits are independent. The result keeps the fold order, and the first
+/// error in fold order is returned, so results, counts, and errors do not depend on the worker count.
+/// After an error, fits that already started finish, and their results are dropped.
+pub fn cross_validate_parallel<M, F>(
+    factory: F,
+    samples: ArrayView2<'_, f64>,
+    measures: ArrayView2<'_, f64>,
+    options: &CrossValidationOptions,
+) -> Result<CrossValidationResult<M>>
+where
+    M: TrainableModel + Send,
+    F: Fn() -> M + Sync,
+{
+    run_cross_validation(samples, measures, options, |setup, fits| {
+        try_map_ordered(options.workers, fits, |_, &fit| setup.fit(fit, factory()))
+    })
+}
+
+/// Return an input error when a serial validation entry receives more than one worker.
+/// Inputs: the worker count, the name of the serial function, and the name of its parallel form.
+fn require_one_worker(workers: WorkerCount, serial: &str, parallel: &str) -> Result<()> {
+    if workers.is_serial() {
+        return Ok(());
+    }
+    Err(DesignOptError::InvalidInput(format!(
+        "{serial} calls its FnMut factories on the calling thread: use {parallel} with Fn + Sync factories for more than one worker"
+    )))
+}
+
+/// One model fit of a cross-validation: a held-out fold, or the final fit on all accepted rows.
+#[derive(Debug, Clone, Copy)]
+enum ValidationFit {
+    /// The index of a fold in the sorted group labels.
+    Fold(usize),
+    AllRows,
+}
+
+/// The outcome of one cross-validation fit.
+enum FittedValidation<M> {
+    /// The held-out evidence of a fold, and its model when the folds are retained.
+    /// The evidence is boxed because its arrays make it much larger than a model handle.
+    Fold {
+        fold: usize,
+        evidence: Box<HeldOutFold>,
+        model: Option<M>,
+    },
+    /// The model fitted on all accepted rows.
+    AllRows(M),
+}
+
+/// Held-out evidence of one fold fit. Row indices refer to accepted finite rows.
+struct HeldOutFold {
+    training: Vec<usize>,
+    validation: Vec<usize>,
+    prediction: Prediction,
+    metrics: Option<RegressionMetrics>,
+    /// Predictor count of the fold model, for the overall metrics when no all-rows model is fitted.
+    predictors: Option<usize>,
+}
+
+/// Accepted rows, their group labels, and the fitting weights that every fit of one cross-validation shares.
+struct CrossValidationSetup {
+    data: TrainingData,
+    /// Group label of every accepted row.
+    groups: Vec<usize>,
+    /// Sorted distinct group labels. Fold `k` withholds the rows of label `labels[k]`.
+    labels: Vec<usize>,
+    training_weights: Option<ValidationTrainingWeights>,
+    /// Keep the fold models in the result. Otherwise each fold model is dropped right after its fold.
+    retain_folds: bool,
+}
+
+impl CrossValidationSetup {
+    /// Fit `model` for one validation fit and return its outcome.
+    ///
+    /// Inputs: the fit and a fresh unfitted model. Output: the outcome, or the first error of the fit, the
+    /// prediction, its shape check, or the fold metrics. A fold fit withholds the rows of its group label and
+    /// predicts them. Its metrics are unavailable when every validation row has zero diagnostic weight.
+    /// The all-rows fit uses every accepted row and the complete fitting weights.
+    fn fit<M: TrainableModel>(
+        &self,
+        fit: ValidationFit,
+        mut model: M,
+    ) -> Result<FittedValidation<M>> {
+        let data = &self.data;
+        let ValidationFit::Fold(fold) = fit else {
+            fit_validation_model(
+                &mut model,
+                data.samples.view(),
+                data.measures.view(),
+                self.training_weights.as_ref(),
+            )?;
+            return Ok(FittedValidation::AllRows(model));
+        };
+        let label = self.labels[fold];
+        let groups = &self.groups;
+        let training: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] != label).collect();
+        let validation: Vec<usize> = (0..groups.len()).filter(|&i| groups[i] == label).collect();
         let x_train = data.samples.select(Axis(0), &training);
         let y_train = data.measures.select(Axis(0), &training);
         let x_test = data.samples.select(Axis(0), &validation);
         let y_test = data.measures.select(Axis(0), &validation);
-        let train_weight = subset_training_weights(training_weights.as_ref(), &training);
+        let train_weight = subset_training_weights(self.training_weights.as_ref(), &training);
         let test_weight = data
             .sample_weights
             .as_ref()
             .map(|w| w.select(Axis(0), &validation));
-        let mut model = factory();
-        model_fits += 1;
         fit_validation_model(
             &mut model,
             x_train.view(),
@@ -149,12 +246,6 @@ where
         )?;
         let prediction = model.predict(x_test.view())?;
         validate_prediction_width(&prediction, validation.len(), data.measures.ncols())?;
-        for (i, &original) in validation.iter().enumerate() {
-            predictions
-                .row_mut(original)
-                .assign(&prediction.mean.row(i));
-            fold_index[original] = fold;
-        }
         let metrics = if test_weight
             .as_ref()
             .is_some_and(|w| !w.iter().any(|&v| v > 0.0))
@@ -168,32 +259,97 @@ where
                 model.n_predictors(),
             )?)
         };
-        fold_metrics.push(metrics.clone());
-        fold_predictors.push(model.n_predictors());
-        if let Some(records) = &mut records {
-            records.push(CrossValidationFold {
-                training_indices: training,
-                validation_indices: validation,
-                predictions: prediction,
+        Ok(FittedValidation::Fold {
+            fold,
+            evidence: Box::new(HeldOutFold {
+                training,
+                validation,
+                prediction,
                 metrics,
+                predictors: model.n_predictors(),
+            }),
+            model: self.retain_folds.then_some(model),
+        })
+    }
+}
+
+/// Prepare a cross-validation, run its fits with `run_fits`, and assemble the result in fold order.
+///
+/// Inputs: the paired arrays, the options, and `run_fits`, which receives the setup and the ordered fits (every
+/// fold, then the optional all-rows fit) and returns one fitted model per fit in the same order, or the first
+/// error in that order. Output: the cross-validation result of [`cross_validate`].
+fn run_cross_validation<M, R>(
+    samples: ArrayView2<'_, f64>,
+    measures: ArrayView2<'_, f64>,
+    options: &CrossValidationOptions,
+    run_fits: R,
+) -> Result<CrossValidationResult<M>>
+where
+    M: TrainableModel,
+    R: FnOnce(&CrossValidationSetup, &[ValidationFit]) -> Result<Vec<FittedValidation<M>>>,
+{
+    let start = Instant::now();
+    let data = TrainingData::from_arrays(
+        samples,
+        measures,
+        options.diagnostic_weights.as_ref().map(|w| w.view()),
+    )?;
+    let groups = validation_groups(&data, samples.nrows(), options)?;
+    let mut labels = groups.clone();
+    labels.sort_unstable();
+    labels.dedup();
+    let training_weights = prepare_training_weights(&data, samples.nrows(), options)?;
+    let setup = CrossValidationSetup {
+        data,
+        groups,
+        labels,
+        training_weights,
+        retain_folds: options.retain_folds,
+    };
+    // The final all-rows fit is optional. Its only use in the metrics is the adjusted R-squared predictor count.
+    let mut fits: Vec<ValidationFit> = (0..setup.labels.len()).map(ValidationFit::Fold).collect();
+    if options.refit_all_rows {
+        fits.push(ValidationFit::AllRows);
+    }
+    let fitted = run_fits(&setup, &fits)?;
+    let data = setup.data;
+    let mut predictions = Array2::zeros(data.measures.dim());
+    let mut fold_metrics = Vec::with_capacity(setup.labels.len());
+    let mut records = options.retain_folds.then(Vec::new);
+    let mut fold_index = vec![0; data.samples.nrows()];
+    // Predictor count of every fold model, for the overall metrics when no all-rows model is fitted.
+    let mut fold_predictors = Vec::with_capacity(setup.labels.len());
+    let mut model = None;
+    for outcome in fitted {
+        let (fold, evidence, fold_model) = match outcome {
+            FittedValidation::AllRows(fitted) => {
+                model = Some(fitted);
+                continue;
+            }
+            FittedValidation::Fold {
+                fold,
+                evidence,
                 model,
+            } => (fold, evidence, model),
+        };
+        for (i, &original) in evidence.validation.iter().enumerate() {
+            predictions
+                .row_mut(original)
+                .assign(&evidence.prediction.mean.row(i));
+            fold_index[original] = fold;
+        }
+        fold_metrics.push(evidence.metrics.clone());
+        fold_predictors.push(evidence.predictors);
+        if let (Some(records), Some(fold_model)) = (&mut records, fold_model) {
+            records.push(CrossValidationFold {
+                training_indices: evidence.training,
+                validation_indices: evidence.validation,
+                predictions: evidence.prediction,
+                metrics: evidence.metrics,
+                model: fold_model,
             });
         }
     }
-    // The final all-rows fit is optional. Its only use in the metrics is the adjusted R-squared predictor count.
-    let model = if options.refit_all_rows {
-        let mut model = factory();
-        model_fits += 1;
-        fit_validation_model(
-            &mut model,
-            data.samples.view(),
-            data.measures.view(),
-            training_weights.as_ref(),
-        )?;
-        Some(model)
-    } else {
-        None
-    };
     let n_predictors = match &model {
         Some(model) => model.n_predictors(),
         None => common_predictor_count(&fold_predictors),
@@ -213,7 +369,7 @@ where
         model,
         fold_metrics,
         folds: records,
-        model_fits,
+        model_fits: fits.len(),
         elapsed_seconds: start.elapsed().as_secs_f64(),
     })
 }
@@ -240,6 +396,28 @@ impl ModelCandidate {
     pub fn new(
         name: impl Into<String>,
         factory: impl FnMut() -> Box<dyn SurrogateModel> + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            factory: Box::new(factory),
+        }
+    }
+}
+
+/// A named fresh-model factory that several threads can call, for [`select_model_parallel`].
+///
+/// Each call must return an independent unfitted model. A validation fit creates, fits, and drops its model on one
+/// worker thread, so the model itself need not move between threads.
+pub struct ParallelModelCandidate {
+    pub name: String,
+    pub factory: Box<dyn Fn() -> Box<dyn SurrogateModel> + Sync>,
+}
+
+impl ParallelModelCandidate {
+    /// Name a factory that several threads can call and that returns independent native surrogate instances.
+    pub fn new(
+        name: impl Into<String>,
+        factory: impl Fn() -> Box<dyn SurrogateModel> + Sync + 'static,
     ) -> Self {
         Self {
             name: name.into(),
@@ -403,6 +581,8 @@ pub type ModelSelectionLoss<'a> = dyn for<'truth, 'prediction> FnMut(
 /// Numerical failures exclude candidates with evidence. Configuration errors and callback errors propagate.
 /// Callback errors and nonfinite scalar losses are input/callback failures, not failed-model scores.
 /// `options.validation.refit_all_rows` must stay true, because the result always holds the all-rows model.
+/// The fits run on the calling thread in candidate and fold order, so `options.validation.workers` must be one;
+/// more workers return an input error. [`select_model_parallel`] runs the same selection on several threads.
 pub fn select_model(
     candidates: &mut [ModelCandidate],
     samples: ArrayView2<'_, f64>,
@@ -411,169 +591,308 @@ pub fn select_model(
     mut loss: Option<&mut ModelSelectionLoss<'_>>,
 ) -> Result<ModelSelectionResult> {
     let start = Instant::now();
-    if candidates.is_empty() {
-        return Err(DesignOptError::InvalidInput(
-            "model selection requires at least one candidate".into(),
-        ));
-    }
-    if !options.validation.refit_all_rows {
-        return Err(DesignOptError::InvalidInput(
-            "model selection fits the selected candidate on all rows: keep validation.refit_all_rows true"
-                .into(),
-        ));
-    }
-    if loss.is_some()
-        && (options.output_weights.is_some() || options.validation.diagnostic_weights.is_some())
-    {
-        return Err(DesignOptError::InvalidInput(
-            "a custom selection loss owns its weighting: unset output_weights and diagnostic_weights"
-                .into(),
-        ));
-    }
-    let data = TrainingData::from_arrays(
-        samples,
-        measures,
-        options
-            .validation
-            .diagnostic_weights
-            .as_ref()
-            .map(|w| w.view()),
+    require_one_worker(
+        options.validation.workers,
+        "select_model",
+        "select_model_parallel",
     )?;
-    let plan = options.plan.as_ref();
-    if let Some(plan) = plan {
-        if options.validation.partition.is_some() {
+    let setup = SelectionSetup::new(candidates.len(), samples, measures, options, &mut loss)?;
+    let (names, mut factories): (Vec<&str>, Vec<_>) = candidates
+        .iter_mut()
+        .map(|candidate| (candidate.name.as_str(), &mut candidate.factory))
+        .unzip();
+    // Fit each fold of a candidate when the selection reaches it, in candidate and fold order.
+    let plan = setup.plan.as_ref();
+    let ranking = setup.rank(&names, options, loss, |candidate, fold| {
+        let mut model = (factories[candidate])();
+        setup.held_out(&plan.folds()[fold], &mut model)
+    })?;
+    let model = setup.final_fit((factories[ranking.selected_index])())?;
+    Ok(ranking.finish(model, start))
+}
+
+/// Run [`select_model`] with factories that several threads can call, on `options.validation.workers` threads.
+///
+/// Inputs and outputs are those of [`select_model`]. Every candidate and fold uses fixed row sets and a fresh model,
+/// so all `candidates * folds` held-out fits are independent and run first. The selection then applies them in
+/// candidate and fold order on the calling thread, as the serial selection does: it stops a candidate at its first
+/// numerical failure, returns the first other error, and calls the custom `loss` once per complete candidate.
+/// The scores, the selection, `model_fits`, and the errors therefore do not depend on the worker count.
+///
+/// Tradeoff: a fit after the stop of a candidate or after an error also runs. Its result is dropped and not counted
+/// in `model_fits`. The loss callback runs after all held-out fits, not between candidates.
+pub fn select_model_parallel(
+    candidates: &[ParallelModelCandidate],
+    samples: ArrayView2<'_, f64>,
+    measures: ArrayView2<'_, f64>,
+    options: &ModelSelectionOptions,
+    mut loss: Option<&mut ModelSelectionLoss<'_>>,
+) -> Result<ModelSelectionResult> {
+    let start = Instant::now();
+    let setup = SelectionSetup::new(candidates.len(), samples, measures, options, &mut loss)?;
+    let names: Vec<&str> = candidates
+        .iter()
+        .map(|candidate| candidate.name.as_str())
+        .collect();
+    let plan = setup.plan.as_ref();
+    let folds = plan.folds().len();
+    let pairs: Vec<(usize, usize)> = (0..candidates.len())
+        .flat_map(|candidate| (0..folds).map(move |fold| (candidate, fold)))
+        .collect();
+    // Each (candidate, fold) fit uses its own fresh model and fixed rows, so the fits are independent.
+    let mut held_out: Vec<Option<Result<Prediction>>> = map_ordered(
+        options.validation.workers,
+        &pairs,
+        |_, &(candidate, fold)| {
+            let mut model = (candidates[candidate].factory)();
+            Some(setup.held_out(&plan.folds()[fold], &mut model))
+        },
+    );
+    let ranking = setup.rank(&names, options, loss, |candidate, fold| {
+        held_out[candidate * folds + fold]
+            .take()
+            .expect("the selection reads each held-out fit once")
+    })?;
+    let model = setup.final_fit((candidates[ranking.selected_index].factory)())?;
+    Ok(ranking.finish(model, start))
+}
+
+/// Accepted rows, the fold plan, and the fitting weights that every candidate of one selection shares.
+struct SelectionSetup<'a> {
+    data: TrainingData,
+    /// The explicit plan of the options, or the default plan of their validation groups.
+    plan: Cow<'a, ValidationPlan>,
+    training_weights: Option<ValidationTrainingWeights>,
+}
+
+/// Candidate scores, the selected candidate, and the fit count of a selection before its final fit.
+struct SelectionRanking {
+    scores: Vec<ModelSelectionScore>,
+    selected_index: usize,
+    model_fits: usize,
+}
+
+impl SelectionRanking {
+    /// Add the final fit to the count and return the selection result with its elapsed time since `start`.
+    fn finish(self, model: Box<dyn SurrogateModel>, start: Instant) -> ModelSelectionResult {
+        ModelSelectionResult {
+            model,
+            selected_index: self.selected_index,
+            scores: self.scores,
+            model_fits: self.model_fits + 1,
+            elapsed_seconds: start.elapsed().as_secs_f64(),
+        }
+    }
+}
+
+impl<'a> SelectionSetup<'a> {
+    /// Check the selection inputs, filter the rows, build the plan and the fitting weights, and preflight `loss`.
+    ///
+    /// Inputs: the candidate count, the paired arrays, the options, and the optional custom loss. Output: the setup,
+    /// or the first input error in the documented order of [`select_model`]. No model is fitted.
+    fn new(
+        candidates: usize,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+        options: &'a ModelSelectionOptions,
+        loss: &mut Option<&mut ModelSelectionLoss<'_>>,
+    ) -> Result<Self> {
+        if candidates == 0 {
             return Err(DesignOptError::InvalidInput(
-                "explicit validation plan and validation.partition are mutually exclusive".into(),
+                "model selection requires at least one candidate".into(),
             ));
         }
-        if plan.observation_count() != data.samples.nrows() {
+        if !options.validation.refit_all_rows {
             return Err(DesignOptError::InvalidInput(
-                "validation plan observation count must match accepted finite rows".into(),
+                "model selection fits the selected candidate on all rows: keep validation.refit_all_rows true"
+                    .into(),
             ));
         }
-    }
-    if let Some(w) = &options.output_weights {
-        validate_weights(w.view(), data.measures.ncols())?;
-    }
-    let default_plan = if plan.is_none() {
-        let groups = validation_groups(&data, samples.nrows(), &options.validation)?;
-        let mut labels = groups.clone();
-        labels.sort_unstable();
-        labels.dedup();
-        Some(ValidationPlan::new(
-            data.samples.nrows(),
-            labels
-                .iter()
-                .map(|label| ValidationSplit {
-                    training_indices: (0..groups.len())
-                        .filter(|&row| groups[row] != *label)
-                        .collect(),
-                    validation_indices: (0..groups.len())
-                        .filter(|&row| groups[row] == *label)
-                        .collect(),
-                })
-                .collect(),
-        )?)
-    } else {
-        None
-    };
-    let plan = plan
-        .or(default_plan.as_ref())
-        .expect("one validated plan exists");
-    let training_weights = prepare_training_weights(&data, samples.nrows(), &options.validation)?;
-    if let Some(scorer) = loss.as_mut() {
-        finite_selection_loss(scorer(data.measures.view(), data.measures.view())?)?;
-    }
-    let mut scores = Vec::new();
-    let mut best: Option<(usize, f64)> = None;
-    let mut model_fits = 0;
-    for (index, candidate) in candidates.iter_mut().enumerate() {
-        let mut predicted = Array2::from_elem(data.measures.dim(), f64::NAN);
-        let mut failure = None;
-        for split in plan.folds() {
-            let train = &split.training_indices;
-            let test = &split.validation_indices;
-            let x = data.samples.select(Axis(0), train);
-            let y = data.measures.select(Axis(0), train);
-            let weights = subset_training_weights(training_weights.as_ref(), train);
-            let mut model = (candidate.factory)();
-            model_fits += 1;
-            let attempt = fit_validation_model(&mut model, x.view(), y.view(), weights.as_ref())
-                .and_then(|()| model.predict(data.samples.select(Axis(0), test).view()))
-                .and_then(|prediction| {
-                    validate_prediction_width(&prediction, test.len(), data.measures.ncols())?;
-                    Ok(prediction)
-                });
-            match attempt {
-                Ok(p) => {
-                    for (i, &row) in test.iter().enumerate() {
-                        predicted.row_mut(row).assign(&p.mean.row(i));
-                    }
-                }
-                Err(error @ DesignOptError::Numerical(_)) => {
-                    failure = Some(error.to_string());
-                    break;
-                }
-                Err(error) => return Err(error),
+        if loss.is_some()
+            && (options.output_weights.is_some() || options.validation.diagnostic_weights.is_some())
+        {
+            return Err(DesignOptError::InvalidInput(
+                "a custom selection loss owns its weighting: unset output_weights and diagnostic_weights"
+                    .into(),
+            ));
+        }
+        let data = TrainingData::from_arrays(
+            samples,
+            measures,
+            options
+                .validation
+                .diagnostic_weights
+                .as_ref()
+                .map(|w| w.view()),
+        )?;
+        if let Some(plan) = &options.plan {
+            if options.validation.partition.is_some() {
+                return Err(DesignOptError::InvalidInput(
+                    "explicit validation plan and validation.partition are mutually exclusive"
+                        .into(),
+                ));
+            }
+            if plan.observation_count() != data.samples.nrows() {
+                return Err(DesignOptError::InvalidInput(
+                    "validation plan observation count must match accepted finite rows".into(),
+                ));
             }
         }
-        let loss = if failure.is_none() {
-            if let Some(scorer) = loss.as_mut() {
-                // Callback failures describe the scoring collaborator, so never exclude them as a bad model.
-                Some(finite_selection_loss(scorer(
-                    data.measures.view(),
-                    predicted.view(),
-                )?)?)
-            } else {
-                match weighted_mse(
-                    data.measures.view(),
-                    predicted.view(),
-                    data.sample_weights.as_ref().map(|w| w.view()),
-                    options.output_weights.as_ref().map(|w| w.view()),
-                ) {
-                    Ok(loss) => Some(loss),
+        if let Some(w) = &options.output_weights {
+            validate_weights(w.view(), data.measures.ncols())?;
+        }
+        let plan = match &options.plan {
+            Some(plan) => Cow::Borrowed(plan),
+            None => {
+                let groups = validation_groups(&data, samples.nrows(), &options.validation)?;
+                let mut labels = groups.clone();
+                labels.sort_unstable();
+                labels.dedup();
+                Cow::Owned(ValidationPlan::new(
+                    data.samples.nrows(),
+                    labels
+                        .iter()
+                        .map(|label| ValidationSplit {
+                            training_indices: (0..groups.len())
+                                .filter(|&row| groups[row] != *label)
+                                .collect(),
+                            validation_indices: (0..groups.len())
+                                .filter(|&row| groups[row] == *label)
+                                .collect(),
+                        })
+                        .collect(),
+                )?)
+            }
+        };
+        let training_weights =
+            prepare_training_weights(&data, samples.nrows(), &options.validation)?;
+        if let Some(scorer) = loss.as_mut() {
+            finite_selection_loss(scorer(data.measures.view(), data.measures.view())?)?;
+        }
+        Ok(Self {
+            data,
+            plan,
+            training_weights,
+        })
+    }
+
+    /// Fit `model` on the training rows of one split and predict its validation rows.
+    ///
+    /// Inputs: one split of the plan and a fresh unfitted model. Output: the held-out prediction, or the first error
+    /// of the fit, the prediction, or its shape check. The function reads only the setup, so fits can run at once.
+    fn held_out<M: TrainableModel + ?Sized>(
+        &self,
+        split: &ValidationSplit,
+        model: &mut M,
+    ) -> Result<Prediction> {
+        let data = &self.data;
+        let train = &split.training_indices;
+        let test = &split.validation_indices;
+        let x = data.samples.select(Axis(0), train);
+        let y = data.measures.select(Axis(0), train);
+        let weights = subset_training_weights(self.training_weights.as_ref(), train);
+        fit_validation_model(model, x.view(), y.view(), weights.as_ref())?;
+        let prediction = model.predict(data.samples.select(Axis(0), test).view())?;
+        validate_prediction_width(&prediction, test.len(), data.measures.ncols())?;
+        Ok(prediction)
+    }
+
+    /// Score every candidate in candidate order and select the first lowest loss.
+    ///
+    /// Inputs: the candidate names, the options, the optional custom loss, and `held_out`, which returns the held-out
+    /// prediction of a (candidate, fold) pair. Output: the scores, the selected index, and the validation fit count,
+    /// or the first error in candidate and fold order. A numerical failure stops the folds of its candidate and
+    /// becomes failure evidence. Other errors and every loss-callback error propagate. All candidates failing
+    /// numerically is a numerical error.
+    fn rank(
+        &self,
+        names: &[&str],
+        options: &ModelSelectionOptions,
+        mut loss: Option<&mut ModelSelectionLoss<'_>>,
+        mut held_out: impl FnMut(usize, usize) -> Result<Prediction>,
+    ) -> Result<SelectionRanking> {
+        let data = &self.data;
+        let mut scores = Vec::with_capacity(names.len());
+        let mut best: Option<(usize, f64)> = None;
+        let mut model_fits = 0;
+        for (index, name) in names.iter().enumerate() {
+            let mut predicted = Array2::from_elem(data.measures.dim(), f64::NAN);
+            let mut failure = None;
+            for (fold, split) in self.plan.folds().iter().enumerate() {
+                model_fits += 1;
+                match held_out(index, fold) {
+                    Ok(p) => {
+                        for (i, &row) in split.validation_indices.iter().enumerate() {
+                            predicted.row_mut(row).assign(&p.mean.row(i));
+                        }
+                    }
                     Err(error @ DesignOptError::Numerical(_)) => {
                         failure = Some(error.to_string());
-                        None
+                        break;
                     }
                     Err(error) => return Err(error),
                 }
             }
-        } else {
-            None
-        };
-        if let Some(loss) = loss
-            && best.is_none_or(|(_, previous)| loss < previous)
-        {
-            best = Some((index, loss));
+            let loss = if failure.is_none() {
+                if let Some(scorer) = loss.as_mut() {
+                    // Callback failures describe the scoring collaborator, so never exclude them as a bad model.
+                    Some(finite_selection_loss(scorer(
+                        data.measures.view(),
+                        predicted.view(),
+                    )?)?)
+                } else {
+                    match weighted_mse(
+                        data.measures.view(),
+                        predicted.view(),
+                        data.sample_weights.as_ref().map(|w| w.view()),
+                        options.output_weights.as_ref().map(|w| w.view()),
+                    ) {
+                        Ok(loss) => Some(loss),
+                        Err(error @ DesignOptError::Numerical(_)) => {
+                            failure = Some(error.to_string());
+                            None
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(loss) = loss
+                && best.is_none_or(|(_, previous)| loss < previous)
+            {
+                best = Some((index, loss));
+            }
+            scores.push(ModelSelectionScore {
+                name: (*name).to_owned(),
+                loss,
+                numerical_failure: failure,
+            });
         }
-        scores.push(ModelSelectionScore {
-            name: candidate.name.clone(),
-            loss,
-            numerical_failure: failure,
-        });
+        let (selected_index, _) = best.ok_or_else(|| {
+            DesignOptError::Numerical(format!(
+                "all model-selection candidates failed: {:?}",
+                scores
+            ))
+        })?;
+        Ok(SelectionRanking {
+            scores,
+            selected_index,
+            model_fits,
+        })
     }
-    let (selected_index, _) = best.ok_or_else(|| {
-        DesignOptError::Numerical(format!(
-            "all model-selection candidates failed: {:?}",
-            scores
-        ))
-    })?;
-    let mut model = (candidates[selected_index].factory)();
-    model_fits += 1;
-    fit_validation_model(
-        &mut model,
-        data.samples.view(),
-        data.measures.view(),
-        training_weights.as_ref(),
-    )?;
-    Ok(ModelSelectionResult {
-        model,
-        selected_index,
-        scores,
-        model_fits,
-        elapsed_seconds: start.elapsed().as_secs_f64(),
-    })
+
+    /// Fit the fresh `model` of the selected candidate on every accepted row with the complete fitting weights.
+    /// Output: the fitted model, or its fit error.
+    fn final_fit(&self, mut model: Box<dyn SurrogateModel>) -> Result<Box<dyn SurrogateModel>> {
+        fit_validation_model(
+            &mut model,
+            self.data.samples.view(),
+            self.data.measures.view(),
+            self.training_weights.as_ref(),
+        )?;
+        Ok(model)
+    }
 }
 
 /// Reject a nonfinite callback result before treating it as candidate-selection evidence.

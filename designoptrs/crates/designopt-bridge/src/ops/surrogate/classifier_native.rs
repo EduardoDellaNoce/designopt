@@ -49,6 +49,7 @@ pub(super) fn construct_classifier(
                             settings.allow_nonconvergence = checked_extract(value)?
                         }
                         "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "workers" => settings.workers = super::construct::worker_count(value)?,
                         _ => {
                             return Err(BridgeError::invalid(format!(
                                 "unknown SVM classifier option: {name}"

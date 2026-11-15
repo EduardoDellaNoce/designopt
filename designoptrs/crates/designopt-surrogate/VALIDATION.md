@@ -235,6 +235,26 @@ Native numerical matrix-fit failures exclude candidates with failure evidence an
 Unsupported matrix capability and malformed matrix configurations are explicit input errors, not poor scores.
 The selected final all-data fit is still counted and must succeed before a result is returned.
 
+## Parallel fits
+
+`CrossValidationOptions.workers` sets the number of threads for the model fits. The default is one.
+`cross_validate` and `select_model` call `FnMut` factories, which only the calling thread can call.
+They therefore return an input error for more than one worker, instead of a silent serial run.
+
+`cross_validate_parallel` takes a factory of type `Fn() -> M + Sync` for models that are `Send`.
+It fits every fold and the final all-rows model on `workers` threads, and returns the first error in fold order.
+`select_model_parallel` takes `ParallelModelCandidate` values, whose factories are `Fn + Sync`.
+Each validation model is created, fitted, and dropped on one worker thread, so it need not be `Send`.
+
+Behavior: both forms give the results, counts, and first errors of the serial forms for any worker count.
+Theory: every fit uses fixed row sets and a fresh model, so the fits are independent.
+The selection then applies the held-out fits in candidate and fold order on the calling thread.
+It stops a candidate at its first numerical failure and calls the custom loss once per complete candidate.
+Tradeoff: the parallel selection runs every (candidate, fold) fit first. A fit after a numerical failure of its
+candidate, or after a configuration error, runs although the serial selection skips it.
+Its result is dropped, and `model_fits` does not count it. The loss callback runs after all held-out fits.
+Each running fit holds its own model, so memory grows with the worker count.
+
 ## Focused local checks
 
 Run `cargo test -p designopt-surrogate --test model_selection_policies --offline` for the policy behavior fixtures.

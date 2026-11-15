@@ -377,6 +377,7 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "p_enter" => settings.p_enter = checked_extract(value)?,
                         "p_remove" => settings.p_remove = checked_extract(value)?,
                         "retain_history" => settings.retain_history = checked_extract(value)?,
+                        "workers" => settings.workers = worker_count(value)?,
                         "upper" => {
                             settings.upper = match checked_extract::<String>(value)?.as_str() {
                                 "linear" => StepwiseUpper::Linear,
@@ -421,6 +422,18 @@ pub(crate) fn construct(kind: &str, dictionary: Option<&Value>) -> BridgeResult<
                         "trees" => settings.trees = checked_extract(value)?,
                         "bootstrap" => settings.bootstrap = checked_extract(value)?,
                         "seed" => settings.seed = checked_extract(value)?,
+                        "workers" => settings.workers = worker_count(value)?,
+                        "streams" => {
+                            settings.streams = match checked_extract::<String>(value)?.as_str() {
+                                "shared" => ForestStreams::Shared,
+                                "per-tree" => ForestStreams::PerTree,
+                                _ => {
+                                    return Err(BridgeError::invalid(
+                                        "forest streams must be shared or per-tree",
+                                    ));
+                                }
+                            }
+                        }
                         "tree" => {
                             let dictionary = value;
                             let NativeFamily::Tree(tree) =
@@ -524,6 +537,7 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
                 "seed" => settings.seed = checked_extract(value)?,
                 "retain_history" => settings.retain_history = checked_extract(value)?,
                 "search_interval" => settings.search_interval = checked_extract(value)?,
+                "workers" => settings.workers = worker_count(value)?,
                 "estimator_options" => estimator_options = Some(value.clone()),
                 "candidates" => candidate_options = Some(value),
                 _ => {
@@ -553,6 +567,12 @@ fn regression_factory(dictionary: Option<&Value>) -> BridgeResult<NativeFamily> 
     Ok(NativeFamily::Factory(Box::new(
         RegressionFactorySurrogate::new(settings),
     )))
+}
+
+/// Parse the positive thread count of a native model option named `workers`. Zero is an input error.
+pub(super) fn worker_count(value: &Value) -> BridgeResult<designopt_core::parallel::WorkerCount> {
+    designopt_core::parallel::WorkerCount::new(checked_extract(value)?)
+        .ok_or_else(|| BridgeError::invalid("workers must be a positive thread count"))
 }
 
 /// Parse a native regression kernel without changing kernel-specific numerical restrictions.

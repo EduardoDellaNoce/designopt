@@ -76,6 +76,7 @@ impl PyClassifier {
                                 settings.allow_nonconvergence = checked_extract(&value)?
                             }
                             "retain_history" => settings.retain_history = checked_extract(&value)?,
+                            "workers" => settings.workers = super::surrogate::worker_count(&value)?,
                             _ => {
                                 return Err(PyValueError::new_err(format!(
                                     "unknown SVM classifier option: {name}"

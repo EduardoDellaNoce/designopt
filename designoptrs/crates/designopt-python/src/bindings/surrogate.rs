@@ -3,14 +3,15 @@
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
 use designopt_surrogate::{
-    EnsembleTreeOptions, EnsembleTreeSurrogate, FitFailureAction, GaussianProcessSurrogate,
-    KernelRidgeOptions, KernelRidgeSurrogate, LinearOptions, LinearSurrogate, NeuralActivation,
-    NeuralConnections, NeuralNetworkOptions, NeuralNetworkSurrogate, NonlinearOptions,
-    NonlinearSurrogate, PolynomialOptions, PolynomialSurrogate, Prediction, PredictionModel,
-    RadialBasis, RadialBasisOptions, RadialBasisSurrogate, RadialTail, RegressionKernel,
-    RegressionTreeOptions, RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate,
-    StepwiseUpper, SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel,
-    TrainableModel, TrainingData, UncertaintyKind,
+    EnsembleTreeOptions, EnsembleTreeSurrogate, FitFailureAction, ForestStreams,
+    GaussianProcessSurrogate, KernelRidgeOptions, KernelRidgeSurrogate, LinearOptions,
+    LinearSurrogate, NeuralActivation, NeuralConnections, NeuralNetworkOptions,
+    NeuralNetworkSurrogate, NonlinearOptions, NonlinearSurrogate, PolynomialOptions,
+    PolynomialSurrogate, Prediction, PredictionModel, RadialBasis, RadialBasisOptions,
+    RadialBasisSurrogate, RadialTail, RegressionKernel, RegressionTreeOptions,
+    RegressionTreeSurrogate, StepwiseLinearOptions, StepwiseLinearSurrogate, StepwiseUpper,
+    SupportVectorRegressionOptions, SupportVectorSurrogate, SurrogateModel, TrainableModel,
+    TrainingData, UncertaintyKind,
 };
 use designopt_surrogate::{
     RandomFeatureKernelOptions, RandomFeatureKernelSurrogate, RegressionFactoryFamily,
@@ -455,6 +456,7 @@ pub(super) fn construct(
                         "p_enter" => settings.p_enter = checked_extract(&value)?,
                         "p_remove" => settings.p_remove = checked_extract(&value)?,
                         "retain_history" => settings.retain_history = checked_extract(&value)?,
+                        "workers" => settings.workers = worker_count(&value)?,
                         "upper" => {
                             settings.upper = match value.extract::<String>()?.as_str() {
                                 "linear" => StepwiseUpper::Linear,
@@ -499,6 +501,18 @@ pub(super) fn construct(
                         "trees" => settings.trees = checked_extract(&value)?,
                         "bootstrap" => settings.bootstrap = checked_extract(&value)?,
                         "seed" => settings.seed = checked_extract(&value)?,
+                        "workers" => settings.workers = worker_count(&value)?,
+                        "streams" => {
+                            settings.streams = match value.extract::<String>()?.as_str() {
+                                "shared" => ForestStreams::Shared,
+                                "per-tree" => ForestStreams::PerTree,
+                                _ => {
+                                    return Err(PyValueError::new_err(
+                                        "forest streams must be shared or per-tree",
+                                    ));
+                                }
+                            }
+                        }
                         "tree" => {
                             let dictionary = value.cast::<PyDict>()?;
                             let NativeSurrogate::Tree(tree) =
@@ -522,6 +536,15 @@ pub(super) fn construct(
         }
         _ => Err(PyValueError::new_err("unknown native surrogate kind")),
     }
+}
+
+/// Parse the positive thread count of a native model option named `workers`. Zero is a ValueError.
+/// The threads run native fitting only. They hold no Python object.
+pub(super) fn worker_count(
+    value: &Bound<'_, PyAny>,
+) -> PyResult<designopt_core::parallel::WorkerCount> {
+    designopt_core::parallel::WorkerCount::new(checked_extract(value)?)
+        .ok_or_else(|| PyValueError::new_err("workers must be a positive thread count"))
 }
 
 /// Parse the distinct epsilon-insensitive random-feature learner, leaving kernel ridge options unchanged.
@@ -609,6 +632,7 @@ fn regression_factory(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Native
                 "seed" => settings.seed = checked_extract(&value)?,
                 "retain_history" => settings.retain_history = checked_extract(&value)?,
                 "search_interval" => settings.search_interval = checked_extract(&value)?,
+                "workers" => settings.workers = worker_count(&value)?,
                 "estimator_options" => estimator_options = Some(value.cast::<PyDict>()?.clone()),
                 "candidates" => candidate_options = Some(value),
                 _ => {

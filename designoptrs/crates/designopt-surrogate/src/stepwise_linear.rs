@@ -6,6 +6,7 @@
 use crate::linalg::least_squares;
 use crate::protocol::{unfitted, validate_query};
 use crate::{Prediction, PredictionModel, SurrogateModel, TrainableModel, TrainingData};
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
@@ -29,6 +30,12 @@ pub struct StepwiseLinearOptions {
     pub upper: StepwiseUpper,
     /// Retain accepted add/remove terms and their partial F-test p-values.
     pub retain_history: bool,
+    /// Threads for the trial fits of one step. Default: one, the serial fits on the calling thread.
+    ///
+    /// The selected terms, the coefficients, the counts, and the first error do not depend on the worker count,
+    /// because the probabilities are compared in candidate order after the fits. A trial fit is one small least
+    /// squares, so several workers pay only for many rows or many candidate terms.
+    pub workers: WorkerCount,
 }
 
 impl Default for StepwiseLinearOptions {
@@ -38,6 +45,7 @@ impl Default for StepwiseLinearOptions {
             p_remove: 0.10,
             upper: StepwiseUpper::Interactions,
             retain_history: false,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -161,6 +169,8 @@ impl TrainableModel for StepwiseLinearSurrogate {
 
     /// Scale each raw design/response row by sqrt(weight), then compare nested models by partial F-tests.
     /// Zero-weight rows do not supply residual degrees of freedom. Errors preserve the last complete fitted state.
+    /// Each step fits every eligible trial model first, on `options.workers` threads, and then compares the
+    /// probabilities in candidate order. Ties keep the first candidate, and the first error in candidate order returns.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -199,6 +209,7 @@ impl TrainableModel for StepwiseLinearSurrogate {
             elapsed_seconds: 0.0,
         };
         let columns = WeightedColumns::new(data.samples.view(), roots.view(), &candidates);
+        let workers = self.options.workers;
         for output in 0..data.measures.ncols() {
             let response = data.measures.column(output);
             let target = DMatrix::from_fn(response.len(), 1, |i, _| roots[i] * response[i]);
@@ -210,18 +221,24 @@ impl TrainableModel for StepwiseLinearSurrogate {
             let mut accepted_moves = 0;
             loop {
                 // Add the first smallest significant term. Interactions require both linear parents.
-                let mut best_add: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
-                for term in &candidates {
-                    if terms.contains(term)
-                        || term.len() > 1 && term.iter().any(|&j| !terms.contains(&vec![j]))
-                    {
-                        continue;
-                    }
+                let additions: Vec<&Vec<usize>> = candidates
+                    .iter()
+                    .filter(|term| {
+                        !terms.contains(term)
+                            && (term.len() <= 1 || term.iter().all(|&j| terms.contains(&vec![j])))
+                    })
+                    .collect();
+                // Each trial fit reads only the weighted columns and the current terms, so the fits are independent.
+                let trials = try_map_ordered(workers, &additions, |_, term| {
                     let mut expanded = terms.clone();
-                    expanded.push(term.clone());
-                    fits += 1;
+                    expanded.push((*term).clone());
                     let trial = fit_terms(&columns, &target, &expanded)?;
                     let probability = partial_f_probability(&current, &trial, observations)?;
+                    Ok::<_, DesignOptError>((probability, trial))
+                })?;
+                fits += additions.len();
+                let mut best_add: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
+                for (term, (probability, trial)) in additions.into_iter().zip(trials) {
                     if probability.is_finite()
                         && best_add
                             .as_ref()
@@ -247,23 +264,29 @@ impl TrainableModel for StepwiseLinearSurrogate {
                     continue;
                 }
                 // Only after additions stop, remove the first largest insignificant eligible term.
-                let mut best_remove: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
-                for term in &terms {
-                    if term.len() == 1
-                        && terms
-                            .iter()
-                            .any(|other| other.len() > 1 && other.contains(&term[0]))
-                    {
-                        continue;
-                    }
+                // A linear term stays while an interaction contains it.
+                let removals: Vec<&Vec<usize>> = terms
+                    .iter()
+                    .filter(|term| {
+                        term.len() != 1
+                            || !terms
+                                .iter()
+                                .any(|other| other.len() > 1 && other.contains(&term[0]))
+                    })
+                    .collect();
+                let trials = try_map_ordered(workers, &removals, |_, term| {
                     let reduced: Vec<Vec<usize>> = terms
                         .iter()
-                        .filter(|other| *other != term)
+                        .filter(|other| other != term)
                         .cloned()
                         .collect();
-                    fits += 1;
                     let trial = fit_terms(&columns, &target, &reduced)?;
                     let probability = partial_f_probability(&trial, &current, observations)?;
+                    Ok::<_, DesignOptError>((probability, trial))
+                })?;
+                fits += removals.len();
+                let mut best_remove: Option<(f64, Vec<usize>, LeastSquaresFit)> = None;
+                for (term, (probability, trial)) in removals.into_iter().zip(trials) {
                     if probability.is_finite()
                         && best_remove
                             .as_ref()

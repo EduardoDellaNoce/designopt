@@ -14,10 +14,12 @@ use crate::protocol::{unfitted, validate_query};
 use crate::{
     ClassificationPrediction, ClassifierModel, RegressionKernel, TrainingData, kernel_matrix,
 };
+use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use rand::{Rng, SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 /// Native support-vector classification settings. Search uses an independent deterministic random stream.
 #[derive(Debug, Clone)]
@@ -41,6 +43,15 @@ pub struct SvmClassifierOptions {
     pub maximum_iterations: usize,
     pub allow_nonconvergence: bool,
     pub retain_history: bool,
+    /// Threads for the hyperparameter search. Default: one, the serial search on the calling thread.
+    ///
+    /// With more workers, the search prepares its folds in parallel and runs several trials at the same time.
+    /// The selected pair, the search score, every count, and the first error do not depend on the worker count,
+    /// because all random draws happen before the trials and the trial results are applied in trial order.
+    /// Tradeoff: a trial cannot use the scores of earlier trials that are still running to skip folds, so a
+    /// parallel search can fit more folds than it reports in `SvmFitDiagnostics::estimator_fits`. Each running
+    /// trial also holds its own fold kernel matrix.
+    pub workers: WorkerCount,
 }
 
 impl Default for SvmClassifierOptions {
@@ -61,6 +72,7 @@ impl Default for SvmClassifierOptions {
             maximum_iterations: 100_000,
             allow_nonconvergence: false,
             retain_history: false,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -89,6 +101,8 @@ pub struct SvmFitDiagnostics {
     pub search_trials: usize,
     /// Fold fits that ran, plus the final refit. A trial skips its remaining folds when even correct labels on every
     /// row not yet validated cannot beat the best score. Learning `model_fits` still counts this trainer call once.
+    /// With several `SvmClassifierOptions::workers`, the count stays that of the serial search; extra fold fits of
+    /// concurrent trials can run but are not counted.
     pub estimator_fits: usize,
     /// Optional zero-based fold per supplied row, including zero-weight rows.
     pub folds: Option<Array1<usize>>,
@@ -167,9 +181,17 @@ impl SvmClassifier {
     ///   rounded sums of nonnegative terms cannot grow when terms are left out.
     ///
     /// The skipped fits do not run, so an error that one of them would raise no longer occurs.
-    /// Each fold computes its preprocessing and its gamma-independent kernel inputs once, at the first trial
-    /// that reaches it, and later trials reuse them. The kernel inputs are kept when all folds need at most
+    /// Each fold computes its preprocessing and its gamma-independent kernel inputs once, before the first trial,
+    /// and every trial reuses them. A preparation error is returned when the first trial reaches its fold, so the
+    /// errors keep the order of a fit without this cache. The kernel inputs are kept when all folds need at most
     /// `SVM_SEARCH_CACHE_BYTES` bytes; otherwise each fit evaluates its kernel again.
+    ///
+    /// With `options.workers` above one, the folds are prepared in parallel and the trials run on several threads
+    /// ([`run_search_trial`]). A trial skips folds with the scores of the earlier trials that have finished
+    /// ([`SearchRound`]). This is a lower bound of the best score that the serial search uses, so the trial fits
+    /// every fold that the serial search fits for it, and possibly more. The trial results are then applied in trial
+    /// order with the exact serial bound ([`SearchTrial::replay`]). The selection, the score, the counts, and the
+    /// first error are therefore those of the serial search.
     pub fn fit(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -234,58 +256,64 @@ impl SvmClassifier {
             let largest_score = pooled_score(pooled.view(), &all_rows);
             let cache_inputs =
                 search_cache_bytes(&folds, weights.view(), count) <= SVM_SEARCH_CACHE_BYTES;
-            let mut cache: Vec<Option<SearchFold>> = (0..count).map(|_| None).collect();
+            let workers = self.options.workers;
+            // The folds share no state, so they are prepared independently.
+            let fold_indices: Vec<usize> = (0..count).collect();
+            let prepared = map_ordered(workers, &fold_indices, |_, &fold| {
+                SearchFold::new(
+                    samples,
+                    labels,
+                    weights.view(),
+                    &folds,
+                    fold,
+                    &self.options,
+                    cache_inputs,
+                )
+            });
             let mut fold_fits = 0_usize;
             let mut best = f64::NEG_INFINITY;
-            for trial in 0..trials {
-                search_trials += 1;
-                let trial_gamma = scales[trial].powi(-2);
-                // A row is "possible" while it is either not yet validated or validated with its correct label.
-                let mut possible = vec![true; labels.len()];
-                let mut completed = true;
-                for (fold, slot) in cache.iter_mut().enumerate() {
-                    if pooled_score(pooled.view(), &possible) <= best {
-                        completed = false;
-                        break;
-                    }
-                    if slot.is_none() {
-                        *slot = Some(SearchFold::new(
-                            samples,
+            let mut first = 0;
+            'search: while first < trials {
+                // The trials read only the prepared folds, so they are independent. Each trial bounds its folds by
+                // the scores of the finished earlier trials. With one worker, this is the serial search.
+                let round = SearchRound::new(first, trials, best);
+                let indices: Vec<usize> = (first..trials).collect();
+                let outcomes = map_ordered(workers, &indices, |_, &trial| {
+                    round.run(trial, |bound| {
+                        run_search_trial(
+                            &prepared,
                             labels,
-                            weights.view(),
-                            &folds,
-                            fold,
+                            pooled.view(),
                             &self.options,
-                            cache_inputs,
-                        )?);
-                    }
-                    let Some(search_fold) = slot.as_mut() else {
-                        unreachable!("the first trial that reaches a fold prepares it");
+                            penalties[trial],
+                            scales[trial].powi(-2),
+                            bound,
+                        )
+                    })
+                });
+                // Apply the trials in trial order with the bound of the serial search.
+                for (&trial, outcome) in indices.iter().zip(outcomes) {
+                    let Some(outcome) = outcome else {
+                        // A failed earlier trial stopped this round. The serial search reaches this trial,
+                        // so the failure was in a fold that the serial bound skips: start a new round here.
+                        first = trial;
+                        continue 'search;
                     };
-                    fold_fits += 1;
-                    let predicted = search_fold.classify_trial(
-                        samples,
-                        &self.options,
-                        penalties[trial],
-                        trial_gamma,
-                    )?;
-                    for (position, &row) in search_fold.valid.iter().enumerate() {
-                        possible[row] = predicted[position] == labels[row];
+                    search_trials += 1;
+                    let (fits, trial_score) = outcome.replay(best)?;
+                    fold_fits += fits;
+                    if let Some(trial_score) = trial_score
+                        && trial_score > best
+                    {
+                        best = trial_score;
+                        c = penalties[trial];
+                        gamma = scales[trial].powi(-2);
+                    }
+                    if best >= largest_score {
+                        break 'search;
                     }
                 }
-                if !completed {
-                    continue;
-                }
-                // All rows are validated now, so the possible rows are the correctly labeled rows.
-                let trial_score = pooled_score(pooled.view(), &possible);
-                if trial_score > best {
-                    best = trial_score;
-                    c = penalties[trial];
-                    gamma = trial_gamma;
-                }
-                if best >= largest_score {
-                    break;
-                }
+                break;
             }
             estimator_fits = fold_fits + 1;
             score = Some(best);
@@ -602,11 +630,12 @@ fn search_cache_bytes(folds: &Array1<usize>, weights: ArrayView1<'_, f64>, count
     })
 }
 
-/// Trial-independent data of one search fold. The first trial that reaches the fold computes it.
+/// Trial-independent data of one search fold. The search computes it once, before the first trial.
 ///
 /// The prepared training rows and the gamma-independent kernel inputs ([`KernelInput`]) are the same for every
 /// trial, because only C and gamma change between trials. [`kernel_value`] finishes each entry for the trial gamma
 /// with the expression of [`kernel_matrix`], so every fit sees the kernel values of a fit without this cache.
+/// The data is read-only during the trials, so several trials can share it.
 struct SearchFold {
     /// Validation rows of the fold, in supplied-row order.
     valid: Vec<usize>,
@@ -614,16 +643,17 @@ struct SearchFold {
     /// Kernel inputs between active training rows, or None above the cache budget.
     training_inputs: Option<Array2<KernelInput>>,
     /// Standardized validation rows and their kernel inputs against the active training rows (None above the
-    /// budget). The first classification computes them, after the first dual solve of the fold, as a fit without
-    /// this cache does. This keeps the order of the errors.
-    validation: Option<(Array2<f64>, Option<Array2<KernelInput>>)>,
+    /// budget), or the error of their standardization. Each classification returns this error after its dual solve,
+    /// as a fit without this cache does. This keeps the order of the errors.
+    validation: Result<(Array2<f64>, Option<Array2<KernelInput>>)>,
 }
 
 impl SearchFold {
     /// Select and prepare the training rows of one fold, and compute their kernel inputs when `cache_inputs` is true.
     ///
     /// Inputs: all supplied rows, labels, and weights, the fold of each row, the fold index, the options, and the
-    /// cache decision. Output: the fold data, or the errors of [`prepare_rows`].
+    /// cache decision. Output: the fold data, or the errors of [`prepare_rows`]. The fold data keeps the
+    /// standardization error of its validation rows instead of returning it (see `SearchFold::validation`).
     fn new(
         samples: ArrayView2<'_, f64>,
         labels: ArrayView1<'_, bool>,
@@ -659,21 +689,27 @@ impl SearchFold {
             }
             inputs
         });
+        let validation = validation_rows(
+            samples,
+            &valid,
+            &prepared,
+            options,
+            training_inputs.is_some(),
+        );
         Ok(Self {
             valid,
             prepared,
             training_inputs,
-            validation: None,
+            validation,
         })
     }
 
     /// Fit one trial pair on the training rows of the fold and label its validation rows.
     ///
-    /// Inputs: all supplied rows, the options, and the trial C and gamma. Output: one label per validation row, or
-    /// the errors of a fixed fit followed by its classification, in the same order.
+    /// Inputs: the options and the trial C and gamma. Output: one label per validation row, or the errors of a fixed
+    /// fit followed by its classification, in the same order.
     fn classify_trial(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
+        &self,
         options: &SvmClassifierOptions,
         c: f64,
         gamma: f64,
@@ -708,20 +744,7 @@ impl SearchFold {
             )?,
         };
         let dual = solve_prepared(prepared, kernel.view(), options, c)?;
-        if self.validation.is_none() {
-            let rows = samples.select(Axis(0), &self.valid);
-            validate_query(rows.view(), prepared.mean.len())?;
-            let standardized = transform(rows.view(), &prepared.mean, &prepared.scale)?;
-            let inputs = self.training_inputs.is_some().then(|| {
-                Array2::from_shape_fn((standardized.nrows(), centers.nrows()), |(v, t)| {
-                    kernel_input(standardized.row(v), centers.row(t), options.kernel)
-                })
-            });
-            self.validation = Some((standardized, inputs));
-        }
-        let Some((standardized, inputs)) = &self.validation else {
-            unreachable!("the first classification of the fold sets its validation rows");
-        };
+        let (standardized, inputs) = self.validation.as_ref().map_err(Clone::clone)?;
         let support = prepared.centers.select(Axis(0), &dual.support);
         let decision_kernel = match inputs {
             Some(inputs) => {
@@ -761,6 +784,187 @@ impl SearchFold {
             prepared.one_class_label,
         )?
         .labels)
+    }
+}
+
+/// Standardize the validation rows of one fold and compute their kernel inputs against the active training rows.
+///
+/// Inputs: all supplied rows, the validation rows, the prepared training rows, the options, and `with_inputs`, true
+/// when the search keeps kernel inputs. Output: the standardized rows and their inputs (None without the cache), or
+/// the error of the query check or of the standardization.
+fn validation_rows(
+    samples: ArrayView2<'_, f64>,
+    valid: &[usize],
+    prepared: &PreparedRows,
+    options: &SvmClassifierOptions,
+    with_inputs: bool,
+) -> Result<(Array2<f64>, Option<Array2<KernelInput>>)> {
+    let rows = samples.select(Axis(0), valid);
+    validate_query(rows.view(), prepared.mean.len())?;
+    let standardized = transform(rows.view(), &prepared.mean, &prepared.scale)?;
+    let centers = prepared.centers.view();
+    let inputs = with_inputs.then(|| {
+        Array2::from_shape_fn((standardized.nrows(), centers.nrows()), |(v, t)| {
+            kernel_input(standardized.row(v), centers.row(t), options.kernel)
+        })
+    });
+    Ok((standardized, inputs))
+}
+
+/// The folds that one search trial reached, and how the trial ended.
+struct SearchTrial {
+    /// Largest possible trial score before each fold that the trial reached: the pooled weight of the rows that are
+    /// not validated yet or validated with their correct label. The list includes the fold where a bound stopped it.
+    reach: Vec<f64>,
+    /// The trial score after the last fold, None when a bound stopped the trial, or the error of the last fold.
+    end: Result<Option<f64>>,
+}
+
+impl SearchTrial {
+    /// Apply the bound of the serial search to this trial.
+    ///
+    /// Input: `best`, the best score of all earlier trials. Output: the fold fits of the serial search for this trial,
+    /// and the trial score when the serial search completes the trial, or the error that the serial search returns.
+    ///
+    /// The serial search skips the rest of a trial before the first fold whose largest possible score is at most
+    /// `best`. A trial that ran with a lower bound stops at that fold or later, and every fold before its stop has the
+    /// same labels as in the serial search. So the serial result of the trial is a prefix of the reached folds.
+    fn replay(self, best: f64) -> Result<(usize, Option<f64>)> {
+        if let Some(fold) = self.reach.iter().position(|&largest| largest <= best) {
+            return Ok((fold, None));
+        }
+        let score = self.end?;
+        debug_assert!(
+            score.is_some(),
+            "a trial that a lower bound stopped is also stopped by the serial bound"
+        );
+        Ok((self.reach.len(), score))
+    }
+}
+
+/// Shared progress of the trials of one search round, from trial `first` to the last trial.
+///
+/// Workers take the trials in increasing order. A trial reads the scores of the finished earlier trials of the round
+/// as its bound, and a failed trial stops the trials after it from starting.
+///
+/// Theory: every finished trial score is at most the best score that the serial search has before any later trial.
+/// The serial search either completes that earlier trial, and then its best includes the score, or skips it at a fold
+/// where the largest possible score, and so the trial score, is at most its best. The bound of a trial is therefore
+/// at most its serial bound, whatever the schedule. With one worker, the earlier trials are exactly those of the
+/// serial search, so the bound equals the serial bound.
+struct SearchRound {
+    first: usize,
+    /// Best score of the trials before the round.
+    baseline: f64,
+    /// Bits of the score of each finished trial of the round, or of negative infinity.
+    scores: Vec<AtomicU64>,
+    /// The lowest trial of the round that failed, or `usize::MAX`.
+    failed: AtomicUsize,
+}
+
+impl SearchRound {
+    /// Start a round at trial `first` of `trials` trials, after earlier trials with the best score `baseline`.
+    fn new(first: usize, trials: usize, baseline: f64) -> Self {
+        Self {
+            first,
+            baseline,
+            scores: (first..trials)
+                .map(|_| AtomicU64::new(f64::NEG_INFINITY.to_bits()))
+                .collect(),
+            failed: AtomicUsize::new(usize::MAX),
+        }
+    }
+
+    /// Return the best score of the trials before `trial` that are known now: a lower bound of the serial bound.
+    fn bound(&self, trial: usize) -> f64 {
+        self.scores[..trial - self.first]
+            .iter()
+            .map(|score| f64::from_bits(score.load(Ordering::Acquire)))
+            .fold(self.baseline, f64::max)
+    }
+
+    /// Run `trial` with the bound of this round and publish its score or its failure.
+    ///
+    /// Inputs: the trial index and `run`, which runs the trial with a bound function. Output: the trial, or None when
+    /// a failed earlier trial stopped the round before this trial started. Every trial before the lowest failed
+    /// trial runs, because the stop applies only to later trials.
+    fn run(
+        &self,
+        trial: usize,
+        run: impl FnOnce(&dyn Fn() -> f64) -> SearchTrial,
+    ) -> Option<SearchTrial> {
+        if trial > self.failed.load(Ordering::Acquire) {
+            return None;
+        }
+        let outcome = run(&|| self.bound(trial));
+        match outcome.end {
+            Ok(Some(score)) => {
+                self.scores[trial - self.first].store(score.to_bits(), Ordering::Release);
+            }
+            Err(_) => {
+                self.failed.fetch_min(trial, Ordering::AcqRel);
+            }
+            Ok(None) => {}
+        }
+        Some(outcome)
+    }
+}
+
+/// Run one search trial on the prepared folds, in fold order, until a bound or an error stops it.
+///
+/// Inputs: the prepared folds (or their preparation errors), the labels of all supplied rows, the pooled score
+/// weights, the options, the trial pair `(c, gamma)`, and `bound`, which returns a lower bound of the best score of
+/// the earlier trials. Output: the largest possible score before each reached fold, and the trial score, a bound
+/// stop, or the first error.
+///
+/// Before each fold, the trial stops when even correct labels on every row that it has not validated yet cannot
+/// beat the bound. This is the per-fold bound of [`SvmClassifier::fit`]. The trial reads the folds only, so several
+/// trials can run at the same time.
+fn run_search_trial(
+    folds: &[Result<SearchFold>],
+    labels: ArrayView1<'_, bool>,
+    pooled: ArrayView1<'_, f64>,
+    options: &SvmClassifierOptions,
+    c: f64,
+    gamma: f64,
+    bound: &dyn Fn() -> f64,
+) -> SearchTrial {
+    // A row is "possible" while it is either not yet validated or validated with its correct label.
+    let mut possible = vec![true; labels.len()];
+    let mut reach = Vec::with_capacity(folds.len());
+    for fold in folds {
+        let largest = pooled_score(pooled, &possible);
+        reach.push(largest);
+        if largest <= bound() {
+            return SearchTrial {
+                reach,
+                end: Ok(None),
+            };
+        }
+        // A preparation error belongs to the first fit of its fold.
+        let labeled = match fold {
+            Ok(fold) => fold
+                .classify_trial(options, c, gamma)
+                .map(|predicted| (fold, predicted)),
+            Err(error) => Err(error.clone()),
+        };
+        let (fold, predicted) = match labeled {
+            Ok(labeled) => labeled,
+            Err(error) => {
+                return SearchTrial {
+                    reach,
+                    end: Err(error),
+                };
+            }
+        };
+        for (position, &row) in fold.valid.iter().enumerate() {
+            possible[row] = predicted[position] == labels[row];
+        }
+    }
+    // All rows are validated now, so the possible rows are the correctly labeled rows.
+    SearchTrial {
+        reach,
+        end: Ok(Some(pooled_score(pooled, &possible))),
     }
 }
 

@@ -64,6 +64,11 @@ Changing public options affects the next fit. It does not change an existing fit
   Its observation weights retain their absolute scale relative to regularization.
 - `RegressionTreeSurrogate` and `EnsembleTreeSurrogate` fit weighted squared-error trees.
   The explicit ensemble constructor defaults to 100 bootstrap trees.
+  `EnsembleTreeOptions::workers` (default one) builds the trees of each output on several threads.
+  The forest does not depend on the worker count. The default `ForestStreams::Shared` keeps one random stream.
+  Several workers then draw all bootstrap weights first, so they need `maximum_features = None`.
+  `ForestStreams::PerTree` gives each tree its own stream. It allows feature subsampling on several workers,
+  but it gives another forest than the shared stream with the same seed.
 - `SupportVectorSurrogate` solves epsilon-insensitive regression with LIBSVM's algorithm: sequential minimal
   optimization with second-order working-set selection (Fan, Chen, and Lin 2005) and an incremental gradient.
   It stops when the maximal violating pair gap is at most `tolerance`, which is LIBSVM's optimality tolerance.
@@ -193,6 +198,8 @@ The default cost is `outputs*(50*5+1)` scalar estimator fits.
 Candidate failures abort replacement and preserve the prior model.
 Selected settings and actual counts remain available without trial history.
 The native base estimators differ from scikit-learn algorithms.
+`RegressionFactoryOptions::workers` (default one) fits the validation folds of several candidates at the same time.
+The selection, the counts, and the first error do not depend on the worker count. Set workers at one level only.
 
 Linear, polynomial, generalized linear, kernel-ridge, and support-vector penalties retain absolute observation-weight scale.
 Unregularized linear, polynomial, and nonlinear least-squares fits are invariant to common positive weight scaling.
@@ -328,6 +335,9 @@ Default folds are balanced and shuffled with seed zero.
 Explicit group labels keep related observations in the same held-out fold.
 Scoring weights and training weights are separate choices.
 Requesting training weights for an unsupported model returns an error.
+`cross_validate_parallel` and `select_model_parallel` take factories that several threads can call
+(`Fn + Sync`, and `ParallelModelCandidate`) and fit on `CrossValidationOptions::workers` threads.
+Their results, counts, and first errors equal those of the serial forms, which reject more than one worker.
 
 `select_model` compares heterogeneous model factories on identical validation partitions.
 It minimizes weighted mean squared error in original response units.
@@ -460,6 +470,9 @@ Fixed `C` or gamma requires `hyperparameter_trials=None`; defaults are `C=1` and
 Minority classes with fewer than two rows bypass search. Each represented class needs positive total weight.
 Each search fold owns its preprocessing. Diagnostics retain selected settings, pooled score, folds, and actual estimator fits.
 The 50-trial search performs `min(5, rows)*50+1` internal fits when search is applicable.
+`SvmClassifierOptions::workers` (default one) runs several trials at the same time. The selected pair, the score,
+and the counts do not depend on the worker count. Running trials cannot use each other's scores to skip folds,
+so a parallel search can fit more folds than `estimator_fits` reports.
 A workflow trainer call and its internal estimator fits are different counts.
 Centers, scales, and support vectors remain available in original-coordinate context.
 Decision margins are not calibrated probabilities or accuracy certificates.
