@@ -255,3 +255,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   the record counts, and the final status can change. The default keeps every reused row, as before.
   The documentation of `reuse_previous_samples` now states that the reused rows accumulate.
   A planar run (100 samples, 3+8 iterations) took 5.5 s with a cap of 100 instead of 13.9 s without a cap.
+- Add `ComponentSsoOptions.defer_leanness_updates` (default `False`) and its batch key.
+  By default, leanness applies the safe cuts of each removed row in one full region update per row and component.
+  With the option, a region with exact proposal masks (planar, and corner without anchor detachment) collects its cuts
+  and gets one update per pass, as trimming does. The masks decide the same cuts, so every evaluated row keeps its membership.
+  Tradeoff: the redundancy count advances once per pass, so the detailed redundancy proof runs less often and regions keep
+  more redundant cuts. The stored cuts, the evidence, and the Monte Carlo measures can differ, and so can later iterations.
+  An unavailable update keeps the component unchanged for the whole pass, without the fallback to the first safe cut.
+  In a planar run with 300 samples (4+3 iterations), leanness took 3.0 s instead of 10.8 s and the run 13.0 s instead of 16.6 s,
+  but the final regions kept 484 and 466 cuts instead of 131 and 358. A run with 100 samples showed no gain.

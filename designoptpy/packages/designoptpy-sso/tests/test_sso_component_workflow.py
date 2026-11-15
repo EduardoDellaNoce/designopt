@@ -1169,6 +1169,107 @@ def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailab
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
 
 
+def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() -> None:
+    """Deferred leanness updates keep the evaluated-row membership of one update per row.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components search a 4-D ellipsoid below the plane ``x0 + x2 = 0.2``, which is
+    a physical feasibility requirement. Leanness therefore removes the physically infeasible
+    rows. With ``defer_leanness_updates``, a planar region applies its leanness cuts once per
+    pass. The masks decide the same cuts, so each evaluated row has the same membership in the
+    returned regions. The run has one iteration: a later iteration can differ, because the
+    stored regions differ. A run without leanness keeps more rows, which shows that leanness
+    cut.
+
+    Regression: A deferred leanness update that changes which evaluated rows a region keeps.
+    """
+    scales = np.array([0.9, 0.8, 0.7, 0.6])
+
+    def ellipsoid_below_plane(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the ellipsoid performance measure and the plane feasibility measure.
+
+        Parameters
+        ----------
+        designs : FloatArray, shape (n_samples, 4)
+            Full design rows.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Column of ``sum((x / scales)**2)``, good at or below 1, and column of
+            ``x0 + x2 - 0.2``, physically feasible at or below 0.
+        """
+        performance = np.sum((designs / scales) ** 2, axis=1, keepdims=True)
+        feasibility = designs[:, [0]] + designs[:, [2]] - 0.2
+        return performance, feasibility
+
+    layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+
+    def kept_rows(apply_leanness: LeannessPolicy, defer: bool) -> BoolArray:
+        """Run a seeded search and classify its evaluated rows with the returned regions.
+
+        Parameters
+        ----------
+        apply_leanness : LeannessPolicy
+            Leanness policy of the run.
+        defer : bool
+            ``defer_leanness_updates`` of the run.
+
+        Returns
+        -------
+        BoolArray
+            Membership of every evaluated row in the returned product.
+        """
+        options = ComponentSsoOptions(
+            number_samples=60,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            growth_rate=0.1,
+            apply_leanness=apply_leanness,
+            defer_leanness_updates=defer,
+            save_evaluated_samples=True,
+        )
+        result = optimize_components(
+            MappingEvaluator(
+                ellipsoid_below_plane,
+                performance_upper=np.array([1.0]),
+                physical_upper=np.array([0.0]),
+            ),
+            Box(np.full(4, -0.2), np.full(4, 0.2)),
+            Box(np.full(4, -1.0), np.full(4, 1.0)),
+            layout,
+            options=options,
+            rng=3,
+        )
+        rows = np.vstack(
+            [
+                record.evaluated_samples
+                for record in result.iterations
+                if record.evaluated_samples is not None
+            ]
+        )
+        return np.logical_and.reduce(
+            [
+                region.classify(rows[:, indices]).is_inside
+                for region, indices in zip(result.candidate_regions, layout.indices, strict=True)
+            ]
+        )
+
+    per_row = kept_rows(LeannessPolicy.ALWAYS, defer=False)
+    deferred = kept_rows(LeannessPolicy.ALWAYS, defer=True)
+    without_leanness = kept_rows(LeannessPolicy.NEVER, defer=False)
+    np.testing.assert_array_equal(deferred, per_row)
+    assert np.count_nonzero(without_leanness) > np.count_nonzero(per_row)
+
+
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:
     """Combine prior labels for trimming while evaluating only new rows.
 

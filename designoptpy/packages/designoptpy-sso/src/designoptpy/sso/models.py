@@ -1984,6 +1984,18 @@ class ComponentSsoOptions(CommonSsoOptions):
         leanness cut. Memory grows with the number of applied cuts and the
         size of their geometry. Small work/completion counters remain available
         when history is omitted.
+    defer_leanness_updates : bool, default=False
+        If true, leanness applies the cuts of a region with exact proposal masks (planar
+        regions, and corner regions without anchor detachment) in one update per component
+        and pass, not in one update per removed row. The masks decide the same cuts, and every
+        evaluated row keeps its membership. Region updates then fall from one per removed row
+        and component to one per component, which saves most of the leanness time when many
+        rows are not useful. Tradeoff: the redundancy count advances once per pass, so the
+        detailed redundancy proof runs less often and a region can keep redundant cuts longer.
+        The stored cuts, the evidence rows, and the Monte Carlo sample count of the measure
+        can differ, so the measures and later iterations can differ. An unavailable update
+        keeps the component unchanged for the whole pass; it has no fallback to the first safe
+        cut. Other regions keep one update per row.
     """
 
     minimum_padding: Schedule | None = None
@@ -2018,6 +2030,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     ) = None
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
     save_trimming_diagnostics: bool = False
+    defer_leanness_updates: bool = False
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -2093,6 +2106,7 @@ class ComponentSsoOptions(CommonSsoOptions):
             "save_sampling_box_after_trim",
             "save_candidate_regions_before_trim",
             "save_candidate_regions_after_trim",
+            "defer_leanness_updates",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")
