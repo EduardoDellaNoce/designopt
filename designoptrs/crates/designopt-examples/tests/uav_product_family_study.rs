@@ -195,6 +195,72 @@ fn compensation_propeller_starts_keep_the_shared_family_valid() {
     }
 }
 
+/// The first GA run of each component requests the same assignments and returns the same result with
+/// one and with two runs per component.
+///
+/// Run `r` of component `c` draws from stream `2^33 + c*2^32 + r`, which does not depend on the
+/// number of runs. The budgets are tiny.
+/// Regression: a stream number counted over all runs of the step, which gives the components after
+/// the first other random numbers when the run count changes.
+#[test]
+fn ga_run_streams_do_not_depend_on_the_run_count() {
+    let problem = uav_problem().unwrap();
+    let catalogues = bound_box_catalogues(&problem);
+    let options = UavStudyOptions {
+        maximum_iterations: 2,
+        number_samples: 6,
+        minimum_padding: 0,
+        maximum_padding: 10,
+        family_maximum_evaluations: Some(60),
+        metaheuristic_population_size: 3,
+        metaheuristic_generations: 2,
+        ..Default::default()
+    };
+    let seeds = qualify_seeds(&problem, &catalogues, &options.seed_repair).unwrap();
+    let spaces = solution_spaces(
+        &problem,
+        &catalogues,
+        seeds.seeds.view(),
+        &options,
+        0,
+        &mut |_| {},
+    )
+    .unwrap();
+    let regions = spaces.regions();
+    let first_runs = |runs: usize| -> Vec<String> {
+        let options = UavStudyOptions {
+            number_metaheuristic_runs: runs,
+            ..options.clone()
+        };
+        metaheuristic_study(
+            &problem,
+            &catalogues,
+            &regions,
+            &[None; 5],
+            &options,
+            &mut |_| {},
+        )
+        .unwrap()
+        .iter()
+        .map(|component| {
+            let run = &component.runs[0];
+            let requested: Vec<_> = run
+                .result
+                .candidates
+                .iter()
+                .flatten()
+                .map(|candidate| &candidate.assignment)
+                .collect();
+            format!(
+                "{requested:?} {:?} {:?} {:?}",
+                run.assignment, run.design, run.cost
+            )
+        })
+        .collect()
+    };
+    assert_eq!(first_runs(1), first_runs(2));
+}
+
 /// Remove the trailing time of a progress line, such as `; 0.1 s` or `, 0.0 s`.
 fn without_time(line: &str) -> &str {
     match line.strip_suffix(" s") {
@@ -445,4 +511,86 @@ fn metaheuristic_study_accepts_box_regions_with_one_and_three_workers() {
             );
         }
     }
+}
+
+/// Step 6 with shared GA assignments keeps the GA choices and costs of independent runs, and it does less work.
+///
+/// The quadrotor cost and hull constraints are deterministic and the cost searches draw no random numbers,
+/// so a reused assignment equals a new solve. The budgets are tiny.
+/// Regression: a shared run that changes a GA decision, drops a reused assignment from its summaries,
+/// or runs on several workers although sharing needs the runs in order.
+#[test]
+fn shared_metaheuristic_assignments_keep_the_independent_choices() {
+    let problem = uav_problem().unwrap();
+    let catalogues = bound_box_catalogues(&problem);
+    let independent = UavStudyOptions {
+        maximum_iterations: 2,
+        number_samples: 6,
+        minimum_padding: 0,
+        maximum_padding: 10,
+        family_maximum_evaluations: Some(60),
+        commonality_maximum_evaluations: 50,
+        number_metaheuristic_runs: 3,
+        metaheuristic_population_size: 2,
+        metaheuristic_generations: 2,
+        ..Default::default()
+    };
+    let shared = UavStudyOptions {
+        share_metaheuristic_assignments: true,
+        ..independent.clone()
+    };
+    let seeds = qualify_seeds(&problem, &catalogues, &independent.seed_repair).unwrap();
+    let spaces = solution_spaces(
+        &problem,
+        &catalogues,
+        seeds.seeds.view(),
+        &independent,
+        1,
+        &mut |_| {},
+    )
+    .unwrap();
+    let study = |options: &UavStudyOptions| {
+        metaheuristic_study(
+            &problem,
+            &catalogues,
+            &spaces.regions(),
+            &[None; 5],
+            options,
+            &mut |_| {},
+        )
+    };
+    let one = study(&independent).unwrap();
+    let other = study(&shared).unwrap();
+    let solves =
+        |components: &[designopt_examples::uav_product_family::ComponentMetaheuristic]| {
+            components
+                .iter()
+                .flat_map(|component| &component.runs)
+                .map(|run| run.result.diagnostics.assignment_evaluations)
+                .sum::<usize>()
+        };
+    for (first, second) in one.iter().zip(&other) {
+        assert_eq!(first.best_run, second.best_run);
+        assert_eq!(first.statistics.ranked_runs, second.statistics.ranked_runs);
+        for (run_one, run_two) in first.runs.iter().zip(&second.runs) {
+            assert_eq!(run_one.assignment, run_two.assignment);
+            assert_eq!(run_one.design, run_two.design);
+            assert_eq!(run_one.cost, run_two.cost);
+            assert_eq!(
+                run_one.finite_cost_assignments,
+                run_two.finite_cost_assignments
+            );
+            assert_eq!(
+                format!("{:?}", run_one.result.assignment_results),
+                format!("{:?}", run_two.result.assignment_results)
+            );
+        }
+    }
+    assert!(solves(&other) < solves(&one));
+    let parallel = UavStudyOptions {
+        workers: WorkerCount::new(3).unwrap(),
+        ..shared
+    };
+    assert!(parallel.validate().is_err());
+    assert!(study(&parallel).is_err());
 }

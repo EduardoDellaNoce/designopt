@@ -95,8 +95,8 @@ use designopt_sso::family::{
     FamilyGeometry, FamilyOptimizationOptions, FamilyOptimizationResult, FamilyTrial,
     GroupingExecution, GroupingOptions, GroupingResult, LinearInequalities,
     PreparedFamilyAssignment, SearchOutcome, clique_compatible_groups,
-    optimize_product_family_with_execution, restricted_assignment_schemes,
-    validate_component_commonality, vectors_for_assignment_scheme,
+    optimize_product_family_runs, optimize_product_family_with_execution,
+    restricted_assignment_schemes, validate_component_commonality, vectors_for_assignment_scheme,
 };
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSsoCallbacks, BoxSsoOptions, TrimmingPasses,
@@ -116,6 +116,8 @@ use crate::uav_seed_search::{
 const STUDY_STREAM: u64 = 1 << 32;
 /// Stream number of the first GA run of step 6. The study stream uses the number below this block.
 const METAHEURISTIC_STREAMS: u64 = 2 << 32;
+/// Largest number of GA runs per component of step 6: the run number fills the low 32 bits of a stream number.
+const METAHEURISTIC_RUN_LIMIT: u64 = 1 << 32;
 
 /// Return the random stream of one product of step 2: stream number `product` of `random_seed`.
 ///
@@ -132,10 +134,17 @@ pub fn study_stream(random_seed: u64) -> ChaCha8Rng {
     item_stream(random_seed, STUDY_STREAM)
 }
 
-/// Return the random stream of one GA run of step 6: stream number `2^33 + run`.
-/// `run` counts the runs of the step in component order, then run order.
-pub fn metaheuristic_stream(random_seed: u64, run: usize) -> ChaCha8Rng {
-    item_stream(random_seed, METAHEURISTIC_STREAMS + run as u64)
+/// Return the random stream of one GA run of step 6: stream number `2^33 + component * 2^32 + run`.
+///
+/// `component` is the zero-based position of the component (`QuadrotorComponent::output_column`) and
+/// `run` the zero-based run of that component, below `2^32`. The component fills the high bits and the
+/// run the low 32 bits, so the stream of a run does not depend on the number of runs per component:
+/// run 1 of the motor is the same with 2 and with 5 runs. Distinct pairs give distinct stream numbers.
+pub fn metaheuristic_stream(random_seed: u64, component: usize, run: usize) -> ChaCha8Rng {
+    item_stream(
+        random_seed,
+        METAHEURISTIC_STREAMS + ((component as u64) << 32) + run as u64,
+    )
 }
 
 /// Settings of the product-family study. `Default` gives the full study.
@@ -203,12 +212,23 @@ pub struct UavStudyOptions {
     pub compensation_maximum_evaluations: usize,
     /// Allowance of each full-design recovery of step 4, in callback rows. Positive. Default 1000.
     pub recovery_maximum_evaluations: usize,
-    /// Independent GA runs per component in step 6. Positive. Default 5.
+    /// Independent GA runs per component in step 6. Positive and at most `2^32`. Default 5.
+    /// Run `r` of a component uses the same stream for every run count (`metaheuristic_stream`).
     pub number_metaheuristic_runs: usize,
     /// Assignments in each GA generation. Positive. Default 5.
     pub metaheuristic_population_size: usize,
     /// Largest number of GA generations. Default 20.
     pub metaheuristic_generations: usize,
+    /// Share the solved assignments of the GA runs of one component in step 6. Default false.
+    ///
+    /// With sharing, the runs of one component run in order in one library call
+    /// (`optimize_product_family_runs`), and a later run reuses each assignment that an earlier run
+    /// solved instead of solving it again. The quadrotor cost and constraints are deterministic and the
+    /// cost searches draw no random numbers, so the GA decisions, the best designs, and the costs stay
+    /// the same. The later runs then do less work and end sooner, so the run times of step 6 no longer
+    /// describe independent runs. Keep this off to report the run-time distribution of independent runs.
+    /// Sharing needs the runs in order, so it requires one worker.
+    pub share_metaheuristic_assignments: bool,
     /// Keep the iteration records of every SSO search and the candidates of every GA run. Default true.
     /// The work counts stay available when false. The exhaustive family searches always keep their candidates.
     pub retain_history: bool,
@@ -250,6 +270,7 @@ impl Default for UavStudyOptions {
             number_metaheuristic_runs: 5,
             metaheuristic_population_size: 5,
             metaheuristic_generations: 20,
+            share_metaheuristic_assignments: false,
             retain_history: true,
         }
     }
@@ -363,6 +384,17 @@ impl UavStudyOptions {
         {
             return Err(DesignOptError::InvalidInput(
                 "study budgets must be positive, padding ordered, the tolerance finite and nonnegative, and the back-off in [0, 0.5)".into(),
+            ));
+        }
+        if self.share_metaheuristic_assignments && !self.workers.is_serial() {
+            return Err(DesignOptError::InvalidInput(
+                "sharing GA assignments runs the step 6 runs in order, so it needs one worker"
+                    .into(),
+            ));
+        }
+        if self.number_metaheuristic_runs as u64 > METAHEURISTIC_RUN_LIMIT {
+            return Err(DesignOptError::InvalidInput(
+                "number_metaheuristic_runs must be at most 2^32, so that every GA run has its own stream".into(),
             ));
         }
         self.box_sso_options().validate()?;
@@ -2337,12 +2369,17 @@ pub fn run_statistics(runs: &[MetaheuristicRun], exhaustive_cost: Option<f64>) -
 /// input error, because it holds reference-counted data that cannot cross threads.
 /// `exhaustive_costs` holds the cheapest finite cost of step 3 per component, or None.
 ///
-/// Run `k` of the step (component order, then run order) draws from its own stream
-/// (`metaheuristic_stream(random_seed, k)`) and reads its own clones of the regions, so the runs
-/// are independent and the results do not depend on `options.workers`. With more than one worker,
-/// the runs execute on scoped threads, and the line of a run prints when that run and every earlier
-/// run have ended. A run time then includes the wait for a processor, so it no longer measures the
+/// Run `r` of component `c` draws from its own stream (`metaheuristic_stream(random_seed, c, r)`)
+/// and reads its own clones of the regions, so the runs are independent and the results do not
+/// depend on `options.workers`. The stream does not depend on the number of runs per component.
+/// With more than one worker, the runs execute on scoped threads, and the line of a run prints when
+/// that run and every earlier run have ended. A run time then includes the wait for a processor, so it no longer measures the
 /// run alone; compare run times only within one worker count.
+///
+/// With `options.share_metaheuristic_assignments`, the runs of one component run in order in one call of
+/// `optimize_product_family_runs`, which shares their solved assignments. The streams, the GA decisions,
+/// and the costs stay the same, but later runs do less work, so their run times are shorter than those
+/// of independent runs. Sharing needs one worker; `UavStudyOptions::validate` rejects more.
 pub fn metaheuristic_study(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -2356,7 +2393,26 @@ pub fn metaheuristic_study(
     let units = components.len() * runs_per_component;
     let settings = UnitSettings::new(options);
     // The runs share only read-only inputs, and each has its own stream and region clones.
-    let runs = if options.workers.is_serial() {
+    let runs = if options.share_metaheuristic_assignments {
+        // Sharing solved assignments runs the runs of one component in order, in one call.
+        if !options.workers.is_serial() {
+            return Err(DesignOptError::InvalidInput(
+                "sharing GA assignments runs the step 6 runs in order, so it needs one worker"
+                    .into(),
+            ));
+        }
+        let mut runs = Vec::with_capacity(units);
+        for component in components.iter() {
+            let clones: Vec<Region> = regions
+                .iter()
+                .map(|product| product[component.output_column()].clone())
+                .collect();
+            runs.extend(shared_metaheuristic_runs(
+                problem, catalogues, &clones, *component, &settings, progress,
+            )?);
+        }
+        runs
+    } else if options.workers.is_serial() {
         // The serial loop on the calling thread clones the regions of any kind for each run.
         let mut runs = Vec::with_capacity(units);
         for unit in 0..units {
@@ -2414,7 +2470,8 @@ pub fn metaheuristic_study(
 /// Run one GA family search of one component (one unit of step 6).
 ///
 /// `regions` holds the region of `component` of every product. `unit` is the position of the run
-/// in the step; it selects the random stream and gives the run number of the progress line.
+/// in the step (component order, then run order). Its run number within the component selects the
+/// random stream and gives the run number of the progress line.
 fn metaheuristic_run(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -2436,7 +2493,98 @@ fn metaheuristic_run(
         .iter()
         .map(|region| region as &dyn CandidateRegion)
         .collect();
-    let family_options = FamilyOptimizationOptions {
+    let family_options = metaheuristic_family_options(options, hull, &domain);
+    let mut constraint = |design: ArrayView1<'_, f64>| hull_deficit(hull, design);
+    let mut cost_search = AssignmentCostSearch::new(options.constraint_backoff);
+    let result = optimize_product_family_with_execution(
+        FamilyGeometry::Components {
+            regions: &references,
+        },
+        None,
+        &family_options,
+        &mut metaheuristic_stream(
+            options.random_seed,
+            component.output_column(),
+            unit % options.number_metaheuristic_runs,
+        ),
+        |design, assignment| assignment_cost(problem, component, design, assignment),
+        Some(&mut constraint),
+        None,
+        &mut FamilyExecution {
+            optimizer: Some(&mut cost_search),
+            ..Default::default()
+        },
+    )?;
+    Ok(metaheuristic_record(
+        result,
+        started.elapsed().as_secs_f64(),
+    ))
+}
+
+/// Run every GA run of one component in one call that shares the solved assignments (step 6 with sharing).
+///
+/// `regions` holds the region of `component` of every product. Run `k` draws from
+/// `metaheuristic_stream(random_seed, component.output_column(), k)`, as in the independent path, and its progress line prints when it starts. The run time of a run is the
+/// search time of its family result (`diagnostics.elapsed_seconds`).
+fn shared_metaheuristic_runs(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    regions: &[Region],
+    component: QuadrotorComponent,
+    options: &UnitSettings,
+    progress: &mut dyn FnMut(&str),
+) -> Result<Vec<MetaheuristicRun>> {
+    let runs = options.number_metaheuristic_runs;
+    let hull = catalogues.hull(component);
+    let domain = project_box(&problem.design_space, &component_columns(component))?;
+    let references: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let family_options = metaheuristic_family_options(options, hull, &domain);
+    let mut constraint = |design: ArrayView1<'_, f64>| hull_deficit(hull, design);
+    let mut cost_search = AssignmentCostSearch::new(options.constraint_backoff);
+    let mut generators: Vec<ChaCha8Rng> = (0..runs)
+        .map(|run| metaheuristic_stream(options.random_seed, component.output_column(), run))
+        .collect();
+    let mut run_started = |run: usize| {
+        progress(&format!(
+            "  metaheuristic {component:?}, run {} of {runs} (shared assignments)",
+            run + 1
+        ));
+    };
+    let results = optimize_product_family_runs(
+        FamilyGeometry::Components {
+            regions: &references,
+        },
+        &family_options,
+        &mut generators,
+        |design, assignment| assignment_cost(problem, component, design, assignment),
+        Some(&mut constraint),
+        None,
+        &mut FamilyExecution {
+            optimizer: Some(&mut cost_search),
+            ..Default::default()
+        },
+        Some(&mut run_started),
+    )?;
+    Ok(results
+        .into_iter()
+        .map(|result| {
+            let elapsed = result.diagnostics.elapsed_seconds;
+            metaheuristic_record(result, elapsed)
+        })
+        .collect())
+}
+
+/// Return the GA family settings of step 6: the population, generations, and one elite of the study,
+/// the family allowance for the cost and commonality searches, the hull facet rows, and the study tolerance.
+fn metaheuristic_family_options(
+    options: &UnitSettings,
+    hull: &CatalogueHull,
+    domain: &DesignBox,
+) -> FamilyOptimizationOptions {
+    FamilyOptimizationOptions {
         assignment_search: FamilyAssignmentSearch::Genetic(AssignmentGeneticOptions {
             population_size: options.metaheuristic_population_size,
             generations: options.metaheuristic_generations,
@@ -2448,36 +2596,27 @@ fn metaheuristic_run(
             ..FamilyOptimizationOptions::default().continuous
         },
         common_design: commonality_options(
-            hull_rows(hull, &domain),
+            hull_rows(hull, domain),
             options.family_maximum_evaluations,
             options.constraint_tolerance,
         ),
         feasibility_tolerance: options.constraint_tolerance,
         retain_candidates: options.retain_history,
         ..Default::default()
-    };
-    let mut constraint = |design: ArrayView1<'_, f64>| hull_deficit(hull, design);
-    let mut cost_search = AssignmentCostSearch::new(options.constraint_backoff);
-    let result = optimize_product_family_with_execution(
-        FamilyGeometry::Components {
-            regions: &references,
-        },
-        None,
-        &family_options,
-        &mut metaheuristic_stream(options.random_seed, unit),
-        |design, assignment| assignment_cost(problem, component, design, assignment),
-        Some(&mut constraint),
-        None,
-        &mut FamilyExecution {
-            optimizer: Some(&mut cost_search),
-            ..Default::default()
-        },
-    )?;
+    }
+}
+
+/// Summarize one GA family result as a step 6 run with the given run time, in seconds.
+/// The best run assignment is the cheapest feasible candidate with a finite verified cost.
+fn metaheuristic_record(
+    result: FamilyOptimizationResult,
+    elapsed_seconds: f64,
+) -> MetaheuristicRun {
     let best = result
         .best
         .as_ref()
         .filter(|candidate| candidate.cost.is_some_and(f64::is_finite));
-    Ok(MetaheuristicRun {
+    MetaheuristicRun {
         assignment: best.map(|candidate| candidate.assignment.clone()),
         design: best.and_then(|candidate| candidate.design.clone()),
         cost: best.and_then(|candidate| candidate.cost),
@@ -2488,9 +2627,9 @@ fn metaheuristic_run(
                 entry.status == SearchOutcome::Feasible && entry.cost.is_some_and(f64::is_finite)
             })
             .count(),
-        elapsed_seconds: started.elapsed().as_secs_f64(),
+        elapsed_seconds,
         result,
-    })
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

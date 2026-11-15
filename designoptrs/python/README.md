@@ -266,6 +266,9 @@ The defaults retain geometric-margin and Euclidean-violation rankings.
 `worst-case` multiplies positive deficits by their weights and divides nonpositive margins by their weights.
 Feasibility labels always come from deficit signs.
 Box options expose separate `performance_scoring`, `physical_scoring`, and corresponding ranking weights.
+A box or component run labels physical rows by deficit signs only and keeps no physical score.
+There, `physical_scoring`, `physical_weights`, and the `physical_good` and `physical_bad` scorers change no output.
+Compensation evaluators still rank physical rows with them.
 
 `sample_latin_hypercube` uses every equal-width interval once in each free coordinate.
 It permutes intervals independently and applies uniform jitter. It performs no maximin refinement.
@@ -530,7 +533,11 @@ Areas and moduli accept real scalars or one value per element. Use consistent en
 The model assumes pin joints, axial linear elasticity, and small displacements.
 
 `prepare_truss_geometry(model)` prepares immutable geometry and support-rigidity evidence.
-`analyze_truss(model, geometry=None, keep_diagnostics=False)` solves native sparse supported equilibrium.
+`analyze_truss(model, geometry=None, keep_diagnostics=False, condition_method='exact')` solves native sparse supported equilibrium.
+`condition_method='exact'` forms every inverse column of the stiffness, one solve per free coordinate.
+`condition_method='hager-higham-estimate'` estimates the condition numbers from at most 10 solves each.
+The estimate is a lower bound of the exact value. It can accept a design that the exact rank test rejects, or omit a warning.
+The result names the method in `condition_method`. The batch evaluators accept the same keyword for every row solve.
 Prepared geometry can be reused with exactly matching positions and connectivity.
 `with_properties_and_loads` creates a checked model with new material properties or nodal loads.
 Each analysis rebuilds stiffness and its factorization. Geometry preparation does not cache the material factorization.

@@ -19,9 +19,9 @@ No result adds a global success flag. Native termination, geometry status, and s
 ```python
 class CandidateRegion:
     @staticmethod
-    def box_region(domain: DesignBox, candidate: DesignBox | None = None) -> CandidateRegion: ...
+    def box_region(domain: DesignBox, candidate: DesignBox | None = None, *, options: BoxRegionOptions | None = None) -> CandidateRegion: ...
     @staticmethod
-    def fit_box(domain: DesignBox, samples: ArrayLike, inside: ArrayLike) -> CandidateRegion: ...
+    def fit_box(domain: DesignBox, samples: ArrayLike, inside: ArrayLike, *, options: BoxRegionOptions | None = None) -> CandidateRegion: ...
     @staticmethod
     def fit_hull(domain: DesignBox, samples: ArrayLike, inside: ArrayLike, *, geometry_work: GeometryWorkPolicy | None = None) -> CandidateRegion: ...
     @staticmethod
@@ -67,6 +67,12 @@ optimize_components accepts explicit region sequences. Those inputs have no nume
 A hull needs full-dimensional inside evidence. Degenerate evidence raises RuntimeError with geometry_status.
 `HullRegionOptions(fast_trial_membership=True)` lets component trimming rank hull proposals from a guarded or a single-fit shortcut instead of the full update.
 It is off by default, because a skipped fit can fail without a record. See "Component trial-work counters" below.
+`BoxRegionOptions(keep_defining_rows_only=True)` and `HullRegionOptions(keep_defining_rows_only=True)` keep only the evidence
+rows that define the box or hull record after each full update: the face or vertex rows, the coordinate extrema of the inside
+rows, the box shape rows, and for a hull the rows that place its classification planes. The update itself keeps its geometry
+and membership, and the evidence no longer grows with the iteration count. Default false keeps every row.
+Tradeoff: later updates see fewer earlier rows, so later regions, measures, and statuses can differ (solution quality),
+and `definition` holds fewer rows. Hull growth already keeps only the grown vertex rows.
 Planar cuts retain `(point - anchor) dot (inward_normal / normalization) >= 0`, with native roundoff allowance.
 Corner cuts remove a point only when every directed anchor inequality is strict.
 
@@ -159,7 +165,7 @@ class RegionSamplingResult(TypedDict):
 class MeasureOptions(TypedDict, total=False):
     number_samples: int | None
     seed: int
-    maximum_evaluations: int | None
+    maximum_membership_rows: int | None
     prefer_exact: bool
     refresh: bool
     confidence_level: float
@@ -245,6 +251,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     shape_samples_useful_exploration: bool
     shape_samples_useful_consolidation: bool
     reuse_previous_samples: bool
+    maximum_reused_samples: int | None
     retain_padding_samples: bool
     retain_shape_samples: bool
     retain_trimming_samples: bool
@@ -559,6 +566,7 @@ Growth callbacks return a multiplier from `(clipped_purity, target, dimension, a
 An unavailable added-volume fraction is nonfinite. Native rate and factor bounds still apply.
 Scorers receive selected deficit rows and expanded weights. They never change native satisfaction labels.
 Good-score rows use NaN for inactive requirements. Infinite rejection rows bypass custom scorers.
+A box run keeps no physical score, so it never calls `physical_good` or `physical_bad`. Compensation evaluators call them.
 Ordering returns complete local zero-based permutations of selected exclusion rows.
 
 ```python
@@ -835,6 +843,17 @@ High-level common/family solves default to native sequential quadratic programmi
 Standalone `ContinuousSearchOptions` retains differential evolution as its general default.
 Explicit global exploration can spend more work and change selected assignments or solution quality.
 
+`family_options["assignment_streams"]` selects the random generator of each assignment solve.
+The default `"shared"` gives all solves the one generator of `seed`, in traversal order.
+A solve that draws random numbers therefore changes the draws of every later solve.
+`{"per-assignment": {"seed": s}}` gives requested entry `k` (zero-based, as `processed_assignments` counts) its own
+ChaCha8 stream number `k` of the seed `s`. The draws of one solve then depend only on its position in the request order.
+This is a random-stream option: seeded results of differential evolution, custom optimizers, and component group
+searches differ from the results of the shared stream. Sequential quadratic programming and coordinate polling draw
+nothing, so their results do not change. The genetic assignment search keeps drawing its selection and mutation from
+the generator of `seed`. Family diagnostics report `linear_program_reuses`: repeated searches of one subset that reused
+its stored linear-program evidence instead of solving the program again.
+
 The following declarations describe the current native family and batch interfaces.
 Generic option parameters preserve each caller's keyword-value type; they do not accept untyped payloads.
 
@@ -905,6 +924,9 @@ def validate_component_commonality(regions: Sequence[CandidateRegion], patterns:
     ...
 
 def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> FamilyOptimizationResult:
+    ...
+
+def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> list[FamilyOptimizationResult]:
     ...
 
 def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[BoxBatchRun]:
@@ -998,6 +1020,12 @@ class AssignmentGeneticOptions(TypedDict, total=False):
     stall_generations: int | None
     function_tolerance: float
 
+class PerAssignmentStreamOptions(TypedDict):
+    seed: int
+
+PerAssignmentStreams = TypedDict('PerAssignmentStreams', {'per-assignment': PerAssignmentStreamOptions})
+AssignmentStreams: TypeAlias = Literal['shared'] | PerAssignmentStreams
+
 class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     assignment_search: FamilyAssignmentSearch
     evaluation_budget: int | None
@@ -1006,6 +1034,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
     assignment_evaluations: int
@@ -1022,6 +1051,7 @@ class FamilyDiagnostics(TypedDict):
     singleton_fallbacks: int
     cache_entries: int
     linear_program_tests: int
+    linear_program_reuses: int
     requested_method: str | None
     selected_method: str | None
     number_product_variants: int | None
@@ -1366,6 +1396,9 @@ Batch metrics hold the per-iteration series of DesignOptPy, normalized by the co
 A non-finite box or domain measure keeps the completed run, and the matching metric is `None`.
 A custom box `measure` receives `None` as its fraction for a lean box without rows, because that fraction is unavailable.
 Genetic assignment defaults to mutation probability `1 / variants`, `crossover_fraction` 0.8, and two children per parent pair.
+`optimize_product_family_runs` runs one genetic search per seed in one call and returns one result per run.
+Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times.
+With deterministic callbacks and solves that draw no random numbers, each run gives the result of an independent call with its seed.
 
 ## Parametric truss batch interfaces
 
@@ -1379,9 +1412,9 @@ class TrussApplicationDefinition:
 
 def two_bar_definition(load: float) -> TrussApplicationDefinition: ...
 def truss_performance_names(definition: TrussApplicationDefinition, *, normalized_stress: bool = True) -> list[str]: ...
-def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1) -> TrussMappingResult: ...
-def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1) -> TrussMappingResult: ...
-def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None = None, moments_of_inertia: ArrayLike | None = None, keep_diagnostics: bool = False, workers: int = 1) -> TrussMappingResult: ...
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
+def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None = None, moments_of_inertia: ArrayLike | None = None, keep_diagnostics: bool = False, workers: int = 1, condition_method: Literal['exact', 'hager-higham-estimate'] = 'exact') -> TrussMappingResult: ...
 
 class TrussEvaluationDiagnostics(TypedDict):
     elapsed_seconds: float
@@ -1420,7 +1453,9 @@ Both forms give the same deficits for a row-independent material model. Supply a
 Rejected design rows still reach either form. An empty batch makes no call.
 Original Python exceptions of both forms preserve their identity and traceback.
 
-Movable-node designs replace position NaNs in node-row order. Fixed material inputs are scalar or per-element vectors.
+`condition_method` selects the condition numbers of every row solve, as in `analyze_truss`: `'exact'` (default) or the lower-bound `'hager-higham-estimate'`.
+The estimate saves solves on large structures. Accepted rows keep their measures. A row near the rank threshold can be accepted with the estimate where the exact method rejects it.
+-node designs replace position NaNs in node-row order. Fixed material inputs are scalar or per-element vectors.
 Their performance columns are displacement, optional mass, absolute stresses, and optional buckling ratios.
 Density enables mass. Moments of inertia enable buckling ratios. Missing optional properties omit those columns.
 Euler ratios assume straight elastic bars with pinned ends. They do not describe post-buckling response.

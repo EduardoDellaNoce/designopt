@@ -224,6 +224,7 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
                 "feasibility_tolerance" => options.feasibility_tolerance = read(value)?,
                 "use_variant_score" => options.use_variant_score = read(value)?,
                 "retain_candidates" => options.retain_candidates = read(value)?,
+                "assignment_streams" => options.assignment_streams = assignment_streams(value)?,
                 name => {
                     return Err(BridgeError::invalid(format!(
                         "unknown family_options option: {name}"
@@ -233,6 +234,42 @@ fn family_options(dictionary: Option<&Value>) -> BridgeResult<FamilyOptimization
         }
     }
     Ok(options)
+}
+
+/// Read the random generator policy of the assignment solves.
+///
+/// Input: the text `shared` (the default policy) or the record `{per-assignment: {seed: UInt}}`.
+/// Output: `AssignmentStreams::Shared` or `AssignmentStreams::PerAssignment { seed }`.
+/// With `per-assignment`, requested entry `k` solves with its own stream `item_stream(seed, k)`, so a
+/// solve that draws does not change the draws of a later solve. It is a random-stream option: seeded
+/// results of drawing methods (differential evolution, custom optimizers, component group searches)
+/// differ from those of the shared stream.
+fn assignment_streams(value: &Value) -> BridgeResult<AssignmentStreams> {
+    if value.as_text().is_ok_and(|name| name == "shared") {
+        return Ok(AssignmentStreams::Shared);
+    }
+    let invalid = || BridgeError::invalid("assignment_streams needs shared or per-assignment");
+    let entries = value.as_record().map_err(|_| invalid())?;
+    let [(name, policy)] = entries else {
+        return Err(invalid());
+    };
+    if name != "per-assignment" {
+        return Err(invalid());
+    }
+    let mut seed = None;
+    for (key, value) in policy.as_record()? {
+        match key.as_str() {
+            "seed" => seed = Some(value.as_uint()?),
+            name => {
+                return Err(BridgeError::invalid(format!(
+                    "unknown per-assignment option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(AssignmentStreams::PerAssignment {
+        seed: seed.ok_or_else(|| BridgeError::invalid("per-assignment needs seed"))?,
+    })
 }
 
 /// Read ranking inputs with strict typed values and unchanged native defaults.
@@ -955,6 +992,33 @@ fn candidate_value(value: &FamilyOptimizationCandidate) -> BridgeResult<Value> {
 }
 /// Optimize packed native family costs with separate physical inequalities and complete-family residual channels.
 fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let seed = default(args, "seed", 0u64)?;
+    let mut results = family_search(args, context, FamilyRuns::Single(seed))?;
+    Ok(results.remove(0))
+}
+
+/// Run one genetic family search per seed in one call, sharing the solved assignments, and return one result per run.
+fn optimize_family_runs(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let seeds = read::<Vec<u64>>(args.required("seeds")?)?;
+    Ok(Value::List(family_search(
+        args,
+        context,
+        FamilyRuns::Shared(seeds),
+    )?))
+}
+
+/// Generators of one family call: one seeded run, or several seeded runs that share solved assignments.
+enum FamilyRuns {
+    Single(u64),
+    Shared(Vec<u64>),
+}
+
+/// Prepare the host callbacks of a family call, run it, and convert each result. Return one value per run.
+fn family_search(
+    args: &Args,
+    context: &mut CallContext,
+    runs: FamilyRuns,
+) -> BridgeResult<Vec<Value>> {
     let box_input = args.optional("boxes");
     let region_input = args.optional("regions");
     if box_input.is_some() == region_input.is_some() {
@@ -1121,19 +1185,49 @@ fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value
             finder: finder_callback.map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
     };
-    let result = optimize_product_family_with_execution(
-        geometry,
-        assignments.as_deref(),
-        &family_options(options)?,
-        &mut ChaCha8Rng::seed_from_u64(default(args, "seed", 0u64)?),
-        &mut objective,
-        constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>),
-        cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool),
-        &mut execution,
-    );
+    let family_options = family_options(options)?;
+    let variant_constraint =
+        constraint.map(|_| &mut physical_callback as &mut VariantConstraint<'_>);
+    let cancellation_callback = cancellation.map(|_| &mut cancel as &mut dyn FnMut() -> bool);
+    let results = match runs {
+        FamilyRuns::Single(seed) => optimize_product_family_with_execution(
+            geometry,
+            assignments.as_deref(),
+            &family_options,
+            &mut ChaCha8Rng::seed_from_u64(seed),
+            &mut objective,
+            variant_constraint,
+            cancellation_callback,
+            &mut execution,
+        )
+        .map(|result| vec![result]),
+        FamilyRuns::Shared(seeds) => {
+            if assignments.is_some() {
+                return Err(BridgeError::invalid(
+                    "shared family runs use the genetic search and take no assignments",
+                ));
+            }
+            let mut generators: Vec<ChaCha8Rng> =
+                seeds.into_iter().map(ChaCha8Rng::seed_from_u64).collect();
+            optimize_product_family_runs(
+                geometry,
+                &family_options,
+                &mut generators,
+                &mut objective,
+                variant_constraint,
+                cancellation_callback,
+                &mut execution,
+                None,
+            )
+        }
+    };
     latch.check()?;
-    let result = result?;
-    let mut output = to_value(&result)?;
+    results?.iter().map(family_result_value).collect()
+}
+
+/// Convert one family result, with host assignment values in the candidates and the summaries.
+fn family_result_value(result: &FamilyOptimizationResult) -> BridgeResult<Value> {
+    let mut output = to_value(result)?;
     set(
         &mut output,
         "best",
@@ -1329,6 +1423,30 @@ pub(super) fn register(registry: &mut Registry) {
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: optimize_family,
+            },
+            Operation {
+                name: "optimize_product_family_runs",
+                family: "sso_regions",
+                doc: "Run one genetic family search per seed in one call. Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times. Return one result per run.",
+                params: &[
+                    p("cost", Callback),
+                    p("seeds", List),
+                    k("boxes", Optional(&List), "None"),
+                    k("coordinates", Any, "None"),
+                    k("regions", Optional(&List), "None"),
+                    k("options", Optional(&Record), "None"),
+                    k("constraint", Optional(&Callback), "None"),
+                    k("constraint_options", Optional(&Record), "None"),
+                    k("family_constraint", Optional(&Callback), "None"),
+                    k("family_constraint_options", Optional(&Record), "None"),
+                    k("cancellation", Optional(&Callback), "None"),
+                    k("prepared_assignments", Optional(&List), "None"),
+                    k("optimizer", Optional(&Callback), "None"),
+                    k("optimizer_options", Optional(&Record), "None"),
+                    k("common_optimizer", Optional(&Callback), "None"),
+                    k("finder", Optional(&Callback), "None"),
+                ],
+                run: optimize_family_runs,
             },
             Operation {
                 name: "restricted_assignment_schemes",

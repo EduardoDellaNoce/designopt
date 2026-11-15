@@ -6,9 +6,9 @@
 use crate::evaluator::{convert, effective_evaluation};
 use crate::projection::marked_requirement;
 use crate::{
-    ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, Projection,
-    ProjectionResult, QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig, XRayDomain,
-    XRayError, XRayEvaluation,
+    ConfigurationStamp, DesignVariable, EvaluatorMetadata, JobControl, ObservationDigest,
+    Projection, ProjectionResult, QuantityOfInterest, Result, SamplingDiagnostics, XRayConfig,
+    XRayDomain, XRayError, XRayEvaluation,
 };
 use designopt_core::{DesignBox, DesignEvaluation};
 use designopt_sso::{
@@ -21,7 +21,7 @@ use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Instant,
 };
 
@@ -44,11 +44,24 @@ pub enum XRaySourceMode {
 #[derive(Debug, Clone)]
 pub struct XRaySampleData {
     columns: Arc<StoredColumns>,
+    /// What serialization writes. Every value made by a constructor or a reader writes the
+    /// observations. Only the configuration copies that `XRayConfig::stamp_configuration` and
+    /// `XRayConfig::numerical_configuration` serialize write the digest record.
+    form: SerializedForm,
+}
+
+/// The serialized form of an `XRaySampleData` value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SerializedForm {
+    /// Every observation and name, as sessions and configuration files hold them.
+    Observations,
+    /// The `ObservationDigest` record, as configuration stamps hold it.
+    Digest,
 }
 
 /// The shared observations and names of one `XRaySampleData`. The serialized form of
 /// `XRaySampleData` is the serialized form of this record.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 struct StoredColumns {
     #[serde(with = "crate::wire::matrix")]
     design_samples: Array2<f64>,
@@ -58,6 +71,22 @@ struct StoredColumns {
     physical_measures: Array2<f64>,
     variable_names: Vec<String>,
     quantity_names: Vec<String>,
+    /// The shape and SHA-256 digest of the three matrices. It is computed at the first request
+    /// and then shared by every clone, because the matrices never change.
+    #[serde(skip)]
+    digest: OnceLock<ObservationDigest>,
+}
+
+impl PartialEq for StoredColumns {
+    /// Compare the observations and names. The cached digest follows from the observations,
+    /// so it is not compared; one side can hold it while the other has not computed it yet.
+    fn eq(&self, other: &Self) -> bool {
+        self.design_samples == other.design_samples
+            && self.performance_measures == other.performance_measures
+            && self.physical_measures == other.physical_measures
+            && self.variable_names == other.variable_names
+            && self.quantity_names == other.quantity_names
+    }
 }
 
 impl PartialEq for XRaySampleData {
@@ -69,23 +98,26 @@ impl PartialEq for XRaySampleData {
 }
 
 impl Serialize for XRaySampleData {
-    /// Serialize the observations and names. Sharing does not change the serialized form.
+    /// Serialize the observations and names, or for a stamp copy the digest record.
+    /// Sharing does not change the serialized form.
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        self.columns.serialize(serializer)
+        match self.form {
+            SerializedForm::Observations => self.columns.serialize(serializer),
+            SerializedForm::Digest => self.observation_digest().serialize(serializer),
+        }
     }
 }
 
 impl<'de> Deserialize<'de> for XRaySampleData {
     /// Read the observations and names into a new value that no other value shares.
+    /// A digest record is not observations, so it is an error.
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        StoredColumns::deserialize(deserializer).map(|columns| Self {
-            columns: Arc::new(columns),
-        })
+        StoredColumns::deserialize(deserializer).map(XRaySampleData::from_columns)
     }
 }
 
@@ -100,20 +132,52 @@ impl XRaySampleData {
         variable_names: Vec<String>,
         quantity_names: Vec<String>,
     ) -> Result<Self> {
-        let result = Self {
-            columns: Arc::new(StoredColumns {
-                design_samples: design_samples.to_owned(),
-                performance_measures: performance_measures.to_owned(),
-                physical_measures: physical_measures.map_or_else(
-                    || Array2::zeros((design_samples.nrows(), 0)),
-                    |values| values.to_owned(),
-                ),
-                variable_names,
-                quantity_names,
-            }),
-        };
+        let result = Self::from_columns(StoredColumns {
+            design_samples: design_samples.to_owned(),
+            performance_measures: performance_measures.to_owned(),
+            physical_measures: physical_measures.map_or_else(
+                || Array2::zeros((design_samples.nrows(), 0)),
+                |values| values.to_owned(),
+            ),
+            variable_names,
+            quantity_names,
+            digest: OnceLock::new(),
+        });
         result.validate()?;
         Ok(result)
+    }
+
+    /// Wrap new observations in a value that no other value shares and that serializes them.
+    fn from_columns(columns: StoredColumns) -> Self {
+        Self {
+            columns: Arc::new(columns),
+            form: SerializedForm::Observations,
+        }
+    }
+
+    /// Return the shape of the observations and the SHA-256 digest of their exact bits.
+    ///
+    /// The first call reads every value once; later calls, also on clones, return the kept record.
+    /// `XRayDomain::new` makes the first call, so the stamps of a domain do not pay it.
+    /// Equal digests identify equal observations (see `ObservationDigest` for the collision bound).
+    pub fn observation_digest(&self) -> &ObservationDigest {
+        let columns = &self.columns;
+        columns.digest.get_or_init(|| {
+            ObservationDigest::of(
+                columns.design_samples.view(),
+                columns.performance_measures.view(),
+                columns.physical_measures.view(),
+            )
+        })
+    }
+
+    /// Return a clone that serializes as its `ObservationDigest` record instead of every value.
+    /// It shares the observations. Only the stamp texts of a configuration use this form.
+    pub(crate) fn digest_form(&self) -> Self {
+        Self {
+            columns: Arc::clone(&self.columns),
+            form: SerializedForm::Digest,
+        }
     }
 
     /// Check matrix domains, row alignment, and optional unique names without changing any observation.
@@ -209,19 +273,18 @@ impl XRaySampleData {
                 .collect()
         };
         let c = &self.columns;
-        Ok(Self {
-            columns: Arc::new(StoredColumns {
-                design_samples: c
-                    .design_samples
-                    .select(Axis(1), &order(&c.variable_names, variables)?),
-                performance_measures: c
-                    .performance_measures
-                    .select(Axis(1), &order(&c.quantity_names, quantities)?),
-                physical_measures: c.physical_measures.clone(),
-                variable_names: variables.to_vec(),
-                quantity_names: quantities.to_vec(),
-            }),
-        })
+        Ok(Self::from_columns(StoredColumns {
+            design_samples: c
+                .design_samples
+                .select(Axis(1), &order(&c.variable_names, variables)?),
+            performance_measures: c
+                .performance_measures
+                .select(Axis(1), &order(&c.quantity_names, quantities)?),
+            physical_measures: c.physical_measures.clone(),
+            variable_names: variables.to_vec(),
+            quantity_names: quantities.to_vec(),
+            digest: OnceLock::new(),
+        }))
     }
 
     /// Check every stored value with `validate`, then require names and widths to match the
@@ -806,13 +869,8 @@ fn trim_stored_box_with_checks(
         &effective,
         options.requirement_space,
         &options.performance_scoring,
-        &options.physical_scoring,
         options
             .performance_weights
-            .as_ref()
-            .map(|weights| weights.view()),
-        options
-            .physical_weights
             .as_ref()
             .map(|weights| weights.view()),
     )?;

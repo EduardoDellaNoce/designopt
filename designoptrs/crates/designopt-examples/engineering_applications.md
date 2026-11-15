@@ -234,8 +234,9 @@ and one worker thread.
 `UavStudyOptions::fast_first_run()` (`--fast-first-run`) uses 15 iterations per phase with 100 samples and smaller allowances.
 
 Random streams and threads. Every random stream of the study is a ChaCha8 stream of the seed `random_seed` with its own
-stream number. Product `p` of step 2 uses stream `p` (`UavStudyOptions::product_stream`). GA run `k` of step 6, counted
-in component order and then run order, uses stream `2^33 + k` (`metaheuristic_stream`). Steps 3 to 5 and the seed and
+stream number. Product `p` of step 2 uses stream `p` (`product_stream`). GA run `r` of component `c` in step 6 uses
+stream `2^33 + c*2^32 + r` (`metaheuristic_stream`): the component fills the high bits and the run the low 32 bits, so
+a run keeps its stream when `--metaheuristic-runs` changes. Steps 3 to 5 and the seed and
 A-space searches of step 4 share stream `2^32` (`study_stream`); each propeller search of step 4 starts a new generator
 of stream 0. Generators with one seed and different stream numbers
 give unrelated sequences. A product or a GA run therefore uses the same random numbers whatever ran before it, and it
@@ -247,6 +248,13 @@ no longer measures one product or run alone. Steps 1, 3, 4, and 5 run on one thr
 `metaheuristic_study` accepts component regions of every kind. With more threads, its regions must be native (box,
 convex hull, planar, or corner removal); a dynamic region is then an input error, because it cannot cross threads.
 The study itself makes planar regions.
+
+Shared GA assignments. `UavStudyOptions::share_metaheuristic_assignments` (`--share-ga-assignments`, default off) runs the
+GA runs of one component in order in one call of `optimize_product_family_runs`. A later run then reuses each assignment
+that an earlier run solved instead of solving it again. The cost and hull constraints are deterministic and the cost
+searches draw no random numbers, so the GA choices, designs, and costs stay those of independent runs. The later runs do
+less work and end sooner, so the step 6 run times no longer describe independent runs; keep the option off to report
+that distribution. Sharing needs the runs in order, so it requires one worker (`--threads 1`).
 
 Why the box budget matters. Each box search starts from the zero-volume box at the seed. With the generic box defaults
 (initial growth rate 0.1, 100 samples, 40 iterations), the first grown racer box held almost no valid design. Each such
@@ -299,7 +307,7 @@ cargo run --release -p designopt-examples --bin application_continuous_area_stif
 Supply a folder with the five component facet files to the UAV example explicitly:
 
 ```text
-cargo run -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER
+cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_seed_search -- CATALOGUE_FOLDER
 cargo run --release -p designopt-examples --features catalogue-io --bin application_uav_product_family -- CATALOGUE_FOLDER --fast-first-run
 ```
 

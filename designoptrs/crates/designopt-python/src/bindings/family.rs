@@ -410,6 +410,7 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
                 "feasibility_tolerance" => options.feasibility_tolerance = checked_extract(&value)?,
                 "use_variant_score" => options.use_variant_score = checked_extract(&value)?,
                 "retain_candidates" => options.retain_candidates = checked_extract(&value)?,
+                "assignment_streams" => options.assignment_streams = assignment_streams(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown family_options option: {name}"
@@ -419,6 +420,41 @@ fn family_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<FamilyOpti
         }
     }
     Ok(options)
+}
+
+/// Parse the random generator policy of the assignment solves.
+///
+/// Input: `"shared"` (the default policy) or `{"per-assignment": {"seed": int}}`.
+/// Output: `AssignmentStreams::Shared` or `AssignmentStreams::PerAssignment { seed }`.
+/// With `per-assignment`, requested entry `k` solves with its own stream `item_stream(seed, k)`, so a
+/// solve that draws does not change the draws of a later solve. It is a random-stream option: seeded
+/// results of drawing methods (differential evolution, custom optimizers, component group searches)
+/// differ from those of the shared stream.
+fn assignment_streams(value: &Bound<'_, PyAny>) -> PyResult<AssignmentStreams> {
+    if value.extract::<String>().is_ok_and(|name| name == "shared") {
+        return Ok(AssignmentStreams::Shared);
+    }
+    let invalid = || PyValueError::new_err("assignment_streams needs shared or per-assignment");
+    let dictionary = value.cast::<PyDict>().map_err(|_| invalid())?;
+    if dictionary.len() != 1 {
+        return Err(invalid());
+    }
+    let policy = dictionary.get_item("per-assignment")?.ok_or_else(invalid)?;
+    let policy = policy.cast::<PyDict>()?;
+    let mut seed = None;
+    for (key, value) in policy {
+        match key.extract::<String>()?.as_str() {
+            "seed" => seed = Some(checked_extract::<u64>(&value)?),
+            name => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown per-assignment option: {name}"
+                )));
+            }
+        }
+    }
+    Ok(AssignmentStreams::PerAssignment {
+        seed: seed.ok_or_else(|| PyValueError::new_err("per-assignment needs seed"))?,
+    })
 }
 
 /// Parse the two documented ranking names without historical aliases.
@@ -1245,6 +1281,113 @@ fn py_optimize_family<'py>(
     common_optimizer: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let mut results = family_search(
+        py,
+        cost,
+        boxes,
+        coordinates,
+        regions,
+        assignments,
+        options,
+        FamilyRuns::Single(seed),
+        constraint,
+        constraint_options,
+        family_constraint,
+        family_constraint_options,
+        cancellation,
+        prepared_assignments,
+        optimizer,
+        optimizer_options,
+        common_optimizer,
+        finder,
+    )?;
+    Ok(results.remove(0))
+}
+
+/// Run several genetic family searches that share solved assignments, one per seed, in seed order.
+///
+/// Inputs follow `optimize_product_family` without `assignments`; `seeds` gives one generator per run.
+/// Output: one family result per run. A later run reuses the answers of earlier runs, so it reports
+/// fewer solves and more cache hits, and a shorter elapsed time, than an independent run with its seed.
+#[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
+fn py_optimize_family_runs<'py>(
+    py: Python<'py>,
+    cost: Bound<'py, PyAny>,
+    #[pyo3(from_py_with = checked_extract)] seeds: Vec<u64>,
+    boxes: Option<&Bound<'py, PyAny>>,
+    #[pyo3(from_py_with = checked_extract)] coordinates: Option<Vec<usize>>,
+    regions: Option<&Bound<'py, PyAny>>,
+    options: Option<&Bound<'py, PyDict>>,
+    constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
+    family_constraint: Option<Bound<'py, PyAny>>,
+    family_constraint_options: Option<&Bound<'py, PyDict>>,
+    cancellation: Option<Bound<'py, PyAny>>,
+    prepared_assignments: Option<&Bound<'py, PyAny>>,
+    optimizer: Option<Bound<'py, PyAny>>,
+    optimizer_options: Option<&Bound<'py, PyDict>>,
+    common_optimizer: Option<Bound<'py, PyAny>>,
+    finder: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyList>> {
+    let results = family_search(
+        py,
+        cost,
+        boxes,
+        coordinates,
+        regions,
+        None,
+        options,
+        FamilyRuns::Shared(seeds),
+        constraint,
+        constraint_options,
+        family_constraint,
+        family_constraint_options,
+        cancellation,
+        prepared_assignments,
+        optimizer,
+        optimizer_options,
+        common_optimizer,
+        finder,
+    )?;
+    PyList::new(py, results)
+}
+
+/// Generators of one family call: one seeded run, or several seeded runs that share solved assignments.
+enum FamilyRuns {
+    Single(u64),
+    Shared(Vec<u64>),
+}
+
+/// Prepare the Python callbacks of a family call, run it, and convert each result.
+/// Inputs follow `optimize_product_family`. Output: one result dictionary per run.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep independent Python keyword controls explicit."
+)]
+fn family_search<'py>(
+    py: Python<'py>,
+    cost: Bound<'py, PyAny>,
+    boxes: Option<&Bound<'py, PyAny>>,
+    coordinates: Option<Vec<usize>>,
+    regions: Option<&Bound<'py, PyAny>>,
+    assignments: Option<&Bound<'py, PyAny>>,
+    options: Option<&Bound<'py, PyDict>>,
+    runs: FamilyRuns,
+    constraint: Option<Bound<'py, PyAny>>,
+    constraint_options: Option<&Bound<'py, PyDict>>,
+    family_constraint: Option<Bound<'py, PyAny>>,
+    family_constraint_options: Option<&Bound<'py, PyDict>>,
+    cancellation: Option<Bound<'py, PyAny>>,
+    prepared_assignments: Option<&Bound<'py, PyAny>>,
+    optimizer: Option<Bound<'py, PyAny>>,
+    optimizer_options: Option<&Bound<'py, PyDict>>,
+    common_optimizer: Option<Bound<'py, PyAny>>,
+    finder: Option<Bound<'py, PyAny>>,
+) -> PyResult<Vec<Bound<'py, PyDict>>> {
     if boxes.is_some() == regions.is_some() {
         return Err(PyValueError::new_err(
             "supply exactly one of boxes or regions",
@@ -1407,25 +1550,55 @@ fn py_optimize_family<'py>(
                 .map(|_| &mut configured_finder as &mut CommonDesignFinder<'_>),
         },
     };
-    let result = optimize_product_family_with_execution(
-        geometry,
-        assignments.as_deref(),
-        &family_options(options)?,
-        &mut ChaCha8Rng::seed_from_u64(seed),
-        &mut objective,
-        constraint
-            .as_ref()
-            .map(|_| &mut physical as &mut VariantConstraint<'_>),
-        cancellation
-            .as_ref()
-            .map(|_| &mut cancel as &mut dyn FnMut() -> bool),
-        &mut execution,
-    );
+    let family_options = family_options(options)?;
+    let variant_constraint = constraint
+        .as_ref()
+        .map(|_| &mut physical as &mut VariantConstraint<'_>);
+    let cancellation_callback = cancellation
+        .as_ref()
+        .map(|_| &mut cancel as &mut dyn FnMut() -> bool);
+    let results = match runs {
+        FamilyRuns::Single(seed) => optimize_product_family_with_execution(
+            geometry,
+            assignments.as_deref(),
+            &family_options,
+            &mut ChaCha8Rng::seed_from_u64(seed),
+            &mut objective,
+            variant_constraint,
+            cancellation_callback,
+            &mut execution,
+        )
+        .map(|result| vec![result]),
+        FamilyRuns::Shared(seeds) => {
+            let mut generators: Vec<ChaCha8Rng> =
+                seeds.into_iter().map(ChaCha8Rng::seed_from_u64).collect();
+            optimize_product_family_runs(
+                geometry,
+                &family_options,
+                &mut generators,
+                &mut objective,
+                variant_constraint,
+                cancellation_callback,
+                &mut execution,
+                None,
+            )
+        }
+    };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    let result = finish_native(result, owned.as_deref().unwrap_or(&[]))?;
-    let output = to_python(py, &result)?
+    finish_native(results, owned.as_deref().unwrap_or(&[]))?
+        .iter()
+        .map(|result| family_result_to_python(py, result))
+        .collect()
+}
+
+/// Convert one family result, with Python assignment objects in the candidates and the summaries.
+fn family_result_to_python<'py>(
+    py: Python<'py>,
+    result: &FamilyOptimizationResult,
+) -> PyResult<Bound<'py, PyDict>> {
+    let output = to_python(py, result)?
         .into_bound(py)
         .cast_into::<PyDict>()?;
     output.set_item(
@@ -1497,6 +1670,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(iter_assignment_schemes, module)?)?;
     module.add_function(wrap_pyfunction!(assignment_schemes, module)?)?;
     module.add_function(wrap_pyfunction!(py_restricted_assignments, module)?)?;
+    module.add_function(wrap_pyfunction!(py_optimize_family_runs, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_intervals, module)?)?;
     module.add_function(wrap_pyfunction!(py_group_boxes, module)?)?;
     module.add_function(wrap_pyfunction!(py_common_bounds, module)?)?;

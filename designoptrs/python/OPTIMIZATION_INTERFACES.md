@@ -401,6 +401,7 @@ class ConstrainedOptions(TypedDict, total=False):
     duality_gap_tolerance: float
     penalty_function: Callable[[FloatArray], ArrayLike]
     barrier_function: Callable[[FloatArray], ArrayLike]
+    reuse_observations: bool
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -408,6 +409,7 @@ class AugmentedLagrangianOptions(TypedDict, total=False):
     maximum_penalty: float
     penalty_growth: float
     required_progress: float
+    reuse_observations: bool
 
 class SequentialOptions(TypedDict, total=False):
     hessian_step: float
@@ -426,7 +428,7 @@ class SequentialOptions(TypedDict, total=False):
     initial_inequality_multipliers: ArrayLike | None
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
-    line_search_options: GoldenSectionOptions
+    line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     common: ConstrainedCommonOptions
@@ -507,6 +509,11 @@ Sequential linear programming solves elastic affine merit models and accepts by 
 Defaults use move fraction 0.5, update factor 0.5, and minimum `1e-6`.
 Sequential quadratic programming uses native active-set quadratic solves and diagonal curvature shifts by default.
 Optional BFGS uses Powell damping. Diagnostics retain shifts, damping, rejected searches, and failed subproblems.
+`line_search_options` selects the SQP merit search with the nested line-search records above.
+Omitting `kind` selects golden section, the default. It needs about nine merit samples for an improving full step.
+`kind="backtracking_search"` selects Armijo backtracking with the slope of the L1 merit model, which costs no model call.
+An improving full step then costs one merit sample.
+Tradeoff: Armijo accepts a sufficient decrease, not the interval minimum, so steps, iteration counts, and a status near a tolerance can change.
 Final feasible-direction linear programs check local first-order evidence independently.
 Sequential methods do not use `common.inner_solver`; native program controls select their subproblem work.
 Moving asymptotes uses Svanberg's 2007 artificial-variable reciprocal model with affine equality terms.
@@ -524,6 +531,12 @@ A caller that omits both tolerance families gets the absolute tolerance `1e-6` o
 Supplying one family keeps the other family empty.
 Inner results retain their own method and transformed-scalar counts. These counts do not add physical rows.
 An inner `max_evaluations` limits merit rows independently of the outer physical allowance.
+`reuse_observations` (penalty, barrier, and augmented Lagrangian; default `True`) answers the inner start request at the accepted design from its stored observation.
+An inner endpoint equal to a stored design also reuses its observation. This saves up to two objective and two residual rows per outer iteration.
+The inner merit counts still include the answered request, so inner results do not change.
+The reuse assumes a deterministic model. Set it to `False` for a model that can return other values at the same design.
+A bound-only SQP solve checks its empty residual callback once at the start. Later residual requests, also the final check, make no call and charge no row.
+After a zero SQP or SLP step, the final stationarity check reuses the central derivatives of the last iteration.
 
 Constrained results retain accepted objective and `final_constraints` observation evidence.
 An unlimited finalizer queries residuals again for feasibility only. It keeps the accepted scalar and residual witness.
@@ -592,10 +605,17 @@ class ParetoSearchOptions(TypedDict, total=False):
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
     hypervolume_target: HypervolumeTarget | None
+    hypervolume_options: HypervolumeOptions
 
 class HypervolumeTarget(TypedDict):
     reference_point: ArrayLike
     target: float
+
+class HypervolumeOptions(TypedDict, total=False):
+    remove_dominated_rows: bool
+    remove_contained_section_rows: bool
+    dimension_sweep: bool
+    workers: int
 
 class HypervolumeTargetRecord(TypedDict):
     reference_point: FloatArray
@@ -672,6 +692,13 @@ The stall proves neither a complete front nor Pareto stationarity.
 `hypervolume_target` (default `None`) stops the search when the archive hypervolume up to `reference_point` reaches `target`.
 That stop reports `objective_threshold` and success. `pareto_search_domain` keeps it only when the checked archive still reaches the target,
 and otherwise reports `final_objective_threshold_failed`. Records hold `hypervolume`, and results hold `final_hypervolume`.
+The first evaluated objective vector fixes the objective count. A `reference_point` of another width then raises an input error at once, also when the checked archive stays empty.
+`hypervolume_options` controls the target measure. All Booleans default to `False`, and `workers` defaults to one, which keeps the exact slicing on one thread.
+`workers` above one computes the top-level slices of four or more objectives on threads; the value does not change.
+`remove_dominated_rows` drops contained rows before the slicing, and `remove_contained_section_rows` drops them from every cross-section.
+`dimension_sweep` measures every three-objective cross-section by a dimension sweep in `O(n log n)`.
+These three options keep the exact measure, but the sums have other terms, so the last bits can differ and a value at the target boundary can change the stop.
+A removed row cannot make the measure unavailable. With the sweep, a positive added or removed area term below the normal range makes it unavailable.
 Rejected vector observations remain None. Unknown objective width remains None when no callback ran.
 All methods preserve original callback failures and native counts.
 Seeds record ChaCha8Rng provenance and do not reproduce NumPy random streams.
@@ -691,6 +718,8 @@ class PopulationFeasibilityOptions(TypedDict, total=False):
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
+    infeasible_objective: Literal['evaluate', 'skip']
+    reuse_equal_designs: bool
 
 class DirectSamplingOptions(TypedDict, total=False):
     outside_points: Literal['reject', 'sweep']
@@ -714,9 +743,11 @@ class PhysicalCandidateEvidence(TypedDict):
 
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     objective_value: float | None
+    objective_skipped: bool
 
 class FeasibleParetoCandidate(PhysicalCandidateEvidence):
     objectives: FloatArray | None
+    objective_skipped: bool
 
 class PopulationConvergenceState(TypedDict):
     iteration: int
@@ -757,6 +788,7 @@ class PopulationDomainEvidence(TypedDict):
     status: OptimizationStatus
     counts: EvaluationCounts
     invalid_objectives: int
+    reused_evaluations: int
     n_iterations: int
     bounds: DesignBox
     integer_variables: list[int]
@@ -829,6 +861,43 @@ Zero work retains absent candidates as None.
 Convergence callbacks receive a copied current/previous state and cannot modify native solver state.
 Native scalar convergence utilities remain inside the native workflow; no Python comparison replaces them.
 
+Each candidate is one dictionary, so a reader can inspect one design with all its evidence.
+`stack_population_candidates(candidates)` copies a nonempty list of candidate dictionaries of one kind into stacked
+arrays, one row or entry per candidate in list order. This layout is called the stacked form, or structure of arrays.
+NumPy can then compute a feasible-row mask or a mean violation over the whole population in one call.
+The helper is pure Python and changes no native record. The dictionary form stays the form of every record and callback.
+`points` has shape (n, d), and the residual families `inequality` and `equality` have shapes (n, p) and (n, q).
+Scalar candidates give `objective_values` (n,); vector candidates give `objectives` (n, m).
+An unavailable objective becomes NaN (a NaN row for vectors). `objective_available` is the reliable signal.
+The width m is the length of the first available vector, or zero when no vector is available.
+An empty list, mixed kinds, or candidates with different point, residual, or objective lengths raise `ValueError`.
+
+```python
+class StackedCandidateEvidence(TypedDict):
+    points: FloatArray
+    objective_available: BoolArray
+    inequality: FloatArray
+    equality: FloatArray
+    domain_feasible: BoolArray
+    physically_feasible: BoolArray
+    raw_violation: FloatArray
+    violation: FloatArray
+
+class StackedPopulationCandidates(StackedCandidateEvidence):
+    objective_values: FloatArray
+
+class StackedParetoCandidates(StackedCandidateEvidence):
+    objectives: FloatArray
+
+@overload
+def stack_population_candidates(candidates: Sequence[FeasiblePopulationCandidate]) -> StackedPopulationCandidates: ...
+@overload
+def stack_population_candidates(candidates: Sequence[FeasibleParetoCandidate]) -> StackedParetoCandidates: ...
+```
+
+For example, `stacked = stack_population_candidates(state["population"])` inside a convergence callback gives
+`stacked["points"][stacked["physically_feasible"]]`, the physically feasible designs of the generation.
+
 Sampling callbacks receive copied lower and upper bounds, missing row count, and a seed drawn from the native random generator.
 The callback can construct its own generator from that seed. It cannot retain a borrowed native generator.
 This seed handoff consumes one native u64 draw per callback invocation.
@@ -850,6 +919,18 @@ The `invalid_objective` default is `error` in every method, also in the genetic 
 `nonfinite_policy` applies to constraint residuals. Its default `error` stops at a raw nonfinite residual, and `reject` selects explicit rejection.
 Each constrained method selects a feasible design first. A feasible design beats an infeasible one, feasible pairs compare the objective, and infeasible pairs compare the largest tolerance-adjusted excess, then the objective.
 Objective agreement cannot stop a population with infeasible members. Tradeoff: a run can use more evaluations than a scalar search.
+`feasibility["infeasible_objective"]` (default `evaluate`) calls the objective first and the constraints second at every design.
+`skip` calls the constraints first and calls the objective only when every residual meets its tolerance.
+A skipped design has `objective_value=None` (or `objectives=None`) and `objective_skipped=True`.
+Tradeoff: `skip` saves the objective calls of infeasible designs, but exact violation ties lose their objective tie-break, and the objective spread test sees fewer values.
+The genetic algorithm and covariance adaptation reject `skip`, because they select among finite objectives.
+The scalar `optimize_population("genetic-algorithm", ...)` accepts `options["reuse_equal_designs"]` (default `False`).
+It then reuses the observation of every design evaluated earlier in the run, and of an equal earlier sibling, without an objective call.
+`evaluation_is_reused` marks those rows. The domain form reads `feasibility["reuse_equal_designs"]` and rejects the scalar key.
+`feasibility["reuse_equal_designs"]` (default `False`) stores every evaluated candidate by its exact projected design.
+A later equal design then reuses the stored candidate without a callback or a reserved row. `reused_evaluations` counts these designs.
+The reuse helps integer and coarse mixed domains, where projected designs repeat. It assumes a deterministic model.
+Tradeoff: a budget-limited run can continue further, so its result can differ; memory grows with the number of distinct designs.
 `status` has the names of DesignOptPy, such as `converged` and `evaluations_completed`. `solver_status` keeps the test that stopped the run, such as `population_spread` or `samples_exhausted`.
 Sweep permits continuous explicit rows outside the original box and retains `domain_feasible=False` evidence.
 Explicit domain sweeps preserve raw supplied rows, including noninteger rows.
@@ -1076,6 +1157,7 @@ class LeastSquaresOptions(TypedDict, total=False):
     jacobian_step: float
     rank_tolerance: float | None
     retain_history: bool
+    retain_derivatives: bool
     history_stride: int
     history_limit: int | None
 
@@ -1138,7 +1220,7 @@ class LeastSquaresIteration(TypedDict):
     point: FloatArray
     objective_value: float
     residuals: FloatArray
-    jacobian: FloatArray
+    jacobian: FloatArray | None
     gradient: FloatArray
     search_direction: FloatArray
     step_size: float
@@ -1272,6 +1354,8 @@ A stationary residual objective can retain nonzero residuals or represent a nonm
 Gauss-Newton uses Armijo backtracking. Levenberg-Marquardt adapts damping from model agreement.
 Levenberg-Marquardt acceptance_threshold lies in `[0, 0.25)`.
 Zero residual budget retains final_residuals, objective values, gradient norm, and rank as unavailable.
+`retain_derivatives` (default `True`) keeps the residual Jacobian in each history record. With `False`, record `jacobian` is `None`.
+The history then holds no `m x n` matrix per record. The path, the counts, and the status do not change.
 
 Trust-region methods build bounded quadratic models and solve them with truncated conjugate gradients.
 Negative curvature or a model boundary can truncate that inner solve.

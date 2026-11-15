@@ -414,6 +414,8 @@ class TrussDiagnostics(TypedDict):
     rigidity_reused: bool
     rigidity: RigidityEvidence
 
+TrussConditionMethod: TypeAlias = Literal['exact', 'hager-higham-estimate']
+
 class TrussResult(TypedDict):
     """Return finite linear mechanical response and separate conditioning interpretation."""
     displacements: FloatArray
@@ -423,6 +425,7 @@ class TrussResult(TypedDict):
     stress: FloatArray
     conditioning_estimate: float
     conditioning_warning: bool
+    condition_method: TrussConditionMethod
     equilibrium_backward_error: float
     diagnostics: TrussDiagnostics | None
 
@@ -681,6 +684,7 @@ class ConstrainedOptions(TypedDict, total=False):
     duality_gap_tolerance: float
     penalty_function: Callable[[FloatArray], ArrayLike]
     barrier_function: Callable[[FloatArray], ArrayLike]
+    reuse_observations: bool
 
 class MovingAsymptotesDiagnostics(TypedDict):
     free_coordinates: list[int]
@@ -813,6 +817,7 @@ class GeneticAlgorithmOptions(TypedDict, total=False):
     tournament_size: int
     crossover: Literal['heuristic', 'arithmetic', 'variable-exchange']
     gaussian_mutation_scale: float
+    reuse_equal_designs: bool
 
 class ScalarPopulation(TypedDict):
     """Keep evaluated finite designs aligned with finite scalars or explicit invalid markers."""
@@ -1148,6 +1153,7 @@ class RegionLineSearchOptions(TypedDict, total=False):
     first_search: Literal['bracketing', 'linear', 'none']
     tolerance: float | None
     retain_history: bool
+    batched_first_search: bool
 
 class RegionLineSearchHistory(TypedDict):
     """Describe checked native fields for RegionLineSearchHistory."""
@@ -1306,9 +1312,10 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     line_search_iterations: int
     line_search_first_search: Literal['bracketing', 'linear', 'none']
     line_search_tolerance: float | None
+    line_search_batched_first_search: bool
     thinning_normalize_dimensions: bool
     thinning_distance_metric: DistanceOptions
-    max_evaluations: int | None
+    max_steps: int | None
     retain_history: bool
 
 class CoreHitAndRunTransition(TypedDict):
@@ -1566,6 +1573,7 @@ class AugmentedLagrangianOptions(TypedDict, total=False):
     maximum_penalty: float
     penalty_growth: float
     required_progress: float
+    reuse_observations: bool
 
 class SequentialOptions(TypedDict, total=False):
     """Control elastic linear models or curvature-checked quadratic models and scalar searches."""
@@ -1585,7 +1593,7 @@ class SequentialOptions(TypedDict, total=False):
     initial_inequality_multipliers: ArrayLike | None
     initial_equality_multipliers: ArrayLike | None
     quadratic_program_options: ActiveSetOptions
-    line_search_options: GoldenSectionOptions
+    line_search_options: LocalGoldenSectionOptions | LocalBacktrackingOptions
 
 class MovingAsymptotesOptions(TypedDict, total=False):
     """Control reciprocal approximations, pole adaptation, and artificial-variable subproblem solves."""
@@ -1672,6 +1680,19 @@ class HypervolumeTarget(TypedDict):
     reference_point: ArrayLike
     target: float
 
+class HypervolumeOptions(TypedDict, total=False):
+    """Control the target hypervolume of a Pareto search.
+
+    All Booleans default to False and workers defaults to one, the exact slicing on one thread.
+    workers above one computes the top-level slices of four or more objectives on threads without
+    changing the value. remove_dominated_rows, remove_contained_section_rows, and dimension_sweep
+    keep the exact measure, but their sums have other terms, so the last bits can differ.
+    """
+    remove_dominated_rows: bool
+    remove_contained_section_rows: bool
+    dimension_sweep: bool
+    workers: int
+
 class ParetoSearchOptions(TypedDict, total=False):
     """Describe checked native fields for ParetoSearchOptions.
 
@@ -1695,6 +1716,7 @@ class ParetoSearchOptions(TypedDict, total=False):
     history: PopulationHistoryOptions
     evaluation_budget: EvaluationBudget | None
     hypervolume_target: HypervolumeTarget | None
+    hypervolume_options: HypervolumeOptions
 
 class HypervolumeTargetRecord(TypedDict):
     """Describe the hypervolume target that a Pareto result returns."""
@@ -1754,6 +1776,8 @@ class PopulationFeasibilityOptions(TypedDict, total=False):
     max_constraint_evaluations: int
     integer_projection: Literal['ties-to-even', 'ties-away-from-zero']
     infeasible_spread: Literal['continue-search', 'stop-with-evidence']
+    infeasible_objective: Literal['evaluate', 'skip']
+    reuse_equal_designs: bool
 
 class DirectSamplingOptions(TypedDict, total=False):
     """Describe checked native fields for DirectSamplingOptions."""
@@ -1782,10 +1806,35 @@ class PhysicalCandidateEvidence(TypedDict):
 class FeasiblePopulationCandidate(PhysicalCandidateEvidence):
     """Describe checked native fields for FeasiblePopulationCandidate."""
     objective_value: float | None
+    objective_skipped: bool
 
 class FeasibleParetoCandidate(PhysicalCandidateEvidence):
     """Describe checked native fields for FeasibleParetoCandidate."""
     objectives: FloatArray | None
+    objective_skipped: bool
+
+class StackedCandidateEvidence(TypedDict):
+    """Hold the evidence of n candidates as copied arrays, one row or entry per candidate in list order.
+
+    points has shape (n, d). inequality (n, p) and equality (n, q) hold the original residuals.
+    objective_available is the reliable signal of an available objective; the objective arrays hold NaN otherwise.
+    """
+    points: FloatArray
+    objective_available: BoolArray
+    inequality: FloatArray
+    equality: FloatArray
+    domain_feasible: BoolArray
+    physically_feasible: BoolArray
+    raw_violation: FloatArray
+    violation: FloatArray
+
+class StackedPopulationCandidates(StackedCandidateEvidence):
+    """Stacked scalar candidates; objective_values (n,) holds NaN where objective_available is False."""
+    objective_values: FloatArray
+
+class StackedParetoCandidates(StackedCandidateEvidence):
+    """Stacked vector candidates; objectives (n, m) holds a NaN row where objective_available is False."""
+    objectives: FloatArray
 
 class PopulationConvergenceState(TypedDict):
     """Describe checked native fields for PopulationConvergenceState."""
@@ -1829,6 +1878,7 @@ class PopulationDomainEvidence(TypedDict):
     status: OptimizationStatus
     counts: EvaluationCounts
     invalid_objectives: int
+    reused_evaluations: int
     n_iterations: int
     bounds: DesignBox
     integer_variables: list[int]
@@ -1998,6 +2048,7 @@ class LeastSquaresOptions(TypedDict, total=False):
     jacobian_step: float
     rank_tolerance: float
     retain_history: bool
+    retain_derivatives: bool
     history_stride: int
     history_limit: int | None
 
@@ -2066,7 +2117,7 @@ class LeastSquaresIteration(TypedDict):
     point: FloatArray
     objective_value: float
     residuals: FloatArray
-    jacobian: FloatArray
+    jacobian: FloatArray | None
     gradient: FloatArray
     search_direction: FloatArray
     step_size: float
@@ -2346,7 +2397,7 @@ class MeasureOptions(TypedDict, total=False):
     prefer_exact: bool
     refresh: bool
     confidence_level: float
-    maximum_evaluations: int | None
+    maximum_membership_rows: int | None
 
 class MeasureEstimate(TypedDict):
     """Describe checked native fields for MeasureEstimate."""
@@ -2435,6 +2486,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     shape_samples_useful_exploration: bool
     shape_samples_useful_consolidation: bool
     reuse_previous_samples: bool
+    maximum_reused_samples: int | None
     retain_padding_samples: bool
     retain_shape_samples: bool
     retain_trimming_samples: bool
@@ -2984,6 +3036,12 @@ class AssignmentGeneticOptions(TypedDict, total=False):
     stall_generations: int | None
     function_tolerance: float
 
+class PerAssignmentStreamOptions(TypedDict):
+    """Seed of the per-entry random streams; requested entry k solves with ChaCha8 stream k of this seed."""
+    seed: int
+PerAssignmentStreams = TypedDict('PerAssignmentStreams', {'per-assignment': PerAssignmentStreamOptions})
+AssignmentStreams: TypeAlias = Literal['shared'] | PerAssignmentStreams
+
 class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOptimizerOptionT], total=False):
     """Describe checked native fields for FamilyOptimizationOptions."""
     assignment_search: FamilyAssignmentSearch
@@ -2993,6 +3051,7 @@ class FamilyOptimizationOptions(TypedDict, Generic[MembershipOptionT, CommonOpti
     feasibility_tolerance: float
     retain_candidates: bool
     use_variant_score: bool
+    assignment_streams: AssignmentStreams
 
 class FamilyDiagnostics(TypedDict):
     """Describe checked native fields for FamilyDiagnostics."""
@@ -3010,6 +3069,7 @@ class FamilyDiagnostics(TypedDict):
     singleton_fallbacks: int
     cache_entries: int
     linear_program_tests: int
+    linear_program_reuses: int
     requested_method: CliqueMethod | None
     selected_method: CliqueMethod | None
     number_product_variants: int | None
@@ -5404,18 +5464,31 @@ class CornerRegionOptions(TypedDict, total=False):
     growth_direction_type: Literal['proportional', 'isotropic', 'corner-direction', 'diagonal']
 
 class HullRegionOptions(TypedDict, total=False):
-    """Control hull projection units, growth scaling, classification tolerance, optional facet ranking, and trial shortcuts.
+    """Control hull projection units, growth scaling, classification tolerance, optional facet ranking, trial shortcuts, and evidence size.
 
     fast_trial_membership=True lets component trimming take a trial membership from a guarded or a single-fit
     shortcut. The default False runs the exact full update for every trial. The shortcuts skip fits, so failures
     of skipped fits are not recorded, and the trimming results count these trials in shortcut_trials.
+    keep_defining_rows_only=True keeps, after each refit, only the vertices, the inside coordinate extrema, and the
+    rows that place the classification planes. That refit keeps its hull and membership. Later refits see fewer
+    earlier rows and can differ (solution quality). The default False keeps every row.
     """
     normalize_variables: bool
     normalize_growth_direction: bool
     classification_tolerance: float | None
     fast_trial_membership: bool
+    keep_defining_rows_only: bool
     compute_variant_score: bool
     variant_score_policy: RegionScoringOptions
+
+class BoxRegionOptions(TypedDict, total=False):
+    """Control the evidence size of a bounding-box region.
+
+    keep_defining_rows_only=True keeps, after each full update, only the inside coordinate extrema and the face
+    support rows, at most 6 rows per coordinate. That update keeps its box and membership. Later updates see fewer
+    earlier rows and can differ (solution quality). The default False keeps every row.
+    """
+    keep_defining_rows_only: bool
 
 class FamilyMembershipResidual(Protocol[_KeywordOptionT_contra]):
     """Accept one sample row, selected regions, and caller-typed guidance keyword values."""

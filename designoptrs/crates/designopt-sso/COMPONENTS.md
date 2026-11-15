@@ -247,6 +247,9 @@ When enabled, consolidation accumulates earlier evaluated rows, labels, and scor
 It does not reuse exploration rows, shape rows, or padding rows.
 It does not call the evaluator again for reused rows.
 The caller must keep the evaluator's meaning unchanged throughout the run.
+Without a cap, the reused rows grow by one batch per consolidation iteration, and so does the cost of each trim.
+`maximum_reused_samples = Some(k)` keeps only the newest `k` reused rows before each append. The default `None` keeps all.
+A cap gives each cut less evidence, so regions, record counts, and the final status can differ from an uncapped run.
 
 ## Leanness
 
@@ -369,6 +372,14 @@ The complete comparison paths use no random sampling or volume-equality proxy.
 Every sampled stop remains finite evidence. It does not prove feasibility over the continuous product.
 Work limits and unavailable geometry retain accepted geometry. Incomplete trimming can retain safe partial progress and continue.
 A trimmed or leaner region without an available measure keeps the last accepted regions, and the run continues with an incomplete trim.
+With `Always`, the built-in trimmer, and `retain_trimming = false`, leanness replaces the trimmed regions, so the run
+measures the lean regions first. It measures the trimmed regions only when the lean regions have no available measure.
+This saves the largest estimate of the iteration, because the trim evidence holds the shape and padding rows.
+The accepted regions, measures, and statuses stay those of measuring first, except in one case: when only the trimmed
+regions exceed a measure cap or lack a measure, the measurable lean regions are now accepted. A retained trim record
+keeps its measure, so `retain_trimming = true` measures the trimmed regions first, as before.
+In consolidation, exact native measures of the accepted regions also serve as `measures_before`, because a new exact
+estimate of the same regions is equal. Monte Carlo and dynamic measures are requested again.
 An interrupted model batch is never started when it exceeds the whole-batch row budget.
 
 The default sampler limit is 1000 batches per component and no proposal cap, as in DesignOptPy.
@@ -435,8 +446,9 @@ Advanced boundary evidence uses unique local rows across inside and outside labe
 Simple keeps separate inside/outside groups, as the source does.
 Fresh padding fills share the current proposal cap. An insufficient cap prevents the fill before generation.
 
-`performance_scoring`, `physical_scoring`, and their optional positive weights select built-in scoring rules.
-Mutable scoring callbacks can replace those rules. Original deficit signs still determine every satisfaction label.
+`performance_scoring` and its optional positive weights select the built-in scoring rule.
+Mutable performance scoring callbacks can replace that rule. Original deficit signs still determine every satisfaction label.
+Physical rows get only labels from their deficit signs, so `physical_scoring`, `physical_weights`, and physical scorers change no output.
 Custom growth multipliers must be finite and nonnegative. Configured multiplier and rate bounds still apply.
 The full-purity bypass remains explicit and does not call the custom multiplier.
 
@@ -551,6 +563,6 @@ The first consolidation batch reuses the last accepted exploration rows when `re
 
 Region measure sample counts are optional. `None` resolves an evidence-derived native default.
 `Some(0)` is invalid. Cut regions use ten times at least one retained evidence row unless configured otherwise.
-There is no 100000 default-count clamp. Explicit maximum-evaluation caps remain native admission controls.
+There is no 100000 default-count clamp. An explicit `maximum_membership_rows` cap remains a native admission control.
 Measure refresh defaults to false, and interval confidence defaults to 0.95.
 Undefined geometry keeps optional measure and uncertainty fields unavailable.
