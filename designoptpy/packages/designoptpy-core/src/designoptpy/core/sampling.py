@@ -1003,6 +1003,9 @@ def point_hit_and_run_sample(
     proposal_count = 0
     accepted_count = 0
     result = np.empty((n_sample, design_box.dimension), dtype=np.float64)
+    # The returned rows in physical coordinates. Each row is mapped once, when it is accepted,
+    # so the thinning reference does not map all earlier rows again for every new sample.
+    physical_result = np.empty_like(result)
 
     for sample_index in range(n_sample + 1):
         burn_in = sample_index == 0
@@ -1063,7 +1066,7 @@ def point_hit_and_run_sample(
         if not burn_in:
             if config.thinning_criterion.casefold() == "max-distance" and sample_index > 1:
                 selected = select_max_distance(
-                    original_box.interpolate(result[: sample_index - 1]),
+                    physical_result[: sample_index - 1],
                     original_box.interpolate(thinning),
                     1,
                     normalize_dimensions=config.thinning_normalize_dimensions,
@@ -1073,7 +1076,12 @@ def point_hit_and_run_sample(
                 result[sample_index - 1] = thinning[selected[0]]
             else:
                 result[sample_index - 1] = current
-    return original_box.interpolate(result)
+            # Box.interpolate maps each row on its own, so this row equals the row of a later
+            # mapping of the whole result.
+            physical_result[sample_index - 1] = original_box.interpolate(
+                result[sample_index - 1 : sample_index]
+            )[0]
+    return physical_result
 
 
 def _initial_point(
