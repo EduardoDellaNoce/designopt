@@ -1714,8 +1714,9 @@ Results also keep their declared producing inputs.
 A changed model coefficient makes a result stale even if the revision did not change. Counter updates alone do not.
 Both methods accept `current=`, one capture of the domain from `capture_configuration`. Several checks of one event then share one capture.
 Stored observations enter a capture as their row and column counts, their column names, and one SHA-256 digest of their exact bits.
-`XRaySampleData` computes this digest once at construction, because its arrays are read-only copies, so a check does not hash the stored rows again.
-An array whose write flag was enabled again is hashed again at each check. An accidental digest collision is negligible.
+`XRaySampleData` computes this digest once at construction, so a check does not hash the stored rows again.
+Its arrays keep their elements in immutable `bytes` objects, and NumPy refuses to enable writes on them (`ValueError`), so the digest stays equal to the values.
+A copy restored by `pickle` or `copy.deepcopy` holds ordinary read-only arrays, and each check hashes them again. An accidental digest collision is negligible.
 `projection_rows_current()` is the weaker check for one retained row: it ignores the design-space and solution-box bounds.
 A bound decides only where samples are drawn, so after a bound edit each retained row still holds the model values of its design.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.

@@ -494,7 +494,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Result-signal change: `XRaySampleData` declares `configuration_snapshot()`. A configuration capture of a stored-data domain
   now holds the row count, the column counts, the column names, and one SHA-256 digest of the exact stored bits.
   Before, each capture hashed every stored array again through the record fields. The digest is computed once at
-  construction, because the arrays are read-only copies; an array whose write flag was enabled again is hashed again.
+  construction. To keep it equal to the values, the stored arrays now keep their elements in immutable `bytes` objects:
+  enabling writes on them, or on their views, raises `ValueError`. Before, a caller could enable writes and edit the arrays.
+  A copy restored by `pickle` or `copy.deepcopy` holds ordinary read-only arrays, so each capture hashes them again.
   The capture text in `session_record()` and in the archives changes form; old session files need not match.
   Freshness statuses do not change. With 200,000 rows and 8 variables, one capture drops from 16.7 ms to 0.5 ms.
 - `XRaySession.result_configuration_status` and `XRaySession.is_current` accept `current=`, a capture of the domain.

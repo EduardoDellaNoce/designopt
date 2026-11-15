@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import pickle
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Never
@@ -85,8 +86,7 @@ def test_stored_freshness_follows_the_stored_values_through_the_declared_digest(
     Notes
     -----
     An equal copy of the observations has the same digest, so the projections stay current.
-    One changed measure changes the digest. An array whose write flag was enabled again is
-    hashed again at each check, so an edit through it is also detected.
+    One changed measure changes the digest.
     """
     domain = _stored_domain()
     session = XRaySession(domain)
@@ -101,15 +101,38 @@ def test_stored_freshness_follows_the_stored_values_through_the_declared_digest(
     assert session.result_configuration_status()["inputs_changed"]
     domain.sample_data = original
     assert session.is_current()
-    measures = original.performance_measures
+
+
+def test_stored_freshness_detects_an_edit_made_while_writes_were_enabled() -> None:
+    """Protect stored-data freshness against an edit followed by a restored read-only flag.
+
+    Regression: the cached digest reports changed stored observations as verified matches.
+
+    Notes
+    -----
+    A constructed record refuses to enable writes on its arrays or their views, so its cached
+    digest cannot go stale. A copy restored by ``pickle`` holds ordinary read-only arrays.
+    An edit through such an array, after which the read-only flag returns, must still make
+    the retained projections stale.
+    """
+    domain = _stored_domain()
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=0)
+    original = domain.sample_data
+    assert original is not None
+    for array in (original.performance_measures, original.performance_measures[:, :1]):
+        with pytest.raises(ValueError):
+            array.setflags(write=True)
+    restored = pickle.loads(pickle.dumps(original))
+    domain.sample_data = restored
+    assert session.is_current()
+    measures = restored.performance_measures
     measures.setflags(write=True)
-    try:
-        measures[0, 0] = 0.25
-        assert not session.is_current()
-        measures[0, 0] = 0.5
-        assert session.is_current()
-    finally:
-        measures.setflags(write=False)
+    measures[0, 0] = 2.0
+    measures.setflags(write=False)
+    status = session.result_configuration_status()
+    assert status["inputs_changed"]
+    assert not status["inputs_match"]
 
 
 def test_stored_panels_select_the_rows_of_the_sampled_panel_bounds() -> None:
