@@ -15,7 +15,7 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from scipy.optimize import linprog
+from scipy.optimize import OptimizeResult, linprog
 
 from designoptpy.core.geometry import Box
 from designoptpy.sso import (
@@ -500,6 +500,82 @@ def test_screened_proof_removes_implied_candidates_without_one_program_each(
     assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
     assert len(screened) == 60
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("failing", "expected"),
+    [("every program", [1, 2, 3, 4, 5, 6]), ("one-cut programs", [3, 4, 5, 6])],
+)
+def test_screened_proof_removes_only_proven_cuts_when_programs_fail(
+    monkeypatch: pytest.MonkeyPatch, failing: str, expected: list[int]
+) -> None:
+    """With failed linear programs, remove exactly the cuts that a proven bound shows redundant.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the solver with one that fails, and restores it after the test.
+    failing : str
+        Programs that fail: every program, or each program with one objective cut, which has
+        one variable per coordinate.
+    expected : list of int
+        Input positions of the cuts that stay.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Cut 0 holds on the whole unit square, so its box minimum proves it redundant without a
+    solver. Cuts 3 to 6 bound the square ``[0.2, 0.8]**2``, which implies cuts 1 and 2; only a
+    linear program shows this. When every program fails, the screen still removes cut 0 with
+    its closed-form box minimum, and every other cut stays without proof. When only the one-cut
+    programs fail, the joint program succeeds. Its bound removes cut 1, and the bound
+    recomputed from the multipliers of the remaining cuts removes cut 2. A working solver also
+    keeps cuts 3 to 6.
+
+    Regression: Prevents a solver failure from removing a cut without a proven bound, and
+    prevents a failed program from keeping a cut that a proven bound removes.
+    """
+    bounds = Box([0.0, 0.0], [1.0, 1.0])
+    cuts = [
+        PlanarCut(anchor, normal, [1.0, 1.0])
+        for anchor, normal in (
+            ([-1.0, 0.0], [2.0, 1.0]),
+            ([0.05, 0.05], [1.0, 1.0]),
+            ([0.0, 0.9], [1.0, -1.0]),
+            ([0.2, 0.0], [1.0, 0.0]),
+            ([0.0, 0.2], [0.0, 1.0]),
+            ([0.8, 0.0], [-1.0, 0.0]),
+            ([0.0, 0.8], [0.0, -1.0]),
+        )
+    ]
+    solver = linprog
+
+    def failing_solver(objective: np.ndarray, *args: object, **kwargs: object) -> object:
+        """Report a failed solve for the selected programs and solve the others.
+
+        Parameters
+        ----------
+        objective : numpy.ndarray
+            Objective vector of the program.
+        *args, **kwargs : object
+            Other solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            A result with ``success=False``, or the result of :func:`scipy.optimize.linprog`.
+        """
+        if failing == "every program" or np.size(objective) == bounds.dimension:
+            return OptimizeResult(success=False, status=4, message="injected failure")
+        return solver(objective, *args, **kwargs)
+
+    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", failing_solver)
+    retained, _ = prune_planar_cuts(cuts, bounds)
+    assert [cuts.index(cut) for cut in retained] == expected
 
 
 def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only_arrays() -> None:
