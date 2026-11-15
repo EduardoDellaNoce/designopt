@@ -1220,10 +1220,19 @@ def _update_archive(
     retains the highest crowding distances with stable ordering. It returns the archive designs
     and their aligned objectives.
 
+    The update is incremental. The archive rows are mutually nondominated, and whether one row
+    dominates another depends on these two rows only. An archive row can therefore lose its place
+    only to a new row, and only a pair with a new row needs a test: each archive row competes
+    with the new rows, and each new row competes with every row. The result equals a full
+    nondominance test of all rows, at ``O((n_archive + n_new) * n_new)`` pair comparisons instead
+    of ``O((n_archive + n_new)**2)``.
+
     Parameters
     ----------
     archive_designs, archive_objectives : FloatArray
-        Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives).
+        Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives). The rows
+        must be mutually nondominated under ``front_tolerance``, as every earlier call with the
+        same tolerance leaves them.
     new_designs, new_objectives : FloatArray
         New observations, shapes (n_new, n_variables) and (n_new, n_objectives).
     new_constraints : ConstraintValues
@@ -1248,9 +1257,15 @@ def _update_archive(
     objectives = np.vstack((archive_objectives, new_objectives[feasible]))
     _, unique_indices = np.unique(np.hstack((designs, objectives)), axis=0, return_index=True)
     unique_indices.sort()
+    is_new = unique_indices >= archive_designs.shape[0]
     designs = designs[unique_indices]
     objectives = objectives[unique_indices]
-    keep = nondominated_mask(objectives, tolerance=front_tolerance)
+    # Old archive pairs stay nondominated, so only the pairs with a new row are tested.
+    keep = np.empty(objectives.shape[0], dtype=bool)
+    keep[~is_new] = (
+        _dominator_counts(objectives[is_new], objectives[~is_new], front_tolerance) == 0
+    )
+    keep[is_new] = _dominator_counts(objectives, objectives[is_new], front_tolerance) == 0
     selected = np.flatnonzero(keep)
     if archive_size_limit is not None and selected.size > archive_size_limit:
         spacing = _crowding_distance(objectives[selected])
