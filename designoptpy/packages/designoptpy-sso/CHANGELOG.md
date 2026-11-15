@@ -508,3 +508,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
   and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
   keeps the compressed archive.
+- Result-signal change: the physical filter of `random_compatible_groups` tests coverage levels from the highest downward
+  and stops after the first level with a passing sample. Before, `constraint_function` ran on every sample inside any region,
+  although only samples at the final maximum coverage can become the witness. A rejected sample loses every membership, so a
+  sample of a lower level cannot reach that coverage. Groups, witnesses, tie-breaks, the sampler stream, and
+  `design_point_evaluations` do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or
+  tuple return on a sample of a lower level no longer raises. With 6 planar regions and 10,000 samples per attempt, the calls
+  fall from 19,252 to 7,327 and the median run time from 0.62 s to 0.16 s.

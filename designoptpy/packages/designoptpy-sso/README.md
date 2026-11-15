@@ -1412,9 +1412,12 @@ Random grouping:
 
 - `random_compatible_groups` accepts `constraint_function`, `constraint_options`, and `feasibility_tolerance`.
   A sample whose physical residual exceeds the tolerance loses all memberships before coverage counting.
+  The filter tests coverage levels from the highest downward and stops after the first level with a passing sample.
+  A sample of a lower level cannot become the witness, so `constraint_function` does not run on it.
 - `sample_ranking="worst-case"` (default) or `"cumulative"` selects the score that picks the witness and breaks ties among equally frequent patterns.
 - `"cumulative"` is the fixed default cumulative score (unit weights, the negative geometric mean of the member margins). Random grouping offers no cumulative-score options.
 - A NaN physical residual raises `ValueError`, and `+inf` rejects the sample, for both inequality and equality constraints.
+  These errors come only from the tested samples.
 
 Commonality validation and restricted assignments:
 

@@ -3236,6 +3236,58 @@ def test_random_grouping_rejects_physically_infeasible_samples_before_coverage()
     np.testing.assert_allclose(constrained.designs, [[0.2], [0.6]], atol=1e-12)
 
 
+def test_random_grouping_checks_physics_only_down_to_the_first_passing_coverage_level() -> None:
+    """The physical filter stops at the highest coverage level with a passing sample.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixed samples 0.2 and 0.8 of the envelope [0, 1] lie in one and in both regions. The
+    constraint accepts 0.8 and returns NaN at 0.2. Sample 0.8 passes at the top coverage level,
+    so sample 0.2 cannot become the witness and its NaN residual is never computed.
+
+    Regression: Prevent the physical filter from calling the constraint on rows that cannot
+    reach the maximum coverage.
+    """
+    regions = (
+        BoxRegion(np.array([0.0]), np.array([1.0])),
+        BoxRegion(np.array([0.5]), np.array([1.0])),
+    )
+    tested: list[float] = []
+
+    def constraint(design: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Record the tested design and return NaN below 0.5, a feasible residual otherwise.
+
+        Parameters
+        ----------
+        design : ndarray, shape (1,)
+            One sampled design row.
+
+        Returns
+        -------
+        ndarray, shape (1,)
+            NaN for a design below 0.5, otherwise ``-1``.
+        """
+        tested.append(float(design[0]))
+        return np.array([np.nan if design[0] < 0.5 else -1.0])
+
+    result = random_compatible_groups(
+        regions,
+        options=RandomGroupingOptions(number_samples=2, maximum_sampling_attempts=1),
+        sampler=lambda lower, upper, count, rng: lower + np.array([[0.2], [0.8]]) * (upper - lower),
+        constraint_function=constraint,
+    )
+    assert result.assignment.groups == (0, 0)
+    np.testing.assert_allclose(result.designs, [[0.8]], atol=1e-12)
+    assert tested == [0.8]
+
+
 @pytest.mark.parametrize(("ranking", "expected"), [("worst-case", 0.2), ("cumulative", 0.8)])
 def test_random_grouping_ranks_the_witness_by_the_selected_rule(
     ranking: str, expected: float

@@ -675,9 +675,11 @@ def random_compatible_groups(
        (see :func:`all_inclusive_bounds`) and classifies them. A row outside a region's
        declared bounds is not a member of that region, because it is not admissible for that
        product.
-    2. With ``constraint_function``, it rejects every sample whose physical inequality
-       residual exceeds ``feasibility_tolerance`` or is positive infinity. Such a sample
-       loses all memberships before coverage counting.
+    2. With ``constraint_function``, it rejects a sample whose physical inequality residual
+       exceeds ``feasibility_tolerance`` or is positive infinity. Such a sample loses all
+       memberships before coverage counting. The filter tests the rows level by level, from
+       the highest coverage downward, and stops after the first level with a passing row.
+       Rows of lower levels cannot reach the maximum coverage, so they are not tested.
     3. Among the rows inside the most regions, it chooses the most frequent membership
        pattern. It breaks ties by the smallest ranking score of the pattern's best row, then
        by membership of the earliest variant.
@@ -713,6 +715,8 @@ def random_compatible_groups(
         Physical inequality residuals of one design row, called as
         ``constraint_function(design, **constraint_options)``. Negative infinity is inactive,
         positive infinity rejects the row, and NaN raises. A tuple raises ``TypeError``.
+        The function runs only on the rows of the coverage levels that step 2 tests, so a
+        NaN or tuple on a row of a lower level does not raise.
     constraint_options : Mapping[str, object] | None, default=None
         Keyword arguments of ``constraint_function``.
     sample_ranking : {"worst-case", "cumulative"}, default="worst-case"
@@ -823,16 +827,25 @@ def random_compatible_groups(
                 inside[:, column] &= np.all(
                     (samples >= region.bounds.lower) & (samples <= region.bounds.upper), axis=1
                 )
-            # Physical filter: a rejected sample loses every membership before coverage counting.
-            if constraint_function is not None:
-                for row in np.flatnonzero(np.any(inside, axis=1)):
-                    residual = _inequality_values(
-                        constraint_function(samples[row], **constraint_kwargs),
-                        "constraint_function",
-                    )
-                    if np.any(residual > tolerance):
-                        inside[row] = False
             coverage = np.sum(inside, axis=1)
+            # Physical filter: a rejected sample loses every membership before coverage counting.
+            # Only rows at the final maximum coverage can become the witness. The filter therefore
+            # tests coverage levels from the highest downward and stops at the first level with a
+            # passing row. A row of a lower level cannot reach that coverage, whatever its
+            # residual, so its constraint_function call is skipped (a level-wise filter).
+            if constraint_function is not None:
+                for level in range(int(np.max(coverage)), 0, -1):
+                    level_rows = np.flatnonzero(coverage == level)
+                    for row in level_rows:
+                        residual = _inequality_values(
+                            constraint_function(samples[row], **constraint_kwargs),
+                            "constraint_function",
+                        )
+                        if np.any(residual > tolerance):
+                            inside[row] = False
+                            coverage[row] = 0
+                    if np.any(coverage[level_rows] == level):
+                        break
             maximum = int(np.max(coverage))
             if maximum == 0:
                 continue
