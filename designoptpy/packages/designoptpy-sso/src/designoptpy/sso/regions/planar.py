@@ -2382,20 +2382,27 @@ def planar_trimming_candidates(
         coefficients = normals / scale
         # Raw projection beyond the target plane: positive on the side to be removed.
         raw = distance @ coefficients.T
-        allowance = (
-            planar_rounding_factor(points.shape[1])
-            * np.finfo(float).eps
-            * (np.abs(distance) @ np.abs(coefficients).T)
-            if tolerance is None
-            else float(tolerance)
-        )
     anchors = np.broadcast_to(remove, (normals.shape[0], remove.size)).copy()
     if trimming_slack < 1:
+        # Only limiting rows can set the gap: the keep rows with consider_only_keep_in_slack,
+        # otherwise every row. The mask replay below still reads raw for all rows.
+        limiting: BoolArray | slice = keep if consider_only_keep_in_slack else slice(None)
+        limiting_raw = raw[limiting]
+        if tolerance is None:
+            # The product runs over all rows and is then sliced. A product of the row subset
+            # could round differently in the last bit and change an eligibility decision.
+            with np.errstate(over="ignore", invalid="ignore"):
+                magnitude = np.abs(distance) @ np.abs(coefficients).T
+            allowance: FloatArray | float = (
+                planar_rounding_factor(points.shape[1])
+                * np.finfo(float).eps
+                * magnitude[limiting]
+            )
+        else:
+            allowance = float(tolerance)
         # The tolerance only selects the eligible references; the raw gap sets the anchor.
-        eligible = raw - allowance <= 0
-        if consider_only_keep_in_slack:
-            eligible &= keep[:, None]
-        gap = np.min(np.where(eligible, -raw, np.inf), axis=0)
+        eligible = limiting_raw - allowance <= 0
+        gap = np.min(np.where(eligible, -limiting_raw, np.inf), axis=0)
         slack_per_plane = np.where(np.isfinite(gap), np.maximum(gap, 0.0), 0.0)
         displacement = (1 - trimming_slack) * slack_per_plane
         # A normalized displacement moves each physical coordinate by its span.
