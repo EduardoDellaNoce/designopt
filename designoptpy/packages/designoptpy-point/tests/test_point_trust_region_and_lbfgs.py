@@ -1237,3 +1237,43 @@ def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) 
     assert result.counts.gradient == gradient_calls
     assert gradient_calls >= result.counts.hessian * 2 * 2
     assert result.counts.objective == exact.counts.objective
+
+
+def test_trust_region_retain_derivatives_drops_only_the_record_matrices() -> None:
+    """The trust-region retention switch changes the records, not the run.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock function in three variables needs rejected and accepted trials. Retention
+    decides only what the records copy, so the designs, values, counts, and statuses agree.
+    Without retention, each record holds empty gradient, step, and Hessian arrays.
+
+    Regression: Prevent the retention switch from changing the trust-region arithmetic or from
+    copying the Hessian into every trial record.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: np.sum(
+            100.0 * (x[:, 1:] - x[:, :-1] ** 2) ** 2 + (1.0 - x[:, :-1]) ** 2, axis=1
+        ),
+        initial_design=np.full(3, -0.5),
+        lower=np.full(3, -2.0),
+        upper=np.full(3, 2.0),
+    )
+    full = trust_region(problem)
+    lean = trust_region(problem, options=TrustRegionOptions(retain_derivatives=False))
+    assert full.status is lean.status
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    assert [record.trial_objective_value for record in full.history] == [
+        record.trial_objective_value for record in lean.history
+    ]
+    for record in lean.history:
+        assert record.hessian.shape == (0, 0)
+        assert record.gradient.size == record.search_direction.size == 0

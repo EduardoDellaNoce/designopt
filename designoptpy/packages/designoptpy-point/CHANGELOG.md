@@ -181,3 +181,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   For a deterministic model the verdict is the same. Under an evaluation budget, a check that a new estimate would exceed can now complete.
   The new options `SlpOptions.reuse_final_derivatives` and `SqpOptions.reuse_final_derivatives` (default True) turn the reuse off for a model that can change between calls.
   The reuse needs the three-point `first_derivative_stencil`, the stencil of the check.
+- New option `retain_derivatives` (default True) in `TrustRegionOptions` and `LeastSquaresOptions` (Gauss-Newton and Levenberg-Marquardt).
+  Before, every trial record copied the Hessian or the Jacobian, also a rejected trial that reused the matrix of the previous record.
+  With the option off, the records keep empty gradient, step, and Hessian or Jacobian arrays. Results, counts, and statuses do not change.

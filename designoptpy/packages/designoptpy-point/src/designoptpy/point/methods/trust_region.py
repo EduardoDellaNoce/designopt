@@ -172,6 +172,11 @@ class TrustRegionOptions(ImmutableArrayRecord):
         (Nocedal and Wright, Algorithm 4.1).
     cg_tolerance : float
         Relative residual tolerance for the truncated conjugate-gradient solve, in (0, 1).
+    retain_derivatives : bool
+        Whether each trial record keeps the gradient, the trial step, and the Hessian; default
+        True. False stores empty arrays (shapes ``(0,)`` and ``(0, 0)``), so the history no
+        longer grows with ``n_variables**2`` per trial and a rejected trial no longer copies the
+        Hessian again. Results, counts, and statuses do not change.
     history_stride : int
         The history retains the first, the latest, and each stride-th iteration. A positive
         integer.
@@ -199,6 +204,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     minimum_radius: float = 1e-12
     acceptance_threshold: float = 0.1
     cg_tolerance: float = 0.1
+    retain_derivatives: bool = True
     history_stride: int = 1
     history_limit: int | None = None
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
@@ -254,6 +260,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
             "batch_derivative_probes",
             "two_probe_mixed_derivatives",
             "hessian_from_gradient",
+            "retain_derivatives",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -575,10 +582,10 @@ def trust_region(
                 objective_value=next_value,
                 evaluation=next_record,
                 starting_point=current,
-                gradient=gradient,
-                search_direction=displacement,
+                gradient=gradient if options.retain_derivatives else np.empty(0),
+                search_direction=displacement if options.retain_derivatives else np.empty(0),
                 step_size=1.0 if accepted else 0.0,
-                hessian=hessian,
+                hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
                 trial_point=trial_point,
                 trial_objective_value=trial_value,
                 trust_radius=radius,

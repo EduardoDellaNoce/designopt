@@ -254,6 +254,12 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     then uses ``J.T @ r`` from the less accurate Jacobian, so a run near the tolerance can end
     with another status.
 
+    ``retain_derivatives`` (default True) decides whether each record keeps the Jacobian, the
+    gradient ``J.T @ r``, and the step. False stores empty arrays, so the history grows with the
+    residual and design sizes instead of ``n_residuals * n_variables`` per attempt, and a
+    rejected Levenberg-Marquardt trial no longer copies the Jacobian again. Results, counts,
+    and statuses do not change.
+
     ``batch_derivative_probes`` (default False) selects how the finite-difference Jacobian
     evaluates its probes. False makes one residual call per probe, two per free coordinate. True
     sends all probe designs of one Jacobian to the residual callback in one call, as rows. The
@@ -287,6 +293,7 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     jacobian_step: float = np.cbrt(np.finfo(np.float64).eps)
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
+    retain_derivatives: bool = True
     history_stride: int = 1
     history_limit: int | None = None
     stop_callback: StopCallback | None = None
@@ -318,8 +325,9 @@ class LeastSquaresOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not np.isfinite(self.jacobian_step) or self.jacobian_step <= 0.0:
             raise ValueError("jacobian_step must be finite and positive.")
-        if not isinstance(self.batch_derivative_probes, bool):
-            raise TypeError("batch_derivative_probes must be a boolean.")
+        for name in ("batch_derivative_probes", "retain_derivatives"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):
             raise ValueError('first_derivative_stencil must be "three-point" or "two-point".')
         if self.stop_callback is not None and not callable(self.stop_callback):

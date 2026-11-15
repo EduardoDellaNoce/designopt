@@ -1172,3 +1172,48 @@ def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
     result = levenberg_marquardt(rank_one, options=LevenbergMarquardtOptions(spectral_steps=True))
     assert result.success
     assert_allclose(result.point, [1.0, 1.0], atol=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_residual_retain_derivatives_drops_only_the_record_matrices(
+    solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
+) -> None:
+    """The residual retention switch changes the records, not the fit.
+
+    Parameters
+    ----------
+    solver : LeastSquaresSolver
+        Residual solver of the case.
+    options_type : type[LeastSquaresOptions]
+        Options record of that solver.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock residuals from (-1.2, 1) need several attempts. Retention decides only what
+    the records copy, so the fit, the counts, and the status agree, and each record keeps its
+    residuals but empty Jacobian, gradient, and step arrays.
+
+    Regression: Prevent the retention switch from changing a residual fit or from copying the
+    Jacobian into every attempt record.
+    """
+    problem = LeastSquaresProblem(
+        lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
+        np.array([-1.2, 1.0]),
+    )
+    full = solver(problem, options=options_type())
+    lean = solver(problem, options=options_type(retain_derivatives=False))
+    assert full.status is lean.status
+    assert np.array_equal(full.point, lean.point)
+    assert full.counts == lean.counts
+    for full_record, lean_record in zip(full.history, lean.history, strict=True):
+        assert np.array_equal(full_record.residuals, lean_record.residuals)
+        assert lean_record.jacobian.shape == (0, 0)
+        assert lean_record.gradient.size == lean_record.search_direction.size == 0
