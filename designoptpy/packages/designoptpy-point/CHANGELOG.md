@@ -189,3 +189,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With the option, the middle sample is one sectioning point and one new sample divides the larger subinterval at the golden fraction, one objective call fewer per search.
   On four-variable Rosenbrock over 60 iterations, steepest descent fell from 1090 to 1076 objective rows and quasi-Newton from 564 to 532.
   Tradeoff: the sampled and selected steps change, so iterates, counts, and statuses can change; in the same comparison, modified Newton ended with `STALLED` instead of `CONVERGED`.
+- Result-signal change: `augmented_lagrangian` reuses known observations (decision LEV-17), with the new option `AugmentedLagrangianOptions.reuse_observations` (default True).
+  Before, every inner solve evaluated its start, the accepted design whose values the outer loop held, and the outer loop evaluated the returned design again after the inner solver had evaluated it.
+  Now an observation memo of each inner solve answers both, and any repeated design, without a callback; a batched request sends only its unknown rows.
+  `AugmentedLagrangianIteration.reused_rows` counts the served rows. On a two-variable problem with a circle constraint, the objective rows fell from 223 to 213 and the constraint rows from 220 to 210 over 5 outer iterations, with the same result.
+  Under an evaluation budget a run can stop later. The reuse assumes a deterministic model with row-independent callbacks; set the option False for a model that can change between calls.
+  The penalty and barrier method keeps its evaluations (see the open item of the performance work).

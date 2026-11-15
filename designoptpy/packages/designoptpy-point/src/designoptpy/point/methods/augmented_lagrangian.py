@@ -38,10 +38,19 @@ residuals. These residuals support the Karush-Kuhn-Tucker (KKT) checks. The loca
 certify global optimality or prove that the problem is infeasible.
 
 Row counts. Before the first subproblem, one objective gradient at the initial design sets the
-stationarity scale; it costs objective rows only. Each outer iteration evaluates the returned
-design once (one objective row and one row per nonlinear constraint callback). It reuses that
-evaluation as the base value of the stationarity stencil, so the stencil evaluates only its probe
-designs. Each probe design costs one objective row and one row per nonlinear constraint callback.
+stationarity scale; it costs objective rows only. Each outer iteration needs the objective and
+the residuals at the returned design. It reuses them as the base value of the stationarity
+stencil, so the stencil evaluates only its probe designs. Each probe design costs one objective
+row and one row per nonlinear constraint callback.
+
+Observation reuse (``reuse_observations``, default on). The subproblem objective keeps the
+objective value and the residuals of every design that one inner solve observed, seeded with the
+accepted design. The inner start, which is the accepted design, and the returned design, which
+the inner solver evaluated, then need no new callback rows: up to one objective row and one row
+per nonlinear constraint callback fewer at each end of every outer iteration. A batched inner
+request with some known rows sends only the unknown rows. The reuse assumes a deterministic model
+whose callbacks treat their rows independently. Each record states the served rows in
+``reused_rows``.
 
 The inner solves call the counted callbacks of the run, so the problem ``evaluation_budget`` also
 limits them. When the budget denies a batch, the run stops with MAX_EVALUATIONS at the last
@@ -95,7 +104,12 @@ from designoptpy.point.methods._gradient import (
 from designoptpy.point.methods.constrained import _BudgetDenialRecorder
 from designoptpy.point.methods.quasi_newton import quasi_newton
 from designoptpy.point.options import LocalOptions
-from designoptpy.point.problem import ConstraintValues, OptimizationProblem, _normalize_real_fields
+from designoptpy.point.problem import (
+    ConstraintValues,
+    OptimizationProblem,
+    _normalize_real_fields,
+    as_points,
+)
 from designoptpy.point.results import (
     ConstrainedIteration,
     ConstrainedOptimizationResult,
@@ -160,6 +174,14 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     inner_options : LocalOptions
         Controls for the default BFGS inner solver. A caller-supplied inner solver
         instead owns its configuration, for example through functools.partial.
+    reuse_observations : bool
+        True (default) answers a design that the current inner solve or the outer loop already
+        evaluated from the stored objective value and residuals, without a callback: the inner
+        start and the inner endpoint above all. The counted rows fall, and under an evaluation
+        budget a run can stop later. The reuse assumes a deterministic model whose callbacks
+        treat their rows independently, because a batched request then sends only its unknown
+        rows. Set False for a model that can change between calls; every request then reaches
+        the callbacks.
     history_stride : int
         The history retains the first, the latest, and stride-aligned outer records. A positive
         integer.
@@ -183,6 +205,7 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
     inner_options: LocalOptions = field(
         default_factory=lambda: LocalOptions(max_iterations=300, objective_tolerance=1e-12)
     )
+    reuse_observations: bool = True
     history_stride: int = 1
     history_limit: int | None = None
     stop_callback: StopCallback | None = None
@@ -207,8 +230,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If counts are not integers, inner_options has the wrong type, or stop_callback
-            is not callable.
+            If counts are not integers, inner_options has the wrong type, reuse_observations is
+            not a boolean, or stop_callback is not callable.
         ValueError
             If counts, penalties, progress, or tolerances violate their declared limits.
         """
@@ -237,6 +260,8 @@ class AugmentedLagrangianOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not isinstance(self.inner_options, LocalOptions):
             raise TypeError("inner_options must be LocalOptions.")
+        if not isinstance(self.reuse_observations, bool):
+            raise TypeError("reuse_observations must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable.")
         ImmutableArrayRecord.__post_init__(self)
@@ -255,7 +280,9 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     applies. constraint_violation is the largest positive inequality or absolute equality residual.
     complementarity is max(abs(multiplier * inequality)). progress_measure also checks multipliers
     on inactive inequalities. inner_result retains the bounded subproblem's termination evidence
-    and history.
+    and history. reused_rows counts the design rows of this outer iteration that the observation
+    memo answered without a callback (``reuse_observations``); each would otherwise cost one
+    objective row and one row per nonlinear constraint callback.
     """
 
     starting_point: FloatArray
@@ -270,6 +297,7 @@ class AugmentedLagrangianIteration(ConstrainedIteration):
     complementarity: float
     progress_measure: float
     inner_result: OptimizationResult
+    reused_rows: int = 0
 
 
 @account_evaluations
@@ -395,9 +423,19 @@ def augmented_lagrangian(
         for iteration in range(1, controls.max_iterations + 1):
             # Copy the current parameters before the inner solve. Update multipliers afterward.
             # The recorder keeps a budget denial that the inner solver catches.
+            # The memo starts with the accepted design, the start of the inner solve.
+            memo: _ObservationMemo | None = None
+            if controls.reuse_observations:
+                memo = _ObservationMemo()
+                memo.store(current_point, current_value, residuals)
             augmented_objective = _BudgetDenialRecorder(
                 _AugmentedObjective(
-                    evaluator, constraints, penalty, inequality_multipliers, equality_multipliers
+                    evaluator,
+                    constraints,
+                    penalty,
+                    inequality_multipliers,
+                    equality_multipliers,
+                    memo,
                 )
             )
             subproblem = OptimizationProblem(
@@ -435,8 +473,13 @@ def augmented_lagrangian(
                 )
             if not problem.bounds.contains(candidate)[0]:
                 raise ValueError("inner_optimizer returned a point outside bounds.")
-            candidate_value = evaluator.scalar(candidate)
-            candidate_residuals = constraints(candidate)
+            # The inner solver evaluated its returned design; a miss evaluates it now.
+            known = None if memo is None else memo.lookup(candidate)
+            if known is None:
+                candidate_value = evaluator.scalar(candidate)
+                candidate_residuals = constraints(candidate)
+            else:
+                candidate_value, candidate_residuals = known
             inequality = candidate_residuals.inequality[0]
             equality = candidate_residuals.equality[0]
             next_inequality_multipliers = np.maximum(
@@ -487,6 +530,7 @@ def augmented_lagrangian(
                 complementarity=complementarity,
                 progress_measure=progress,
                 inner_result=inner_result,
+                reused_rows=0 if memo is None else memo.reused_rows,
             )
             history.append(record)
             _retain_history(history, controls.history_stride, controls.history_limit)
@@ -547,6 +591,125 @@ def augmented_lagrangian(
     )
 
 
+@dataclass(slots=True, eq=False)
+class _ObservationMemo:
+    """Keep the objective value and the residuals of each design that one inner solve observed.
+
+    The memo is keyed by the exact float64 bytes of a design row (``x + 0.0``, so -0.0 and 0.0
+    give one key). The outer loop seeds it with the accepted design, whose values it already
+    holds, and then lets it answer every repeated design of the inner solve and the inner
+    endpoint without a callback. A request with some known rows evaluates only the unknown
+    rows, in one objective call and one constraint call. This removal of rows from a batch
+    assumes row-independent callbacks, and the reuse assumes a deterministic model: a model that
+    changes between calls needs ``reuse_observations=False``. A served row is not a new
+    observation, so the counted callbacks never see it; ``reused_rows`` counts it instead.
+
+    Attributes
+    ----------
+    entries : dict[bytes, tuple[float, ConstraintValues]]
+        Objective value and one-row residuals of each observed design.
+    reused_rows : int
+        Design rows that the memo answered without a callback.
+    """
+
+    entries: dict[bytes, tuple[float, ConstraintValues]] = field(default_factory=dict)
+    reused_rows: int = 0
+
+    @staticmethod
+    def key(point: FloatArray) -> bytes:
+        """Return the memo key of one design row.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        bytes
+            Exact float64 bytes of ``point + 0.0``.
+        """
+        return np.ascontiguousarray(point + 0.0, dtype=np.float64).tobytes()
+
+    def store(self, point: FloatArray, value: float, residuals: ConstraintValues) -> None:
+        """Keep the observed objective value and one-row residuals of ``point``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+        value : float
+            Objective value of the evaluator at ``point``.
+        residuals : ConstraintValues
+            One-row residuals at ``point``.
+
+        Returns
+        -------
+        None
+            The entry is added or replaced in place.
+        """
+        self.entries[self.key(point)] = (value, residuals)
+
+    def lookup(self, point: FloatArray) -> tuple[float, ConstraintValues] | None:
+        """Return the kept observation of exactly ``point``, counting it as reused, or None.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        tuple[float, ConstraintValues] | None
+            Objective value and one-row residuals, or None for an unknown design.
+        """
+        entry = self.entries.get(self.key(point))
+        if entry is not None:
+            self.reused_rows += 1
+        return entry
+
+    def evaluate(
+        self,
+        points: FloatArray,
+        evaluator: ObjectiveEvaluator,
+        constraints: Callable[[ArrayLike], ConstraintValues],
+    ) -> tuple[FloatArray, FloatArray, FloatArray]:
+        """Return objective values and residual rows, evaluating only the unknown rows.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, n_variables).
+        evaluator : ObjectiveEvaluator
+            Counted evaluator of the base objective.
+        constraints : Callable[[ArrayLike], ConstraintValues]
+            Counted evaluator of every constraint source.
+
+        Returns
+        -------
+        values, inequality, equality : FloatArray
+            Objective values, shape (n_samples,), and residual rows, shapes
+            (n_samples, n_inequalities) and (n_samples, n_equalities), in the order of the rows.
+        """
+        rows = as_points(points, dimension=evaluator.problem.bounds.dimension)
+        keys = [self.key(row) for row in rows]
+        unknown = [index for index, key in enumerate(keys) if key not in self.entries]
+        self.reused_rows += len(keys) - len(unknown)
+        if unknown:
+            fresh_values = evaluator.values(rows[unknown])
+            fresh_residuals = constraints(rows[unknown])
+            for position, index in enumerate(unknown):
+                self.entries[keys[index]] = (
+                    float(fresh_values[position]),
+                    fresh_residuals.row(position),
+                )
+        observations = [self.entries[key] for key in keys]
+        values = np.array([value for value, _ in observations], dtype=np.float64)
+        inequality = np.vstack([residuals.inequality for _, residuals in observations])
+        equality = np.vstack([residuals.equality for _, residuals in observations])
+        return values, inequality, equality
+
+
 @dataclass(frozen=True, slots=True)
 class _AugmentedObjective:
     """Evaluate a fixed-state augmented objective over design rows.
@@ -554,6 +717,8 @@ class _AugmentedObjective:
     The class combines the base scalar with equality and nonnegative shifted-inequality
     multiplier terms. If penalty is zero, it uses the ordinary Lagrangian without squared
     penalties. Fixed multiplier state ensures each inner solve sees one unchanged subproblem.
+    With a ``memo``, known designs take their objective value and residuals from it and only the
+    unknown rows reach the callbacks.
     """
 
     evaluator: ObjectiveEvaluator
@@ -561,6 +726,7 @@ class _AugmentedObjective:
     penalty: float
     inequality_multipliers: FloatArray
     equality_multipliers: FloatArray
+    memo: _ObservationMemo | None = None
 
     def scalar(self, point: FloatArray) -> float:
         """Evaluate the fixed-state objective at one design vector.
@@ -606,16 +772,22 @@ class _AugmentedObjective:
         Holding these multipliers fixed gives the inner solver one unchanged scalar model.
         The zero-penalty branch supplies the updated Lagrangian for stationarity differentiation.
         """
-        base_values = self.evaluator.values(points)
-        residuals = self.constraints(points)
-        equality_terms = residuals.equality @ self.equality_multipliers
+        if self.memo is None:
+            base_values = self.evaluator.values(points)
+            residuals = self.constraints(points)
+            inequality, equality = residuals.inequality, residuals.equality
+        else:
+            base_values, inequality, equality = self.memo.evaluate(
+                points, self.evaluator, self.constraints
+            )
+        equality_terms = equality @ self.equality_multipliers
         if self.penalty == 0.0:
-            return base_values + equality_terms + residuals.inequality @ self.inequality_multipliers
-        shifted = np.maximum(0.0, self.inequality_multipliers + self.penalty * residuals.inequality)
+            return base_values + equality_terms + inequality @ self.inequality_multipliers
+        shifted = np.maximum(0.0, self.inequality_multipliers + self.penalty * inequality)
         inequality_terms = np.sum(shifted**2 - self.inequality_multipliers**2, axis=1) / (
             2.0 * self.penalty
         )
-        equality_terms += 0.5 * self.penalty * np.sum(residuals.equality**2, axis=1)
+        equality_terms += 0.5 * self.penalty * np.sum(equality**2, axis=1)
         return base_values + equality_terms + inequality_terms
 
 

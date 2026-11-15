@@ -1541,7 +1541,9 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
     -----
     The start ``x = 1`` minimizes ``(x - 1)**2`` and satisfies the inactive ``x <=
     2``, so the outer checks would pass at the inner design. The fixture inner
-    solver requests a 100-row batch, which the budget of 50 rows denies. It catches
+    solver requests a batch of 100 distinct designs, which the budget of 50 rows
+    denies; distinct designs keep the observation memo of the augmented Lagrangian
+    method from answering them. It catches
     the denial, evaluates its start, and claims CONVERGED, as a solver that catches
     budget denials returns an early result. The subproblem objective records the
     denial, so the outer method stops with MAX_EVALUATIONS at its last accepted
@@ -1571,7 +1573,7 @@ def test_inner_budget_stop_is_not_outer_convergence_evidence(
         """
         point = subproblem.initial_design[0]
         with pytest.raises(EvaluationBudgetExceededError):
-            subproblem.objective(np.tile(point, (100, 1)))
+            subproblem.objective(point + np.linspace(0.0, 1e-3, 100).reshape(-1, 1))
         value = float(np.asarray(subproblem.objective(point.reshape(1, -1))).reshape(-1)[0])
         return OptimizationResult(
             problem=subproblem,

@@ -328,6 +328,10 @@ Augmented Lagrangian checks:
   It keeps gradient units, so a box narrower than the tolerance cannot certify a nonstationary design, as the earlier mapping `x - clip(x - g)` could.
 - The scale costs one objective gradient at the start.
   Each outer iteration reuses its evaluation of the returned design as the base value of the stationarity stencil, so the stencil evaluates only its probe designs.
+- `AugmentedLagrangianOptions.reuse_observations` (default True) keeps the objective value and the residuals of each design that one inner solve observed, seeded with the accepted design.
+  The inner start and the returned design then need no new callback rows: one objective row and one row per nonlinear constraint callback fewer at each end of every outer iteration.
+  A batched inner request with known rows sends only the unknown rows. Each record counts the served rows in `reused_rows`.
+  The reuse assumes a deterministic model whose callbacks treat their rows independently; set False for a model that can change between calls.
 - Complementarity requires each inequality residual times its multiplier to vanish, so an inactive inequality has a zero multiplier.
 
 `penalty_barrier` setup:

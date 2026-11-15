@@ -3247,3 +3247,45 @@ def test_final_check_reuses_the_derivatives_of_an_unchanged_final_design(method:
     assert fresh.counts.constraints - reused.counts.constraints == 2 * 2 * 2
     assert reused.counts.gradient is not None and fresh.counts.gradient is not None
     assert fresh.counts.gradient - reused.counts.gradient == 1
+
+
+def test_augmented_lagrangian_reuses_the_inner_start_and_endpoint_observations() -> None:
+    """The observation memo saves the start and endpoint rows of every inner solve.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0**2 + x1**2 <= 2 lies on the circle.
+    Each inner quasi-Newton solve starts at the accepted design, whose values the outer loop
+    holds, and returns a design that it evaluated. The memo answers both, so every outer
+    iteration needs one objective row and one constraint row fewer at each end. The model is
+    deterministic, so the runs agree bit for bit. Without reuse, every request reaches the
+    callbacks.
+
+    Regression: Prevent the observation reuse from changing the augmented Lagrangian run, from
+    reaching the callbacks for known designs, or from staying on after it is turned off.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+        [[0.2, 0.3]],
+        Bounds([-3.0, -3.0], [3.0, 3.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 + x[:, 1:] ** 2 - 2.0),
+    )
+    reused = augmented_lagrangian(problem)
+    fresh = augmented_lagrangian(
+        problem, options=AugmentedLagrangianOptions(reuse_observations=False)
+    )
+    assert reused.success and fresh.success
+    assert_array_equal(reused.point, fresh.point)
+    assert reused.n_iterations == fresh.n_iterations
+    saved = 2 * reused.n_iterations
+    assert all(record.reused_rows == 2 for record in reused.history)
+    assert all(record.reused_rows == 0 for record in fresh.history)
+    assert fresh.counts.objective - reused.counts.objective == saved
+    assert fresh.counts.constraints - reused.counts.constraints == saved
