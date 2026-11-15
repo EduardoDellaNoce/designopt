@@ -1040,18 +1040,46 @@ def _objective_approximation(model: _MmaModel, point: FloatArray) -> float:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _KktTerms:
+    """Hold the intermediate terms of the KKT residual at one interior-point state.
+
+    The Newton step at the same state needs these terms again. It reads them from this record
+    instead of computing the matrix-vector products a second time.
+
+    Attributes
+    ----------
+    upper_distance, lower_distance : FloatArray
+        Asymptote distances ``U - x`` and ``x - L``, shape (n,).
+    weighted_positive, weighted_negative : FloatArray
+        Weighted coefficients ``p0 + P.T @ lam`` and ``q0 + Q.T @ lam``, shape (n,).
+    linear_multipliers : FloatArray
+        Linear multiplier term ``A.T @ lam``, shape (n,).
+    approximation : FloatArray
+        Constraint approximation ``g(x)``, shape (m,).
+    """
+
+    upper_distance: FloatArray
+    lower_distance: FloatArray
+    weighted_positive: FloatArray
+    weighted_negative: FloatArray
+    linear_multipliers: FloatArray
+    approximation: FloatArray
+
+
 def _kkt_residual(
     model: _MmaModel,
     alpha: FloatArray,
     beta: FloatArray,
     state: tuple[FloatArray, ...],
     epsilon: float,
-) -> FloatArray:
+) -> tuple[FloatArray, _KktTerms]:
     """Return the perturbed Karush-Kuhn-Tucker (KKT) residual of the MMA subproblem.
 
     The function stacks the stationarity residuals in x and y, the constraint residual
     ``g(x) - y + s``, and the four complementarity residuals minus epsilon into one vector (see
-    :func:`_interior_point_subproblem`).
+    :func:`_interior_point_subproblem`). It also returns the intermediate terms, which do not
+    depend on epsilon, so the Newton step at this state can reuse them.
 
     Parameters
     ----------
@@ -1066,29 +1094,37 @@ def _kkt_residual(
 
     Returns
     -------
-    FloatArray
+    residual : FloatArray
         Residual vector of length ``3 * n + 4 * m``, in the order listed above.
+    terms : _KktTerms
+        Asymptote distances, weighted coefficients, the linear multiplier term, and the
+        constraint approximation at this state.
     """
     x, y, lam, s, xi, eta, mu = state
-    upper_distance = model.upper_asymptote - x
-    lower_distance = x - model.lower_asymptote
-    weighted_positive = model.objective_positive + model.positive.T @ lam
-    weighted_negative = model.objective_negative + model.negative.T @ lam
-    return np.concatenate(
+    terms = _KktTerms(
+        upper_distance=model.upper_asymptote - x,
+        lower_distance=x - model.lower_asymptote,
+        weighted_positive=model.objective_positive + model.positive.T @ lam,
+        weighted_negative=model.objective_negative + model.negative.T @ lam,
+        linear_multipliers=model.linear.T @ lam,
+        approximation=_approximation(model, x),
+    )
+    residual = np.concatenate(
         (
-            weighted_positive / upper_distance**2
-            - weighted_negative / lower_distance**2
-            + model.linear.T @ lam
+            terms.weighted_positive / terms.upper_distance**2
+            - terms.weighted_negative / terms.lower_distance**2
+            + terms.linear_multipliers
             - xi
             + eta,
             model.linear_cost + model.quadratic_cost * y - lam - mu,
-            _approximation(model, x) - y + s,
+            terms.approximation - y + s,
             xi * (x - alpha) - epsilon,
             eta * (beta - x) - epsilon,
             mu * y - epsilon,
             lam * s - epsilon,
         )
     )
+    return residual, terms
 
 
 def _interior_point_subproblem(
@@ -1184,18 +1220,19 @@ def _interior_point_subproblem(
     iterations = 0
     message = "interior-point barrier path completed"
     while True:
-        residual = _kkt_residual(model, alpha, beta, state, epsilon)
+        residual, terms = _kkt_residual(model, alpha, beta, state, epsilon)
         level_iterations = 0
         while float(np.max(np.abs(residual))) > 0.9 * epsilon and level_iterations < max_iterations:
             level_iterations += 1
             iterations += 1
             x, y, lam, s, xi, eta, mu = state
 
-            # Solve the reduced Newton system for dx and dlam.
-            upper_distance = model.upper_asymptote - x
-            lower_distance = x - model.lower_asymptote
-            weighted_positive = model.objective_positive + model.positive.T @ lam
-            weighted_negative = model.objective_negative + model.negative.T @ lam
+            # Solve the reduced Newton system for dx and dlam. The residual of this state already
+            # holds the distances and the matrix-vector products.
+            upper_distance = terms.upper_distance
+            lower_distance = terms.lower_distance
+            weighted_positive = terms.weighted_positive
+            weighted_negative = terms.weighted_negative
             design_diagonal = (
                 2.0 * weighted_positive / upper_distance**3
                 + 2.0 * weighted_negative / lower_distance**3
@@ -1205,7 +1242,7 @@ def _interior_point_subproblem(
             design_residual = (
                 weighted_positive / upper_distance**2
                 - weighted_negative / lower_distance**2
-                + model.linear.T @ lam
+                + terms.linear_multipliers
                 - epsilon / (x - alpha)
                 + epsilon / (beta - x)
             )
@@ -1216,7 +1253,7 @@ def _interior_point_subproblem(
                 - model.negative / lower_distance**2
                 + model.linear
             )
-            multiplier_residual = _approximation(model, x) - y + epsilon / lam
+            multiplier_residual = terms.approximation - y + epsilon / lam
             multiplier_diagonal = s / lam + 1.0 / artificial_diagonal
             design_right_side = -design_residual
             multiplier_right_side = -multiplier_residual - artificial_residual / artificial_diagonal
@@ -1283,12 +1320,12 @@ def _interior_point_subproblem(
                     value + step_length * direction
                     for value, direction in zip(state, directions, strict=True)
                 )
-                trial_residual = _kkt_residual(model, alpha, beta, trial, epsilon)
+                trial_residual, trial_terms = _kkt_residual(model, alpha, beta, trial, epsilon)
                 if float(np.linalg.norm(trial_residual)) < residual_norm:
                     break
                 step_length /= 2.0
             state = trial
-            residual = trial_residual
+            residual, terms = trial_residual, trial_terms
         if not np.all(np.isfinite(residual)) or epsilon <= tolerance:
             break
         level += 1
