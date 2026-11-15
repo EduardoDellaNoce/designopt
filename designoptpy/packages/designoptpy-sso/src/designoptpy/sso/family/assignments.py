@@ -953,14 +953,22 @@ def all_commonality_patterns(
         The matrix does not fit in memory.
     """
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
-    patterns = np.asarray(list(product((False, True), repeat=n_variants)), dtype=np.bool_)
-    if patterns.size == 0:
+    if n_variants == 0:
         return np.empty((0, 0), dtype=np.bool_)
-    minimum = 1 if exclude_singletons else 0
-    patterns = patterns[np.sum(patterns, axis=1) > minimum]
+    if n_variants >= 63:
+        # 2**63 rows of 63 bytes exceed every memory, and the row index needs 64 bits.
+        raise MemoryError(f"the {2**n_variants} commonality patterns do not fit in memory")
+    rows = np.arange(2**n_variants, dtype=np.uint64)
+    patterns = np.empty((rows.size, n_variants), dtype=np.bool_)
+    # Bit n - 1 - j of the row index selects variant j. This is the Boolean-product order of
+    # itertools.product((False, True), repeat=n), in which the last column changes fastest.
+    for column in range(n_variants):
+        patterns[:, column] = (rows >> np.uint64(n_variants - 1 - column)) & np.uint64(1)
+    counts = np.sum(patterns, axis=1)
+    keep = counts > (1 if exclude_singletons else 0)
+    patterns, counts = patterns[keep], counts[keep]
     if sort_by_shared_count:
-        order = np.argsort(-np.sum(patterns, axis=1), kind="stable")
-        patterns = patterns[order]
+        patterns = patterns[np.argsort(-counts, kind="stable")]
     return patterns
 
 
@@ -1062,13 +1070,24 @@ def increase_binary_cardinality(binary_vectors: ArrayLike) -> BoolArray:
         raise ValueError("all binary-vector rows must have the same cardinality")
     if cardinality[0] == vectors.shape[1]:
         return np.empty((0, vectors.shape[1]), dtype=np.bool_)
-    expanded: set[tuple[bool, ...]] = set()
-    for vector in vectors:
-        for index in np.flatnonzero(~vector):
-            candidate = vector.copy()
-            candidate[index] = True
-            expanded.add(tuple(bool(value) for value in candidate))
-    return np.asarray(sorted(expanded, reverse=True), dtype=np.bool_)
+    width = vectors.shape[1]
+    if width > 63:
+        # A row code needs one bit per column; wider rows activate entries one by one.
+        expanded: set[tuple[bool, ...]] = set()
+        for vector in vectors:
+            for index in np.flatnonzero(~vector):
+                candidate = vector.copy()
+                candidate[index] = True
+                expanded.add(tuple(bool(value) for value in candidate))
+        return np.asarray(sorted(expanded, reverse=True), dtype=np.bool_)
+    # Column j is bit width - 1 - j of an integer row code, so the descending code order is the
+    # descending binary order with the first column most significant. Activating the inactive
+    # entry j of a row sets bit width - 1 - j of its code.
+    weights = np.uint64(1) << np.arange(width - 1, -1, -1, dtype=np.uint64)
+    codes = np.bitwise_or.reduce(np.where(vectors, weights, np.uint64(0)), axis=1)
+    grown = np.unique((codes[:, None] | weights[None, :])[~vectors])[::-1]
+    rows: BoolArray = (grown[:, None] & weights[None, :]) != 0
+    return rows
 
 
 # ---------- allowed patterns
