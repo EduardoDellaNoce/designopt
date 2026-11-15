@@ -173,3 +173,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   library call with either setting, and the run time of each run is the time that the library records (`diagnostics.elapsed_seconds`).
   With five runs per component on regions of 10 iterations with 100 samples and 50 evaluations per cost search, step 6 with the flag made
   226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.
+- Add `UavFamilyOptions.separable_group_searches` (default `False`) to the product-family study. By default, steps 3 and 4 minimize the cost
+  of each assignment in one joint search over all its groups, so every assignment that holds a group searches that group again.
+  With the option, each group with a witness (component route) or a nonempty box intersection (box route) gets one search of its own width,
+  and every assignment starts from, and is checked at, the joined group designs (`separable_box_family`, `separable_group_starts`,
+  `assembled_group_designs`). The cost is a sum of group costs with per-group constraints, so the cheapest block of a group does not depend on
+  the other groups. Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search
+  tolerances, and the candidate records hold the check of the assembled design instead of a joint search output. Step 6 keeps the joint search.
+  On regions of 10 iterations with 100 samples, the component cost searches of step 3 took about 22 s instead of 47 s with equal or lower costs,
+  and the box family about 2.5 s instead of 4.3 s with equal costs.

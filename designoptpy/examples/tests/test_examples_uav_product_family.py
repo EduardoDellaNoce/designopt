@@ -35,14 +35,17 @@ from examples.application_examples.uav_product_family import (
     SOLUTION_SPACE_STREAM,
     UavFamilyOptions,
     UavFamilyResult,
+    _cost_function,
     assignment_cost,
     candidate_regions,
     component_hull_rows,
     grow_solution_spaces,
+    hull_constraint,
     hybrid_family_optimizer,
     memoized_common_design,
     metaheuristic_study,
     run,
+    separable_box_family,
     unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
@@ -463,6 +466,61 @@ def test_shared_metaheuristic_answers_keep_the_runs_and_cut_the_cost_solves(
             together.runs[1].diagnostics.assignment_evaluations
             < alone.runs[1].diagnostics.assignment_evaluations
         )
+
+
+def test_separable_group_searches_give_each_group_one_checked_design(
+    tiny_study: UavFamilyResult,
+) -> None:
+    """With separable group searches, every assignment uses the one design of each group.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study; the box of its first product forms every product box.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Five equal ESC boxes make every group intersection nonempty, so all 52 assignments are
+    available and the 31 groups occur in 1 to 15 assignments each. The family cost is a sum of
+    group costs, so one search per group serves all of them: each group must have the same
+    block in every checked assembled design. The family check verified every returned design
+    against its box and the hull, and the recomputed cost must match the assignment cost.
+
+    Regression: a separable route that searches a group again per assignment, mixes the
+    blocks of different groups, or returns an unchecked design.
+    """
+    assert tiny_study.solution_spaces is not None
+    name = "esc"
+    columns = list(QUADROTOR_COMPONENTS[name].indices)
+    box = tiny_study.solution_spaces[0].box.candidate_box.as_array()[:, columns]
+    component_boxes = np.repeat(box[:, :, None], 5, axis=2)
+    family = separable_box_family(
+        tiny_study.problem,
+        name,
+        component_boxes,
+        {"max_evaluations": 60, "refinement_iterations": 10},
+        hull_constraint(name),
+    )
+    assert len(family.candidates) == 52
+    blocks: dict[tuple[int, ...], np.ndarray] = {}
+    checked = 0
+    for candidate in family.candidates:
+        design = candidate.optimization.design
+        if design is None:
+            continue
+        checked += 1
+        assert candidate.optimization.cost == pytest.approx(
+            _cost_function(tiny_study.problem, name)(design, candidate.assignment), rel=1e-12
+        )
+        for group, members in enumerate(candidate.assignment.memberships):
+            block = design[group * len(columns) : (group + 1) * len(columns)]
+            np.testing.assert_array_equal(blocks.setdefault(members, block), block)
+    assert checked == 52 and len(blocks) == 31
 
 
 def test_saved_figures_are_written_and_closed(tiny_study: UavFamilyResult, tmp_path: Path) -> None:

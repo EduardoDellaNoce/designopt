@@ -274,6 +274,12 @@ Cost searches:
   With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
   With five runs per component (population 5, 20 generations, 50 evaluations per cost search) on regions of 10 iterations with 100 samples,
   step 6 with the shared finder alone made 631 assignment evaluations in about 37 s; with the shared solved assignments too, 226 in about 14 s.
+- `separable_group_searches=True` (default off) searches each group of steps 3 and 4 once and assembles every assignment from these group designs (`separable_box_family`, `separable_group_starts`).
+  The family cost is a sum of group costs, and the bounds, regions, and hull act on each group alone, so the cheapest design of a group does not depend on the other groups (memoization over groups).
+  Each assembled design still gets the family check. A group search has the width of one component, 2 or 3 coordinates, instead of up to 15.
+  Tradeoff: both searches are local, so designs and costs can differ from the joint search, mostly at the level of the search tolerances; a nonconvex group can end in another local minimum.
+  The genetic runs of step 6 keep the joint search, because the library optimizer does not receive the assignment.
+  On regions of 10 iterations with 100 samples (11 component assignments), the component cost searches of step 3 took about 22 s instead of 47 s, with equal or lower costs.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 

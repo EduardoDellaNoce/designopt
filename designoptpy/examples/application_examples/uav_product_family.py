@@ -112,6 +112,7 @@ from designoptpy.sso.family import (
     SubproblemResult,
     clique_compatible_groups,
     find_common_design,
+    iter_assignment_schemes,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic_runs,
@@ -306,6 +307,18 @@ class UavFamilyOptions:
         assignments, designs, and costs do not change. The run times of the later runs then
         no longer describe independent runs, which the run-time summary of step 6 reports;
         this is why the default is off. The work counters of the later runs fall too.
+    separable_group_searches : bool, default=False
+        Search each group of the family searches of steps 3 and 4 once, and assemble every
+        assignment from these group designs, instead of one joint cost search per assignment.
+        The family cost is a sum of group costs, and the bounds, the regions, and the hull
+        act on each group alone, so the cheapest design of a group does not depend on the
+        other groups. Each assembled design still gets the family check. A group search has
+        the width of one component instead of the width of all groups, and one search serves
+        every assignment with that group. Tradeoff: both searches are local, so the designs
+        and costs can differ from the joint search, mostly at the level of the search
+        tolerances; a nonconvex group problem can end in another local minimum. The candidate
+        records hold the check of the assembled design, not a joint search output. The
+        genetic runs of step 6 keep the joint search.
     workers : int, default=1
         Worker processes of step 2. ``1`` grows the solution spaces of the products one after
         another in this process. A larger value grows them in a process pool, at most one
@@ -354,6 +367,7 @@ class UavFamilyOptions:
     metaheuristic_population_size: int = 5
     metaheuristic_generations: int = 20
     share_metaheuristic_answers: bool = False
+    separable_group_searches: bool = False
     workers: int = 1
 
     def __post_init__(self) -> None:
@@ -1341,7 +1355,7 @@ def _run_with_captured_progress[T](
 
 
 def _cost_function(
-    problem: UavProblem, name: ComponentName
+    problem: UavProblem, name: ComponentName, members: Sequence[int] | None = None
 ) -> Callable[[FloatArray, AssignmentScheme], float]:
     """Return the assignment cost function of one component type.
 
@@ -1351,6 +1365,9 @@ def _cost_function(
         Product definitions with the cost parameters.
     name : ComponentName
         Component type.
+    members : sequence of int or None, default=None
+        Zero-based products whose assignments the function prices, in this order. ``None``
+        prices assignments of every product.
 
     Returns
     -------
@@ -1361,10 +1378,128 @@ def _cost_function(
     return functools.partial(
         assignment_cost,
         component=QUADROTOR_COMPONENTS[name],
-        units=problem.number_units,
+        units=problem.number_units if members is None else problem.number_units[list(members)],
         exponent=problem.economies_of_scale_factor,
         complexity_cost=float(problem.complexity_cost[index]),
     )
+
+
+def assembled_group_designs(
+    objective: Callable[[FloatArray], float],
+    initial_design: FloatArray,
+    lower_bounds: FloatArray,
+    upper_bounds: FloatArray,
+    constraint: Callable[[FloatArray], FloatArray] | None,
+    equality_constraint: Callable[[FloatArray], FloatArray] | None = None,
+) -> SubproblemResult:
+    """Return the start design as the proposal of an assignment (separable group searches).
+
+    The function has the signature of :class:`~designoptpy.sso.family.BoundedOptimizer`. With
+    ``separable_group_searches``, the start of an assignment already joins the searched design
+    of each of its groups, so no joint search follows. The family workflow checks the start
+    against the bounds, the regions, and the constraints, and recomputes its cost.
+
+    Parameters
+    ----------
+    objective : callable
+        Cost of one design vector.
+    initial_design : ndarray of shape (d,)
+        Assembled group designs, one block per group.
+    lower_bounds, upper_bounds : ndarray of shape (d,)
+        Bounds of the assignment; the family check applies them.
+    constraint : callable or None
+        Inequality residuals of one design; the family check applies them.
+    equality_constraint : callable or None, default=None
+        Equality residuals of one design; the family check applies them.
+
+    Returns
+    -------
+    SubproblemResult
+        The start design and its cost, with the output ``"assembled-group-designs"``.
+    """
+    design = np.array(initial_design, dtype=np.float64)
+    return SubproblemResult(design, float(objective(design)), "assembled-group-designs")
+
+
+def separable_box_family(
+    problem: UavProblem,
+    name: ComponentName,
+    component_boxes: FloatArray,
+    optimizer_options: Mapping[str, object],
+    hull: Callable[[FloatArray], FloatArray],
+) -> ExhaustiveFamilyResult:
+    """Search each group of one box family once and assemble every assignment (steps 3 and 4).
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    name : ComponentName
+        Component type.
+    component_boxes : ndarray of shape (2, width, n_products)
+        Box solution space of each product in the component coordinates.
+    optimizer_options : mapping
+        Keyword arguments of :func:`hybrid_family_optimizer` for each group search.
+    hull : callable
+        Hull constraint of one component design (:func:`hull_constraint`).
+
+    Returns
+    -------
+    ExhaustiveFamilyResult
+        One candidate per assignment, in the order of the joint search, each with the checked
+        assembled design.
+
+    Notes
+    -----
+    The family cost is a sum of group costs plus one complexity cost per group, and the hull
+    and the box of a group act on its own block. The cheapest block of a group therefore does
+    not depend on the other groups. The function searches each group with a nonempty box
+    intersection once, from the midpoint of that box, with :func:`hybrid_family_optimizer`.
+    The design of a group then serves every assignment that holds the group (memoization over
+    groups). A group whose search ends without a checked design keeps the midpoint, and the
+    family check then rejects its assignments. The family workflow checks each assembled
+    design and recomputes its cost, so the candidate records keep their form.
+    """
+    width = component_boxes.shape[1]
+    schemes = tuple(iter_assignment_schemes(component_boxes.shape[2]))
+    group_boxes: dict[tuple[int, ...], tuple[FloatArray, FloatArray]] = {}
+    blocks: dict[tuple[int, ...], FloatArray] = {}
+    for members in dict.fromkeys(members for scheme in schemes for members in scheme.memberships):
+        lower = np.max(component_boxes[0][:, list(members)], axis=1)
+        upper = np.min(component_boxes[1][:, list(members)], axis=1)
+        group_boxes[members] = (lower, upper)
+        if np.any(lower > upper):
+            continue
+        group = optimize_box_product_family_exhaustive(
+            _cost_function(problem, name, members),
+            component_boxes[:, :, list(members)],
+            optimizer=hybrid_family_optimizer,
+            optimizer_options=optimizer_options,
+            component_indices=(tuple(range(width)),),
+            assignment_schemes_by_component=((AssignmentScheme((0,) * len(members)),),),
+            constraint_function=hull,
+        )
+        design = group.components[0].candidates[0].optimization.design
+        if design is not None:
+            blocks[members] = design
+    starts = [
+        np.concatenate(
+            [
+                blocks.get(members, np.add(*group_boxes[members]) / 2.0)
+                for members in scheme.memberships
+            ]
+        )
+        for scheme in schemes
+    ]
+    return optimize_box_product_family_exhaustive(
+        _cost_function(problem, name),
+        component_boxes,
+        optimizer=assembled_group_designs,
+        component_indices=(tuple(range(width)),),
+        assignment_schemes_by_component=(schemes,),
+        initial_designs_by_component=(starts,),
+        constraint_function=hull,
+    ).components[0]
 
 
 def box_family_search(
@@ -1395,7 +1530,8 @@ def box_family_search(
     assignment of the products (52 for five products). An assignment with an empty group
     intersection is unavailable without a cost search; the other assignments are minimized
     inside their intersection boxes, subject to the hull, by :func:`hybrid_family_optimizer`
-    without back-off.
+    without back-off. With ``separable_group_searches``, :func:`separable_box_family` searches
+    each group once instead and assembles the assignments.
     """
     boxes = np.stack([space.box.candidate_box.as_array() for space in spaces], axis=2)
     families: list[ComponentFamily] = []
@@ -1403,23 +1539,26 @@ def box_family_search(
         started = time.perf_counter()
         component = QUADROTOR_COMPONENTS[name]
         component_boxes = np.array(boxes[:, list(component.indices), :])
-        result = optimize_box_product_family_exhaustive(
-            _cost_function(problem, name),
-            component_boxes,
-            optimizer=hybrid_family_optimizer,
-            optimizer_options={
-                "max_evaluations": settings.family_max_evaluations,
-                "constraint_tolerance": settings.constraint_tolerance,
-                "constraint_backoff": 0.0,
-                "refinement_iterations": settings.refinement_iterations,
-            },
-            component_indices=(tuple(range(len(component.indices))),),
-            constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
-        )
+        optimizer_options: dict[str, object] = {
+            "max_evaluations": settings.family_max_evaluations,
+            "constraint_tolerance": settings.constraint_tolerance,
+            "constraint_backoff": 0.0,
+            "refinement_iterations": settings.refinement_iterations,
+        }
+        hull = hull_constraint(name, data_folder=settings.feasibility_data_folder)
+        if settings.separable_group_searches:
+            result = separable_box_family(problem, name, component_boxes, optimizer_options, hull)
+        else:
+            result = optimize_box_product_family_exhaustive(
+                _cost_function(problem, name),
+                component_boxes,
+                optimizer=hybrid_family_optimizer,
+                optimizer_options=optimizer_options,
+                component_indices=(tuple(range(len(component.indices))),),
+                constraint_function=hull,
+            ).components[0]
         families.append(
-            ComponentFamily(
-                name, component_boxes, None, result.components[0], time.perf_counter() - started
-            )
+            ComponentFamily(name, component_boxes, None, result, time.perf_counter() - started)
         )
     return FamilySearch("box", tuple(families))
 
@@ -1569,6 +1708,10 @@ def component_family_search(
     regions touch or are separated by less than the tolerances, or when the solver fails. An
     unresolved pattern proves nothing and gives no assignment. The enumeration of the
     assignments does not prove a global optimum: every cost search is local and bounded.
+
+    With ``separable_group_searches``, step 3 searches each feasible pattern once
+    (:func:`separable_group_starts`) and checks each assignment of these group designs
+    (:func:`assembled_group_designs`) instead of a joint search per assignment.
     """
     families: list[ComponentFamily] = []
     for name, regions in zip(names, regions_by_component, strict=True):
@@ -1595,25 +1738,114 @@ def component_family_search(
             for lower, upper, start in vectorization.values_by_assignment:
                 bounds.append((np.asarray(lower, dtype=np.float64), np.asarray(upper)))
                 starts.append(np.asarray(start, dtype=np.float64))
+        optimizer_options: dict[str, object] = {
+            "max_evaluations": settings.family_max_evaluations,
+            "constraint_tolerance": settings.constraint_tolerance,
+            "constraint_backoff": settings.constraint_backoff,
+            "refinement_iterations": settings.refinement_iterations,
+        }
+        hull = hull_constraint(name, data_folder=settings.feasibility_data_folder)
+        optimizer: Callable[..., SubproblemResult] = hybrid_family_optimizer
+        if settings.separable_group_searches:
+            starts = separable_group_starts(
+                problem, name, regions, validation, assignments, starts, optimizer_options, hull
+            )
+            optimizer, optimizer_options = assembled_group_designs, {}
         result = optimize_component_product_family_exhaustive(
             _cost_function(problem, name),
             regions,
-            optimizer=hybrid_family_optimizer,
-            optimizer_options={
-                "max_evaluations": settings.family_max_evaluations,
-                "constraint_tolerance": settings.constraint_tolerance,
-                "constraint_backoff": settings.constraint_backoff,
-                "refinement_iterations": settings.refinement_iterations,
-            },
+            optimizer=optimizer,
+            optimizer_options=optimizer_options,
             assignment_schemes=assignments,
             assignment_bounds=bounds,
             initial_designs=starts,
-            constraint_function=hull_constraint(name, data_folder=settings.feasibility_data_folder),
+            constraint_function=hull,
         )
         families.append(
             ComponentFamily(name, regions, validation, result, time.perf_counter() - started)
         )
     return tuple(families)
+
+
+def separable_group_starts(
+    problem: UavProblem,
+    name: ComponentName,
+    regions: Sequence[RegionQuery],
+    validation: CommonalityValidationResult,
+    assignments: Sequence[AssignmentScheme],
+    starts: Sequence[FloatArray],
+    optimizer_options: Mapping[str, object],
+    hull: Callable[[FloatArray], FloatArray],
+) -> list[FloatArray]:
+    """Search each feasible pattern once and join the group designs of each assignment.
+
+    Parameters
+    ----------
+    problem : UavProblem
+        Product definitions with the cost parameters.
+    name : ComponentName
+        Component type.
+    regions : sequence of RegionQuery
+        Region of each product for this component.
+    validation : CommonalityValidationResult
+        Feasible patterns with their witnesses and outer bounds.
+    assignments : sequence of AssignmentScheme
+        Assignments whose groups are feasible patterns.
+    starts : sequence of ndarray
+        Witness start of each assignment, one block per group.
+    optimizer_options : mapping
+        Keyword arguments of :func:`hybrid_family_optimizer` for each group search.
+    hull : callable
+        Hull constraint of one component design (:func:`hull_constraint`).
+
+    Returns
+    -------
+    list of ndarray
+        Start of each assignment: the checked design of each group search, or the witness of
+        a group whose search ended without one.
+
+    Notes
+    -----
+    The family cost is a sum of group costs plus one complexity cost per group, and the region
+    score, the hull, and the bounds of a group act on its own block. The cheapest block of a
+    group therefore does not depend on the other groups of an assignment. One search per
+    pattern, from its witness inside its outer bounds, serves every assignment that holds the
+    pattern (memoization over groups). The search has the width of one component (2 or 3
+    coordinates) instead of the width of all groups, so its polls and iteration limit shrink.
+    The family check of each assignment then verifies the joined design.
+    """
+    width = len(QUADROTOR_COMPONENTS[name].indices)
+    blocks: dict[tuple[int, ...], FloatArray] = {}
+    for pattern, lower, upper, witness in zip(
+        validation.patterns,
+        validation.lower_bounds,
+        validation.upper_bounds,
+        validation.designs,
+        strict=True,
+    ):
+        members = tuple(int(index) for index in np.flatnonzero(pattern))
+        group = optimize_component_product_family_exhaustive(
+            _cost_function(problem, name, members),
+            [regions[index] for index in members],
+            optimizer=hybrid_family_optimizer,
+            optimizer_options=optimizer_options,
+            assignment_schemes=(AssignmentScheme((0,) * len(members)),),
+            assignment_bounds=[(lower, upper)],
+            initial_designs=[witness],
+            constraint_function=hull,
+        )
+        design = group.candidates[0].optimization.design
+        if design is not None:
+            blocks[members] = design
+    return [
+        np.concatenate(
+            [
+                blocks.get(members, start[group * width : (group + 1) * width])
+                for group, members in enumerate(assignment.memberships)
+            ]
+        )
+        for assignment, start in zip(assignments, starts, strict=True)
+    ]
 
 
 def candidate_regions(result: ComponentOptimizationResult) -> tuple[RegionQuery, ...]:
