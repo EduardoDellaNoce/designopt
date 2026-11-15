@@ -427,6 +427,7 @@ With `marker_colors_criterion=None`, every bad sample has one common color.
   A heading that starts with a formula character, such as `=`, `+`, `-`, or `@`, receives an apostrophe prefix.
   Spreadsheet programs then show it as text and do not run it as a formula.
 - `data.npz`, a NumPy archive with bounds, projection samples, labels, deficits, and any retained box-optimization result.
+  A stored-data session writes its observations and their labels once, and each panel as its source row indices.
 
 Use `designoptpy.sso.xray.XRaySession.export_npz` and `export_results_table` for numeric exports without the graphical user interface (GUI).
 A full repository checkout includes `designoptpy/examples/application_examples/xray_session.py` with workbook and export examples.

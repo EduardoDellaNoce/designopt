@@ -82,8 +82,10 @@ class XRayWorkPlan:
         Name, column count, and bytes per element of each numeric array. The first
         validated evaluator batch supplies this layout. Empty before that batch.
     retained_numeric_bytes : int
-        Bytes of the retained numeric arrays of all sample rows: the bytes per row of the
-        layout times ``sample_count``. Zero before the first batch.
+        Bytes of the retained numeric arrays. Model mode: the bytes per row of the layout
+        times ``sample_count``. Stored mode: the layout arrays other than
+        ``source_row_indices`` once per stored observation, in the one shared evaluation,
+        plus the 8-byte ``source_row_indices`` of each panel row. Zero before the first batch.
     source_mode : {"model", "stored"}
         Whether rows are sampled and evaluated or selected from stored observations.
     per_pair_counts : tuple[int, ...]

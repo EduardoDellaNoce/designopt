@@ -34,7 +34,7 @@ from ._projection import (
     _raise_if_cancelled,
     classify_projection_evaluation,
     evaluate_projection_pair,
-    select_projection_evidence,
+    row_aligned_metadata,
 )
 from ._xray_domain import (
     _DEFAULT_SAMPLES_PER_PLOT,
@@ -64,6 +64,9 @@ from .models import (
     BoxSsoOptions,
     OptimizationPhase,
     ProjectionEvaluation,
+    ProjectionPanel,
+    StoredProjectionEvaluation,
+    StoredRowsEvaluation,
     TrimmingPasses,
 )
 
@@ -181,27 +184,32 @@ class _CancellableEvaluator:
         return evaluate(self.evaluator, samples)
 
 
-def transposed_projection(projection: ProjectionEvaluation) -> ProjectionEvaluation:
+def transposed_projection(projection: ProjectionPanel) -> ProjectionPanel:
     """Return a projection with its two axes swapped and the same samples.
 
     Parameters
     ----------
-    projection : ProjectionEvaluation
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
         Projection of the pair ``(a, b)``.
 
     Returns
     -------
-    ProjectionEvaluation
-        Projection of the pair ``(b, a)``: the same sample rows, labels, scores, and
-        measures. Samples that hold only the two shown coordinates swap their columns.
+    ProjectionEvaluation or StoredProjectionEvaluation
+        Projection of the pair ``(b, a)``, of the same kind: the same sample rows, labels,
+        scores, and measures. Samples that hold only the two shown coordinates swap their
+        columns. A stored panel keeps its source row indices and its shared rows.
 
     Notes
     -----
     A projection of ``(a, b)`` samples ``a`` and ``b`` over the design space and the other
     coordinates inside the solution box; a projection of ``(b, a)`` samples the same
     distribution. The transposed projection is therefore a valid projection of ``(b, a)``.
+    A stored panel of ``(a, b)`` selects the same rows as a panel of ``(b, a)``, because the
+    row bounds do not depend on the order of the pair.
     """
     first, second = projection.dimensions
+    if isinstance(projection, StoredProjectionEvaluation):
+        return replace(projection, dimensions=(second, first))
     samples = (
         projection.samples[:, ::-1] if projection.samples_are_projected else projection.samples
     )
@@ -217,13 +225,16 @@ class XRayProjectionResult(ImmutableArrayRecord):
 
     Attributes
     ----------
-    projections : tuple[ProjectionEvaluation, ...]
+    projections : tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
         One record per pair, in pair order. Each record holds the samples, labels, scores,
         violated requirement indices, model rejections, the raw normalized deficits, the
         quantity activation mask in ``performance_active``, and the evaluator metadata in
         ``evaluation_metadata``. The metadata holds the raw measures and the other named
         numeric arrays; the ``*_measure`` fields stay None so that the measures are
-        stored once.
+        stored once. A model source gives :class:`ProjectionEvaluation` records, which own
+        their rows. A stored source gives :class:`StoredProjectionEvaluation` records: each
+        holds the indices of its rows into one shared :class:`StoredRowsEvaluation`, so the
+        result stores each observation once.
     work_plan : XRayWorkPlan
         Counted work admitted before sampling, completed with the numeric array layout
         of the first evaluator batch and the retained numeric bytes. Stored sessions report
@@ -240,7 +251,7 @@ class XRayProjectionResult(ImmutableArrayRecord):
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
     """
 
-    projections: tuple[ProjectionEvaluation, ...]
+    projections: tuple[ProjectionPanel, ...]
     work_plan: XRayWorkPlan
     domain_identity: str
     domain_revision: int
@@ -341,16 +352,17 @@ class XRaySession:
         return "stored" if self._stored_source else "model"
 
     @property
-    def projections(self) -> tuple[ProjectionEvaluation, ...]:
+    def projections(self) -> tuple[ProjectionPanel, ...]:
         """Return the accepted projections in pair order, or an empty tuple.
 
         No call-time inputs.
 
         Returns
         -------
-        tuple[ProjectionEvaluation, ...]
+        tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
             Accepted pair projections in requested pair order. The tuple is empty when
-            no projection result is retained.
+            no projection result is retained. A stored-data session holds
+            :class:`StoredProjectionEvaluation` records.
         """
         return () if self.projection_result is None else self.projection_result.projections
 
@@ -464,7 +476,7 @@ class XRaySession:
         cancel_requested: Callable[[], bool] | None = None,
         progress_callback: Callable[[int, int], None] | None = None,
         pairs: Sequence[tuple[int, int]] | None = None,
-    ) -> tuple[ProjectionEvaluation, ...]:
+    ) -> tuple[ProjectionPanel, ...]:
         """Compute the configured projections, commit them, and return them.
 
         An error or a cancellation keeps the previous results.
@@ -492,7 +504,7 @@ class XRaySession:
 
         Returns
         -------
-        tuple[ProjectionEvaluation, ...]
+        tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
             The committed projections in pair order.
 
         Raises
@@ -594,10 +606,12 @@ class XRaySession:
         design space and the others inside the box, so the samples have the same
         distribution; the reuse saves the model evaluations of the second pair.
 
-        A stored session converts its direct measures once with the current limits. Each
-        panel then selects rows inside the same coordinate bounds used by a sampled panel.
-        Panel sizes can differ and can be zero. Metadata ``source_row_indices`` gives the
-        zero-based observation indices. No model or sampler runs in this mode.
+        A stored session converts its direct measures once with the current limits and
+        labels every observation once, in one :class:`StoredRowsEvaluation`. Each panel then
+        selects the rows inside the same coordinate bounds used by a sampled panel. The panel,
+        a :class:`StoredProjectionEvaluation`, keeps only the zero-based indices of these rows,
+        ``source_row_indices``, so the result stores each observation once. Panel sizes can
+        differ and can be zero. No model or sampler runs in this mode.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
@@ -673,7 +687,7 @@ class XRaySession:
                 retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
             )
 
-        projections: list[ProjectionEvaluation] = []
+        projections: list[ProjectionPanel] = []
         evaluated: dict[tuple[int, int], ProjectionEvaluation] = {}
         for pair_index, pair in enumerate(work_pairs):
             _raise_if_cancelled(cancel_requested)
@@ -701,26 +715,23 @@ class XRaySession:
             )
             _raise_if_cancelled(cancel_requested)
             evaluation = pair_result.evaluation
-            projections.append(
-                ProjectionEvaluation(
-                    pair,
-                    pair_result.samples,
-                    pair_result.score,
-                    pair_result.is_good,
-                    pair_result.is_feasible,
-                    pair_result.requirement_violated,
-                    design_space,
-                    solution_box,
-                    performance_deficit=evaluation.performance_deficit,
-                    physical_feasibility_deficit=evaluation.physical_feasibility_deficit,
-                    evaluation_metadata=evaluation.metadata,
-                    performance_active=pair_result.performance_active,
-                    model_rejected=pair_result.model_rejected,
-                    physical_feasibility_required=evaluation.physical_feasibility_deficit.shape[1]
-                    > 0,
-                )
+            evaluated[pair] = ProjectionEvaluation(
+                pair,
+                pair_result.samples,
+                pair_result.score,
+                pair_result.is_good,
+                pair_result.is_feasible,
+                pair_result.requirement_violated,
+                design_space,
+                solution_box,
+                performance_deficit=evaluation.performance_deficit,
+                physical_feasibility_deficit=evaluation.physical_feasibility_deficit,
+                evaluation_metadata=evaluation.metadata,
+                performance_active=pair_result.performance_active,
+                model_rejected=pair_result.model_rejected,
+                physical_feasibility_required=evaluation.physical_feasibility_deficit.shape[1] > 0,
             )
-            evaluated[pair] = projections[-1]
+            projections.append(evaluated[pair])
             if progress_callback is not None:
                 progress_callback(pair_index + 1, len(work_pairs))
         if configuration_status(capture_configuration(domain), producing_configuration)[
@@ -785,7 +796,8 @@ class XRaySession:
         Returns
         -------
         XRayProjectionResult
-            Panel-specific row evidence, original source indices, and zero evaluator work.
+            One :class:`StoredProjectionEvaluation` per pair, with the source row indices of
+            the panel into one shared :class:`StoredRowsEvaluation`, and zero evaluator work.
             Panel sizes can differ and can be zero. No model or sampler runs.
         """
         plan = domain.plan_workload(number_samples, pairs)
@@ -810,33 +822,27 @@ class XRaySession:
             performance_active=domain._active_mask(),
             marker_colors_criterion=criterion,
         )
+        # The observations are labeled once. Each panel holds only the indices of its rows.
+        rows = StoredRowsEvaluation(
+            source.samples,
+            source.score,
+            source.is_good,
+            source.is_feasible,
+            source.requirement_violated,
+            source.model_rejected,
+            evaluation.performance_deficit,
+            evaluation.physical_feasibility_deficit,
+            row_aligned_metadata(evaluation.metadata, data.number_rows),
+            source.performance_active,
+        )
         design_space, solution_box = domain.design_space, domain.solution_box
         masks = stored_panel_masks(data.design_samples, design_space, solution_box, plan.pairs)
-        projections: list[ProjectionEvaluation] = []
-        previous_mask, selected = None, None
+        projections: list[ProjectionPanel] = []
         for pair_index, (pair, mask) in enumerate(zip(plan.pairs, masks, strict=True)):
             _raise_if_cancelled(cancel_requested)
-            # Pairs with the same rows share one mask; their evidence is selected once.
-            if selected is None or mask is not previous_mask:
-                selected = select_projection_evidence(source, np.flatnonzero(mask))
-                previous_mask = mask
             projections.append(
-                ProjectionEvaluation(
-                    pair,
-                    selected.samples,
-                    selected.score,
-                    selected.is_good,
-                    selected.is_feasible,
-                    selected.requirement_violated,
-                    design_space,
-                    solution_box,
-                    performance_deficit=selected.evaluation.performance_deficit,
-                    physical_feasibility_deficit=selected.evaluation.physical_feasibility_deficit,
-                    evaluation_metadata=selected.evaluation.metadata,
-                    performance_active=selected.performance_active,
-                    model_rejected=selected.model_rejected,
-                    physical_feasibility_required=evaluation.physical_feasibility_deficit.shape[1]
-                    > 0,
+                StoredProjectionEvaluation(
+                    pair, np.flatnonzero(mask), rows, design_space, solution_box
                 )
             )
             if progress_callback is not None:
@@ -846,6 +852,7 @@ class XRaySession:
             "inputs_changed"
         ]:
             raise ValueError("stale XRay result: declared inputs changed during evaluation")
+        # The shared rows hold these arrays once per observation; each panel adds its indices.
         widths = (
             ("performance_deficit", evaluation.performance_deficit.shape[1], 8),
             ("physical_feasibility_deficit", evaluation.physical_feasibility_deficit.shape[1], 8),
@@ -857,13 +864,12 @@ class XRaySession:
                 evaluation.physical_feasibility_deficit.shape[1],
                 8,
             ),
-            ("source_row_indices", 1, 8),
         )
+        shared_bytes = sum(width * size for _, width, size in widths) * data.number_rows
         plan = replace(
             plan,
-            numeric_array_layout=widths,
-            retained_numeric_bytes=sum(width * size for _, width, size in widths)
-            * plan.sample_count,
+            numeric_array_layout=(*widths, ("source_row_indices", 1, 8)),
+            retained_numeric_bytes=shared_bytes + 8 * plan.sample_count,
         )
         return XRayProjectionResult(
             tuple(projections),
@@ -1112,7 +1118,7 @@ class XRaySession:
         normalized = _normalize_pairs(tuple(pairs), self.domain.variables) if pairs else ()
         lookup = {item.dimensions: item for item in result.projections}
         reuse = self.domain.reuse_transposed_pair_samples
-        projections: list[ProjectionEvaluation] = []
+        projections: list[ProjectionPanel] = []
         for pair in normalized:
             if pair in lookup:
                 projections.append(lookup[pair])
@@ -1121,18 +1127,24 @@ class XRaySession:
             else:
                 return None
         plan = result.work_plan
-        per_row = plan.retained_numeric_bytes // plan.sample_count if plan.sample_count else 0
         if plan.source_mode == "stored":
-            counts = tuple(int(item.samples.shape[0]) for item in projections)
+            counts = tuple(
+                int(item.source_row_indices.size)
+                for item in projections
+                if isinstance(item, StoredProjectionEvaluation)
+            )
+            # The shared rows stay; only the 8-byte source indices of the panels change.
             work_plan = replace(
                 plan,
                 pairs=normalized,
                 sample_count=sum(counts),
                 figure_count=len(normalized),
                 per_pair_counts=counts,
-                retained_numeric_bytes=per_row * sum(counts),
+                retained_numeric_bytes=plan.retained_numeric_bytes
+                + 8 * (sum(counts) - plan.sample_count),
             )
         else:
+            per_row = plan.retained_numeric_bytes // plan.sample_count if plan.sample_count else 0
             reused = sum(transposed_earlier(normalized)) if reuse else 0
             sample_count = plan.samples_per_pair * len(normalized)
             work_plan = replace(

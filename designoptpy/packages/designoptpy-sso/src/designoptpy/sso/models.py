@@ -556,6 +556,299 @@ class ProjectionEvaluation(ImmutableArrayRecord):
     physical_feasibility_required: bool | None = None
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class StoredRowsEvaluation(ImmutableArrayRecord):
+    """Labels, deficits, and measures of every stored observation of one X-Ray request.
+
+    A stored-data X-Ray request labels all its observations once. Each panel of the request,
+    a :class:`StoredProjectionEvaluation`, then holds only the indices of its rows into this
+    one record. Every array has one row or one entry per stored observation, in observation
+    order.
+
+    Attributes
+    ----------
+    samples : FloatArray, shape (n_rows, n_variables)
+        Design values of every observation, with the variable order of the domain.
+    score : FloatArray, shape (n_rows,)
+        Ranking score of each observation.
+    is_good, is_feasible : np.ndarray of bool, shape (n_rows,)
+        Good-performance and physical feasibility labels.
+    requirement_violated : np.ndarray of int, shape (n_rows,)
+        One-based performance-requirement index of the marker of each bad, non-rejected row.
+        Zero means no selected performance violation.
+    model_rejected : np.ndarray of bool, shape (n_rows,)
+        True for a row with a positive-infinity deficit, the rejection signal.
+    performance_deficit, physical_feasibility_deficit : FloatArray, shape (n_rows, n_columns)
+        Raw normalized deficits under the limits of the request. An inactive performance
+        column keeps its numerical margin; ``performance_active`` decides only the labels.
+    row_metadata : Mapping[str, FloatArray]
+        Named numeric arrays with one row per observation: the raw measures
+        (``performance_measure``, ``physical_feasibility_measure``) and the normalization
+        factors, repeated on each row.
+    performance_active : np.ndarray of bool, shape (n_performance_columns,)
+        True marks a performance column that takes part in the labels and markers.
+    """
+
+    samples: FloatArray
+    score: FloatArray
+    is_good: BoolArray
+    is_feasible: BoolArray
+    requirement_violated: IntArray
+    model_rejected: BoolArray
+    performance_deficit: FloatArray
+    physical_feasibility_deficit: FloatArray
+    row_metadata: Mapping[str, FloatArray]
+    performance_active: BoolArray
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class StoredProjectionEvaluation(ImmutableArrayRecord):
+    """One stored-data X-Ray projection: a pair and the indices of its rows.
+
+    The panel holds no row values of its own. Its properties select the rows of
+    ``source_row_indices`` from the shared ``rows`` record, so the panels of one request store
+    each observation once. The properties have the names and the meanings of the fields of
+    :class:`ProjectionEvaluation`, so a reader of one projection reads both kinds alike.
+
+    Attributes
+    ----------
+    dimensions : tuple[int, int]
+        Ordered unique zero-based coordinates shown on the axes.
+    source_row_indices : IntArray, shape (n_panel_rows,)
+        Increasing zero-based indices of the observations inside the bounds of this panel.
+        Panels can have different row counts, and a panel can be empty.
+    rows : StoredRowsEvaluation
+        Shared evaluation of every stored observation. All panels of one result hold the
+        same record.
+    design_space : Box
+        Lower and upper bounds of each design coordinate.
+    solution_box : Box
+        Solution box whose coordinates outside the projection pair bound the selected rows.
+
+    Notes
+    -----
+    Each property access returns a new array of the selected rows, because a NumPy index
+    array selection is a copy. A reader that uses one array several times reads it once into
+    a local name. :meth:`as_projection_evaluation` returns all arrays of the panel at once.
+    """
+
+    dimensions: tuple[int, int]
+    source_row_indices: IntArray
+    rows: StoredRowsEvaluation
+    design_space: Box
+    solution_box: Box
+
+    @property
+    def samples(self) -> FloatArray:
+        """Return the full-dimensional design rows of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (n_panel_rows, n_variables)
+            New read-write array of the selected observations.
+        """
+        return self.rows.samples[self.source_row_indices]
+
+    @property
+    def score(self) -> FloatArray:
+        """Return the ranking score of each row of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (n_panel_rows,)
+            New array of the selected scores.
+        """
+        return self.rows.score[self.source_row_indices]
+
+    @property
+    def is_good(self) -> BoolArray:
+        """Return the good-performance label of each row of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        np.ndarray of bool, shape (n_panel_rows,)
+            New array of the selected labels.
+        """
+        return self.rows.is_good[self.source_row_indices]
+
+    @property
+    def is_feasible(self) -> BoolArray:
+        """Return the physical feasibility label of each row of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        np.ndarray of bool, shape (n_panel_rows,)
+            New array of the selected labels.
+        """
+        return self.rows.is_feasible[self.source_row_indices]
+
+    @property
+    def requirement_violated(self) -> IntArray:
+        """Return the one-based marker requirement of each row of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        np.ndarray of int, shape (n_panel_rows,)
+            New array of the selected indices; zero means no selected violation.
+        """
+        return self.rows.requirement_violated[self.source_row_indices]
+
+    @property
+    def model_rejected(self) -> BoolArray:
+        """Return the rejection flag of each row of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        np.ndarray of bool, shape (n_panel_rows,)
+            New array of the selected flags.
+        """
+        return self.rows.model_rejected[self.source_row_indices]
+
+    @property
+    def performance_deficit(self) -> FloatArray:
+        """Return the raw normalized performance deficits of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (n_panel_rows, n_performance_columns)
+            New array of the selected deficits.
+        """
+        return self.rows.performance_deficit[self.source_row_indices]
+
+    @property
+    def physical_feasibility_deficit(self) -> FloatArray:
+        """Return the physical feasibility deficits of this panel.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        FloatArray, shape (n_panel_rows, n_physical_columns)
+            New array of the selected deficits.
+        """
+        return self.rows.physical_feasibility_deficit[self.source_row_indices]
+
+    @property
+    def evaluation_metadata(self) -> dict[str, object]:
+        """Return the named numeric arrays of this panel and its source row indices.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        dict[str, object]
+            ``source_row_indices`` and each array of ``rows.row_metadata``, restricted to the
+            rows of this panel. Each call builds new arrays.
+        """
+        indices = self.source_row_indices
+        return {
+            "source_row_indices": indices,
+            **{name: value[indices] for name, value in self.rows.row_metadata.items()},
+        }
+
+    @property
+    def performance_active(self) -> BoolArray:
+        """Return the quantity activation mask of the shared evaluation.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        np.ndarray of bool, shape (n_performance_columns,)
+            The read-only mask of ``rows``.
+        """
+        return self.rows.performance_active
+
+    @property
+    def performance_measure(self) -> None:
+        """Return None: the raw measures are in :attr:`evaluation_metadata`.
+
+        No call-time inputs. The value is always None, as for every X-Ray projection, so the
+        measures are stored once.
+        """
+        return None
+
+    @property
+    def physical_feasibility_measure(self) -> None:
+        """Return None: the raw measures are in :attr:`evaluation_metadata`.
+
+        No call-time inputs. The value is always None, as for every X-Ray projection, so the
+        measures are stored once.
+        """
+        return None
+
+    @property
+    def samples_are_projected(self) -> bool:
+        """Return False: a stored panel selects full-dimensional rows.
+
+        No call-time inputs.
+        """
+        return False
+
+    @property
+    def physical_feasibility_required(self) -> bool:
+        """Return whether the stored observations have physical feasibility columns.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        bool
+            True when the physical feasibility deficits have at least one column.
+        """
+        return bool(self.rows.physical_feasibility_deficit.shape[1] > 0)
+
+    def as_projection_evaluation(self) -> ProjectionEvaluation:
+        """Return the rows of this panel as a :class:`ProjectionEvaluation`.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        ProjectionEvaluation
+            New record with copies of the selected rows. A plot or another reader that needs
+            every array of the panel calls this method once, instead of reading each property.
+        """
+        return ProjectionEvaluation(
+            self.dimensions,
+            self.samples,
+            self.score,
+            self.is_good,
+            self.is_feasible,
+            self.requirement_violated,
+            self.design_space,
+            self.solution_box,
+            performance_deficit=self.performance_deficit,
+            physical_feasibility_deficit=self.physical_feasibility_deficit,
+            evaluation_metadata=self.evaluation_metadata,
+            performance_active=self.performance_active,
+            model_rejected=self.model_rejected,
+            physical_feasibility_required=self.physical_feasibility_required,
+        )
+
+
+type ProjectionPanel = ProjectionEvaluation | StoredProjectionEvaluation
+"""One retained X-Ray projection.
+
+A model panel (:class:`ProjectionEvaluation`) owns its sampled rows. A stored-data panel
+(:class:`StoredProjectionEvaluation`) holds the indices of its rows into one shared evaluation.
+"""
+
+
 class OptimizationPhase(StrEnum):
     """Exploration or consolidation phase of stochastic solution space optimization (SSO)."""
 

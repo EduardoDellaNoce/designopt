@@ -508,3 +508,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
   and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
   keeps the compressed archive.
+- Interface and result-signal change: a stored-data X-Ray result labels its observations once, in one new
+  `StoredRowsEvaluation`, and each panel is a new `StoredProjectionEvaluation` that holds only its pair, its bounds, and
+  `source_row_indices` into that shared record. Before, each panel was a `ProjectionEvaluation` with its own copy of the
+  samples, labels, deficits, and measures of every row it shows. The panel properties keep the field names and values of
+  `ProjectionEvaluation`, and `as_projection_evaluation()` returns all arrays of one panel at once. The new type alias
+  `ProjectionPanel` names both kinds. `evaluation_metadata` of a stored panel no longer holds `source_evaluation_metadata`;
+  the shared record holds the measures. `XRayWorkPlan.retained_numeric_bytes` of a stored result now counts the shared
+  arrays once per observation plus 8 bytes of indices per panel row. The session schema becomes
+  `designoptpy.xray.session.v3`: a stored-data archive writes the shared labels, scores, markers, rejections, deficits,
+  and normalization factors once as `stored_<name>` members, and each stored panel as `projection_<index>_dimensions` and
+  `projection_<index>_source_row_indices` only. Model archives do not change. Old session files need no compatibility path.
+  For 50,000 observations of 8 variables and all 28 pairs, the retained arrays fall from 229.4 MB to 19.0 MB, the
+  uncompressed archive from 232.8 MB to 19.1 MB, and the projection computation from 0.150 s to 0.037 s.

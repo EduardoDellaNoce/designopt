@@ -668,6 +668,37 @@ def projection_row_indices_by_pair(
     )
 
 
+def row_aligned_metadata(metadata: object, number_rows: int) -> dict[str, np.ndarray]:
+    """Return the known numeric metadata arrays with one row per evaluated row.
+
+    Parameters
+    ----------
+    metadata : object
+        Evaluator metadata: a mapping, an object with attributes, or None.
+    number_rows : int
+        Nonnegative number of evaluated rows.
+
+    Returns
+    -------
+    dict[str, numpy.ndarray]
+        Each present entry of ``KNOWN_NUMERIC_ARRAYS``, in that order. A normalization
+        factor is broadcast to ``(number_rows, n_columns)``, a read-only view; the other
+        arrays are returned as given. An absent entry is left out.
+    """
+    arrays: dict[str, np.ndarray] = {}
+    for name in KNOWN_NUMERIC_ARRAYS:
+        value = (
+            metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
+        )
+        if value is None:
+            continue
+        array = np.asarray(value)
+        if "normalization_factor" in name:
+            array = np.broadcast_to(array, (number_rows, array.shape[-1]))
+        arrays[name] = array
+    return arrays
+
+
 def select_projection_evidence(
     source: ProjectionPairEvaluation, row_indices: IntArray
 ) -> ProjectionPairEvaluation:
@@ -692,15 +723,7 @@ def select_projection_evidence(
         "source_row_indices": read_only_array(row_indices),
         "source_evaluation_metadata": original,
     }
-    for name in KNOWN_NUMERIC_ARRAYS:
-        value = (
-            original.get(name) if isinstance(original, Mapping) else getattr(original, name, None)
-        )
-        if value is None:
-            continue
-        array = np.asarray(value)
-        if "normalization_factor" in name:
-            array = np.broadcast_to(array, (len(source.samples), array.shape[-1]))
+    for name, array in row_aligned_metadata(original, len(source.samples)).items():
         metadata[name] = read_only_array(array[row_indices])
     evaluation = DesignEvaluation(
         source.evaluation.performance_deficit[row_indices],

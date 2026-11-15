@@ -104,3 +104,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - After a background optimization, the controller moves the box overlays of the shown samples and starts the projection
   job, instead of rebuilding the whole figure first. The projection job redraws the figure with the new samples, as
   before. With 15 projections of 500 samples, the step between the two jobs takes 4 ms instead of 1.7 s.
+- A stored-data session retains each observation once: every panel holds only the indices of its rows into one shared
+  evaluation (`StoredProjectionEvaluation` of `designoptpy-sso`). The window draws a stored panel from one copy of its
+  rows. The saved `data.npz` of a stored-data session uses session schema version 3: the observations and their labels are
+  written once as `stored_<name>` members, and each panel as its dimensions and source row indices. The drawn points,
+  classes, and counts do not change.

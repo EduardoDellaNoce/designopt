@@ -54,7 +54,7 @@ from designoptpy.core.configuration import (
     capture_configuration,
     configuration_status,
 )
-from designoptpy.sso.models import ProjectionEvaluation
+from designoptpy.sso.models import ProjectionPanel, StoredProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
 from designoptpy.sso.xray import (
     XRayDomain,
@@ -659,7 +659,7 @@ class XRayController:
             and self.runtime.projection_rows_current()
         )
 
-    def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionEvaluation, ...]:
+    def refresh(self, *, evaluate: bool = True) -> tuple[ProjectionPanel, ...]:
         """Re-evaluate projections and redraw plots and box boundaries.
 
         Parameters
@@ -671,7 +671,7 @@ class XRayController:
 
         Returns
         -------
-        tuple[ProjectionEvaluation, ...]
+        tuple[ProjectionEvaluation | StoredProjectionEvaluation, ...]
             The drawn projection records in the runtime's configured order: new records
             after a successful evaluation, otherwise the retained records.
 
@@ -1330,7 +1330,7 @@ class XRayController:
         return self._select_row(pair, projection, int(np.argmin(distance)))
 
     def _select_row(
-        self, pair: tuple[int, int], projection: ProjectionEvaluation, row: int
+        self, pair: tuple[int, int], projection: ProjectionPanel, row: int
     ) -> np.ndarray:
         """Select one sample row of a shown projection and report it.
 
@@ -1338,7 +1338,7 @@ class XRayController:
         ----------
         pair : tuple[int, int]
             Design-variable dimensions of the projection.
-        projection : ProjectionEvaluation
+        projection : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection of ``pair`` with at least one sample.
         row : int
             Zero-based sample row in ``projection``.
@@ -1656,12 +1656,12 @@ class XRayController:
         if not self._closed and self._active_job is None:
             self.refresh(evaluate=False)
 
-    def _selected_class(self, projection: ProjectionEvaluation, row: int) -> tuple[str, str]:
+    def _selected_class(self, projection: ProjectionPanel, row: int) -> tuple[str, str]:
         """Return the class text of one projection row and the legend label of its marker.
 
         Parameters
         ----------
-        projection : ProjectionEvaluation
+        projection : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection that holds the row.
         row : int
             Zero-based row index.
@@ -3032,16 +3032,17 @@ class XRayController:
                 collection.set_sizes(np.asarray(collection.get_sizes()) * (scale / applied))
         self._applied_marker_scale[axes] = scale
 
-    def _plot_projection(self, axes: Axes, projection: ProjectionEvaluation) -> None:
+    def _plot_projection(self, axes: Axes, panel: ProjectionPanel) -> None:
         """Draw one projection with the sample categories of ``plot_projection``.
 
         Parameters
         ----------
         axes : matplotlib.axes.Axes
             Destination axes for the selected dimension pair.
-        projection : ProjectionEvaluation
+        panel : ProjectionEvaluation or StoredProjectionEvaluation
             Retained projection: samples, labels, model rejections, and the one-based
-            ``requirement_violated`` index of each bad row.
+            ``requirement_violated`` index of each bad row. A stored panel is read once into
+            a ``ProjectionEvaluation`` of its rows for the drawing.
 
         Returns
         -------
@@ -3074,6 +3075,11 @@ class XRayController:
         every marker area.
         """
 
+        projection = (
+            panel.as_projection_evaluation()
+            if isinstance(panel, StoredProjectionEvaluation)
+            else panel
+        )
         quantities = self.domain.quantities_of_interest
         colors: tuple[object, ...] = tuple(item.violation_color for item in quantities)
         labels = tuple(

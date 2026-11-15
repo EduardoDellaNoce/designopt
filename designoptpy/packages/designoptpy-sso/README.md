@@ -1705,6 +1705,9 @@ It assigns each bad row the violated requirement that the domain's `marker_color
 `compute_projections` and `compute_optimization` return isolated results; `commit_result` validates their domain identity, revision, and declared inputs before it applies them.
 The session keeps the accepted records as `projection_result` and `optimization_result`; `projections` and `optimization` read them.
 Each `ProjectionEvaluation` carries its samples, labels, raw deficits, the quantity activation in `performance_active`, and the evaluator metadata in `evaluation_metadata`.
+A stored-data session labels its observations once, in one `StoredRowsEvaluation`.
+Each of its panels is a `StoredProjectionEvaluation` that holds only `source_row_indices` into that shared record, so the result stores each observation once.
+Its properties have the names and values of the `ProjectionEvaluation` fields, and `as_projection_evaluation()` returns all arrays of one panel at once.
 That metadata holds the raw measures and the other named numeric arrays; the `*_measure` fields stay `None`, so the measures are stored once.
 `reset_for_new_domain` and `bind_domain` clear results that belong to another domain and keep the save directory.
 
@@ -1725,7 +1728,8 @@ A bound decides only where samples are drawn, so after a bound edit each retaine
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
 `export_npz(..., compressed=False)` stores the same members without compression: the file is larger and the write is faster.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
-Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
+Stored-data NPZ archives (session schema `designoptpy.xray.session.v3`) write the complete input observations and their shared labels, deficits, and normalization factors once, as `stored_<name>` members.
+Each stored panel then writes only `projection_<index>_dimensions` and its zero-based `projection_<index>_source_row_indices` into these members.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
 They write a temporary file and then rename it to the destination.
 CSV headings that start with formula characters receive an apostrophe prefix, so spreadsheet programs do not run them.
