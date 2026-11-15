@@ -1375,11 +1375,17 @@ class ExplorationCandidateStrategy:
                     request.region_lower,
                     request.region_upper,
                 )
-                eligible = np.ones(designs.shape[0], dtype=bool)
-                if not request.allow_repeated_evaluations and request.evaluation_ledger is not None:
-                    eligible = ~_existing_rows(designs, request.evaluation_ledger)
-                if np.any(valid & eligible):
-                    scores[~valid] = -np.finfo(float).max
+                # The penalty can change scores only when the rows mix members and
+                # nonmembers, so the ledger test runs only then (never for one row).
+                if np.any(valid) and not np.all(valid):
+                    eligible = np.ones(designs.shape[0], dtype=bool)
+                    if (
+                        not request.allow_repeated_evaluations
+                        and request.evaluation_ledger is not None
+                    ):
+                        eligible = ~_existing_rows(designs, request.evaluation_ledger)
+                    if np.any(valid & eligible):
+                        scores[~valid] = -np.finfo(float).max
             return scores
 
         def region_membership(designs: FloatArray) -> BoolArray:
