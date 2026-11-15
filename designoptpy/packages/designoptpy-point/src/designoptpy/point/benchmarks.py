@@ -23,7 +23,12 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import (
+    FloatArray,
+    ImmutableArrayRecord,
+    as_float_array,
+    read_only_array,
+)
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
@@ -1108,6 +1113,15 @@ def colville(points: FloatArray) -> FloatArray:
     )
 
 
+# The 25 centers of De Jong's fifth function: every pair of the grid values -32, -16, 0, 16, 32,
+# with the first coordinate varying fastest. The tables are read-only constants.
+_DEJONG5_GRID = read_only_array(np.array([-32.0, -16.0, 0.0, 16.0, 32.0]))
+_DEJONG5_CENTERS = read_only_array(
+    np.column_stack((np.tile(_DEJONG5_GRID, 5), np.repeat(_DEJONG5_GRID, 5)))
+)
+_DEJONG5_OFFSETS = read_only_array(np.arange(1.0, 26.0))
+
+
 def dejong5(points: FloatArray) -> FloatArray:
     """Evaluate De Jong's fifth function over its canonical 25 centers.
 
@@ -1127,14 +1141,11 @@ def dejong5(points: FloatArray) -> FloatArray:
     """
 
     samples = _samples(points, 2)
-    coordinates = np.array([-32.0, -16.0, 0.0, 16.0, 32.0])
-    centers = np.column_stack((np.tile(coordinates, 5), np.repeat(coordinates, 5)))
     squared_distance_power = np.sum(
-        (samples[:, None, :] - centers[None, :, :]) ** 6,
+        (samples[:, None, :] - _DEJONG5_CENTERS[None, :, :]) ** 6,
         axis=2,
     )
-    indices = np.arange(1.0, 26.0)
-    return 1.0 / (0.002 + np.sum(1.0 / (indices + squared_distance_power), axis=1))
+    return 1.0 / (0.002 + np.sum(1.0 / (_DEJONG5_OFFSETS + squared_distance_power), axis=1))
 
 
 def _hartman_terms(
@@ -1173,6 +1184,24 @@ def _hartman_terms(
     return np.sum(coefficients[None, :] * np.exp(-exponents), axis=1)
 
 
+# Hartman tables: distance weights a, centers p, and term coefficients c. The tables are
+# read-only constants. The three-dimensional and six-dimensional functions share c.
+_HARTMAN_COEFFICIENTS = read_only_array(np.array([1.0, 1.2, 3.0, 3.2]))
+_HARTMAN_THREE_WEIGHTS = read_only_array(
+    np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
+)
+_HARTMAN_THREE_CENTERS = read_only_array(
+    np.array(
+        [
+            [0.3689, 0.1170, 0.2673],
+            [0.4699, 0.4387, 0.7470],
+            [0.1091, 0.8732, 0.5547],
+            [0.0381, 0.5743, 0.8828],
+        ]
+    )
+)
+
+
 def hartman3(points: FloatArray) -> FloatArray:
     """Evaluate the canonical three-dimensional Hartman benchmark.
 
@@ -1192,35 +1221,31 @@ def hartman3(points: FloatArray) -> FloatArray:
     """
 
     samples = _samples(points, 3)
-    weights = np.array([[3.0, 10.0, 30.0], [0.1, 10.0, 35.0], [3.0, 10.0, 30.0], [0.1, 10.0, 36.0]])
-    centers = np.array(
+    return -_hartman_terms(
+        samples, _HARTMAN_THREE_WEIGHTS, _HARTMAN_THREE_CENTERS, _HARTMAN_COEFFICIENTS
+    )
+
+
+_HARTMAN_SIX_WEIGHTS = read_only_array(
+    np.array(
         [
-            [0.3689, 0.1170, 0.2673],
-            [0.4699, 0.4387, 0.7470],
-            [0.1091, 0.8732, 0.5547],
-            [0.0381, 0.5743, 0.8828],
+            [10.0, 3.0, 17.0, 3.5, 1.7, 8.0],
+            [0.05, 10.0, 17.0, 0.1, 8.0, 14.0],
+            [3.0, 3.5, 1.7, 10.0, 17.0, 8.0],
+            [17.0, 8.0, 0.05, 10.0, 0.1, 14.0],
         ]
     )
-    return -_hartman_terms(samples, weights, centers, np.array([1.0, 1.2, 3.0, 3.2]))
-
-
-_HARTMAN_SIX_WEIGHTS = np.array(
-    [
-        [10.0, 3.0, 17.0, 3.5, 1.7, 8.0],
-        [0.05, 10.0, 17.0, 0.1, 8.0, 14.0],
-        [3.0, 3.5, 1.7, 10.0, 17.0, 8.0],
-        [17.0, 8.0, 0.05, 10.0, 0.1, 14.0],
-    ]
 )
-_HARTMAN_SIX_CENTERS = np.array(
-    [
-        [0.1312, 0.1696, 0.5569, 0.0124, 0.8283, 0.5886],
-        [0.2329, 0.4135, 0.8307, 0.3736, 0.1004, 0.9991],
-        [0.2348, 0.1451, 0.3522, 0.2883, 0.3047, 0.6650],
-        [0.4047, 0.8828, 0.8732, 0.5743, 0.1091, 0.0381],
-    ]
+_HARTMAN_SIX_CENTERS = read_only_array(
+    np.array(
+        [
+            [0.1312, 0.1696, 0.5569, 0.0124, 0.8283, 0.5886],
+            [0.2329, 0.4135, 0.8307, 0.3736, 0.1004, 0.9991],
+            [0.2348, 0.1451, 0.3522, 0.2883, 0.3047, 0.6650],
+            [0.4047, 0.8828, 0.8732, 0.5743, 0.1091, 0.0381],
+        ]
+    )
 )
-_HARTMAN_COEFFICIENTS = np.array([1.0, 1.2, 3.0, 3.2])
 
 
 def hartman4(points: FloatArray) -> FloatArray:
@@ -1279,6 +1304,13 @@ def hartman6(points: FloatArray) -> FloatArray:
     )
 
 
+# Canonical two-dimensional Langermann coefficients and centers (read-only constants).
+_LANGERMANN_COEFFICIENTS = read_only_array(np.array([1.0, 2.0, 5.0, 2.0, 3.0]))
+_LANGERMANN_CENTERS = read_only_array(
+    np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
+)
+
+
 def langermann(
     points: FloatArray,
     *,
@@ -1317,13 +1349,13 @@ def langermann(
     if coefficients is None:
         if number_peaks != 5:
             raise ValueError("coefficients are required unless number_peaks is five")
-        coefficient_values = np.array([1.0, 2.0, 5.0, 2.0, 3.0])
+        coefficient_values = _LANGERMANN_COEFFICIENTS
     else:
         coefficient_values = as_float_array(coefficients, name="coefficients").reshape(-1)
     if centers is None:
         if number_peaks != 5 or samples.shape[1] != 2:
             raise ValueError("centers are required unless using the canonical five-by-two case")
-        center_values = np.array([[3.0, 5.0], [5.0, 2.0], [2.0, 1.0], [1.0, 4.0], [7.0, 9.0]])
+        center_values = _LANGERMANN_CENTERS
     else:
         center_values = as_float_array(centers, name="centers")
     if coefficient_values.shape != (number_peaks,):
@@ -1472,6 +1504,21 @@ def power_sum(points: FloatArray, *, targets: FloatArray | None = None) -> Float
     return np.sum((moments - target_values[None, :]) ** 2, axis=1)
 
 
+# Shekel well centers and offsets of the five-well, four-dimensional case (read-only constants).
+_SHEKEL_CENTERS = read_only_array(
+    np.array(
+        [
+            [4.0, 4.0, 4.0, 4.0],
+            [1.0, 1.0, 1.0, 1.0],
+            [8.0, 8.0, 8.0, 8.0],
+            [6.0, 6.0, 6.0, 6.0],
+            [3.0, 7.0, 3.0, 7.0],
+        ]
+    )
+)
+_SHEKEL_OFFSETS = read_only_array(np.array([0.1, 0.2, 0.2, 0.4, 0.4]))
+
+
 def shekel(points: FloatArray) -> FloatArray:
     """Evaluate the five-well, four-dimensional Shekel benchmark.
 
@@ -1491,18 +1538,8 @@ def shekel(points: FloatArray) -> FloatArray:
     """
 
     samples = _samples(points, 4)
-    centers = np.array(
-        [
-            [4.0, 4.0, 4.0, 4.0],
-            [1.0, 1.0, 1.0, 1.0],
-            [8.0, 8.0, 8.0, 8.0],
-            [6.0, 6.0, 6.0, 6.0],
-            [3.0, 7.0, 3.0, 7.0],
-        ]
-    )
-    offsets = np.array([0.1, 0.2, 0.2, 0.4, 0.4])
-    squared_distance = np.sum((samples[:, None, :] - centers[None, :, :]) ** 2, axis=2)
-    return -np.sum(1.0 / (squared_distance + offsets[None, :]), axis=1)
+    squared_distance = np.sum((samples[:, None, :] - _SHEKEL_CENTERS[None, :, :]) ** 2, axis=2)
+    return -np.sum(1.0 / (squared_distance + _SHEKEL_OFFSETS[None, :]), axis=1)
 
 
 # ---------------------------------------------------------------------------
