@@ -2050,12 +2050,12 @@ def _component_trim_pass(
                                 inside_component[:, component],
                             )[0, _DEFAULT_CUT_RANKING_COLUMNS].tolist()
                         )
-                        incumbent = best_built.get(keeps_anchor)
-                        if incumbent is not None and rank <= incumbent[1]:
+                        leader = best_built.get(keeps_anchor)
+                        if leader is not None and rank <= leader[1]:
                             trials[-1] = None
                         else:
-                            if incumbent is not None:
-                                trials[incumbent[0]] = None
+                            if leader is not None:
+                                trials[leader[0]] = None
                             best_built[keeps_anchor] = (len(trials) - 1, rank)
                     memberships = (
                         np.column_stack(columns)
