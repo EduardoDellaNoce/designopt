@@ -905,30 +905,69 @@ def find_facet_reference_point_normal(
     if nonfinite_reference.size:
         raise ValueError(f"facet {int(nonfinite_reference[0])} reference point is not finite")
     dimension = vertices.shape[1]
-    normals = np.empty((indices.shape[0], dimension), dtype=np.float64)
+    n_facets = indices.shape[0]
     if dimension == 1:
-        normals.fill(1.0)
-        return np.asarray(reference, dtype=np.float64), normals
-    for row, points in enumerate(facet_points):
-        # An overflowing edge difference gives an infinite entry; the check reports it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            edges = points[1:] - points[0]
-        edge_scales = np.max(np.abs(edges), axis=1)
-        if np.any(~np.isfinite(edge_scales)) or np.any(edge_scales == 0.0):
+        return np.asarray(reference, dtype=np.float64), np.ones((n_facets, 1), dtype=np.float64)
+    # The steps act on all facets at once. A stacked linear-algebra call decomposes each
+    # facet's matrix separately, so every rank and normal equals that of a loop over facets.
+    # An overflowing edge difference gives an infinite entry; the check reports it.
+    with np.errstate(over="ignore", invalid="ignore"):
+        edges = facet_points[:, 1:] - facet_points[:, :1]
+    edge_scales = np.max(np.abs(edges), axis=2)
+    edge_failed = np.any(~np.isfinite(edge_scales) | (edge_scales == 0.0), axis=1)
+    usable = np.flatnonzero(~edge_failed)
+    # Divide by the largest entry first, so the squared length cannot overflow or underflow.
+    # Unit edges make the rank test depend on edge angles, not on edge lengths.
+    scaled_edges = edges[usable] / edge_scales[usable, :, np.newaxis]
+    unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=2)[:, :, np.newaxis]
+    rank_failed = np.zeros(n_facets, dtype=np.bool_)
+    rank_failed[usable] = np.linalg.matrix_rank(unit_edges) < dimension - 1
+    full_rank = ~rank_failed[usable]
+    _, _, right = np.linalg.svd(unit_edges[full_rank], full_matrices=True)
+    candidates = right[:, -1, :]
+    magnitudes = _vector_lengths(candidates)
+    normal_failed = np.zeros(n_facets, dtype=np.bool_)
+    normal_failed[usable[full_rank]] = ~np.isfinite(magnitudes) | (
+        magnitudes <= np.finfo(float).eps
+    )
+    failed = np.flatnonzero(edge_failed | rank_failed | normal_failed)
+    if failed.size:
+        # Report the first failing facet with the first check that it fails, as a loop over
+        # the facets in order would.
+        row = int(failed[0])
+        if edge_failed[row]:
             raise ValueError(f"facet {row} is degenerate: an edge is zero or not finite")
-        # Divide by the largest entry first, so the squared length cannot overflow or
-        # underflow. Unit edges make the rank test depend on edge angles, not on edge lengths.
-        scaled_edges = edges / edge_scales[:, None]
-        unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=1)[:, None]
-        if np.linalg.matrix_rank(unit_edges) < dimension - 1:
+        if rank_failed[row]:
             raise ValueError(f"facet {row} is degenerate")
-        _, _, right = np.linalg.svd(unit_edges, full_matrices=True)
-        normal = right[-1]
-        magnitude = float(np.linalg.norm(normal))
-        if not np.isfinite(magnitude) or magnitude <= np.finfo(float).eps:
-            raise ValueError(f"facet {row} does not define a finite nonzero normal")
-        normals[row] = normal / magnitude
+        raise ValueError(f"facet {row} does not define a finite nonzero normal")
+    normals = np.asarray(candidates / magnitudes[:, np.newaxis], dtype=np.float64)
     return np.asarray(reference, dtype=np.float64), normals
+
+
+def _vector_lengths(vectors: FloatArray) -> FloatArray:
+    """Return the Euclidean length of each row of a stack of vectors.
+
+    Parameters
+    ----------
+    vectors : numpy.ndarray
+        Real vectors of shape ``(n_vectors, n_coordinates)``, one per row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Square root of the dot product of each row with itself, shape ``(n_vectors,)``.
+
+    Notes
+    -----
+    The stacked matrix product evaluates each row with the same dot-product routine as
+    ``numpy.linalg.norm`` of that row alone, so each length has the same bits as a loop over
+    the rows. ``numpy.linalg.norm(vectors, axis=1)`` sums the squares in another order and
+    can differ in the last bit.
+    """
+    return np.asarray(
+        np.sqrt(np.matmul(vectors[:, np.newaxis, :], vectors[:, :, np.newaxis])[:, 0, 0]),
+        dtype=np.float64,
+    )
 
 
 def find_convex_hull_facet_normal_inside(
