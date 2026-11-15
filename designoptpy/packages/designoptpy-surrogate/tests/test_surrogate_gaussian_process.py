@@ -1082,6 +1082,121 @@ def test_default_selection_scores_twenty_family_pairs_per_output() -> None:
     assert_allclose(model.predict(np.array([[0.25]])).mean[:, 0], [1.5], atol=1e-6)
 
 
+def test_gp_update_without_selection_refits_the_kept_families() -> None:
+    """An update between family selections fits only the kept kernel and basis.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``family_selection_interval=2``, the first update keeps the families of the fit and
+    runs no scoring fit. Its model then equals a one-family fit of the kept pair on the combined
+    rows, bit for bit, because both run the same continuous fit. The scores and the selection
+    row count stay those of the fit. The second update selects again on all 12 rows: two
+    kernels, one basis, and two folds give 4 scoring fits.
+
+    Regression: Prevent an update without a selection from scoring candidates, from reporting a
+    new selection, or from fitting another family.
+    """
+    x = np.linspace(-1.0, 1.0, 12)[:, None]
+    y = np.sin(3.0 * x) + 0.5 * x
+    options: dict[str, object] = {
+        "kernel_candidates": ("squared_exponential", "matern52"),
+        "basis_candidates": ("constant",),
+        "model_selection_folds": 2,
+    }
+    order = np.r_[0:12:2, 1:12:2, 5]
+    model = GaussianProcessSurrogate(family_selection_interval=2, **options)  # type: ignore[arg-type]
+    model.fit(x[order[:8]], y[order[:8]])
+    assert model.model_selection_fit_count == (4,)
+    assert model.model_selection_rows == 8
+    scores = model.model_selection_scores
+    model.update(x[order[8:10]], y[order[8:10]])
+    assert model.model_selection_fit_count == (0,)
+    assert model.model_selection_rows == 8
+    assert model.model_selection_scores == scores
+    (kernel,) = model.selected_kernel
+    reference = GaussianProcessSurrogate(
+        kernel=kernel, basis="constant", kernel_candidates=None, basis_candidates=None
+    ).fit(x[order[:10]], y[order[:10]])
+    query = np.array([[-0.9], [0.05], [0.7]])
+    np.testing.assert_array_equal(model.predict(query).mean, reference.predict(query).mean)
+    model.update(x[order[10:12]], y[order[10:12]])
+    assert model.model_selection_fit_count == (4,)
+    assert model.model_selection_rows == 12
+
+
+def test_gp_update_warm_start_begins_at_the_previous_fitted_settings() -> None:
+    """A warm-started update starts the optimizer at the previous fitted settings.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The recording optimizer stores each start vector. The update keeps the squared-exponential
+    kernel and the constant basis, so its start is the previous fit: the log length scale, the
+    log signal standard deviation, and ``log(noise - lower_bound)``. The length scale is
+    converted to the new standardization, ``l * old_std / new_std``, so it keeps its length in
+    design units. The lower bound is the data-based ``max(1e-3, 0.01 * std(y))`` of all rows, and
+    the noise entry keeps the documented smallest offset ``1e-3`` above it.
+
+    Regression: Prevent a warm start from starting elsewhere than at the previous fitted settings.
+    """
+    starts: list[np.ndarray] = []
+
+    def recording_minimize(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> OptimizeResult:
+        """Record the start vector and run SciPy's optimizer.
+
+        Parameters
+        ----------
+        objective : callable
+            Negative log marginal likelihood of one optimizer vector.
+        initial : np.ndarray
+            Start vector in the documented entry order.
+        **options : object
+            Remaining keyword arguments of ``scipy.optimize.minimize``.
+
+        Returns
+        -------
+        OptimizeResult
+            The SciPy result.
+        """
+        starts.append(np.array(initial))
+        return minimize(objective, initial, **options)
+
+    x = np.linspace(-1.0, 1.0, 10)[:, None]
+    y = np.sin(3.0 * x[:, 0])
+    model = GaussianProcessSurrogate(
+        kernel_candidates=None,
+        basis_candidates=None,
+        family_selection_interval=None,
+        update_warm_start=True,
+        optimizer=recording_minimize,
+    ).fit(x[:8], y[:8])
+    previous_length = float(cast(np.ndarray, model.fitted_length_scale)[0, 0])
+    previous_signal = cast(tuple[float], model.fitted_signal_standard_deviation)[0]
+    previous_noise = float(cast(np.ndarray, model.fitted_noise_standard_deviation)[0])
+    model.update(x[8:], y[8:])
+    length = previous_length * np.std(x[:8], ddof=1) / np.std(x, ddof=1)
+    lower_bound = max(1e-3, 0.01 * np.std(y, ddof=1))
+    noise_offset = max(previous_noise - lower_bound, 1e-3)
+    expected = [np.log(length), np.log(previous_signal), np.log(noise_offset)]
+    assert len(starts) == 2
+    assert_allclose(starts[1], expected, rtol=1e-12)
+
+
 @pytest.mark.parametrize("rows,budget,accepted", [(6, 13, True), (6, 12, False), (1, 1, True)])
 def test_gp_model_selection_budget_counts_the_fits_that_run(
     rows: int, budget: int, accepted: bool

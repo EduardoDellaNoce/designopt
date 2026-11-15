@@ -78,3 +78,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `SurrogateMapping` keeps its full `predict` call; pass `performance_model=model.predict_mean` to use the mean-only route there.
   Limit: the mean-only route does not evaluate the prior diagonal of a callable kernel, so it does not check that kernel's
   symmetry on the query designs.
+- `GaussianProcessSurrogate` has two new update options and one new diagnostic.
+  `family_selection_interval` (default 1) sets the number of `update` calls per kernel and basis family selection;
+  `None` selects in no update. `update_warm_start` (default False) starts the continuous fit of an unchanged kernel and
+  basis at the previous fitted settings. `model_selection_rows` records the training rows of the last selection.
+  Old behavior: every update repeated the full selection, 101 single-output fits per output with the defaults.
+  New behavior with the options on: an update between selections runs one fit per output, records
+  `model_selection_fit_count` 0, and keeps the scores and the row count of the last selection.
+  Reason: one update of a 40-row, 3-variable, 2-output model took 13.3 s and takes 0.10 s with `family_selection_interval=None`
+  (0.08 s with the warm start). Tradeoff: a kept family can be worse than a new selection, and a warm start can end in
+  another local optimum, so predictions and the designs of a learning loop can change. The defaults keep the full selection.
+  `train_active` fits a new model in every round, so the options do not reach it.

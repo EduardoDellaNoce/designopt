@@ -201,6 +201,21 @@ Pass `kernel_candidates=None` and `basis_candidates=None` to fit only `kernel` a
 Cross-validation compares bases with different coefficient counts fairly. The marginal likelihood of a larger basis can only grow.
 The section [Fitting metadata and model selection](#fitting-metadata-and-model-selection) states the partition and loss.
 
+Updates in learning loops:
+
+- By default, `update` repeats both stages on the combined rows, so it costs as much as `fit`.
+- `family_selection_interval=k` selects the families only at every `k`-th update; `None` selects them in no update.
+  An update without a selection keeps each output's kernel and basis and runs only the continuous fit: one fit per output instead of 101.
+  It records `model_selection_fit_count` 0 and keeps `model_selection_scores` and `model_selection_rows` of the last selection.
+  `model_selection_rows` below the training-row count shows that the selection did not see the newest rows.
+- `update_warm_start=True` starts the continuous fit of an unchanged kernel and basis at the previous fitted settings.
+  The length scales are converted to the new design standardization.
+- Tradeoff: new rows can favor another family, and a warm start can end in another local optimum.
+  Predictions, uncertainty, and the designs that a learning loop selects can therefore change. Both options are off by default.
+- `train_top_down` and `train_bayesian_uncertainty` call `update`, so the options reach them.
+  `train_active` fits a new model in every round, so the options do not reach it.
+  For one fit per output and round there, pass `kernel_candidates=None` and `basis_candidates=None`.
+
 ### Continuous fit
 
 - The continuous fit starts from data-based values.

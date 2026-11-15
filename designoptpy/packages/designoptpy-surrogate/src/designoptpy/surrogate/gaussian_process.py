@@ -1048,6 +1048,33 @@ class GaussianProcessSurrogate:
         None for a callable kernel and for a gradient-free method, such as Nelder-Mead.
         The optimizer returns a result with ``success``, finite ``x`` and ``fun``, and
         failure ``message``. None uses SciPy's optimizer.
+    family_selection_interval : int or None, default=1
+        Number of :meth:`update` calls per kernel and basis family selection. 1 selects
+        the families again at every update, as :meth:`fit` does. An integer ``k > 1``
+        selects them at every ``k``-th update. None never selects them in an update.
+        An update without a selection keeps the selected families of each output and
+        fits only the continuous settings on the combined rows: one fit per output instead
+        of one per candidate pair and fold plus one (101 with the defaults).
+        :meth:`fit` always selects. Tradeoff: new rows can favor another family, so a kept
+        family can be worse than a new selection, and predictions, uncertainty, and the
+        designs that a learning loop selects can change. A kept family need not be among
+        changed candidate fields; call :meth:`fit` to select from them.
+        ``model_selection_fit_count`` then records 0, ``model_selection_scores`` keeps the
+        scores of the last selection, and ``model_selection_rows`` keeps its row count.
+        The option reaches trainers
+        that call :meth:`update`, such as ``train_top_down`` and
+        ``train_bayesian_uncertainty``. It does not reach ``train_active``, which fits a
+        new model in every round.
+    update_warm_start : bool, default=False
+        True starts the first optimizer start of each output in :meth:`update` from that
+        output's previous fitted settings when the update fits the same kernel and basis
+        as the previous fit. The optimized length scales, shape, signal, and noise then
+        start there; settings that the fit does not optimize keep their configured or
+        data-based values. A length scale is converted to the new design standardization,
+        so it keeps its length in original design units. False uses the configured or
+        data-based start, as :meth:`fit` does. Tradeoff: a warm start can need fewer
+        likelihood evaluations, but it can end in another local optimum of the marginal
+        likelihood, so the fitted settings and predictions can change.
 
     Attributes
     ----------
@@ -1087,7 +1114,12 @@ class GaussianProcessSurrogate:
         configuration (fewer than two folds). Empty when no scoring is configured.
     model_selection_fit_count : tuple of int
         One entry per output: scoring fits that ran during the last fit, including failed
-        ones.
+        ones. 0 after an update that kept the families.
+    model_selection_rows : int
+        Accepted training rows of the last family selection. A fit and a selecting update
+        select on all their rows. An update that keeps the families keeps the row count of
+        the last selection, so a value below the row count of ``design_samples`` shows
+        that the selection did not see the newest rows. 0 before fitting.
 
     Raises
     ------
@@ -1097,7 +1129,8 @@ class GaussianProcessSurrogate:
     TypeError
         If ``optimizer_method`` is not a string. If ``optimizer_options`` or
         ``fallback_options`` is not a mapping with string keys. If ``rng`` has an
-        unsupported type. If an integer option has a non-integer type.
+        unsupported type. If an integer option has a non-integer type. If
+        ``update_warm_start`` is not a bool.
 
     Notes
     -----
@@ -1201,7 +1234,10 @@ class GaussianProcessSurrogate:
     model_selection_folds: int = 5
     model_selection_policy: ModelSelectionPolicy = field(default_factory=ModelSelectionPolicy)
     maximum_model_selection_fits: int = 256
+    family_selection_interval: int | None = 1
+    update_warm_start: bool = False
     model_selection_fit_count: tuple[int, ...] = field(default=(), init=False)
+    model_selection_rows: int = field(default=0, init=False)
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
     used_fallback: tuple[bool, ...] = field(default=(), init=False)
@@ -1223,6 +1259,8 @@ class GaussianProcessSurrogate:
     _x_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _x_scale: FloatArray | None = field(default=None, init=False, repr=False)
     _output_fits: tuple[_GaussianOutputFit, ...] = field(default=(), init=False, repr=False)
+    # Updates since the last family selection; family_selection_interval reads it.
+    _updates_since_selection: int = field(default=0, init=False, repr=False)
 
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
 
@@ -1251,6 +1289,12 @@ class GaussianProcessSurrogate:
         self.optimizer_starts = validate_integer(
             self.optimizer_starts, "optimizer_starts", minimum=1
         )
+        if self.family_selection_interval is not None:
+            self.family_selection_interval = validate_integer(
+                self.family_selection_interval, "family_selection_interval", minimum=1
+            )
+        if not isinstance(self.update_warm_start, bool):
+            raise TypeError("update_warm_start must be a bool")
         if self.uncertainty_kind not in {"response", "latent"}:
             raise ValueError("uncertainty_kind must be response or latent")
         for name in (
@@ -1821,6 +1865,8 @@ class GaussianProcessSurrogate:
         kernel: GaussianKernelName | GaussianKernelFunction,
         basis: GaussianBasisName | GaussianBasisFunction,
         generator: np.random.Generator,
+        warm_start: _GaussianOutputFit | None = None,
+        warm_length_scale: FloatArray | None = None,
     ) -> _GaussianOutputFit:
         """Fit the continuous settings of one output and factor its final covariance.
 
@@ -1836,6 +1882,13 @@ class GaussianProcessSurrogate:
             Selected mean-basis family.
         generator : numpy.random.Generator
             Random source of the additional optimizer starts.
+        warm_start : _GaussianOutputFit or None, default=None
+            Previous fit of the same kernel and basis (``update_warm_start``). Its shape,
+            signal, and noise replace the first-start values of the optimized settings.
+            None uses the configured or data-based start.
+        warm_length_scale : ndarray of shape (n_dimensions,) or None, default=None
+            Previous fitted length scales converted to the fitting coordinates of ``xs``.
+            They replace the first-start length scales when ``warm_start`` is given.
 
         Returns
         -------
@@ -1939,16 +1992,25 @@ class GaussianProcessSurrogate:
         optimize_shape = flags.shape and trainable and initial_alpha is not None
         optimize_signal = flags.signal and trainable and initial_signal is not None
         optimize_noise = flags.noise and trainable
-        # Step 3: the unconstrained vector, in the documented entry order.
+        # Step 3: the unconstrained vector, in the documented entry order. A warm start
+        # replaces only the first-start values of the optimized settings; the fixed
+        # settings keep their initial values.
+        start_length, start_alpha = initial_length, initial_alpha
+        start_signal, start_noise = initial_signal, initial_noise
+        if warm_start is not None and warm_length_scale is not None:
+            start_length = warm_length_scale
+            start_alpha = warm_start.rational_quadratic_alpha
+            start_signal = warm_start.signal_standard_deviation
+            start_noise = warm_start.noise_standard_deviation
         start_parts: list[FloatArray] = []
         if optimize_length:
-            start_parts.append(np.log(initial_length))
+            start_parts.append(np.log(start_length))
         if optimize_shape:
-            start_parts.append(np.log([cast(float, initial_alpha)]))
+            start_parts.append(np.log([cast(float, start_alpha)]))
         if optimize_signal:
-            start_parts.append(np.log([cast(float, initial_signal)]))
+            start_parts.append(np.log([cast(float, start_signal)]))
         if optimize_noise:
-            start_parts.append(np.log([max(initial_noise - lower_bound, _INITIAL_NOISE_OFFSET)]))
+            start_parts.append(np.log([max(start_noise - lower_bound, _INITIAL_NOISE_OFFSET)]))
         first_start = np.concatenate(start_parts) if start_parts else np.empty(0)
 
         def decode(
@@ -2277,15 +2339,63 @@ class GaussianProcessSurrogate:
         Cholesky factorization supports conditional prediction using triangular linear
         solves.
         """
+        return self._refit(
+            design_samples, measures, keep_families=False, warm_start=False, updates=0
+        )
+
+    def _refit(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        *,
+        keep_families: bool,
+        warm_start: bool,
+        updates: int,
+    ) -> Self:
+        """Fit an isolated candidate and install its state only after success.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Training designs, one row per sample.
+        measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+            Paired output measures.
+        keep_families : bool
+            True keeps the selected families of the current fit (see :meth:`update`).
+        warm_start : bool
+            True starts each output from its previous fitted settings when its kernel and
+            basis do not change.
+        updates : int
+            Nonnegative count of updates since the family selection of the new fit. 0 when
+            this fit selects the families.
+
+        Returns
+        -------
+        Self
+            This fitted model.
+
+        Raises
+        ------
+        RuntimeError, ValueError
+            As stated in :meth:`fit`. The previous fit then stays in place.
+        """
         candidate = copy(self)
         candidate.__post_init__()
         x, y = _training_matrices(design_samples, measures)
-        candidate._fit_validated(x, y)
+        candidate._fit_validated(x, y, keep_families=keep_families, warm_start=warm_start)
+        candidate._updates_since_selection = updates
         for model_field in fields(self):
             setattr(self, model_field.name, getattr(candidate, model_field.name))
         return self
 
-    def _fit_validated(self, x: FloatArray, y: FloatArray) -> None:
+    def _fit_validated(
+        self,
+        x: FloatArray,
+        y: FloatArray,
+        *,
+        keep_families: bool = False,
+        warm_start: bool = False,
+    ) -> None:
         """Fit validated matrices on an isolated candidate before atomic commit.
 
         Parameters
@@ -2294,6 +2404,13 @@ class GaussianProcessSurrogate:
             Accepted finite training designs.
         y : ndarray of shape (n_samples, n_measures)
             Accepted finite training responses.
+        keep_families : bool, default=False
+            True skips step 1 and keeps the selected families, the selection scores, and
+            the selection row count of the current fit. The method then records 0 scoring
+            fits. It requires a current fit with ``y.shape[1]`` outputs.
+        warm_start : bool, default=False
+            True passes each output's current fit as the warm start of step 2 when that
+            fit has the same kernel and basis (see ``update_warm_start``).
 
         Returns
         -------
@@ -2325,8 +2442,17 @@ class GaussianProcessSurrogate:
 
         Replacement fitted state is installed only after every output fit succeeds. A
         rejected candidate therefore leaves the earlier fitted model usable.
+
+        The method runs on a shallow copy of the model, so the fields of the current fit
+        are still readable at its start. Step 1 with ``keep_families`` and the warm start
+        read them there.
         """
 
+        previous_fits = self._output_fits
+        previous_scale = self._x_scale
+        previous_kernels, previous_bases = self.selected_kernel, self.selected_basis
+        previous_scores = self.model_selection_scores
+        selection_rows = self.model_selection_rows if keep_families else x.shape[0]
         # Primary, scoring, and recovery fits all pass through this step, so every fit uses
         # the same design standardization.
         self._x_mean, self._x_scale = (
@@ -2346,11 +2472,33 @@ class GaussianProcessSurrogate:
         fallback: list[bool] = []
         for output in range(y.shape[1]):
             response = y[:, output]
-            # Step 1: the discrete families of this output.
-            kernel, basis, output_scores, fit_count = self._select_output_family(x, response)
+            # Step 1: the discrete families of this output. An update can keep the families
+            # of the last selection (family_selection_interval); then no scoring fit runs.
+            if keep_families:
+                kernel, basis = previous_kernels[output], previous_bases[output]
+                output_scores, fit_count = previous_scores[output], 0
+            else:
+                kernel, basis, output_scores, fit_count = self._select_output_family(x, response)
+            # Optional warm start: the previous fit of the same kernel and basis. Its length
+            # scales keep their length in original design units under the new standardization.
+            previous: _GaussianOutputFit | None = None
+            warm_length: FloatArray | None = None
+            if warm_start and output < len(previous_fits) and previous_scale is not None:
+                candidate_fit = previous_fits[output]
+                with np.errstate(over="ignore", under="ignore", invalid="ignore"):
+                    converted = candidate_fit.length_scale * previous_scale / self._x_scale
+                if (
+                    candidate_fit.kernel == kernel
+                    and candidate_fit.basis == basis
+                    and np.all(np.isfinite(converted))
+                    and np.all(converted > 0.0)
+                ):
+                    previous, warm_length = candidate_fit, converted
             # Step 2: the continuous settings and the final factorization.
             try:
-                output_fit = self._fit_single_output(xs, response, kernel, basis, generator)
+                output_fit = self._fit_single_output(
+                    xs, response, kernel, basis, generator, previous, warm_length
+                )
                 failure: str | None = None
                 failure_kind: FitFailureKind | None = None
             except _OptimizerConfigurationError:
@@ -2395,6 +2543,7 @@ class GaussianProcessSurrogate:
         self.selected_basis = tuple(bases)
         self.model_selection_scores = tuple(scores)
         self.model_selection_fit_count = tuple(fit_counts)
+        self.model_selection_rows = selection_rows
         self.fit_failures = tuple(failures)
         self.fit_failure_kinds = tuple(failure_kinds)
         self.used_fallback = tuple(fallback)
@@ -2428,13 +2577,35 @@ class GaussianProcessSurrogate:
 
         Notes
         -----
-        An update refits every output on the combined rows, including its family
-        selection, so its cost equals that of :meth:`fit` on the combined data.
+        By default (``family_selection_interval=1``), an update refits every output on the
+        combined rows, including its family selection, so its cost equals that of
+        :meth:`fit` on the combined data.
+
+        With ``family_selection_interval=k``, only every ``k``-th update selects the
+        families; None selects them in no update. An update without a selection keeps each
+        output's selected kernel and basis and runs step 2 and step 3 of the fit on the
+        combined rows: one marginal-likelihood fit per output. It records
+        ``model_selection_fit_count`` 0, keeps ``model_selection_scores`` and
+        ``model_selection_rows`` of the last selection, and keeps the recovery policy of
+        :meth:`fit`. A kept family can be worse than a new selection on the larger data.
+
+        ``update_warm_start=True`` starts each output whose kernel and basis do not change
+        from its previous fitted settings. The update of an unfitted model is a fit.
         """
         x, y = _training_matrices(design_samples, measures)
         if self.design_samples is None or self.measures is None:
             return self.fit(x, y)
-        return self.fit(np.vstack((self.design_samples, x)), np.vstack((self.measures, y)))
+        # Step 1 of the fit runs at every family_selection_interval-th update.
+        updates = self._updates_since_selection + 1
+        interval = self.family_selection_interval
+        keep_families = interval is None or updates < interval
+        return self._refit(
+            np.vstack((self.design_samples, x)),
+            np.vstack((self.measures, y)),
+            keep_families=keep_families,
+            warm_start=self.update_warm_start,
+            updates=updates if keep_families else 0,
+        )
 
     def predict(
         self,
