@@ -1,5 +1,5 @@
 //! Minimize an expensive quadratic while a forbidden interval excludes its unconstrained optimum.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
+//! From `designoptrs`: `cargo run --release -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
 //!
 //! Options: `--diagnostics` prints the round and fit records. `--output DIRECTORY` writes an SVG figure.
 //! `--acquisition-starts N` sets the positive number of acquisition starts per round. The default is the

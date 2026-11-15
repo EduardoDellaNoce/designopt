@@ -2,8 +2,8 @@
 
 use super::{RealArray2, RealArrayDyn};
 use designopt_truss::{
-    ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry, TrussModel, TrussResult,
-    analyze_truss_with_options, prepare_truss_geometry,
+    ConditionMethod, ElementValues, TrussAnalysisOptions, TrussError, TrussGeometry, TrussModel,
+    TrussResult, analyze_truss_with_options, prepare_truss_geometry,
 };
 use ndarray::Array2;
 use numpy::{AllowTypeChange, IntoPyArray, PyArray2, PyArrayLike2};
@@ -155,6 +155,7 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("stress", result.stress.into_pyarray(py))?;
     dictionary.set_item("conditioning_estimate", result.conditioning_estimate)?;
     dictionary.set_item("conditioning_warning", result.conditioning_warning)?;
+    dictionary.set_item("condition_method", result.condition_method.name())?;
     dictionary.set_item(
         "equilibrium_backward_error",
         result.equilibrium_backward_error,
@@ -193,6 +194,11 @@ pub(super) fn result_to_python<'py>(
     Ok(dictionary)
 }
 
+/// Read a condition method name: exact or hager-higham-estimate. Other text raises ValueError.
+pub(super) fn condition_method(name: &str) -> PyResult<ConditionMethod> {
+    ConditionMethod::from_name(name).map_err(truss_error)
+}
+
 /// Solve native sparse supported linear equilibrium for a finite small-displacement truss.
 ///
 /// Optional prepared geometry must match model positions and connectivity.
@@ -200,19 +206,24 @@ pub(super) fn result_to_python<'py>(
 /// stresses, conditioning evidence, and optional diagnostics. Geometry or
 /// rigidity rejection raises TrussDesignRejected; input and arithmetic failures
 /// remain distinct. The model assumes pin joints and axial linear elasticity.
-#[pyfunction(name = "analyze_truss", signature = (model, geometry=None, *, keep_diagnostics=false))]
+/// condition_method is exact (default) or hager-higham-estimate. The estimate needs at most
+/// 10 solves per condition number. It is a lower bound, so the rank rejection and the warning can
+/// differ near their thresholds. The result names the method in condition_method.
+#[pyfunction(name = "analyze_truss", signature = (model, geometry=None, *, keep_diagnostics=false, condition_method="exact"))]
 fn py_analyze<'py>(
     py: Python<'py>,
     model: &PyTrussModel,
     geometry: Option<&PyTrussGeometry>,
     #[pyo3(from_py_with = super::scalars::checked_extract)] keep_diagnostics: bool,
+    condition_method: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let result = analyze_truss_with_options(
-        &model.inner,
-        geometry.map(|value| &value.inner),
-        &TrussAnalysisOptions { keep_diagnostics },
-    )
-    .map_err(truss_error)?;
+    let options = TrussAnalysisOptions {
+        keep_diagnostics,
+        condition_method: self::condition_method(condition_method)?,
+    };
+    let result =
+        analyze_truss_with_options(&model.inner, geometry.map(|value| &value.inner), &options)
+            .map_err(truss_error)?;
     result_to_python(py, result)
 }
 

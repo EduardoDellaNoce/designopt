@@ -33,6 +33,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         Some(&geometry),
         &TrussAnalysisOptions {
             keep_diagnostics: command.diagnostics,
+            ..Default::default()
         },
     )?;
     let expected_force = 1000.0 * 1.25_f64.sqrt();

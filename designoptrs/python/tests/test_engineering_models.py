@@ -32,6 +32,30 @@ class NativeEngineeringBehavior(unittest.TestCase):
         with self.assertRaises(TypeError):
             TrussModel([[0.0], [2.0]], [[0.0, 1.5]], 3.0, 4.0, [[0.0], [0.006]], [[0.0], [np.nan]])
 
+    def test_estimated_truss_condition_is_a_named_lower_bound_with_the_same_response(self) -> None:
+        """The Hager-Higham estimate bounds the exact condition from below and names its method.
+
+        Regression: a binding that ignores condition_method, a result without the method name, an
+        estimate above the exact value, or an unknown method name accepted as the default.
+        """
+        bars = 30
+        positions = np.arange(bars + 1, dtype=float).reshape(-1, 1)
+        connectivity = np.column_stack([np.arange(bars), np.arange(1, bars + 1)])
+        supports = np.full((bars + 1, 1), np.nan)
+        supports[0, 0] = 0.0
+        forces = np.zeros((bars + 1, 1))
+        forces[-1, 0] = 1.0
+        model = TrussModel(positions, connectivity, 1.0, np.linspace(1.0, 4.0, bars), forces, supports)
+        exact = analyze_truss(model)
+        estimate = analyze_truss(model, condition_method="hager-higham-estimate")
+        self.assertEqual(exact["condition_method"], "exact")
+        self.assertEqual(estimate["condition_method"], "hager-higham-estimate")
+        self.assertLessEqual(1.0, estimate["conditioning_estimate"])
+        self.assertLessEqual(estimate["conditioning_estimate"], exact["conditioning_estimate"] * (1.0 + 1e-12))
+        np.testing.assert_array_equal(estimate["displacements"], exact["displacements"])
+        with self.assertRaises(ValueError):
+            analyze_truss(model, condition_method="estimate")
+
     def test_surrogate_fit_lifecycle_keeps_unavailable_uncertainty_and_previous_fit(self) -> None:
         """Linear fitting filters paired rows and preserves its last successful native state."""
         model = Surrogate("linear")

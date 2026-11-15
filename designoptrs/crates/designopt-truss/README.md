@@ -50,7 +50,7 @@ The analysis keeps these steps visible in `src/analysis.rs`:
 3. Normalize its columns and check sparse QR diagonals for unsupported mechanisms.
 4. Assemble `K_ff` and the prescribed-motion contribution from each bar's `E*A/L` stiffness.
 5. Divide equations by square-root diagonal stiffness scales.
-6. Factor the scaled stiffness with sparse Cholesky and check its exact one-norm condition number.
+6. Factor the scaled stiffness with sparse Cholesky and check its one-norm condition number (exact by default).
    Reject a scaled condition above `1/f64::EPSILON`. Apply one iterative-refinement correction to accepted systems.
 7. Recover bar force, stress, strain, and support reactions.
 8. Check equilibrium in both the scaled stiffness equations and the recovered axial forces.
@@ -76,8 +76,8 @@ Constitutive strain satisfies `stress = young_modulus * strain` and `stress = ax
 The condition number describes stiffness sensitivity, independently of equilibrium error.
 It uses the unscaled stiffness one-norm and reuses the solve factors.
 The one-norm is the largest absolute column sum. The condition number is `norm(K)*norm(inverse(K))`.
-Every inverse basis column gives the exact norm up to rounding, at every supported dimension.
-Blocks of at most 64 columns bound inverse storage. No random numbers are drawn.
+By default, every inverse basis column gives the exact norm up to rounding, at every supported dimension.
+Blocks of at most 64 columns bound inverse storage. No random numbers are drawn by either condition method.
 The field remains `conditioning_estimate` because arithmetic has finite precision.
 `conditioning_warning` is true above `1e12`. An unscaled inverse that overflows gives an infinite estimate and the warning, as in DesignOptPy.
 Uniform normalization prevents engineering-unit changes from overflowing an otherwise usable inverse.
@@ -86,7 +86,19 @@ A condition above `1/f64::EPSILON` rejects that system because rounding can deci
 A zero applied load does not bypass this check merely because it gives an exact zero residual.
 Stiffness contrasts that diagonal scaling removes can still pass, even with a large unscaled condition.
 
-`analyze_truss_with_options` accepts `TrussAnalysisOptions { keep_diagnostics: true }`.
+The exact inverse norms cost one factor solve per free coordinate, and the response needs only two.
+For large structures these solves dominate each analysis.
+`TrussAnalysisOptions::condition_method` (default `ConditionMethod::Exact`) can select `HagerHighamEstimate`.
+It estimates each inverse norm from at most 10 factor solves, whatever the size of the structure.
+The estimator is Hager's method with Higham's refinements, as in LAPACK `xLACN2`.
+It climbs the unit ball of the one-norm from vertex to vertex along the gradient of `norm(inverse(K) x)`.
+Each value it keeps is `norm(inverse(K) x)` for a vector `x` of unit norm, so the estimate is a lower bound.
+It is often exact; for example, it is exact for the supported chains of the tests.
+A low estimate can accept a design that the exact rank test rejects, or omit a warning that the exact value gives.
+Use the estimate for large batches, and the exact method where a status near a threshold matters.
+`TrussResult::condition_method` names the method that produced the condition values.
+
+`analyze_truss_with_options` accepts `TrussAnalysisOptions { keep_diagnostics: true, ..Default::default() }`.
 Its optional evidence includes elapsed time, sparse entry counts, individual backward errors, and the rigidity certificate.
 Condition and equilibrium result signals remain available when optional diagnostics are disabled.
 
@@ -129,6 +141,7 @@ Each function has a `_with_options` variant accepting `TrussEvaluationOptions { 
 Rows share only read-only data, so every measure, rejection, and error is the same for any worker count.
 The first error in row order aborts the batch. Batches below 1024 element rows (rows times elements) stay serial.
 The material estimator always runs on the calling thread, after the row solves.
+`TrussEvaluationOptions::condition_method` (default `ConditionMethod::Exact`) selects the condition method of every row solve.
 Tube batches prepare one geometry, one stiffness pattern, and one support and load record for all rows.
 Movable-node batches share the support and load record. Each row prepares its own geometry.
 Optional batch diagnostics retain accepted responses, row rejection reasons, and elapsed time.

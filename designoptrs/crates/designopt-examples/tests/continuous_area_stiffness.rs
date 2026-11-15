@@ -1,14 +1,16 @@
-//! Protect physical compliance, numerical range errors, the batch structure, and the independent
-//! validation counts of the continuous-area study.
+//! Protect physical compliance, numerical range errors, the batch structure, the independent
+//! validation counts, and the equal results of the parallel continuous-area study.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::DesignOptError;
+use designopt_core::parallel::WorkerCount;
 use designopt_examples::continuous_area_stiffness::{
-    ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaStudyOptions,
-    IterationLogLevel, area_distribution_plot, format_significant, normalized_measure_plots,
-    run_continuous_area_study, run_continuous_area_study_with_progress,
+    ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaSearch,
+    ContinuousAreaSearchResult, ContinuousAreaStudy, ContinuousAreaStudyOptions, IterationLogLevel,
+    area_distribution_plot, format_significant, normalized_measure_plots,
+    run_continuous_area_study, run_continuous_area_study_with_progress, run_summary_lines,
     two_bar_continuous_area_stiffness,
 };
 use ndarray::{Array2, array};
@@ -155,6 +157,115 @@ fn area_study_figures_and_settings_follow_their_contracts() {
         run_continuous_area_study(&repeated),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// Run the study with `workers` threads and return the progress lines, the run events, and the study.
+fn run_with_workers(
+    options: &ContinuousAreaStudyOptions,
+    workers: usize,
+) -> (Vec<String>, ContinuousAreaStudy) {
+    let options = ContinuousAreaStudyOptions {
+        workers: WorkerCount::new(workers).unwrap(),
+        ..options.clone()
+    };
+    let mut events = Vec::new();
+    let study = run_continuous_area_study_with_progress(&options, &mut |event| {
+        events.push(match event {
+            ContinuousAreaProgress::Iteration(line) => line.to_string(),
+            ContinuousAreaProgress::Run { index, count, .. } => format!("run {index} of {count}"),
+        });
+        Ok(())
+    })
+    .unwrap();
+    (events, study)
+}
+
+/// With three workers, the progress events, regions, measures, statuses, counts, and validations equal
+/// those of one worker, and a callback error stops the study at the same event with the same error.
+/// Regression: a method that shares a generator or an evaluator with another method, events in
+/// completion order, or a callback error that the parallel study ignores or reports at another event.
+#[test]
+fn parallel_area_study_matches_the_serial_study() {
+    let options = ContinuousAreaStudyOptions {
+        iteration_log: IterationLogLevel::All,
+        ..small_study(8)
+    };
+    let (serial_events, serial) = run_with_workers(&options, 1);
+    let (parallel_events, parallel) = run_with_workers(&options, 3);
+    assert_eq!(serial_events, parallel_events);
+    assert_eq!(serial.runs.len(), parallel.runs.len());
+    for (one, three) in serial.runs.iter().zip(&parallel.runs) {
+        assert_eq!(run_summary_lines(one), run_summary_lines(three));
+        for (search_one, search_three) in one.methods.iter().zip(&three.methods) {
+            assert_eq!(search_one.method, search_three.method);
+            assert_eq!(
+                search_one.normalized_measure.map(f64::to_bits),
+                search_three.normalized_measure.map(f64::to_bits)
+            );
+            let validation = |search: &ContinuousAreaSearch| {
+                search.validation.as_ref().map(|estimate| {
+                    (
+                        estimate.accepted_count,
+                        estimate.design_samples.clone(),
+                        estimate.empirical_purity,
+                    )
+                })
+            };
+            assert_eq!(validation(search_one), validation(search_three));
+            match (&search_one.result, &search_three.result) {
+                (
+                    ContinuousAreaSearchResult::Box(box_one),
+                    ContinuousAreaSearchResult::Box(box_three),
+                ) => {
+                    assert_eq!(box_one.candidate_box, box_three.candidate_box);
+                    assert_eq!(
+                        (box_one.n_iterations, box_one.evaluated_rows),
+                        (box_three.n_iterations, box_three.evaluated_rows)
+                    );
+                }
+                (
+                    ContinuousAreaSearchResult::Components(record_one),
+                    ContinuousAreaSearchResult::Components(record_three),
+                ) => {
+                    assert_eq!(
+                        format!("{:?}", record_one.candidate_regions.regions()),
+                        format!("{:?}", record_three.candidate_regions.regions())
+                    );
+                    assert_eq!(
+                        (record_one.n_iterations, record_one.evaluated_rows),
+                        (record_three.n_iterations, record_three.evaluated_rows)
+                    );
+                    assert_eq!(
+                        format!("{:?}", record_one.iterations),
+                        format!("{:?}", record_three.iterations)
+                    );
+                }
+                _ => panic!("the methods of one run position differ"),
+            }
+        }
+    }
+
+    // Stop at the fifth event: the serial and the parallel study stop there with the callback error.
+    let stopped = |workers: usize| {
+        let mut seen = Vec::new();
+        let result = run_continuous_area_study_with_progress(
+            &ContinuousAreaStudyOptions {
+                workers: WorkerCount::new(workers).unwrap(),
+                ..options.clone()
+            },
+            &mut |event| {
+                if let ContinuousAreaProgress::Iteration(line) = event {
+                    seen.push(line.to_string());
+                }
+                if seen.len() == 5 {
+                    return Err(DesignOptError::Io("stop at the fifth line".into()));
+                }
+                Ok(())
+            },
+        );
+        (seen, result.unwrap_err().to_string())
+    };
+    assert_eq!(stopped(1), stopped(3));
 }
 
 /// Significant-digit formatting follows the C `%g` rules that the progress lines use.

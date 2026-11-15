@@ -42,6 +42,7 @@ fn axial_loads_and_support_settlement_give_analytic_responses() {
             None,
             &TrussAnalysisOptions {
                 keep_diagnostics: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -127,6 +128,7 @@ fn prepared_geometry_reuses_geometry_and_refreshes_properties_and_loads() {
         Some(&geometry),
         &TrussAnalysisOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -275,6 +277,7 @@ fn long_chain_uses_updated_element_properties_and_sparse_storage() {
         None,
         &TrussAnalysisOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )
     .unwrap();

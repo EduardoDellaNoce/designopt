@@ -377,11 +377,59 @@ pub fn prepare_truss_geometry(model: &TrussModel) -> TrussAnalysisResult<TrussGe
     )
 }
 
+/// Method that computes the one-norm condition numbers of one analysis.
+///
+/// Behavior: the condition number `norm(K) * norm(inverse(K))` needs the one-norm of the inverse
+/// stiffness. `Exact` forms every inverse column, so it needs one factor solve per free coordinate.
+/// `HagerHighamEstimate` estimates the inverse norm from at most 10 factor solves per condition
+/// number, whatever the number of free coordinates. The analysis computes two condition numbers:
+/// the scaled one for the rank test and the unscaled one for `conditioning_estimate`.
+///
+/// Theory: an estimate is the one-norm of `inverse(K) x` for a few vectors `x` of unit one-norm, so
+/// it is a lower bound of the exact inverse norm, up to rounding. The estimate is often exact. When it
+/// is low, the rank rejection at `1/f64::EPSILON` and the warning at `1e12` can accept or not warn
+/// where the exact method rejects or warns. Use the estimate for large batches where the solves of the
+/// exact method dominate the run time, and the exact method where a status near a threshold matters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConditionMethod {
+    /// Form every inverse column: exact up to rounding. Default.
+    #[default]
+    Exact,
+    /// Hager's one-norm estimator with Higham's refinements, as in LAPACK `xLACN2`: a lower bound.
+    HagerHighamEstimate,
+}
+
+impl ConditionMethod {
+    /// Return the stable name: `exact` or `hager-higham-estimate`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::HagerHighamEstimate => "hager-higham-estimate",
+        }
+    }
+
+    /// Read a stable name (see `name`). Return an input error for any other text.
+    pub fn from_name(name: &str) -> TrussAnalysisResult<Self> {
+        [Self::Exact, Self::HagerHighamEstimate]
+            .into_iter()
+            .find(|method| method.name() == name)
+            .ok_or_else(|| {
+                TrussError::InvalidInput(format!(
+                    "unknown condition method {name:?}; use exact or hager-higham-estimate"
+                ))
+            })
+    }
+}
+
 /// Controls optional analysis evidence. Sparse solving and equilibrium checks always remain active.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TrussAnalysisOptions {
     /// Retain timing, sparse storage counts, individual residuals, and rigidity evidence.
     pub keep_diagnostics: bool,
+    /// Method of the condition numbers. Default `ConditionMethod::Exact`.
+    /// The estimate saves solves but is a lower bound, so it can change the rank rejection and the warning.
+    pub condition_method: ConditionMethod,
 }
 
 /// Optional evidence from one native sparse analysis.
@@ -418,12 +466,15 @@ pub struct TrussResult {
     pub strain: Array1<f64>,
     /// Tensile-positive element stress in force-per-area units.
     pub stress: Array1<f64>,
-    /// Unscaled stiffness one-norm condition number, exact up to rounding; one for no free coordinates.
+    /// Unscaled stiffness one-norm condition number; one for no free coordinates.
+    /// It is exact up to rounding with `ConditionMethod::Exact` and a lower bound with the estimate.
     /// It is infinite when the unscaled inverse overflows. The design is then accepted
     /// if the scaled stiffness passes its rank test, and `conditioning_warning` is true.
     pub conditioning_estimate: f64,
     /// True when the condition estimate exceeds `1e12`; accepted equilibrium can remain sensitive.
     pub conditioning_warning: bool,
+    /// Method that computed `conditioning_estimate` and the scaled condition of the rank test.
+    pub condition_method: ConditionMethod,
     /// Maximum of stiffness and recovered-force componentwise backward errors, at most `1e-8`.
     pub equilibrium_backward_error: f64,
     /// Optional timing and numerical evidence.
@@ -447,7 +498,8 @@ pub fn analyze_truss(
 /// Each bar contributes `k = E*A/L` and `k c^T c`, with projection `c = [-d, d]`.
 /// Partition prescribed and free coordinates to solve `K_ff u_f = f_f - K_fp u_p`.
 /// Diagonal scaling balances the free equations. Sparse Cholesky factors the positive-definite system.
-/// Every inverse column gives exact one-norm conditions before and after scaling, up to rounding.
+/// `options.condition_method` selects the one-norm conditions before and after scaling: every inverse
+/// column gives them exactly, up to rounding (the default), or a Hager-Higham estimate gives lower bounds.
 /// A scaled condition above `1/f64::EPSILON` rejects a response that rounding can decide.
 /// One iterative-refinement correction reduces the residual using the same factors.
 /// Both stiffness equations and recovered bar forces must satisfy a componentwise error of `1e-8`.
@@ -623,8 +675,13 @@ pub(crate) fn solve_prepared(
             LltError::Numeric(_) => TrussError::DesignRejected("free stiffness is not numerically positive definite; check supports and mechanisms".into()),
             LltError::Generic(error) => backend(error),
         })?;
-        let (scaled_condition, unscaled_condition) =
-            condition_numbers(stiffness.as_ref(), scaled, &scale, &factor);
+        let (scaled_condition, unscaled_condition) = condition_numbers(
+            stiffness.as_ref(),
+            scaled,
+            &scale,
+            &factor,
+            options.condition_method,
+        );
         if !scaled_condition.is_finite() || scaled_condition > 1.0 / f64::EPSILON {
             return Err(TrussError::DesignRejected(
                 "scaled free stiffness is numerically singular; rounding decides the response"
@@ -736,6 +793,7 @@ pub(crate) fn solve_prepared(
         strain,
         conditioning_estimate,
         conditioning_warning: conditioning_estimate > 1e12,
+        condition_method: options.condition_method,
         equilibrium_backward_error: stiffness_error.max(recovered_error),
         diagnostics: options.keep_diagnostics.then(|| TrussDiagnostics {
             elapsed_seconds: started.elapsed().as_secs_f64(),
@@ -1157,12 +1215,10 @@ fn sparse_action(
 }
 
 /// Solve with an existing sparse Cholesky factor and return a finite vector of matching length.
+/// A value outside the finite range is a numerical failure.
 fn factor_solve(factor: &Llt<usize, f64>, rhs: &[f64]) -> TrussAnalysisResult<Vec<f64>> {
-    let mut matrix = Mat::<f64>::from_fn(rhs.len(), 1, |row, _| rhs[row]);
-    factor.solve_in_place(&mut matrix);
-    let solution: Vec<f64> = (0..rhs.len()).map(|row| matrix[(row, 0)]).collect();
-    require_finite(&solution, "sparse solve displacement")?;
-    Ok(solution)
+    solve_finite(factor, rhs)
+        .ok_or_else(|| TrussError::Numerical("sparse solve displacement is not finite".into()))
 }
 
 /// Return maximum `|A x-b| / (|A| |x|+|b|)` for finite matching inputs and a finite denominator.
@@ -1199,15 +1255,15 @@ fn relative_residual(residual: f64, denominator: f64) -> f64 {
 ///
 /// `matrix` is finite positive-definite free stiffness. `scaled` is its diagonal equilibration.
 /// `scale` holds the positive square-root diagonal of `matrix`. The factor solves `scaled` systems.
-/// Return the two nonnegative conditions, or infinity when an inverse column leaves the finite range.
-/// Blocks of at most 64 unit columns bound storage without omitting any inverse column.
-/// The largest absolute column sum is the one-norm, so all columns give its exact value up to rounding.
+/// `method` selects exact inverse norms or Hager-Higham lower bounds.
+/// Return the two conditions, at least one, or infinity when an inverse value leaves the finite range.
 /// Uniform normalization of unscaled stiffness prevents engineering-unit changes from overflowing an otherwise usable inverse.
 fn condition_numbers(
     matrix: SparseColMatRef<'_, usize, f64>,
     scaled: SparseColMatRef<'_, usize, f64>,
     scale: &[f64],
     factor: &Llt<usize, f64>,
+    method: ConditionMethod,
 ) -> (f64, f64) {
     let normalization = matrix
         .val()
@@ -1232,6 +1288,26 @@ fn condition_numbers(
                 .sum::<f64>()
         })
         .fold(0.0_f64, f64::max);
+    let (scaled_inverse_norm, inverse_norm) = match method {
+        ConditionMethod::Exact => exact_inverse_norms(factor, &diagnostic_scale),
+        ConditionMethod::HagerHighamEstimate => estimated_inverse_norms(factor, &diagnostic_scale),
+    };
+    (
+        (scaled_norm * scaled_inverse_norm).max(1.0),
+        (matrix_norm * inverse_norm).max(1.0),
+    )
+}
+
+/// Return the exact one-norms of the scaled inverse and of the normalized unscaled inverse.
+///
+/// The factor solves systems of the scaled stiffness `S`. The unscaled inverse is
+/// `inverse(D) * inverse(S) * inverse(D)`, with `D` the diagonal of `diagnostic_scale`.
+/// Return both norms, or infinity for both when an inverse column leaves the finite range.
+/// Each block of at most 64 unit columns needs one multi-column solve; the blocks bound storage
+/// without omitting any inverse column. The largest absolute column sum is the one-norm, so all
+/// columns give its exact value up to rounding. The cost is one solve per free coordinate.
+fn exact_inverse_norms(factor: &Llt<usize, f64>, diagnostic_scale: &[f64]) -> (f64, f64) {
+    let dimension = diagnostic_scale.len();
     let mut scaled_inverse_norm = 0.0_f64;
     let mut inverse_norm = 0.0_f64;
     for first in (0..dimension).step_by(64) {
@@ -1256,10 +1332,130 @@ fn condition_numbers(
             inverse_norm = inverse_norm.max(unscaled_sum);
         }
     }
-    (
-        (scaled_norm * scaled_inverse_norm).max(1.0),
-        (matrix_norm * inverse_norm).max(1.0),
-    )
+    (scaled_inverse_norm, inverse_norm)
+}
+
+/// Return Hager-Higham lower bounds of the one-norms of the scaled inverse and of the normalized
+/// unscaled inverse, with the operators and the infinity rule of `exact_inverse_norms`.
+///
+/// Each estimate needs at most 10 factor solves, so the cost does not grow with the free
+/// coordinate count. Both inverse operators are symmetric, which `estimate_one_norm` requires.
+fn estimated_inverse_norms(factor: &Llt<usize, f64>, diagnostic_scale: &[f64]) -> (f64, f64) {
+    let dimension = diagnostic_scale.len();
+    let scaled_inverse_norm =
+        estimate_one_norm(dimension, &mut |vector| solve_finite(factor, vector));
+    // inverse(D) * inverse(S) * inverse(D) applied to one vector: divide, solve, and divide again.
+    let inverse_norm = estimate_one_norm(dimension, &mut |vector| {
+        let divided: Vec<f64> = vector
+            .iter()
+            .zip(diagnostic_scale)
+            .map(|(value, scale)| value / scale)
+            .collect();
+        let solved = solve_finite(factor, &divided)?;
+        let image: Vec<f64> = solved
+            .iter()
+            .zip(diagnostic_scale)
+            .map(|(value, scale)| value / scale)
+            .collect();
+        image.iter().all(|value| value.is_finite()).then_some(image)
+    });
+    (scaled_inverse_norm, inverse_norm)
+}
+
+/// Largest number of image products of the Hager-Higham iteration, as in LAPACK `xLACN2`.
+const ESTIMATE_ITERATIONS: usize = 5;
+
+/// Estimate the one-norm of a symmetric operator `B` from a few products `B x` (Hager-Higham).
+///
+/// Input: `dimension`, at least one, and `apply`, which returns `B x` or `None` when a value leaves
+/// the finite range. Output: a lower bound of `norm_1(B)`, or infinity when a product is not finite.
+/// The function calls `apply` at most `2 * ESTIMATE_ITERATIONS` times.
+///
+/// Behavior: the iteration starts from the uniform vector `x = (1/n, ..., 1/n)`. In each step it
+/// computes `y = B x`, keeps the largest `norm_1(y)`, and computes the gradient `z = B^T sign(y)`.
+/// When no entry of `z` exceeds `z^T x` in magnitude, the iteration stops. Otherwise `x` becomes the
+/// unit vector of the largest `|z_j|`. A repeated sign vector, an estimate that does not grow, or the
+/// iteration limit also stop it. A last product with the alternating vector
+/// `x_i = (-1)^i (1 + i/(n-1))` gives the candidate `2 norm_1(B x) / (3n)`.
+///
+/// Theory: `norm_1(B)` is the largest value of the convex function `norm_1(B x)` on the unit ball
+/// of the one-norm, and the ball's vertices are the signed unit vectors. The gradient test is the
+/// condition of a local maximum, so the iteration climbs from vertex to vertex (Hager's method).
+/// Every candidate equals `norm_1(B x) / norm_1(x)` for some `x`, so each is a lower bound.
+/// Higham's safeguards (sign test, iteration limit, alternating vector) bound the work and catch
+/// matrices on which the climb stops early. The estimate is often exact. It can be low by a large
+/// factor only for special matrices. `B` is symmetric, so `B^T sign(y)` needs one product with `B`.
+fn estimate_one_norm(dimension: usize, apply: &mut dyn FnMut(&[f64]) -> Option<Vec<f64>>) -> f64 {
+    let one_norm = |values: &[f64]| values.iter().map(|value| value.abs()).sum::<f64>();
+    let signs = |values: &[f64]| -> Vec<f64> {
+        values
+            .iter()
+            .map(|value| if *value >= 0.0 { 1.0 } else { -1.0 })
+            .collect()
+    };
+    let mut x = vec![1.0 / dimension as f64; dimension];
+    let mut estimate = 0.0_f64;
+    let mut previous_signs: Option<Vec<f64>> = None;
+    for iteration in 0..ESTIMATE_ITERATIONS {
+        let Some(image) = apply(&x) else {
+            return f64::INFINITY;
+        };
+        let value = one_norm(&image);
+        let sign = signs(&image);
+        // A repeated sign vector gives the same gradient again. A value that does not grow means that
+        // rounding makes the climb cycle. Both end the iteration.
+        let stalled =
+            previous_signs.as_ref() == Some(&sign) || (iteration > 0 && value <= estimate);
+        estimate = estimate.max(value);
+        if stalled || dimension == 1 || iteration + 1 == ESTIMATE_ITERATIONS {
+            break;
+        }
+        let Some(gradient) = apply(&sign) else {
+            return f64::INFINITY;
+        };
+        let mut column = 0;
+        for (index, entry) in gradient.iter().enumerate() {
+            if entry.abs() > gradient[column].abs() {
+                column = index;
+            }
+        }
+        let slope: f64 = gradient.iter().zip(&x).map(|(entry, x)| entry * x).sum();
+        // Hager's test: no vertex of the unit ball increases `norm_1(B x)` from here.
+        if gradient[column].abs() <= slope {
+            break;
+        }
+        x = vec![0.0; dimension];
+        x[column] = 1.0;
+        previous_signs = Some(sign);
+    }
+    if dimension > 1 {
+        let alternating: Vec<f64> = (0..dimension)
+            .map(|index| {
+                let magnitude = 1.0 + index as f64 / (dimension - 1) as f64;
+                if index % 2 == 0 {
+                    magnitude
+                } else {
+                    -magnitude
+                }
+            })
+            .collect();
+        let Some(image) = apply(&alternating) else {
+            return f64::INFINITY;
+        };
+        estimate = estimate.max(2.0 * one_norm(&image) / (3 * dimension) as f64);
+    }
+    estimate
+}
+
+/// Solve one scaled stiffness system with the existing factor. Return `None` when a value is not finite.
+fn solve_finite(factor: &Llt<usize, f64>, rhs: &[f64]) -> Option<Vec<f64>> {
+    let mut matrix = Mat::<f64>::from_fn(rhs.len(), 1, |row, _| rhs[row]);
+    factor.solve_in_place(&mut matrix);
+    let solution: Vec<f64> = (0..rhs.len()).map(|row| matrix[(row, 0)]).collect();
+    solution
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(solution)
 }
 
 /// Accept finite numerical response values or return a named range failure.

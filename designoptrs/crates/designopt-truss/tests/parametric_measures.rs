@@ -453,6 +453,7 @@ fn row_threads_keep_every_output_and_the_first_row_error() {
     let threads = TrussEvaluationOptions {
         keep_diagnostics: true,
         workers: WorkerCount::new(3).unwrap(),
+        ..Default::default()
     };
     // 520 rows of two elements exceed the serial minimum of 1024 element rows.
     // Every seventh row has a wall thicker than its radius.

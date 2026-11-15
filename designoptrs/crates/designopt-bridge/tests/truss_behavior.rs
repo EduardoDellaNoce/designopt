@@ -72,6 +72,36 @@ fn analysis_solves_one_bar_through_the_generic_call() {
     ));
 }
 
+/// The `condition_method` keyword selects the condition method, and the result names it.
+/// Regression: a bridge that drops the keyword, a result without the method name, or an unknown
+/// method name accepted as the default.
+#[test]
+fn analysis_names_the_selected_condition_method() {
+    let registry = Registry::standard();
+    let method = |keywords: Vec<(&str, Value)>| {
+        registry
+            .call(
+                "analyze_truss",
+                &arguments(vec![bar_model(&registry, f64::NAN)], keywords),
+            )
+            .map(|result| {
+                result
+                    .value
+                    .field("condition_method")
+                    .expect("record")
+                    .cloned()
+            })
+    };
+    assert!(matches!(method(vec![]), Ok(Some(Value::Text(name))) if name == "exact"));
+    assert!(matches!(
+        method(vec![("condition_method", Value::Text("hager-higham-estimate".into()))]),
+        Ok(Some(Value::Text(name))) if name == "hager-higham-estimate"
+    ));
+    let error = method(vec![("condition_method", Value::Text("estimate".into()))])
+        .expect_err("an unknown condition method is an input error");
+    assert_eq!(error.kind, ErrorKind::InvalidInput);
+}
+
 /// Protect the separate signal: a physical rejection is an Evaluation error with its own detail.
 #[test]
 fn rejected_design_keeps_a_distinct_error_detail() {

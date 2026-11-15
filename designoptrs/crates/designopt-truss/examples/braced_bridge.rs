@@ -47,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         &TrussAnalysisOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )?;
     let evidence = result.diagnostics.as_ref().expect("diagnostics requested");

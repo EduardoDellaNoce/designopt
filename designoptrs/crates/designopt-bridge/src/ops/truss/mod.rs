@@ -12,9 +12,9 @@ use crate::{
 };
 use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
-    ElementValues, MaterialFeasibilityEstimator, MovableNodeProperties, SampleElementValues,
-    TrussAnalysisOptions, TrussAnalysisResult, TrussApplicationDefinition, TrussError,
-    TrussEvaluationOptions, TrussGeometry, TrussMappingResult, TrussModel,
+    ConditionMethod, ElementValues, MaterialFeasibilityEstimator, MovableNodeProperties,
+    SampleElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussApplicationDefinition,
+    TrussError, TrussEvaluationOptions, TrussGeometry, TrussMappingResult, TrussModel,
     analyze_truss_with_options, evaluate_movable_node_truss_with_options,
     evaluate_truss_bar_properties_fixed_material_with_options,
     evaluate_truss_bar_properties_with_options, prepare_truss_geometry, two_bar_definition,
@@ -164,8 +164,19 @@ fn prepare(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     Ok(Value::Object(ObjectCell::new("TrussGeometry", geometry)))
 }
 
+/// Read the optional condition method: `exact` (the default) or `hager-higham-estimate`.
+/// Any other text is an input error.
+fn condition_method(args: &Args) -> BridgeResult<ConditionMethod> {
+    match args.optional("condition_method") {
+        None => Ok(ConditionMethod::Exact),
+        Some(value) => ConditionMethod::from_name(value.as_text()?).map_err(truss_error),
+    }
+}
+
 /// Solve sparse supported linear equilibrium for a finite small-displacement truss.
 /// Return displacements, reactions, tensile-positive forces, strains, stresses, and conditioning evidence.
+/// `condition_method` selects exact conditions (the default) or Hager-Higham lower bounds; the
+/// result names the method.
 ///
 /// The model and the optional geometry are borrowed, not copied: the analysis calls no host callback.
 /// The borrows keep the argument checks in the same order as copies would: model, geometry, options.
@@ -181,6 +192,7 @@ fn analyze(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let run = |model: &TrussModel, geometry: Option<&TrussGeometry>| {
         let options = TrussAnalysisOptions {
             keep_diagnostics: keep_diagnostics()?,
+            condition_method: condition_method(args)?,
         };
         analyze_truss_with_options(model, geometry, &options).map_err(truss_error)
     };
@@ -389,11 +401,12 @@ fn mapping_value(result: TrussMappingResult) -> BridgeResult<Value> {
     ]))
 }
 
-/// Read the shared diagnostic retention and thread options of the batch operations.
+/// Read the shared diagnostic retention, thread, and condition options of the batch operations.
 ///
 /// `keep_diagnostics` defaults to false. `workers`, the number of threads that solve the design
 /// rows, defaults to one, the serial loop. Zero workers is an input error. The result does not
-/// depend on the worker count. Callbacks always run on the calling thread.
+/// depend on the worker count. Callbacks always run on the calling thread. `condition_method`
+/// defaults to `exact`; `hager-higham-estimate` gives lower bounds that save solves per row.
 fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
     let workers = match args.optional("workers") {
         None => WorkerCount::ONE,
@@ -407,6 +420,7 @@ fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
             .transpose()?
             .unwrap_or(false),
         workers,
+        condition_method: condition_method(args)?,
     })
 }
 
@@ -591,11 +605,12 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "analyze_truss",
                 family: "truss",
-                doc: "Solve sparse linear equilibrium. A rejected design raises an Evaluation error with details truss_rejection. Input and arithmetic failures have other categories.",
+                doc: "Solve sparse linear equilibrium. A rejected design raises an Evaluation error with details truss_rejection. Input and arithmetic failures have other categories. condition_method is exact (default) or hager-higham-estimate, a lower bound from at most 10 solves per condition number that can change the rank rejection and the warning near their thresholds; the result names the method.",
                 params: &[
                     required("model", Object),
                     keyword("geometry", Optional(&Object), "None"),
                     keyword("keep_diagnostics", Bool, "false"),
+                    keyword("condition_method", Text, "exact"),
                 ],
                 run: analyze,
             },
@@ -619,7 +634,7 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "evaluate_truss_bar_properties",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity. A material callback is either per row, (modulus_row, density_row) -> deficit_row, or batch, (modulus_matrix, density_matrix) -> deficit_matrix of shape (samples, elements), called once per batch. Supply at most one form. workers sets the threads of the row solves; the result does not depend on it.",
+                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity. A material callback is either per row, (modulus_row, density_row) -> deficit_row, or batch, (modulus_matrix, density_matrix) -> deficit_matrix of shape (samples, elements), called once per batch. Supply at most one form. workers sets the threads of the row solves; the result does not depend on it. condition_method is that of analyze_truss.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -635,13 +650,14 @@ pub(crate) fn register(registry: &mut Registry) {
                     ),
                     keyword("keep_diagnostics", Bool, "false"),
                     keyword("workers", UInt, "1"),
+                    keyword("condition_method", Text, "exact"),
                 ],
                 run: bar_properties,
             },
             Operation {
                 name: "evaluate_truss_bar_properties_fixed_material",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength. The material callback forms are those of evaluate_truss_bar_properties. workers sets the threads of the row solves; the result does not depend on it.",
+                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength. The material callback forms are those of evaluate_truss_bar_properties. workers sets the threads of the row solves; the result does not depend on it. condition_method is that of analyze_truss.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -659,13 +675,14 @@ pub(crate) fn register(registry: &mut Registry) {
                     ),
                     keyword("keep_diagnostics", Bool, "false"),
                     keyword("workers", UInt, "1"),
+                    keyword("condition_method", Text, "exact"),
                 ],
                 run: fixed_material,
             },
             Operation {
                 name: "evaluate_movable_node_truss",
                 family: "truss",
-                doc: "Replace NaN positions by design columns in node-row order. Density adds mass. Second moments of area add Euler ratios for straight elastic pinned bars. workers sets the threads of the row solves; the result does not depend on it.",
+                doc: "Replace NaN positions by design columns in node-row order. Density adds mass. Second moments of area add Euler ratios for straight elastic pinned bars. workers sets the threads of the row solves; the result does not depend on it. condition_method is that of analyze_truss.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -675,6 +692,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     keyword("moments_of_inertia", Any, "None"),
                     keyword("keep_diagnostics", Bool, "false"),
                     keyword("workers", UInt, "1"),
+                    keyword("condition_method", Text, "exact"),
                 ],
                 run: movable,
             },

@@ -11,8 +11,8 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
 use crate::analysis::{SupportLoads, solve_prepared, validate_boundary_data, validate_source};
 use crate::{
-    ElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussError, TrussGeometry,
-    TrussModel, TrussResult, prepare_truss_geometry,
+    ConditionMethod, ElementValues, TrussAnalysisOptions, TrussAnalysisResult, TrussError,
+    TrussGeometry, TrussModel, TrussResult, prepare_truss_geometry,
 };
 
 /// Shared truss geometry, prescribed supports, and applied nodal loads.
@@ -234,6 +234,10 @@ pub struct TrussEvaluationOptions {
     /// calling thread, after the row solves. Elapsed times are measurements and change with the
     /// schedule.
     pub workers: WorkerCount,
+    /// Method of the condition numbers of every row solve, as `TrussAnalysisOptions::condition_method`.
+    /// Default `ConditionMethod::Exact`. The estimate saves solves per row. It is a lower bound, so a row
+    /// near the rank threshold can be accepted where the exact method rejects it.
+    pub condition_method: ConditionMethod,
 }
 
 /// Smallest batch size, in design rows times elements, that splits the row solves over threads.
@@ -567,6 +571,7 @@ pub fn evaluate_movable_node_truss_with_options(
     let supports = definition.support_loads();
     let analysis_options = TrussAnalysisOptions {
         keep_diagnostics: options.keep_diagnostics,
+        condition_method: options.condition_method,
     };
     let performance_names = &result.performance_names;
     // Solve one design row: its geometry, rigidity check, sparse solve, and measures.
@@ -663,6 +668,7 @@ fn evaluate_tubes(
     let supports = definition.support_loads();
     let analysis_options = TrussAnalysisOptions {
         keep_diagnostics: options.keep_diagnostics,
+        condition_method: options.condition_method,
     };
     let material_columns = if material_estimator.is_some() {
         elements

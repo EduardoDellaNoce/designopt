@@ -1,7 +1,7 @@
 //! Native parametric tube and movable-node truss batches with explicit row rejection.
 
 use super::scalars::checked_extract;
-use super::truss::{result_to_python, truss_error};
+use super::truss::{condition_method, result_to_python, truss_error};
 use super::{RealArray1, RealArray2, RealArrayDyn};
 use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
@@ -262,13 +262,20 @@ fn mapping_to_python<'py>(
     Ok(output)
 }
 
-/// Return the batch options for diagnostic retention and the number of row-solve threads.
-/// `workers` must be at least one; zero raises ValueError.
-fn evaluation_options(keep_diagnostics: bool, workers: usize) -> PyResult<TrussEvaluationOptions> {
+/// Return the batch options for diagnostic retention, the number of row-solve threads, and the
+/// condition method of every row solve.
+/// `workers` must be at least one; zero raises ValueError. `method` is `exact` or
+/// `hager-higham-estimate`; other text raises ValueError.
+fn evaluation_options(
+    keep_diagnostics: bool,
+    workers: usize,
+    method: &str,
+) -> PyResult<TrussEvaluationOptions> {
     Ok(TrussEvaluationOptions {
         keep_diagnostics,
         workers: WorkerCount::new(workers)
             .ok_or_else(|| PyValueError::new_err("workers must be at least one"))?,
+        condition_method: condition_method(method)?,
     })
 }
 
@@ -293,7 +300,12 @@ fn py_two_bar(
 /// matrices and returns a sample-by-element deficit matrix. Supply at most one of them.
 /// `workers` is the number of threads that solve the design rows (default 1, the serial loop).
 /// The result does not depend on it. Material callbacks always run on the calling thread.
-#[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1))]
+/// `condition_method` is that of `analyze_truss` (default `exact`) and applies to every row solve.
+#[pyfunction(name = "evaluate_truss_bar_properties", signature = (designs, definition, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact"))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The two material callback forms and the solve controls are independent keywords."
+)]
 fn py_bar_properties<'py>(
     py: Python<'py>,
     designs: RealArray2,
@@ -302,8 +314,9 @@ fn py_bar_properties<'py>(
     material_feasibility_estimator_batch: Option<Bound<'py, PyAny>>,
     #[pyo3(from_py_with = checked_extract)] keep_diagnostics: bool,
     #[pyo3(from_py_with = checked_extract)] workers: usize,
+    condition_method: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = evaluation_options(keep_diagnostics, workers)?;
+    let options = evaluation_options(keep_diagnostics, workers, condition_method)?;
     let errors = RefCell::new(None);
     let mut estimator = python_material(
         py,
@@ -328,8 +341,8 @@ fn py_bar_properties<'py>(
 /// Evaluate positive radius/thickness/modulus blocks with fixed positive density and yield-strength properties.
 /// Designs have shape (samples, 3*elements). Fixed properties accept scalar, element-vector, or sample-element matrix layout.
 /// Return the same native measures and physical deficits as evaluate_truss_bar_properties, including empty-batch validation.
-/// The material callback forms and `workers` are those of evaluate_truss_bar_properties.
-#[pyfunction(name = "evaluate_truss_bar_properties_fixed_material", signature = (designs, definition, density, yield_strength, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1))]
+/// The material callback forms, `workers`, and `condition_method` are those of evaluate_truss_bar_properties.
+#[pyfunction(name = "evaluate_truss_bar_properties_fixed_material", signature = (designs, definition, density, yield_strength, *, material_feasibility_estimator=None, material_feasibility_estimator_batch=None, keep_diagnostics=false, workers=1, condition_method="exact"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Fixed material properties and the two material callback forms are independent keywords."
@@ -344,8 +357,9 @@ fn py_fixed_material<'py>(
     material_feasibility_estimator_batch: Option<Bound<'py, PyAny>>,
     #[pyo3(from_py_with = checked_extract)] keep_diagnostics: bool,
     #[pyo3(from_py_with = checked_extract)] workers: usize,
+    condition_method: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = evaluation_options(keep_diagnostics, workers)?;
+    let options = evaluation_options(keep_diagnostics, workers, condition_method)?;
     let density = sample_elements(density, "density")?;
     let strength = sample_elements(yield_strength, "yield_strength")?;
     let errors = RefCell::new(None);
@@ -377,7 +391,8 @@ fn py_fixed_material<'py>(
 /// Collapsed/nonrigid rows reject independently. Euler ratios assume straight elastic bars with pinned ends.
 /// The batch takes no callback, so the structural analysis runs without the GIL and other Python threads can run.
 /// `workers` is the number of threads that solve the design rows (default 1). The result does not depend on it.
-#[pyfunction(name = "evaluate_movable_node_truss", signature = (designs, definition, cross_section_areas, young_moduli, *, density=None, moments_of_inertia=None, keep_diagnostics=false, workers=1))]
+/// `condition_method` is that of `analyze_truss` (default `exact`) and applies to every row solve.
+#[pyfunction(name = "evaluate_movable_node_truss", signature = (designs, definition, cross_section_areas, young_moduli, *, density=None, moments_of_inertia=None, keep_diagnostics=false, workers=1, condition_method="exact"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Separate material properties control distinct engineering measures."
@@ -392,8 +407,9 @@ fn py_movable<'py>(
     moments_of_inertia: Option<&Bound<'py, PyAny>>,
     #[pyo3(from_py_with = checked_extract)] keep_diagnostics: bool,
     #[pyo3(from_py_with = checked_extract)] workers: usize,
+    condition_method: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let options = evaluation_options(keep_diagnostics, workers)?;
+    let options = evaluation_options(keep_diagnostics, workers, condition_method)?;
     let mut properties = MovableNodeProperties::new(
         fixed_elements(cross_section_areas, "cross_section_areas")?,
         fixed_elements(young_moduli, "young_moduli")?,

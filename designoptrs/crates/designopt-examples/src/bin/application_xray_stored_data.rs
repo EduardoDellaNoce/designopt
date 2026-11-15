@@ -1,5 +1,5 @@
 //! Explore stored car-crash responses with X-Ray, without evaluating a model inside X-Ray.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin application_xray_stored_data -- --optimize`.
+//! From `designoptrs`: `cargo run --release -p designopt-examples --bin application_xray_stored_data -- --optimize`.
 //!
 //! The example draws uniform five-variable crash designs and evaluates the crash model once.
 //! It binds these designs and their direct responses to an X-Ray domain.
