@@ -544,6 +544,21 @@ Its nine metric arrays preserve every remaining test dimension, including scalar
 Matthews correlation uses population proportions to avoid overflow in count products.
 Empty sample populations retain NaN ratios. Membership arrays need not form mutually exclusive masks, following Python's count interface.
 
+## Opt-in parallel loops
+
+`designopt_core::parallel` runs independent work items on several threads when a caller asks for it.
+`WorkerCount` gives the number of threads. Its default, `WorkerCount::ONE`, runs every item on the calling thread in input order.
+`map_ordered` and `try_map_ordered` return one output per item, at the position of its item.
+`try_map_ordered` returns the error of the lowest failing index, which is the error that a serial loop returns.
+`item_stream(seed, item)` returns one ChaCha8 random stream per work item.
+
+Results do not depend on the worker count when each item depends only on its own input.
+The functions keep each output at its input position, so a reduction in input order gives the serial value.
+A shared random stream breaks this property, because the order of draws then depends on the schedule.
+A parallel random method therefore uses one stream per item.
+The loops use `std::thread::scope`, so workers can borrow the caller's data. No thread pool lives between calls.
+A thread start costs some tens of microseconds, so a parallel loop pays only for items that take clearly longer.
+
 ## Qualification
 
 Run `cargo test -p designopt-core` from `designoptrs` with the toolchain environment in `../../PORTING.md`.

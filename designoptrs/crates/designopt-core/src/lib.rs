@@ -114,6 +114,8 @@ pub use interpolation::{
     InterpolationMethod,
 };
 mod mapping;
+// Opt-in parallel loops with results in input order. Callers name it as `designopt_core::parallel`.
+pub mod parallel;
 mod sampling;
 mod scoring_policy;
 mod signal;
