@@ -66,3 +66,59 @@ The [README](README.md) states the models, the active-learning rules, the budget
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` is new.
+  It returns the means of `predict` bit for bit, with `standard_deviation=None`, and skips the variance step.
+  Old behavior: every caller that reads only the means called `predict` and paid the Cholesky solve of the variance,
+  about `2 * n_query * n_train**2` operations per output.
+  New behavior: the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
+  the region checks of `train_top_down`, the plots, and the GP family selection call `predict_mean` when the model provides it.
+  `AcquisitionModel` forwards the capability. Results, statuses, and random streams do not change.
+  Reason: 100,000 query rows with 2 outputs predicted 1.4 times faster with 100 training rows and 2.0 times faster with 400.
+  `SurrogateMapping` keeps its full `predict` call; pass `performance_model=model.predict_mean` to use the mean-only route there.
+  Limit: the mean-only route does not evaluate the prior diagonal of a callable kernel, so it does not check that kernel's
+  symmetry on the query designs.
+- `GaussianProcessSurrogate` has two new update options and one new diagnostic.
+  `family_selection_interval` (default 1) sets the number of `update` calls per kernel and basis family selection;
+  `None` selects in no update. `update_warm_start` (default False) starts the continuous fit of an unchanged kernel and
+  basis at the previous fitted settings. `model_selection_rows` records the training rows of the last selection.
+  Old behavior: every update repeated the full selection, 101 single-output fits per output with the defaults.
+  New behavior with the options on: an update between selections runs one fit per output, records
+  `model_selection_fit_count` 0, and keeps the scores and the row count of the last selection.
+  Reason: one update of a 40-row, 3-variable, 2-output model took 13.3 s and takes 0.10 s with `family_selection_interval=None`
+  (0.08 s with the warm start). Tradeoff: a kept family can be worse than a new selection, and a warm start can end in
+  another local optimum, so predictions and the designs of a learning loop can change. The defaults keep the full selection.
+  `train_active` fits a new model in every round, so the options do not reach it.
+- `SklearnRegressorSurrogate` and its search factories (`hyperparameter_search_surrogate`, `regression_tree_surrogate`,
+  `ensemble_tree_surrogate`, `kernel_surrogate`, `svm_regression_surrogate`, `neural_network_surrogate`) accept
+  `search_interval` (default 1): the number of `update` calls per hyperparameter search; `None` searches in no update.
+  Old behavior: every update repeated the search, about 251 estimator fits per output with the default randomized search.
+  New behavior with the option on: an update between searches refits a clone of each output's `best_estimator_` on all rows.
+  `fitted_models` then holds these refitted estimators; the new `last_search_models` and `search_rows` keep the last search
+  and its row count. Reason: one update of an 81-row, 3-variable, 2-output model took 1.16 s (tree) and 3.23 s (kernel)
+  and takes 0.002 s and 0.043 s without the search. Tradeoff: the reused settings belong to the earlier rows, so predictions
+  and the designs of a learning loop can change. The default keeps the full search. `train_active` fits a new model in every
+  round, so the option does not reach it.
+- `stepwise_linear_surrogate` and its estimator accept `screening` (default `"refit"`, present behavior) with the alternative
+  `"projection"`. Projection screening scores each sweep from a thin QR factorization of the current weighted design:
+  an addition by the squared projection of the residual on the candidate's normalized orthogonal part, a removal by
+  `beta_j**2 / [(X'X)^-1]_jj`. It refits only the chosen move by least squares, and the refit p-value decides the step.
+  A candidate whose orthogonal part is at most `sqrt(eps)` times its norm, and every sweep of a rank-deficient model, get
+  least-squares refits. Each fitted estimator now reports `least_squares_fits_` and `screening_projections_`.
+  Reason: on 2,000 rows with 12 variables, a fit made 102 least-squares fits and takes 11 with projection screening
+  (29 -> 17 ms). Tradeoff: screened p-values differ by rounding, so a near tie can select another term and change
+  `selected_terms_` and `steps_`. The refit default now forms each weighted term column once; its results are bit-identical.
+- `GaussianProcessSurrogate` accepts `model_selection_workers` (default 1): the number of threads that fit the candidate
+  pairs of the kernel and basis selection. The folds of a pair stay in order, and the calling thread scores the pairs in
+  kernel-then-basis order, so results, fit counts, and errors equal the serial run. Callable kernels or bases, a custom
+  optimizer, and a Generator `rng` with `optimizer_starts > 1` keep the serial path. Reason: a 400-row, 4-variable fit
+  took 43.7 s serially and 22.9 s with 4 threads; a 150-row fit 10.5 s and 7.5 s. A 40-row fit is slower on threads
+  (4.0 s and 5.4 s), because interpreter-bound Python code dominates small fits. The outputs and the optimizer starts
+  still run in sequence.
+- `GaussianProcessSurrogate` accepts `skip_unused_gradient` (default False). Old and default behavior: every likelihood
+  evaluation of a native kernel computes the analytic gradient, also for a gradient-free optimizer method that never
+  reads it, and rejects a setting whose gradient is not finite. New behavior with the option on: a gradient-free method
+  (`"Nelder-Mead"`, `"Powell"`, `"COBYLA"`, `"COBYQA"`) gets value-only evaluations. Reason: a Nelder-Mead fit of 60 rows
+  took 0.48 s with the gradient and 0.19 s without it; for 200 rows, 3.34 s and 0.89 s. Tradeoff: without the gradient, a setting with a
+  finite likelihood and a nonfinite gradient is no longer rejected, so in extreme settings the search path, the fitted
+  settings, and the convergence result can change.

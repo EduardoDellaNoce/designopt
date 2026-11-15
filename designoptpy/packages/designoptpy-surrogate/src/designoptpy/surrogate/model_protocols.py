@@ -169,6 +169,43 @@ def _training_matrices(
     Every model family applies this rule to each fit and update batch. An update
     therefore cannot report success without adding a finite row.
     """
+    x, y, _ = _finite_training_rows(design_samples, measures)
+    return x, y
+
+
+def _finite_training_rows(
+    design_samples: FloatArray,
+    measures: FloatArray,
+) -> tuple[FloatArray, FloatArray, BoolArray]:
+    """Filter paired training matrices and return the mask of the retained rows.
+
+    Parameters
+    ----------
+    design_samples : ndarray of shape (n_samples, n_dimensions)
+        Real training designs, one row per sample.
+    measures : ndarray of shape (n_samples, n_measures) or (n_samples,)
+        Real responses paired row-for-row with ``design_samples``.
+
+    Returns
+    -------
+    designs : ndarray of shape (n_finite, n_dimensions)
+        New array of the rows whose design and response values are all finite.
+    responses : ndarray of shape (n_finite, n_measures)
+        New array of the paired response rows.
+    valid : ndarray of bool, shape (n_samples,)
+        True for each retained input row, so row-aligned data such as observation
+        weights can follow the same rule.
+
+    Raises
+    ------
+    ValueError
+        As stated in :func:`_training_matrices`.
+
+    Notes
+    -----
+    Boolean indexing always copies, so the returned matrices never share memory with the
+    caller's arrays.
+    """
     x = _real_numeric_array(design_samples, "design_samples")
     y = _real_numeric_array(measures, "measures")
     if y.ndim == 1:
@@ -179,7 +216,7 @@ def _training_matrices(
     x, y = x[valid], y[valid]
     if x.shape[0] == 0:
         raise ValueError("no finite training samples are available")
-    return x, y
+    return x, y, valid
 
 
 def _appended_training_matrices(
@@ -287,7 +324,10 @@ class Prediction(ImmutableArrayRecord):
                 "the model has nonfinite coefficients; scale the design variables or query "
                 "closer to the training data"
             )
-        mean = _matrix(raw_mean, "mean")
+        # The mean is finite, so only its shape remains: the rule of _matrix with one scan.
+        mean = raw_mean[:, None] if raw_mean.ndim == 1 else raw_mean
+        if mean.ndim != 2:
+            raise ValueError("mean must be a finite one- or two-dimensional array")
         if self.uncertainty_kind not in (None, "response", "latent"):
             raise ValueError("uncertainty_kind must be response, latent, or None")
         object.__setattr__(self, "mean", mean)
@@ -558,6 +598,39 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
     predict_latent = getattr(model, "predict_latent", None)
     prediction = model.predict(designs) if predict_latent is None else predict_latent(designs)
     return validate_prediction_batch(prediction, designs.shape[0])
+
+
+def _mean_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
+    """Predict designs for a caller that reads only the means.
+
+    Parameters
+    ----------
+    model : PredictionModel
+        Fitted predictor. A model that provides ``predict_mean(design_samples)`` returns
+        its means from it. Other models receive the ordinary ``predict`` call.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Sample-major (one row per sample) query designs.
+
+    Returns
+    -------
+    Prediction
+        The model's prediction, unchanged. Its standard deviations are None after
+        ``predict_mean``. After ``predict`` they can be present; the caller ignores them.
+
+    Notes
+    -----
+    Behavior. The function only selects the method. It does not validate the result, so
+    each caller keeps its own row and width checks and their error messages.
+
+    Theory. Uncertainty costs work that a mean-only caller discards. For a Gaussian
+    process (GP), the variance step costs about ``2 * n_query * n_train**2`` operations per
+    output, and the mean costs about ``n_query * n_train * n_dimensions``. The built-in GP
+    provides ``predict_mean``, which skips the variance step and returns the same means.
+    The method name is the explicit capability, as for ``predict_latent``. A model that
+    provides both methods must return the same means from both.
+    """
+    predict_mean = getattr(model, "predict_mean", None)
+    return model.predict(designs) if predict_mean is None else predict_mean(designs)
 
 
 class TrainableModel(PredictionModel, Protocol):

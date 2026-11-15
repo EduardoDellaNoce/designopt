@@ -2045,20 +2045,10 @@ def test_stepwise_selection_reproduces_the_affine_fixture() -> None:
     assert_allclose(model.predict(x).mean[:, 0], y, rtol=0.0, atol=1e-10)
 
 
-@pytest.mark.parametrize(
-    "options",
-    [{"p_enter": 0.1, "p_remove": 0.05}, {"p_enter": 0.0}, {"upper": "quadratic"}],
-)
-def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
-    options: dict[str, float | str],
-) -> None:
-    """Entry must be stricter than removal, and the largest model must be supported.
+def test_stepwise_projection_screening_takes_the_refit_steps() -> None:
+    """Projection screening takes the steps of refit screening with fewer least-squares fits.
 
-    Parameters
-    ----------
-    options : dict[str, float | str]
-        Case value: ``{'p_enter': 0.1, 'p_remove': 0.05}``, ``{'p_enter': 0.0}``, ``{'upper':
-        'quadratic'}``.
+    No inputs.
 
     Returns
     -------
@@ -2067,10 +2057,63 @@ def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
 
     Notes
     -----
-    Regression: Prevent invalid stepwise thresholds or unsupported largest models from reaching
-    fitting.
+    The response ``1 + 2 x1 - x2 + 0.5 x1 x3 + 0.3 x4`` with noise standard deviation 0.1 separates
+    the true terms from the others by many orders of magnitude in p-value, so both screenings
+    choose the same moves. Each chosen move is refitted by the same least-squares solve, so the
+    steps, their p-values, and the coefficients agree exactly. The fifth column repeats the first,
+    so its orthogonal part vanishes after ``x1`` enters: it gets a least-squares refit, its rank
+    does not grow, and it never enters.
+
+    Regression: Prevent projection screening from taking another step than its refit, from
+    admitting a dependent column, or from losing its saving in least-squares fits.
     """
-    with pytest.raises(ValueError, match=r"p_enter|upper"):
+    rng = np.random.default_rng(4)
+    x = rng.uniform(-1.0, 1.0, size=(60, 5))
+    x[:, 4] = x[:, 0]
+    y = 1 + 2 * x[:, 0] - x[:, 1] + 0.5 * x[:, 0] * x[:, 2] + 0.3 * x[:, 3]
+    y = y + 0.1 * rng.normal(size=60)
+    refit = stepwise_linear_surrogate().fit(x, y).fitted_models[0]
+    projection = stepwise_linear_surrogate(screening="projection").fit(x, y).fitted_models[0]
+    assert refit.selected_terms_ == projection.selected_terms_
+    assert (4,) not in projection.selected_terms_
+    assert refit.steps_ == projection.steps_
+    np.testing.assert_array_equal(refit.coefficients_, projection.coefficients_)
+    assert refit.screening_projections_ == 0
+    assert projection.screening_projections_ > 0
+    assert projection.least_squares_fits_ < refit.least_squares_fits_
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"p_enter": 0.1, "p_remove": 0.05},
+        {"p_enter": 0.0},
+        {"upper": "quadratic"},
+        {"screening": "exact"},
+    ],
+)
+def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
+    options: dict[str, float | str],
+) -> None:
+    """Entry must be stricter than removal, and the largest model and screening must exist.
+
+    Parameters
+    ----------
+    options : dict[str, float | str]
+        Case value: ``{'p_enter': 0.1, 'p_remove': 0.05}``, ``{'p_enter': 0.0}``, ``{'upper':
+        'quadratic'}``, ``{'screening': 'exact'}``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent invalid stepwise thresholds, unsupported largest models, or unknown
+    screenings from reaching fitting.
+    """
+    with pytest.raises(ValueError, match=r"p_enter|upper|screening"):
         stepwise_linear_surrogate(**options)  # type: ignore[arg-type]
 
 
@@ -2201,6 +2244,55 @@ def test_sklearn_factory_can_search_hyperparameters() -> None:
     assert search.best_params_ == search.cv_results_["params"][search.best_index_]
     prediction = model.predict(x).mean
     assert np.mean((prediction - y) ** 2) < 0.1 * np.var(y)
+
+
+def test_sklearn_update_between_searches_refits_the_last_best_configuration() -> None:
+    """An update between searches refits the best setting of the last search on all rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``search_interval=2``, the first update runs no search. Its model is a tree with the
+    last best depth, fitted on all 20 rows, so it predicts like a tree with that depth fitted
+    directly. The last search and its row count stay available. The second update searches
+    again on all 22 rows, so its fitted model is a search wrapper again.
+
+    Regression: Prevent an update without a search from searching, from using another setting,
+    or from hiding the diagnostics of the last search.
+    """
+    from sklearn.tree import DecisionTreeRegressor
+
+    x = np.linspace(-1.0, 1.0, 22)[:, None]
+    y = (x[:, 0] ** 2)[:, None]
+    order = np.r_[0:22:2, 1:22:2]
+    model = regression_tree_surrogate(
+        random_state=0,
+        parameter_space={"max_depth": [1, 2, 3]},
+        search_method="grid",
+        search_options={"cv": 3},
+        search_interval=2,
+    ).fit(x[order[:18]], y[order[:18]])
+    search = model.fitted_models[0]
+    depth = search.best_params_["max_depth"]
+    model.update(x[order[18:20]], y[order[18:20]])
+    assert not hasattr(model.fitted_models[0], "cv_results_")
+    assert model.fitted_models[0].get_params()["max_depth"] == depth
+    assert model.last_search_models == (search,)
+    assert model.search_rows == 18
+    reference = DecisionTreeRegressor(random_state=0, max_depth=depth).fit(
+        x[order[:20]], y[order[:20], 0]
+    )
+    np.testing.assert_array_equal(model.predict(x).mean[:, 0], reference.predict(x))
+    model.update(x[order[20:]], y[order[20:]])
+    assert hasattr(model.fitted_models[0], "cv_results_")
+    assert model.last_search_models == model.fitted_models
+    assert model.search_rows == 22
 
 
 def test_sklearn_search_raises_when_a_candidate_setting_fails() -> None:

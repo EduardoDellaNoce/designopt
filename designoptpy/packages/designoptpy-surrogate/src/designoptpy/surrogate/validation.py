@@ -49,6 +49,7 @@ from designoptpy.surrogate.model_protocols import (
     PredictionModel,
     RetainedPredictionModel,
     TrainableModel,
+    _mean_prediction,
     _real_numeric_array,
     validate_prediction_batch,
 )
@@ -526,7 +527,7 @@ def cross_validate(
         progress.report("Training cross-validation fold %d/%d", fold + 1, number_folds)
         model = fit_rows(np.flatnonzero(~held_out))
         fold_prediction = validate_prediction_batch(
-            model.predict(x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
+            _mean_prediction(model, x[held_out]), int(np.count_nonzero(held_out)), y.shape[1]
         ).mean
         predictions[held_out] = fold_prediction
         predictors = (
@@ -705,7 +706,7 @@ def validate_uncertainty_threshold(
             "validation_designs must be finite and evaluated_measures must be aligned without NaN"
         )
     prediction = validate_prediction_batch(
-        model.predict(designs), designs.shape[0], evaluated.shape[1]
+        _mean_prediction(model, designs), designs.shape[0], evaluated.shape[1]
     ).mean
     if prediction.shape != evaluated.shape:
         raise ValueError("model predictions and evaluated measures must have equal shapes")
@@ -897,7 +898,7 @@ def find_uncertainty_score(
         sampling_function, sampling_box, number_candidate_samples, generator, sampling_options
     )
     predicted_measures = validate_prediction_batch(
-        model.predict(candidates), candidates.shape[0], training_measures.shape[1]
+        _mean_prediction(model, candidates), candidates.shape[0], training_measures.shape[1]
     ).mean
     predicted_deficit, _ = conversion.convert(predicted_measures)
     predicted_label, predicted_score = scoring.score(predicted_deficit)

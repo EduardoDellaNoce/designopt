@@ -16,6 +16,7 @@ A failed replacement fit must leave the earlier fitted predictions usable.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Never, cast
@@ -433,6 +434,61 @@ def test_callable_kernel_uses_its_nonstationary_self_diagonal() -> None:
     prediction = model.predict(np.array([[20.0]]))
     assert prediction.standard_deviation is not None
     assert prediction.standard_deviation[0, 0] ** 2 == pytest.approx(404.0, abs=1e-8)
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"), [("asymmetric", "symmetric"), ("negative", "nonnegative")]
+)
+def test_callable_kernel_self_covariance_is_checked(defect: str, message: str) -> None:
+    """A callable kernel with an invalid self-covariance is rejected at fitting.
+
+    Parameters
+    ----------
+    defect : str
+        ``"asymmetric"`` changes one off-diagonal entry; ``"negative"`` makes one diagonal entry
+        negative.
+    message : str
+        Expected part of the ``ValueError`` message.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A covariance is symmetric and has nonnegative variances on its diagonal. A native kernel has
+    both properties by construction, so only a callable kernel needs the checks.
+
+    Regression: Prevent the symmetry and diagonal checks of a caller kernel from being skipped.
+    """
+
+    def covariance(left: np.ndarray, right: np.ndarray, length: np.ndarray) -> np.ndarray:
+        """Return a squared-exponential covariance with one defect.
+
+        Parameters
+        ----------
+        left : np.ndarray
+            Finite left designs.
+        right : np.ndarray
+            Finite right designs with the width of ``left``.
+        length : np.ndarray
+            Positive length scales, one per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            The covariance with entry ``[0, 1]`` raised by 0.5, or entry ``[0, 0]`` set to -1.
+        """
+        matrix = np.exp(-0.5 * np.sum(((left[:, None, :] - right[None, :, :]) / length) ** 2, 2))
+        if defect == "asymmetric":
+            matrix[0, 1] += 0.5
+        else:
+            matrix[0, 0] = -1.0
+        return matrix
+
+    with pytest.raises(ValueError, match=message):
+        fixed_gp(kernel=covariance).fit(np.array([[0.0], [1.0], [2.0]]), np.array([1.0, 2.0, 0.5]))
 
 
 def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
@@ -941,6 +997,44 @@ def test_native_kernel_optimizer_gets_the_likelihood_gradient(kernel: str) -> No
     assert checked == [5 if kernel == "rational_quadratic" else 4]
 
 
+def test_gradient_free_fit_without_the_unused_gradient_keeps_ordinary_fits() -> None:
+    """Skipping the unused gradient of a gradient-free method keeps an ordinary fit unchanged.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Nelder-Mead reads only likelihood values. The analytic gradient matters for it only through
+    the rejection of a setting with a finite value and a nonfinite gradient, which does not occur
+    for these ordinary data. Both fits therefore see the same values and end with the same bits.
+
+    Regression: Prevent ``skip_unused_gradient`` from changing the likelihood values that a
+    gradient-free optimizer sees.
+    """
+    x = np.linspace(-1.0, 1.0, 12)[:, None]
+    y = np.sin(3.0 * x[:, 0])
+    fits = [
+        GaussianProcessSurrogate(
+            kernel="matern52",
+            kernel_candidates=None,
+            basis_candidates=None,
+            optimizer_method="Nelder-Mead",
+            skip_unused_gradient=skip,
+        ).fit(x, y)
+        for skip in (False, True)
+    ]
+    np.testing.assert_array_equal(
+        cast(np.ndarray, fits[1].fitted_length_scale), cast(np.ndarray, fits[0].fitted_length_scale)
+    )
+    query = np.array([[-0.2], [0.35]])
+    np.testing.assert_array_equal(fits[1].predict(query).mean, fits[0].predict(query).mean)
+
+
 @pytest.mark.parametrize("improved", [True, False])
 def test_line_search_stop_converges_only_after_an_improvement(improved: bool) -> None:
     """An L-BFGS-B ``ABNORMAL`` line-search stop keeps its iterate only if it improved.
@@ -1080,6 +1174,205 @@ def test_default_selection_scores_twenty_family_pairs_per_output() -> None:
     # them in kernel-then-basis order with a roundoff-level score wins.
     assert model.selected_basis[0] in {"linear", "quadratic"}
     assert_allclose(model.predict(np.array([[0.25]])).mean[:, 0], [1.5], atol=1e-6)
+
+
+def test_gp_selection_threads_reproduce_the_serial_selection() -> None:
+    """Family scoring on threads gives the scores, counts, and fit of the serial run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every scoring fit of an integer seed builds its own generator, and the calling thread
+    scores the pairs in kernel-then-basis order. The threads therefore change only when a pair
+    runs, not its result. Fixed covariance settings keep the 100 scoring fits per output cheap.
+
+    Regression: Prevent the thread pool from changing scores, their order, the selected
+    families, the fit counts, or the predictions.
+    """
+    x = np.linspace(-1.0, 1.0, 10)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0], np.sin(3.0 * x[:, 0])))
+    options: dict[str, object] = {
+        "optimize_hyperparameters": False,
+        "signal_standard_deviation": 1.0,
+        "noise_standard_deviation": 1e-3,
+    }
+    serial = GaussianProcessSurrogate(**options).fit(x, y)  # type: ignore[arg-type]
+    threaded = GaussianProcessSurrogate(model_selection_workers=3, **options).fit(x, y)  # type: ignore[arg-type]
+    assert threaded.model_selection_scores == serial.model_selection_scores
+    assert threaded.model_selection_fit_count == serial.model_selection_fit_count
+    assert threaded.selected_kernel == serial.selected_kernel
+    assert threaded.selected_basis == serial.selected_basis
+    query = np.array([[-0.3], [0.45]])
+    np.testing.assert_array_equal(threaded.predict(query).mean, serial.predict(query).mean)
+
+
+def test_gp_selection_threads_keep_caller_kernels_on_the_calling_thread() -> None:
+    """A callable kernel runs on the calling thread also with several selection workers.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A caller function need not be thread-safe, and its call order is visible to the caller. The
+    selection therefore stays serial when a candidate kernel is callable.
+
+    Regression: Prevent the selection thread pool from calling caller code on another thread.
+    """
+    threads: set[int] = set()
+
+    def covariance(left: np.ndarray, right: np.ndarray, length: np.ndarray) -> np.ndarray:
+        """Record the calling thread and return a squared-exponential covariance.
+
+        Parameters
+        ----------
+        left : np.ndarray
+            Finite left designs.
+        right : np.ndarray
+            Finite right designs with the width of ``left``.
+        length : np.ndarray
+            Positive length scales, one per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            ``exp(-0.5 * sum(((left - right) / length)**2))`` for every pair.
+        """
+        threads.add(threading.get_ident())
+        return np.exp(-0.5 * np.sum(((left[:, None, :] - right[None, :, :]) / length) ** 2, 2))
+
+    fixed_gp(
+        kernel_candidates=(covariance, "matern52"),
+        basis_candidates=("constant", "linear"),
+        model_selection_folds=2,
+        model_selection_workers=4,
+    ).fit(np.linspace(-1.0, 1.0, 8)[:, None], np.sin(np.linspace(-1.0, 1.0, 8)))
+    assert threads == {threading.get_ident()}
+
+
+def test_gp_update_without_selection_refits_the_kept_families() -> None:
+    """An update between family selections fits only the kept kernel and basis.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``family_selection_interval=2``, the first update keeps the families of the fit and
+    runs no scoring fit. Its model then equals a one-family fit of the kept pair on the combined
+    rows, bit for bit, because both run the same continuous fit. The scores and the selection
+    row count stay those of the fit. The second update selects again on all 12 rows: two
+    kernels, one basis, and two folds give 4 scoring fits.
+
+    Regression: Prevent an update without a selection from scoring candidates, from reporting a
+    new selection, or from fitting another family.
+    """
+    x = np.linspace(-1.0, 1.0, 12)[:, None]
+    y = np.sin(3.0 * x) + 0.5 * x
+    options: dict[str, object] = {
+        "kernel_candidates": ("squared_exponential", "matern52"),
+        "basis_candidates": ("constant",),
+        "model_selection_folds": 2,
+    }
+    order = np.r_[0:12:2, 1:12:2, 5]
+    model = GaussianProcessSurrogate(family_selection_interval=2, **options)  # type: ignore[arg-type]
+    model.fit(x[order[:8]], y[order[:8]])
+    assert model.model_selection_fit_count == (4,)
+    assert model.model_selection_rows == 8
+    scores = model.model_selection_scores
+    model.update(x[order[8:10]], y[order[8:10]])
+    assert model.model_selection_fit_count == (0,)
+    assert model.model_selection_rows == 8
+    assert model.model_selection_scores == scores
+    (kernel,) = model.selected_kernel
+    reference = GaussianProcessSurrogate(
+        kernel=kernel, basis="constant", kernel_candidates=None, basis_candidates=None
+    ).fit(x[order[:10]], y[order[:10]])
+    query = np.array([[-0.9], [0.05], [0.7]])
+    np.testing.assert_array_equal(model.predict(query).mean, reference.predict(query).mean)
+    model.update(x[order[10:12]], y[order[10:12]])
+    assert model.model_selection_fit_count == (4,)
+    assert model.model_selection_rows == 12
+
+
+def test_gp_update_warm_start_begins_at_the_previous_fitted_settings() -> None:
+    """A warm-started update starts the optimizer at the previous fitted settings.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The recording optimizer stores each start vector. The update keeps the squared-exponential
+    kernel and the constant basis, so its start is the previous fit: the log length scale, the
+    log signal standard deviation, and ``log(noise - lower_bound)``. The length scale is
+    converted to the new standardization, ``l * old_std / new_std``, so it keeps its length in
+    design units. The lower bound is the data-based ``max(1e-3, 0.01 * std(y))`` of all rows, and
+    the noise entry keeps the documented smallest offset ``1e-3`` above it.
+
+    Regression: Prevent a warm start from starting elsewhere than at the previous fitted settings.
+    """
+    starts: list[np.ndarray] = []
+
+    def recording_minimize(
+        objective: Callable[[np.ndarray], float], initial: np.ndarray, **options: object
+    ) -> OptimizeResult:
+        """Record the start vector and run SciPy's optimizer.
+
+        Parameters
+        ----------
+        objective : callable
+            Negative log marginal likelihood of one optimizer vector.
+        initial : np.ndarray
+            Start vector in the documented entry order.
+        **options : object
+            Remaining keyword arguments of ``scipy.optimize.minimize``.
+
+        Returns
+        -------
+        OptimizeResult
+            The SciPy result.
+        """
+        starts.append(np.array(initial))
+        return minimize(objective, initial, **options)
+
+    x = np.linspace(-1.0, 1.0, 10)[:, None]
+    y = np.sin(3.0 * x[:, 0])
+    model = GaussianProcessSurrogate(
+        kernel_candidates=None,
+        basis_candidates=None,
+        family_selection_interval=None,
+        update_warm_start=True,
+        optimizer=recording_minimize,
+    ).fit(x[:8], y[:8])
+    previous_length = float(cast(np.ndarray, model.fitted_length_scale)[0, 0])
+    previous_signal = cast(tuple[float], model.fitted_signal_standard_deviation)[0]
+    previous_noise = float(cast(np.ndarray, model.fitted_noise_standard_deviation)[0])
+    model.update(x[8:], y[8:])
+    length = previous_length * np.std(x[:8], ddof=1) / np.std(x, ddof=1)
+    lower_bound = max(1e-3, 0.01 * np.std(y, ddof=1))
+    noise_offset = max(previous_noise - lower_bound, 1e-3)
+    expected = [np.log(length), np.log(previous_signal), np.log(noise_offset)]
+    assert len(starts) == 2
+    assert_allclose(starts[1], expected, rtol=1e-12)
 
 
 @pytest.mark.parametrize("rows,budget,accepted", [(6, 13, True), (6, 12, False), (1, 1, True)])
@@ -1358,6 +1651,42 @@ def test_gp_selection_preserves_output_order_and_uncertainty() -> None:
         prediction.standard_deviation[:, 2], prediction.standard_deviation[:, 0], atol=1e-10
     )
     assert_allclose(predict_measures(model, np.array([[0.5]]), []).mean, [[2.0, 2.5]], atol=1e-9)
+
+
+def test_gp_mean_only_prediction_returns_the_means_of_predict() -> None:
+    """The mean-only prediction returns the exact means of predict and no uncertainty.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``predict_mean`` evaluates the same mean expression on the same query blocks as ``predict``,
+    so the means agree bit for bit, also for a selected output. It skips the variance step, so
+    the uncertainty is unavailable (None), not zero.
+
+    Regression: Prevent the mean-only route from changing the means or from reporting a
+    deviation that it did not compute.
+    """
+    rng = np.random.default_rng(3)
+    designs = rng.uniform(-1.0, 1.0, size=(12, 2))
+    responses = np.column_stack(
+        (np.sin(3.0 * designs[:, 0]) + designs[:, 1], designs[:, 0] * designs[:, 1])
+    )
+    model = GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None).fit(
+        designs, responses
+    )
+    query = rng.uniform(-1.0, 1.0, size=(7, 2))
+    full = model.predict(query)
+    mean_only = model.predict_mean(query)
+    np.testing.assert_array_equal(mean_only.mean, full.mean)
+    assert mean_only.standard_deviation is None
+    assert mean_only.uncertainty_kind is None
+    np.testing.assert_array_equal(model.predict_mean(query, [1]).mean, full.mean[:, [1]])
 
 
 def test_gp_empty_selection_and_query_bypass_covariance() -> None:

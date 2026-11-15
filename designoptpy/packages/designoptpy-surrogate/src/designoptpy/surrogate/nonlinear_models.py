@@ -242,28 +242,34 @@ class NonlinearSurrogate:
 
     def _initial_for_measure(
         self,
-        x: FloatArray,
         y: FloatArray,
         index: int,
         measure_count: int,
-    ) -> FloatArray:
+        linear_design: FloatArray,
+        design_spread: float,
+    ) -> tuple[FloatArray, FloatArray | None]:
         """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
 
         Parameters
         ----------
-        x : ndarray of shape (n_samples, n_dimensions)
-            Accepted finite training designs.
         y : ndarray of shape (n_samples,)
             Accepted finite responses of this output.
         index : int
             Zero-based output index.
         measure_count : int
             Number of outputs.
+        linear_design : ndarray of shape (n_samples, 1 + n_dimensions)
+            Intercept column followed by the accepted finite training designs.
+        design_spread : float
+            Largest population standard deviation of a design column.
 
         Returns
         -------
-        ndarray of shape (n_parameters,)
+        initial : ndarray of shape (n_parameters,)
             Starting parameters. The caller checks that they are nonempty and finite.
+        linear : ndarray of shape (1 + n_dimensions,) or None
+            The intercept-plus-linear least-squares fit of the inferred seed, which is also
+            the fallback fit of this output. None for explicit initial parameters.
 
         Raises
         ------
@@ -281,15 +287,17 @@ class NonlinearSurrogate:
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
                 raise ValueError("custom nonlinear models require initial_parameters")
-            design = np.column_stack((np.ones(x.shape[0]), x))
-            linear = np.linalg.lstsq(design, y, rcond=None)[0]
-            scale = float(np.std(y)) / (float(np.max(np.std(x, axis=0))) ** 2 + np.finfo(float).eps)
-            return np.concatenate((linear, np.full(x.shape[1], 0.01 * scale)))
+            linear = np.linalg.lstsq(linear_design, y, rcond=None)[0]
+            scale = float(np.std(y)) / (design_spread**2 + np.finfo(float).eps)
+            dimension = linear_design.shape[1] - 1
+            return np.concatenate((linear, np.full(dimension, 0.01 * scale))), linear
         if isinstance(self.initial_parameters, np.ndarray):
-            return _real_numeric_array(self.initial_parameters, "initial_parameters").reshape(-1)
+            initial = _real_numeric_array(self.initial_parameters, "initial_parameters")
+            return initial.reshape(-1), None
         if len(self.initial_parameters) != measure_count:
             raise ValueError("initial parameter sequence must have one entry per measure")
-        return _real_numeric_array(self.initial_parameters[index], "initial_parameters").reshape(-1)
+        initial = _real_numeric_array(self.initial_parameters[index], "initial_parameters")
+        return initial.reshape(-1), None
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit one nonlinear least-squares model per output measure.
@@ -350,10 +358,14 @@ class NonlinearSurrogate:
         fallback: list[bool] = []
         failures: list[str | None] = []
         failure_kinds: list[FitFailureKind | None] = []
+        # The seed and the fallback of every output use the same linear design.
         linear_design = np.column_stack((np.ones(x.shape[0]), x))
+        design_spread = float(np.max(np.std(x, axis=0)))
         for index in range(y.shape[1]):
             failure_kind: FitFailureKind | None
-            initial = self._initial_for_measure(x, y[:, index], index, y.shape[1])
+            initial, seed_linear = self._initial_for_measure(
+                y[:, index], index, y.shape[1], linear_design, design_spread
+            )
             if initial.size == 0 or np.any(~np.isfinite(initial)):
                 raise ValueError("initial parameters must be nonempty and finite")
             try:
@@ -422,7 +434,12 @@ class NonlinearSurrogate:
             except (ArithmeticError, _OptimizerConvergenceError) as error:
                 if self.fit_failure_action == "error":
                     raise
-                fitted = np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]
+                # The inferred seed already solved this linear least-squares problem.
+                fitted = (
+                    np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]
+                    if seed_linear is None
+                    else seed_linear
+                )
                 used_fallback = True
                 failure = f"{type(error).__name__}: {error}"
                 failure_kind = (

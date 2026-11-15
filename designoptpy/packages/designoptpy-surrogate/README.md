@@ -95,6 +95,12 @@ Cost of the default search:
 - Randomized search tries 50 configurations, each scored by 5-fold cross-validated mean squared error, and refits the best one.
 - That is about 251 estimator fits per output for every fit and update.
 - `parameter_space=None` fits once without search. This is much cheaper but untuned.
+- `search_interval=k` (factories and `SklearnRegressorSurrogate`, default 1) searches only at every `k`-th update; `None` searches in no update.
+  An update without a search refits a clone of each output's `best_estimator_` on all rows: one fit per output.
+  `fitted_models` then holds the refitted estimators. `last_search_models` and `search_rows` keep the last search and its row count.
+  Tradeoff: the reused settings belong to the earlier rows, so a new search can choose better ones.
+  `train_active` fits a new model in every round, so the option does not reach it.
+- `search_options={"n_jobs": k}` reaches the scikit-learn search unchanged, which then fits its candidates in `k` processes.
 
 Other factories:
 
@@ -107,6 +113,11 @@ Other factories:
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
   It is classical stepwise regression with partial F-tests.
   It starts from the constant model and adds or removes one linear or pairwise-interaction term per step (`p_enter=0.05`, `p_remove=0.10`, `upper="interactions"`).
+  `screening="refit"` (default) scores each candidate by its own least-squares fit.
+  `screening="projection"` scores a sweep from a QR factorization of the current model: an addition by the squared projection of the residual on the new column's orthogonal part, a removal by `beta_j**2 / [(X'X)^-1]_jj`.
+  It refits only the chosen move, whose refit p-value decides the step; a nearly dependent candidate (orthogonal part at most `sqrt(eps)` times its norm) gets a refit.
+  Tradeoff: screened p-values differ by rounding, so a near tie can select another term.
+  Each fitted model reports `least_squares_fits_` and `screening_projections_`.
 - Construct the cascade-forward network directly with `CascadeForwardSurrogate`.
   Its `rng` field (default 0) sets the initial weights. An integer seed gives equal networks for equal data.
 - Support-vector classifiers fit boundaries using selected training points called support vectors.
@@ -166,6 +177,17 @@ Latent and response uncertainty:
 - Built-in acquisition routes call `predict_latent(design_samples)` when the model provides it, and `predict` otherwise.
   An acquisition function assigns each proposed design a score for choosing the next expensive evaluation.
 
+Mean-only prediction:
+
+- `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` returns the means of `predict` bit for bit, with `standard_deviation=None`.
+  It skips the variance step, which costs about `2 * n_query * n_train**2` operations per output.
+  The mean alone costs about `n_query * n_train * n_dimensions`.
+- Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
+  These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
+  the region checks of `train_top_down`, the plots, and the family selection of the GP.
+- `SurrogateMapping` accepts a callable model. Pass `performance_model=model.predict_mean` for the same saving.
+  The mapping metadata then holds predictions without standard deviations.
+
 ### Gaussian-process training
 
 Gaussian process (GP) training selects covariance settings from observation density after integrating over unknown function values.
@@ -190,6 +212,31 @@ Pass `kernel_candidates=None` and `basis_candidates=None` to fit only `kernel` a
 Cross-validation compares bases with different coefficient counts fairly. The marginal likelihood of a larger basis can only grow.
 The section [Fitting metadata and model selection](#fitting-metadata-and-model-selection) states the partition and loss.
 
+Threads for the selection:
+
+- `model_selection_workers=k` (default 1) fits up to `k` candidate pairs at once on a thread pool.
+  The folds of a pair stay in order, and the calling thread scores the pairs in kernel-then-basis order,
+  so the scores, the selected families, the fit counts, and the raised errors equal those of the serial run.
+- The pool runs only for native kernels and bases with the SciPy optimizer, and not for a `numpy.random.Generator` with `optimizer_starts > 1`.
+  Caller functions therefore keep their call order on the calling thread.
+- Measured: a 400-row fit ran about 1.9 times faster with 4 threads and a 150-row fit 1.4 times; a 40-row fit ran slower.
+  The fits also use BLAS threads, so `k` times that count can exceed the processor cores.
+
+Updates in learning loops:
+
+- By default, `update` repeats both stages on the combined rows, so it costs as much as `fit`.
+- `family_selection_interval=k` selects the families only at every `k`-th update; `None` selects them in no update.
+  An update without a selection keeps each output's kernel and basis and runs only the continuous fit: one fit per output instead of 101.
+  It records `model_selection_fit_count` 0 and keeps `model_selection_scores` and `model_selection_rows` of the last selection.
+  `model_selection_rows` below the training-row count shows that the selection did not see the newest rows.
+- `update_warm_start=True` starts the continuous fit of an unchanged kernel and basis at the previous fitted settings.
+  The length scales are converted to the new design standardization.
+- Tradeoff: new rows can favor another family, and a warm start can end in another local optimum.
+  Predictions, uncertainty, and the designs that a learning loop selects can therefore change. Both options are off by default.
+- `train_top_down` and `train_bayesian_uncertainty` call `update`, so the options reach them.
+  `train_active` fits a new model in every round, so the options do not reach it.
+  For one fit per output and round there, pass `kernel_candidates=None` and `basis_candidates=None`.
+
 ### Continuous fit
 
 - The continuous fit starts from data-based values.
@@ -205,6 +252,9 @@ The section [Fitting metadata and model selection](#fitting-metadata-and-model-s
   One start can stop in a poor local optimum. Each further start adds one optimization.
 - For a native kernel, the optimizer receives the analytic gradient of the negative log marginal likelihood.
   A callable kernel uses finite differences.
+- A gradient-free method (Nelder-Mead, Powell, COBYLA, COBYQA) receives no gradient, but the fit still computes it by default and rejects a setting whose gradient is not finite.
+  `skip_unused_gradient=True` skips it: a Nelder-Mead fit of 200 rows then ran 3.8 times faster.
+  Tradeoff: the rejection then does not occur, so in extreme settings the search path and the convergence result can change.
   A finite-difference gradient divides the rounding error of the likelihood by its small step, so near the maximum its error can be as large as the gradient itself.
 - A start counts as converged when the optimizer reports success.
   It also counts as converged when L-BFGS-B ends with an `ABNORMAL` line-search stop at an iterate whose likelihood is larger than at its start.

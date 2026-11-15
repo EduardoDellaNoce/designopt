@@ -24,7 +24,11 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
-from designoptpy.surrogate.model_protocols import SurrogateModel, _real_numeric_array
+from designoptpy.surrogate.model_protocols import (
+    SurrogateModel,
+    _mean_prediction,
+    _real_numeric_array,
+)
 from designoptpy.surrogate.top_down import TopDownActiveLearningResult
 from designoptpy.surrogate.validation import CrossValidationResult
 
@@ -333,7 +337,7 @@ def plot_surrogate_sections(
             )
             query = np.broadcast_to(center, (interpolation_points, center.size)).copy()
             query[:, variable_index] = coordinate
-            prediction = model.predict(query).mean
+            prediction = _mean_prediction(model, query).mean
             for measure_index, measure_name in enumerate(y_names):
                 axis = axes[measure_index, variable_index]
                 axis.plot(coordinate, prediction[:, measure_index], **options)
@@ -497,7 +501,7 @@ def plot_top_down_iteration_progress(
                         mesh = tuple(np.meshgrid(*coordinates, indexing="xy"))
                         query = np.column_stack([coordinate.ravel() for coordinate in mesh])
                         mesh_cache[record_index] = mesh
-                        prediction_cache[record_index] = model.predict(query).mean
+                        prediction_cache[record_index] = _mean_prediction(model, query).mean
                     mesh = mesh_cache[record_index]
                     surface = prediction_cache[record_index][:, measure_index].reshape(
                         mesh[0].shape
@@ -551,7 +555,9 @@ def plot_top_down_iteration_progress(
                         )
                         grids = tuple(np.meshgrid(*intervals, indexing="ij"))
                         volume_query = np.column_stack([grid.ravel() for grid in grids])
-                        prediction = model.predict(volume_query).mean.reshape((*grids[0].shape, -1))
+                        prediction = _mean_prediction(model, volume_query).mean.reshape(
+                            (*grids[0].shape, -1)
+                        )
                         volume_cache[record_index] = grids, prediction
                     grids, prediction = volume_cache[record_index]
                     volume = prediction[..., measure_index]

@@ -80,6 +80,7 @@ from designoptpy.surrogate.model_protocols import (
     RetainedPredictionModel,
     SurrogateModel,
     _acquisition_prediction,
+    _mean_prediction,
     _real_numeric_array,
     select_prediction,
     validate_prediction_batch,
@@ -221,6 +222,29 @@ class AcquisitionModel:
             Query-aligned prediction with its uncertainty quantity name.
         """
         return _acquisition_prediction(self.model, designs)
+
+    def predict_mean(self, designs: FloatArray) -> Prediction:
+        """Predict query designs for a caller that reads only the means.
+
+        Parameters
+        ----------
+        designs : ndarray of shape (n_samples, n_dimensions)
+            Sample-major (one row per sample) query designs.
+
+        Returns
+        -------
+        Prediction
+            The wrapped model's ``predict_mean`` result when the model provides it. Its
+            standard deviations are then None. Otherwise the result of :meth:`predict`.
+
+        Notes
+        -----
+        The wrapper forwards the mean-only capability, so the regional samplers and the
+        region checks of ``train_top_down`` skip the uncertainty step of a Gaussian
+        process. Without the capability, the means come from :meth:`predict`, as before.
+        """
+        predict_mean = getattr(self.model, "predict_mean", None)
+        return self.predict(designs) if predict_mean is None else predict_mean(designs)
 
 
 class CandidateMode(StrEnum):
@@ -1327,7 +1351,9 @@ class ExplorationCandidateStrategy:
             """
             assert request.measure_index is not None
             mean = validate_prediction_batch(
-                request.model.predict(designs), designs.shape[0], request.lower_limits.size
+                _mean_prediction(request.model, designs),
+                designs.shape[0],
+                request.lower_limits.size,
             ).mean[:, request.measure_index]
             membership, _ = _region_membership_and_margin(
                 mean, request.region_lower, request.region_upper

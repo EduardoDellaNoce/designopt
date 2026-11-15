@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.validation import validate_integer
 
 if TYPE_CHECKING:
     from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
@@ -259,8 +260,10 @@ class _DeferredRegressor:
         return {"requires_y": True}
 
 
-def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> None:
-    """Check the stepwise thresholds and the largest candidate model.
+def _validate_stepwise_options(
+    p_enter: float, p_remove: float, upper: str, screening: str = "refit"
+) -> None:
+    """Check the stepwise thresholds, the largest candidate model, and the screening.
 
     Parameters
     ----------
@@ -268,6 +271,8 @@ def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> N
         Entry and removal p-value thresholds.
     upper : str
         Largest candidate model name.
+    screening : str, default="refit"
+        Candidate screening name.
 
     Returns
     -------
@@ -277,14 +282,20 @@ def _validate_stepwise_options(p_enter: float, p_remove: float, upper: str) -> N
     Raises
     ------
     ValueError
-        If ``0 < p_enter < p_remove < 1`` fails or ``upper`` is not ``"linear"`` or
-        ``"interactions"``.
+        If ``0 < p_enter < p_remove < 1`` fails, ``upper`` is not ``"linear"`` or
+        ``"interactions"``, or ``screening`` is not ``"refit"`` or ``"projection"``.
     """
 
     if not (0.0 < p_enter < p_remove < 1.0):
         raise ValueError("p_enter and p_remove must satisfy 0 < p_enter < p_remove < 1")
     if upper not in ("linear", "interactions"):
         raise ValueError("upper must be 'linear' or 'interactions'")
+    if screening not in ("refit", "projection"):
+        raise ValueError("screening must be 'refit' or 'projection'")
+
+
+# One scored stepwise move: p-value, term, and its refitted model (None when screened).
+type _ScoredStep = tuple[float, tuple[int, ...], tuple[float, int, FloatArray] | None]
 
 
 class _StepwiseLinearRegressor(_DeferredRegressor):
@@ -300,6 +311,14 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
     upper : {"linear", "interactions"}, default="interactions"
         Largest candidate model: every linear term, plus every pairwise product with
         ``"interactions"``.
+    screening : {"refit", "projection"}, default="refit"
+        How a sweep scores its candidates. ``"refit"`` fits one least-squares model per
+        candidate, the nested-fit definition of the test. ``"projection"`` scores the
+        candidates from a QR factorization of the current model (see Notes) and refits
+        only the chosen move. Tradeoff: the screened p-values differ from the refit
+        p-values by rounding, so a near tie can choose another term, and
+        ``selected_terms_`` and ``steps_`` can change, mostly on noise-free or degenerate
+        data. The refit p-value of the chosen move always decides the step.
 
     Attributes
     ----------
@@ -314,6 +333,11 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         Intercept followed by the coefficients of ``selected_terms_``.
     steps_ : tuple of (str, tuple of int, float)
         Each step: ``"add"`` or ``"remove"``, the term, and its p-value.
+    least_squares_fits_ : int
+        Singular-value-decomposition (SVD) least-squares fits of the last fit, from
+        :func:`numpy.linalg.lstsq`.
+    screening_projections_ : int
+        Candidates scored by projection in the last fit. 0 with ``screening="refit"``.
 
     Notes
     -----
@@ -362,15 +386,35 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
     residual sums of squares reach roundoff level, so the F-statistics are large.
     A step can then add a term whose coefficient is at roundoff level. The predictions
     still stay exact to roundoff.
+
+    Cost. The fit forms each weighted term column once and reuses it in every trial
+    design. With ``screening="refit"``, one sweep costs one least-squares fit per
+    candidate, about ``O(n * p**2)`` each for ``n`` rows and ``p`` model columns.
+
+    Projection screening. Let ``X`` be the weighted design of the current model, with the
+    thin QR factorization ``X = Q R``, the residual ``r``, and the coefficients ``beta``.
+    Adding a column ``c`` reduces the residual sum of squares by
+    ``(r @ c_perp)**2 / (c_perp @ c_perp)``, where ``c_perp = c - Q (Q' c)`` is the part
+    of ``c`` orthogonal to the current columns (the Frisch-Waugh-Lovell theorem).
+    Removing column ``j`` raises it by ``beta_j**2 / [(X'X)^-1]_jj``, with
+    ``(X'X)^-1 = R^-1 R^-T``; this is the square of the t-statistic numerator. A sweep
+    then costs ``O(n * p)`` per candidate. The screening assumes that an added column
+    raises the rank by one. A candidate whose orthogonal part is below ``sqrt(eps)``
+    times its own norm gets a least-squares refit instead, so the rank decision stays
+    with the solver. A rank-deficient current design refits the whole sweep. The chosen
+    move of each sweep is refitted by least squares, and its refit p-value decides
+    whether the step runs, also when the screened value lies on the other side of the
+    threshold.
     """
 
-    _parameter_names = ("p_enter", "p_remove", "upper")
+    _parameter_names = ("p_enter", "p_remove", "upper", "screening")
 
     def __init__(
         self,
         p_enter: float = 0.05,
         p_remove: float = 0.10,
         upper: Literal["linear", "interactions"] = "interactions",
+        screening: Literal["refit", "projection"] = "refit",
     ) -> None:
         """Configure stepwise term selection without fitting an estimator.
 
@@ -382,6 +426,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             Term-removal p-value threshold.
         upper : {"linear", "interactions"}, default="interactions"
             Largest candidate basis. Interactions adds pairwise products.
+        screening : {"refit", "projection"}, default="refit"
+            Candidate scoring of each sweep; see the class parameters.
 
         Returns
         -------
@@ -393,6 +439,7 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         self.p_enter = p_enter
         self.p_remove = p_remove
         self.upper = upper
+        self.screening = screening
 
     @staticmethod
     def _design_matrix(designs: FloatArray, terms: Sequence[tuple[int, ...]]) -> FloatArray:
@@ -445,9 +492,10 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             If a step returns to an earlier term set.
         """
 
+        from scipy.linalg import solve_triangular
         from scipy.stats import f as f_distribution
 
-        _validate_stepwise_options(self.p_enter, self.p_remove, self.upper)
+        _validate_stepwise_options(self.p_enter, self.p_remove, self.upper, self.screening)
         x = _real_numeric_array(design_samples, "design_samples")
         y = _real_numeric_array(measures, "measures").reshape(-1)
         if x.ndim != 2 or x.shape[0] != y.shape[0]:
@@ -468,6 +516,45 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
                 for second in range(first + 1, n_dimensions)
             )
 
+        # Weighted least squares scales each row by sqrt(weight). The weighted target and
+        # each weighted term column are formed once and reused in every trial design.
+        weighted_target = y * root_weights
+        weighted_columns: dict[tuple[int, ...], FloatArray] = {}
+        fit_count = 0
+        projection_count = 0
+
+        def weighted_column(term: tuple[int, ...]) -> FloatArray:
+            """Return the weighted column of one term, formed at its first use.
+
+            Parameters
+            ----------
+            term : tuple of int
+                Zero-based design columns of the term.
+
+            Returns
+            -------
+            ndarray of shape (n_samples,)
+                ``prod(x[:, term], axis=1) * sqrt(weights)``.
+            """
+            if term not in weighted_columns:
+                weighted_columns[term] = np.prod(x[:, list(term)], axis=1) * root_weights
+            return weighted_columns[term]
+
+        def weighted_design(terms: Sequence[tuple[int, ...]]) -> FloatArray:
+            """Return the weighted intercept column followed by one column per term.
+
+            Parameters
+            ----------
+            terms : sequence of tuple of int
+                Model terms besides the intercept.
+
+            Returns
+            -------
+            ndarray of shape (n_samples, 1 + n_terms)
+                Weighted design matrix of the model.
+            """
+            return np.column_stack([root_weights, *(weighted_column(term) for term in terms)])
+
         def least_squares(terms: Sequence[tuple[int, ...]]) -> tuple[float, int, FloatArray]:
             """Fit the weighted least-squares model of the listed terms.
 
@@ -481,10 +568,11 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             tuple of (float, int, ndarray)
                 Residual sum of squares, design rank, and coefficients.
             """
-            design = self._design_matrix(x, terms) * root_weights[:, None]
-            target = y * root_weights
-            coefficients, _, rank, _ = np.linalg.lstsq(design, target, rcond=None)
-            residual = target - design @ coefficients
+            nonlocal fit_count
+            design = weighted_design(terms)
+            coefficients, _, rank, _ = np.linalg.lstsq(design, weighted_target, rcond=None)
+            fit_count += 1
+            residual = weighted_target - design @ coefficients
             return float(residual @ residual), int(rank), coefficients
 
         def p_value(
@@ -516,6 +604,73 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         current = least_squares(selected)
         steps: list[tuple[str, tuple[int, ...], float]] = []
         visited = {frozenset(selected)}
+        no_coefficients = np.empty(0)
+
+        def screened_additions(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
+            """Score additions by the projection of the residual on each new column.
+
+            Parameters
+            ----------
+            eligible : sequence of tuple of int
+                Candidate terms that the hierarchy rule admits.
+
+            Returns
+            -------
+            list of (float, tuple of int, tuple or None)
+                Finite p-value, term, and refitted model (None when screened).
+            """
+            nonlocal projection_count
+            design = weighted_design(selected)
+            basis, _ = np.linalg.qr(design)
+            residual = weighted_target - design @ current[2]
+            scored: list[_ScoredStep] = []
+            for term in eligible:
+                column = weighted_column(term)
+                orthogonal = column - basis @ (basis.T @ column)
+                squared_norm = float(orthogonal @ orthogonal)
+                trial: tuple[float, int, FloatArray] | None = None
+                if squared_norm <= np.finfo(np.float64).eps * float(column @ column):
+                    # A nearly dependent column: the solver decides the rank.
+                    trial = least_squares([*selected, term])
+                    probability = p_value(current, trial)
+                else:
+                    projection_count += 1
+                    reduction = float(residual @ orthogonal) ** 2 / squared_norm
+                    screened = (current[0] - reduction, current[1] + 1, no_coefficients)
+                    probability = p_value(current, screened)
+                if np.isfinite(probability):
+                    scored.append((probability, term, trial))
+            return scored
+
+        def screened_removals(eligible: Sequence[tuple[int, ...]]) -> list[_ScoredStep]:
+            """Score removals by the downdate ``beta_j**2 / [(X'X)^-1]_jj``.
+
+            Parameters
+            ----------
+            eligible : sequence of tuple of int
+                Included terms that the hierarchy rule admits for removal.
+
+            Returns
+            -------
+            list of (float, tuple of int, None)
+                Finite screened p-value and term.
+            """
+            nonlocal projection_count
+            design = weighted_design(selected)
+            _, upper_factor = np.linalg.qr(design)
+            inverse_factor = solve_triangular(upper_factor, np.eye(design.shape[1]))
+            # diag((X'X)^-1) = diag(R^-1 R^-T): the squared row norms of R^-1.
+            inverse_diagonal = np.sum(inverse_factor**2, axis=1)
+            scored: list[_ScoredStep] = []
+            for term in eligible:
+                index = 1 + selected.index(term)
+                projection_count += 1
+                increase = float(current[2][index]) ** 2 / float(inverse_diagonal[index])
+                screened = (current[0] + increase, current[1] - 1, no_coefficients)
+                probability = p_value(screened, current)
+                if np.isfinite(probability):
+                    scored.append((probability, term, None))
+            return scored
 
         def record(action: str, term: tuple[int, ...], probability: float) -> None:
             """Record one step and reject a return to an earlier term set.
@@ -546,40 +701,62 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
             visited.add(state)
 
         while True:
+            # Projection screening needs a full-rank current design; otherwise it refits.
+            screen = self.screening == "projection" and current[1] == 1 + len(selected)
             # Step 2: add the candidate with the smallest p-value below p_enter.
-            additions: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
-            for term in candidates:
-                if term in selected or (
-                    len(term) > 1 and any((column,) not in selected for column in term)
-                ):
-                    continue
-                trial = least_squares([*selected, term])
-                probability = p_value(current, trial)
-                if np.isfinite(probability):
-                    additions.append((probability, term, trial))
+            eligible = [
+                term
+                for term in candidates
+                if term not in selected
+                and not (len(term) > 1 and any((column,) not in selected for column in term))
+            ]
+            additions: list[_ScoredStep] = []
+            if screen:
+                additions = screened_additions(eligible)
+            else:
+                for term in eligible:
+                    trial = least_squares([*selected, term])
+                    probability = p_value(current, trial)
+                    if np.isfinite(probability):
+                        additions.append((probability, term, trial))
             if additions:
-                probability, term, trial = min(additions, key=lambda entry: entry[0])
+                probability, term, chosen = min(additions, key=lambda entry: entry[0])
+                if chosen is None:
+                    # A screened move: its refit p-value decides the step.
+                    chosen = least_squares([*selected, term])
+                    probability = p_value(current, chosen)
                 if probability < self.p_enter:
                     selected.append(term)
-                    current = trial
+                    current = chosen
                     record("add", term, probability)
                     continue
             # Step 3: remove the included term with the largest p-value above p_remove.
-            removals: list[tuple[float, tuple[int, ...], tuple[float, int, FloatArray]]] = []
-            for term in selected:
-                if len(term) == 1 and any(
-                    len(other) > 1 and term[0] in other for other in selected
-                ):
-                    continue
-                reduced = least_squares([other for other in selected if other != term])
-                probability = p_value(reduced, current)
-                if np.isfinite(probability):
-                    removals.append((probability, term, reduced))
+            removable = [
+                term
+                for term in selected
+                if not (
+                    len(term) == 1
+                    and any(len(other) > 1 and term[0] in other for other in selected)
+                )
+            ]
+            removals: list[_ScoredStep] = []
+            if screen:
+                removals = screened_removals(removable)
+            else:
+                for term in removable:
+                    reduced = least_squares([other for other in selected if other != term])
+                    probability = p_value(reduced, current)
+                    if np.isfinite(probability):
+                        removals.append((probability, term, reduced))
             if removals:
-                probability, term, reduced = max(removals, key=lambda entry: entry[0])
+                probability, term, chosen = max(removals, key=lambda entry: entry[0])
+                if chosen is None:
+                    # A screened move: its refit p-value decides the step.
+                    chosen = least_squares([other for other in selected if other != term])
+                    probability = p_value(chosen, current)
                 if probability > self.p_remove:
                     selected.remove(term)
-                    current = reduced
+                    current = chosen
                     record("remove", term, probability)
                     continue
             # Step 4: no step applies.
@@ -588,6 +765,8 @@ class _StepwiseLinearRegressor(_DeferredRegressor):
         self.term_names_ = tuple(":".join(f"x{column + 1}" for column in term) for term in selected)
         self.coefficients_ = current[2]
         self.steps_ = tuple(steps)
+        self.least_squares_fits_ = fit_count
+        self.screening_projections_ = projection_count
         return self
 
     def predict(self, design_samples: FloatArray) -> FloatArray:
@@ -1243,13 +1422,39 @@ class SklearnRegressorSurrogate:
     estimator : scikit-learn regressor
         Unfitted template estimator, pipeline, or search wrapper. Each fit clones it
         once per output.
+    search_interval : int or None, default=1
+        Number of :meth:`update` calls per hyperparameter search of a search wrapper.
+        1 searches again at every update, as :meth:`fit` does. An integer ``k > 1``
+        searches at every ``k``-th update. None searches in no update. An update without
+        a search refits a clone of each output's ``best_estimator_`` from the last search
+        on the combined rows: one estimator fit per output instead of about 251 with the
+        default randomized search. The option applies only when every fitted model
+        exposes ``best_estimator_``; another estimator is refitted from the template at
+        every update. :meth:`fit` always searches. Tradeoff: the reused hyperparameters
+        belong to the earlier rows, and the automatic ranges depend on the row count and
+        the response spread, so a new search can choose better settings. Predictions and
+        the designs that a learning loop selects can then change. The option reaches
+        trainers that call :meth:`update`, such as ``train_top_down`` and
+        ``train_bayesian_uncertainty``, but not ``train_active``, which fits a new model
+        in every round.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
     fitted_models : tuple
-        Fitted per-output estimators.
+        Fitted per-output estimators that predict.
+    last_search_models : tuple
+        Fitted per-output models of the last fit or searching update.
+    search_rows : int
+        Accepted training rows of the last fit or searching update. 0 before fitting.
+
+    Raises
+    ------
+    ValueError
+        If ``search_interval`` is not None or a positive integer.
+    TypeError
+        If ``search_interval`` has a non-integer type.
 
     Notes
     -----
@@ -1265,14 +1470,41 @@ class SklearnRegressorSurrogate:
     """
 
     estimator: Any
+    search_interval: int | None = 1
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    search_rows: int = field(default=0, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
+    _searches: list[Any] = field(default_factory=list, init=False, repr=False)
+    # Updates since the last search; search_interval reads it.
+    _updates_since_search: int = field(default=0, init=False, repr=False)
     _sample_weight: FloatArray | None = field(default=None, init=False, repr=False)
     _fit_metadata: FitMetadataPolicy = field(
         default_factory=FitMetadataPolicy, init=False, repr=False
     )
     _uncertainty_support: tuple[bool, ...] = field(default=(), init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate the search interval.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If ``search_interval`` is not None or a positive integer.
+        TypeError
+            If ``search_interval`` has a non-integer type.
+        """
+        if self.search_interval is not None:
+            self.search_interval = validate_integer(
+                self.search_interval, "search_interval", minimum=1
+            )
 
     @property
     def fitted_models(self) -> tuple[Any, ...]:
@@ -1283,11 +1515,31 @@ class SklearnRegressorSurrogate:
         Returns
         -------
         tuple
-            Fitted estimator for each output measure. Search wrappers expose
-            their ``cv_results_`` and ``best_params_`` attributes here.
+            Fitted estimator for each output measure, the one that predicts. Search
+            wrappers expose their ``cv_results_`` and ``best_params_`` attributes here.
+            After an update without a search (``search_interval``), the entries are the
+            refitted best estimators; :attr:`last_search_models` keeps the search.
         """
 
         return tuple(self._models)
+
+    @property
+    def last_search_models(self) -> tuple[Any, ...]:
+        """Return the fitted per-output models of the last fit or searching update.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple
+            After a fit and after an update that searched, the entries equal
+            :attr:`fitted_models`. After an update without a search, they are the search
+            wrappers of the last search. Their ``cv_results_``, ``best_params_``, and
+            ``best_score_`` then describe the :attr:`search_rows` earlier rows, not the
+            current training rows.
+        """
+
+        return tuple(self._searches)
 
     def fit(
         self,
@@ -1326,6 +1578,41 @@ class SklearnRegressorSurrogate:
         Cloning creates a new unfitted estimator with the same settings. Metadata is
         additional fitting data or controls. Estimator errors propagate unchanged.
         """
+        self._fit_rows(design_samples, measures, sample_weight, fit_metadata, None)
+        self._searches = list(self._models)
+        self.search_rows = cast(FloatArray, self.design_samples).shape[0]
+        self._updates_since_search = 0
+        return self
+
+    def _fit_rows(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        sample_weight: FloatArray | None,
+        fit_metadata: FitMetadataPolicy | None,
+        templates: Sequence[Any] | None,
+    ) -> None:
+        """Filter the rows and fit one clone per output.
+
+        Parameters
+        ----------
+        design_samples, measures, sample_weight, fit_metadata
+            Training data and options with the rules of :meth:`fit`.
+        templates : sequence of estimators or None
+            One fitted or unfitted estimator per output whose clone the method fits.
+            None clones the configured ``estimator`` for every output.
+
+        Returns
+        -------
+        None
+            No return value. The fitted state is installed only after every output fit
+            succeeds.
+
+        Raises
+        ------
+        ValueError
+            As stated in :meth:`fit`.
+        """
         from sklearn.base import clone
 
         x = _real_numeric_array(design_samples, "design_samples")
@@ -1348,7 +1635,7 @@ class SklearnRegressorSurrogate:
             raise ValueError("no finite training samples are available")
         models = []
         for index in range(y.shape[1]):
-            estimator = clone(self.estimator)
+            estimator = clone(self.estimator if templates is None else templates[index])
             models.append(estimator.fit(x, y[:, index], **metadata.keywords(estimator, weights)))
         self._models = models
         self._sample_weight = None if weights is None else weights.copy()
@@ -1356,7 +1643,6 @@ class SklearnRegressorSurrogate:
         self._uncertainty_support = tuple(_supports_return_std(model) for model in self._models)
         self.design_samples = x.copy()
         self.measures = y.copy()
-        return self
 
     def update(
         self,
@@ -1394,6 +1680,13 @@ class SklearnRegressorSurrogate:
         -----
         The combined data keep the new rows as supplied, so weights and row metadata
         stay aligned with them. :meth:`fit` then removes rows with NaN or infinite values.
+
+        By default (``search_interval=1``), the update refits the template on the combined
+        rows, including its hyperparameter search. With ``search_interval=k``, only every
+        ``k``-th update searches; None searches in no update. An update without a search
+        refits a clone of each output's ``best_estimator_`` from the last search, when
+        every fitted model has one. :attr:`last_search_models` and :attr:`search_rows`
+        then keep the last search.
         """
         if self.design_samples is None or self.measures is None:
             return self.fit(
@@ -1421,11 +1714,25 @@ class SklearnRegressorSurrogate:
         new_metadata = (fit_metadata or FitMetadataPolicy()).subset(
             np.arange(x.shape[0]), x.shape[0]
         )
+        combined_x = np.vstack((self.design_samples, x))
+        combined_y = np.vstack((self.measures, y))
+        combined_metadata = self._fit_metadata.appended(new_metadata)
+        # The search runs at every search_interval-th update. Between searches, each output
+        # refits the best configuration of the last search, when its model has one.
+        updates = self._updates_since_search + 1
+        interval = self.search_interval
+        if (interval is None or updates < interval) and all(
+            hasattr(model, "best_estimator_") for model in self._searches
+        ):
+            templates = [model.best_estimator_ for model in self._searches]
+            self._fit_rows(combined_x, combined_y, combined_weights, combined_metadata, templates)
+            self._updates_since_search = updates
+            return self
         return self.fit(
-            np.vstack((self.design_samples, x)),
-            np.vstack((self.measures, y)),
+            combined_x,
+            combined_y,
             sample_weight=combined_weights,
-            fit_metadata=self._fit_metadata.appended(new_metadata),
+            fit_metadata=combined_metadata,
         )
 
     def predict(
@@ -1593,6 +1900,7 @@ def hyperparameter_search_surrogate(
     *,
     method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
 ) -> SklearnRegressorSurrogate:
     """Wrap an estimator in cross-validated grid or randomized model search.
 
@@ -1618,6 +1926,10 @@ def hyperparameter_search_surrogate(
         Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
         Both searches supply ``error_score="raise"`` and ``cv=5`` unless overridden.
         Random search also supplies ``n_iter=50`` and ``random_state=0`` unless overridden.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
 
     Returns
     -------
@@ -1643,6 +1955,9 @@ def hyperparameter_search_surrogate(
     selection. Increase it to explore more configurations. Neither guarantees a better
     fit or an exhaustive search. The zero random seed reproduces configuration choices
     for the same inputs.
+    ``search_options={"n_jobs": k}`` reaches the scikit-learn search unchanged, which then
+    fits its candidates in ``k`` processes. ``search_interval`` skips the search in
+    updates between searches.
 
     scikit-learn's own default ``error_score=nan`` records a failed candidate fit as a
     warning and keeps searching. The search then returns a fitted model even when a
@@ -1658,7 +1973,7 @@ def hyperparameter_search_surrogate(
     """
 
     return SklearnRegressorSurrogate(
-        _search_estimator(estimator, parameter_space, method, search_options)
+        _search_estimator(estimator, parameter_space, method, search_options), search_interval
     )
 
 
@@ -1668,6 +1983,7 @@ def _surrogate_with_optional_search(
     parameter_space: ParameterSpace | Literal["auto"] | None,
     search_method: Literal["grid", "random"],
     search_options: Mapping[str, object] | None,
+    search_interval: int | None,
 ) -> SklearnRegressorSurrogate:
     """Return a direct estimator adapter or its cross-validated search wrapper.
 
@@ -1685,6 +2001,9 @@ def _surrogate_with_optional_search(
         ``"random"``, because its ranges are continuous distributions.
     search_options : mapping or None
         Options for the search object.
+    search_interval : int or None
+        Updates per search of the adapter; see
+        :attr:`SklearnRegressorSurrogate.search_interval`.
 
     Returns
     -------
@@ -1699,18 +2018,21 @@ def _surrogate_with_optional_search(
     """
 
     if parameter_space is None:
-        return SklearnRegressorSurrogate(estimator)
+        return SklearnRegressorSurrogate(estimator, search_interval)
     if isinstance(parameter_space, str):
         if parameter_space != "auto":
             raise ValueError("parameter_space must be a mapping, 'auto', or None")
         if search_method != "random":
             raise ValueError("parameter_space='auto' requires search_method='random'")
-        return SklearnRegressorSurrogate(_AutoSearchRegressor(estimator, family, search_options))
+        return SklearnRegressorSurrogate(
+            _AutoSearchRegressor(estimator, family, search_options), search_interval
+        )
     return hyperparameter_search_surrogate(
         estimator,
         parameter_space,
         method=search_method,
         search_options=search_options,
+        search_interval=search_interval,
     )
 
 
@@ -1719,6 +2041,7 @@ def regression_tree_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a scikit-learn decision-tree regression surrogate.
@@ -1737,6 +2060,10 @@ def regression_tree_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``DecisionTreeRegressor``.
 
@@ -1769,6 +2096,7 @@ def regression_tree_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1777,6 +2105,7 @@ def ensemble_tree_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a random-forest ensemble regression surrogate.
@@ -1797,6 +2126,10 @@ def ensemble_tree_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
         ``n_estimators=100`` and ``random_state=0`` when supplied.
@@ -1833,6 +2166,7 @@ def ensemble_tree_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1841,6 +2175,7 @@ def kernel_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized random-feature kernel surrogate.
@@ -1868,6 +2203,10 @@ def kernel_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options of the kernel learner:
 
@@ -1923,6 +2262,7 @@ def kernel_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1931,6 +2271,7 @@ def svm_regression_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized support-vector regression surrogate.
@@ -1955,6 +2296,10 @@ def svm_regression_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
 
@@ -1993,6 +2338,7 @@ def svm_regression_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -2001,6 +2347,7 @@ def neural_network_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized multilayer-perceptron regression surrogate.
@@ -2027,6 +2374,10 @@ def neural_network_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``MLPRegressor``. Wrapper defaults are
         ``hidden_layer_sizes=(10,)``, ``activation="tanh"``, ``alpha=0.0``, ``solver="lbfgs"``,
@@ -2096,6 +2447,7 @@ def neural_network_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -2104,6 +2456,7 @@ def stepwise_linear_surrogate(
     p_enter: float = 0.05,
     p_remove: float = 0.10,
     upper: Literal["linear", "interactions"] = "interactions",
+    screening: Literal["refit", "projection"] = "refit",
 ) -> SklearnRegressorSurrogate:
     """Create a stepwise linear regression that selects terms by partial F-tests.
 
@@ -2120,17 +2473,24 @@ def stepwise_linear_surrogate(
     upper : {"linear", "interactions"}, default="interactions"
         Largest candidate model: every linear term, plus every pairwise product
         ``x_i * x_j`` with ``"interactions"``.
+    screening : {"refit", "projection"}, default="refit"
+        ``"refit"`` scores each candidate by its own least-squares fit. ``"projection"``
+        scores the candidates of a sweep from a QR factorization of the current model and
+        refits only the chosen move, whose refit p-value decides the step. Tradeoff: the
+        screened p-values differ by rounding, so a near tie can select another term; see
+        :class:`_StepwiseLinearRegressor`.
 
     Returns
     -------
     SklearnRegressorSurrogate
         Unfitted stepwise-linear adapter. Each entry of ``fitted_models`` reports its
-        ``selected_terms_``, ``term_names_``, ``coefficients_``, and ``steps_``.
+        ``selected_terms_``, ``term_names_``, ``coefficients_``, ``steps_``,
+        ``least_squares_fits_``, and ``screening_projections_``.
 
     Raises
     ------
     ValueError
-        If the thresholds or ``upper`` lie outside their domains.
+        If the thresholds, ``upper``, or ``screening`` lie outside their domains.
 
     Notes
     -----
@@ -2150,10 +2510,13 @@ def stepwise_linear_surrogate(
     A term is one column of the linear model, such as ``x1`` or ``x1:x2``. A partial
     F-test asks whether adding a term reduces the residual sum of squares more than
     noise alone would. Its p-value is the probability of that reduction under noise.
-    Each step costs a few small least-squares fits, so the selection is cheap.
+    Each sweep fits one least-squares model per candidate term with ``"refit"``. With
+    many candidates, ``"projection"`` replaces these fits by projections.
     """
 
-    _validate_stepwise_options(p_enter, p_remove, upper)
+    _validate_stepwise_options(p_enter, p_remove, upper, screening)
     return SklearnRegressorSurrogate(
-        _StepwiseLinearRegressor(p_enter=p_enter, p_remove=p_remove, upper=upper)
+        _StepwiseLinearRegressor(
+            p_enter=p_enter, p_remove=p_remove, upper=upper, screening=screening
+        )
     )
