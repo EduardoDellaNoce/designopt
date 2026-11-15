@@ -1229,8 +1229,10 @@ def _is_feasible(
     -----
     Checking box bounds first avoids calling a region model outside its declared domain.
     The retained row positions pair predicate results with the original candidates.
+    :meth:`Box.contains` gives the inclusive membership without the violation scores of
+    :meth:`Box.classify`, which this test does not use.
     """
-    inside = box.classify(candidates)[0]
+    inside = box.contains(candidates)
     if criterion is None:
         return inside
     if not np.any(inside):
