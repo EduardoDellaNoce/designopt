@@ -291,6 +291,74 @@ fn leanness_rejects_a_cut_whose_final_update_loses_a_protected_row() {
     assert_eq!(lean.residual_removals, 1);
 }
 
+/// Protects the reused-row cap: with `maximum_reused_samples`, consolidation keeps only the newest reused
+/// rows before each append, so the reused count stops growing and the trimming evidence starts with the
+/// newest earlier batches.
+#[test]
+fn reused_row_cap_keeps_the_newest_consolidation_rows() {
+    let domain = interval_domain();
+    let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
+    let region = PlanarRegion::new(domain.clone(), Vec::new())
+        .unwrap()
+        .with_evidence(array![[0.0], [1.0]].view())
+        .unwrap();
+    let options = ComponentSsoOptions {
+        number_samples: 6,
+        maximum_exploration_iterations: Some(0),
+        maximum_consolidation_iterations: Some(4),
+        reuse_previous_samples: true,
+        maximum_reused_samples: Some(8),
+        use_padding: false,
+        shape_consolidation: None,
+        retain_samples: true,
+        retain_trimming_samples: true,
+        ..ComponentSsoOptions::default()
+    };
+    // The first row of each batch is rejected, so every batch is trimmed and keeps its trimming evidence.
+    let mut evaluator = |samples: ArrayView2<'_, f64>| -> Result<DesignEvaluation> {
+        DesignEvaluation::new(
+            Array2::from_shape_fn(
+                (samples.nrows(), 1),
+                |(i, _)| {
+                    if i == 0 { 1.0 } else { -1.0 }
+                },
+            ),
+            Array2::zeros((samples.nrows(), 0)),
+        )
+    };
+    let result = optimize_components_seeded(
+        &mut evaluator,
+        &[Region::Planar(region)],
+        &domain,
+        &layout,
+        &options,
+        12,
+    )
+    .unwrap();
+    assert_eq!(result.n_iterations, 4);
+    assert_eq!(
+        result
+            .iterations
+            .iter()
+            .map(|record| record.reused_samples)
+            .collect::<Vec<_>>(),
+        vec![0, 6, 8, 8]
+    );
+    // The reused rows of the last iteration are the newest 8 evaluated rows of the earlier iterations.
+    let earlier: Vec<f64> = result.iterations[..3]
+        .iter()
+        .flat_map(|record| record.samples.as_ref().unwrap().column(0).to_vec())
+        .collect();
+    let data = result.iterations[3]
+        .trimming_data
+        .as_ref()
+        .expect("the last batch has rejected rows, so it is trimmed");
+    assert_eq!(
+        data.samples.column(0).to_vec()[..8],
+        earlier[earlier.len() - 8..]
+    );
+}
+
 /// Consolidation reuse and synthetic shape/padding augmentation add no model rows.
 #[test]
 fn workflow_reuse_and_auxiliary_rows_do_not_add_model_evaluations() {

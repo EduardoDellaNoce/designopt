@@ -175,6 +175,18 @@ class ComponentRegionBehavior(unittest.TestCase):
         np.testing.assert_array_equal(samples, before)
         self.assertIsInstance(result["candidate_regions"][0], CandidateRegion)
 
+    def test_reused_row_cap_keeps_only_the_newest_consolidation_rows(self) -> None:
+        """Protect the maximum_reused_samples key: the cap bounds the reused rows of each consolidation iteration."""
+        domain = DesignBox([0.0], [1.0])
+        layout = ComponentLayout([[0]], 1)
+        regions = initialize_component_regions(domain, domain, layout)
+        result = optimize_components(accepted_rows, regions, domain, layout, options={
+            "number_samples": 3, "maximum_exploration_iterations": 0,
+            "maximum_consolidation_iterations": 4, "shape_consolidation": None,
+            "use_padding": False, "reuse_previous_samples": True, "maximum_reused_samples": 4,
+        }, seed=4)
+        self.assertEqual([record["reused_samples"] for record in result["iterations"]], [0, 3, 4, 4])
+
     def test_model_and_progress_errors_keep_original_exception_and_traceback(self) -> None:
         """Native callback translation raises the same Python exception with its original callback frame."""
         domain = DesignBox([0.0], [1.0])

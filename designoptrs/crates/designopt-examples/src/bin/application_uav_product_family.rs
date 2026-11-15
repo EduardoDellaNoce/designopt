@@ -32,6 +32,11 @@
 //! any N. With one thread (the default), each progress line prints as it occurs. With more threads,
 //! the lines of one product or run print together when it ends, in product and run order, and the
 //! printed times include the wait for a processor.
+//!
+//! `--share-ga-assignments` lets the later GA runs of one component reuse the assignments that its
+//! earlier runs solved. The GA choices and costs stay the same, but the later runs do less work, so
+//! the step 6 run times no longer describe independent runs. It runs the GA runs in order on one thread,
+//! so it cannot be combined with `--threads` above 1.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -101,7 +106,8 @@ fn print_usage() {
   --metaheuristic-runs N         GA runs per component (5)
   --population-size N            GA population size (5)
   --generations N                GA generations (20)
-  --compensation                 run the solution-compensation study of step 4 (off)
+  --share-ga-assignments         reuse solved assignments across the GA runs of a component (off; one thread)
+  --compensation                run the solution-compensation study of step 4 (off)
   --compensation-seed-attempts N starts of each step 4 seed search (10 per searched coordinate)
   --compensation-evaluations N   allowance of each B-space search of step 4 (3000)
   --recovery-evaluations N       allowance of each full-design recovery of step 4 (1000)
@@ -193,6 +199,7 @@ fn arguments() -> Result<Arguments, Error> {
                 options.metaheuristic_population_size = parse(&flag, rest.next())?;
             }
             "--generations" => options.metaheuristic_generations = parse(&flag, rest.next())?,
+            "--share-ga-assignments" => options.share_metaheuristic_assignments = true,
             "--compensation" => options.use_compensation = true,
             "--compensation-seed-attempts" => {
                 options.compensation_seed_maximum_attempts = Some(parse(&flag, rest.next())?);
@@ -700,6 +707,11 @@ fn main() -> Result<(), Error> {
             "Step 6: ran the metaheuristic study in {:.1} s.",
             timer.elapsed().as_secs_f64()
         );
+        if options.share_metaheuristic_assignments {
+            println!(
+                "  The GA runs of each component shared solved assignments, so later runs are faster than independent runs."
+            );
+        }
         for ((component, record), exhaustive) in QuadrotorComponent::all()
             .iter()
             .zip(&study)

@@ -303,13 +303,26 @@ fn custom_scoring_changes_rankings_without_changing_requirement_labels() -> Resu
             good: GoodScorePolicy::WorstCase,
             ..DeficitScoringPolicy::default()
         },
-        &DeficitScoringPolicy::default(),
         Some(array![2.0, 1.0].view()),
-        None,
     )?;
     assert_eq!(labels.is_acceptable, array![true, true]);
     // Target named good scores divide nonpositive margins by their positive ranking weights.
     assert_eq!(labels.score, array![-0.25, -0.05]);
+    Ok(())
+}
+
+/// Protects the physical labels without a physical score. The first row has physical deficits whose
+/// default score overflows (the violation norm of two `f64::MAX` values). Labeling must still return
+/// the sign labels, because no output holds a physical score.
+#[test]
+fn physical_labels_need_no_representable_physical_score() -> Result<()> {
+    let evaluation = DesignEvaluation::new(
+        array![[-1.0], [-1.0], [-1.0]],
+        array![[f64::MAX, f64::MAX], [-1.0, f64::NEG_INFINITY], [0.0, -2.0]],
+    )?;
+    let labels = label_evaluation(&evaluation, RequirementSpace::Omega1)?;
+    assert_eq!(labels.is_physically_feasible, array![false, true, true]);
+    assert_eq!(labels.is_acceptable, array![false, true, true]);
     Ok(())
 }
 

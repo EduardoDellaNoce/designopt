@@ -749,12 +749,20 @@ fn candidate_cost(candidate: &FamilyOptimizationCandidate) -> f64 {
 /// The lazy exhaustive stream yields each assignment once, so it keeps no complete answers
 /// (`repeats_possible` is false). Explicit lists and the genetic search can repeat an assignment, so
 /// they keep the complete answer of each conclusive solve, and of each search miss when misses are reused.
+///
+/// `optimize_product_family_runs` serves several runs from one set of answers. Each run has its own
+/// summaries: `run` names the run that the answers serve now, and each conclusive answer remembers the
+/// last run whose summaries list it. A run that reuses an answer of an earlier run lists it once, so
+/// its summaries hold every conclusive assignment that the run requested, as an independent run would.
 struct AssignmentAnswers {
     repeats_possible: bool,
     reuse_search_misses: bool,
-    conclusive: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate>,
+    /// Complete conclusive answers, each with the last run whose summaries list it.
+    conclusive: BTreeMap<AssignmentScheme, (FamilyOptimizationCandidate, usize)>,
     missed: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate>,
-    /// Conclusive cost summaries in first-insertion order.
+    /// Zero-based run that the answers serve now. A single family call has only run 0.
+    run: usize,
+    /// Conclusive cost summaries of the current run in first-request order.
     results: Vec<AssignmentResult>,
 }
 
@@ -766,8 +774,15 @@ impl AssignmentAnswers {
             reuse_search_misses,
             conclusive: BTreeMap::new(),
             missed: BTreeMap::new(),
+            run: 0,
             results: Vec::new(),
         }
+    }
+
+    /// Serve the requests of run `run` from now on, with empty summaries. The stored answers stay.
+    fn start_run(&mut self, run: usize) {
+        self.run = run;
+        self.results.clear();
     }
 
     /// Return true when an earlier request of `assignment` left an answer to reuse.
@@ -777,11 +792,22 @@ impl AssignmentAnswers {
 
     /// Return the answer of an earlier request of `assignment` as a new entry with no new work, or None.
     /// The entry keeps the original solve counts in `cached_solve_diagnostics` and counts one cache hit.
-    fn reuse(&self, assignment: &AssignmentScheme) -> Option<FamilyOptimizationCandidate> {
-        let previous = self
-            .conclusive
-            .get(assignment)
-            .or_else(|| self.missed.get(assignment))?;
+    /// A conclusive answer that the current run has not listed yet joins its summaries.
+    fn reuse(&mut self, assignment: &AssignmentScheme) -> Option<FamilyOptimizationCandidate> {
+        let previous = match self.conclusive.get_mut(assignment) {
+            Some((candidate, listed)) => {
+                if *listed != self.run {
+                    *listed = self.run;
+                    self.results.push(AssignmentResult {
+                        assignment: assignment.clone(),
+                        cost: candidate.cost,
+                        status: candidate.outcome,
+                    });
+                }
+                &*candidate
+            }
+            None => self.missed.get(assignment)?,
+        };
         let mut reused = previous.clone();
         reused.cached_solve_diagnostics = Some(previous.diagnostics.clone());
         reused.diagnostics = FamilyDiagnostics {
@@ -805,7 +831,7 @@ impl AssignmentAnswers {
             });
             if self.repeats_possible {
                 self.conclusive
-                    .insert(assignment.clone(), candidate.clone());
+                    .insert(assignment.clone(), (candidate.clone(), self.run));
             }
         } else if self.repeats_possible && self.reuse_search_misses {
             self.missed.insert(assignment.clone(), candidate.clone());
@@ -955,10 +981,6 @@ pub fn optimize_product_family_with_execution<R: Rng>(
         variants,
         width,
     )?;
-    let started = Instant::now();
-    let physical = RefCell::new(constraint);
-    let mut result = new_family_result(options);
-    let mut memo = SearchMemo::default();
     // The lazy exhaustive stream yields each assignment once, so its solves never repeat. It keeps only
     // the summary of each conclusive answer, and the candidate list takes each solved candidate itself.
     // Explicit lists and the genetic search can repeat an assignment, so they keep complete answers.
@@ -968,6 +990,141 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             FamilyAssignmentSearch::Genetic(_)
         );
     let mut answers = AssignmentAnswers::new(repeats_possible, options.reuse_search_misses);
+    run_family_search(
+        &geometry,
+        variants,
+        assignments,
+        options,
+        rng,
+        &mut cost,
+        &RefCell::new(constraint),
+        &mut cancellation,
+        execution,
+        &mut answers,
+    )
+}
+
+/// Run several genetic family searches of one component in one call, and share their solved assignments.
+///
+/// Inputs: the geometry, the options, the cost, the physical constraint, the cancellation callback, and
+/// the execution collaborators of `optimize_product_family_with_execution`, one generator per run in
+/// `generators`, and an optional `run_started` callback. `run_started` receives the zero-based run index
+/// before each run starts, so a caller can report each run as it occurs.
+/// Output: one family result per run, in run order. A cancelled run ends the call, so the output then
+/// ends with that run. The search must be genetic, and `options.workers` must be one.
+///
+/// Each run is the genetic search of `optimize_product_family_with_execution` with its own generator, its
+/// own `evaluation_budget`, its own subset memo, and its own result. The memo of solved assignments is
+/// the one difference. One memo, created by this call, serves every run, so a run reuses the conclusive
+/// answers (and, with `reuse_search_misses`, the search misses) of every earlier run, as one run reuses
+/// its own answers. A reused answer counts as one cache hit and no new solve work, and it still joins the
+/// `assignment_results` of the run that requests it, so each run lists every conclusive assignment it
+/// requested. The memo lives only during this call, so no caller can pass it with other regions, costs,
+/// or options.
+///
+/// Theory and tradeoff: a solve of one assignment depends on the geometry, the cost, the constraint, and the
+/// options, which are fixed during the call. A deterministic solve therefore gives the same answer in every
+/// run, and the genetic decisions, the best designs, and the costs are those of independent runs. A solve that
+/// draws random numbers (differential evolution, a custom optimizer that draws, or drawing group searches)
+/// skips its draws on a reused answer. With `AssignmentStreams::Shared`, the later draws of that run then
+/// differ from an independent run. The work records of later runs show fewer solves, more cache hits, fewer
+/// `subset_results`, and a smaller `elapsed_seconds`, so the run times no longer describe independent runs.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Geometry, numerical controls, generators, callbacks, execution state, and progress are distinct inputs."
+)]
+pub fn optimize_product_family_runs<R: Rng>(
+    geometry: FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+    generators: &mut [R],
+    mut cost: impl FnMut(ArrayView1<'_, f64>, &AssignmentScheme) -> Result<f64>,
+    constraint: Option<&mut VariantConstraint<'_>>,
+    mut cancellation: Option<&mut dyn FnMut() -> bool>,
+    execution: &mut FamilyExecution<'_>,
+    mut run_started: Option<&mut dyn FnMut(usize)>,
+) -> Result<Vec<FamilyOptimizationResult>> {
+    options.validate()?;
+    if !options.workers.is_serial() {
+        return Err(DesignOptError::InvalidInput(
+            "shared family runs run in order on the calling thread, so workers must be one".into(),
+        ));
+    }
+    if !matches!(
+        options.assignment_search,
+        FamilyAssignmentSearch::Genetic(_)
+    ) {
+        return Err(DesignOptError::InvalidInput(
+            "shared family runs need the genetic assignment search".into(),
+        ));
+    }
+    let (variants, width) = geometry.dimensions()?;
+    if execution.common.common.constraint.is_some() {
+        return Err(DesignOptError::InvalidInput(
+            "set constraint_function on the family; common-design preparation inherits it".into(),
+        ));
+    }
+    validate_assignment_inputs(
+        None,
+        options,
+        &execution.prepared_assignments,
+        variants,
+        width,
+    )?;
+    let physical = RefCell::new(constraint);
+    // One memo of solved assignments for all runs. Each run starts with empty summaries.
+    let mut answers = AssignmentAnswers::new(true, options.reuse_search_misses);
+    let mut results = Vec::with_capacity(generators.len());
+    for (run, rng) in generators.iter_mut().enumerate() {
+        if let Some(callback) = run_started.as_mut() {
+            callback(run);
+        }
+        answers.start_run(run);
+        let result = run_family_search(
+            &geometry,
+            variants,
+            None,
+            options,
+            rng,
+            &mut cost,
+            &physical,
+            &mut cancellation,
+            execution,
+            &mut answers,
+        )?;
+        let cancelled = result.termination == FamilyTermination::Cancelled;
+        results.push(result);
+        if cancelled {
+            break;
+        }
+    }
+    Ok(results)
+}
+
+/// Run one family search with the stored answers `answers`, and return its result.
+///
+/// The caller validated the inputs; `variants` is the product count of `geometry`. The search requests
+/// assignments in the order of `options.assignment_search` (or the explicit `assignments`), serves each
+/// request from `answers` or a new solve, and keeps the cheapest verified candidate. The summaries of the
+/// result are those of the current run of `answers`.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Geometry, traversal, numerical controls, generator, callbacks, execution state, and answers are distinct inputs."
+)]
+fn run_family_search<R: Rng>(
+    geometry: &FamilyGeometry<'_>,
+    variants: usize,
+    assignments: Option<&[AssignmentScheme]>,
+    options: &FamilyOptimizationOptions,
+    rng: &mut R,
+    cost: &mut dyn FnMut(ArrayView1<'_, f64>, &AssignmentScheme) -> Result<f64>,
+    physical: &RefCell<Option<&mut VariantConstraint<'_>>>,
+    cancellation: &mut Option<&mut dyn FnMut() -> bool>,
+    execution: &mut FamilyExecution<'_>,
+    answers: &mut AssignmentAnswers,
+) -> Result<FamilyOptimizationResult> {
+    let started = Instant::now();
+    let mut result = new_family_result(options);
+    let mut memo = SearchMemo::default();
     let mut candidates = options.retain_candidates.then(Vec::new);
     let mut evaluate = |assignment: &AssignmentScheme,
                         rng: &mut R|
@@ -1002,13 +1159,13 @@ pub fn optimize_product_family_with_execution<R: Rng>(
                 }
             };
             let candidate = solve_assignment(
-                &geometry,
+                geometry,
                 assignment,
                 options,
                 &mut &mut *solve_rng,
-                &mut cost,
-                &physical,
-                &mut cancellation,
+                &mut *cost,
+                physical,
+                &mut *cancellation,
                 &mut memo,
                 execution,
             )?;
@@ -1143,7 +1300,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     result.stop_reason = stop_reason(result.termination);
     result.candidates = candidates;
     result.subset_results = memo.results();
-    result.assignment_results = answers.results;
+    result.assignment_results = std::mem::take(&mut answers.results);
     result.diagnostics.cache_entries =
         result.subset_results.len() + result.assignment_results.len();
     result.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();

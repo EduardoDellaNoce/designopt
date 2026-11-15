@@ -417,11 +417,13 @@ pub struct BoxSsoOptions {
     pub requirement_space: RequirementSpace,
     /// Performance ranking policy. Labels remain deficit-derived.
     pub performance_scoring: DeficitScoringPolicy,
-    /// Physical-feasibility ranking policy.
+    /// Physical-feasibility ranking policy. The run labels physical rows by deficit signs only and
+    /// keeps no physical score, so this policy changes no output of the run.
     pub physical_scoring: DeficitScoringPolicy,
     /// Positive finite scalar or per-performance-requirement ranking weights.
     pub performance_weights: Option<Array1<f64>>,
-    /// Positive finite scalar or per-physical-requirement ranking weights.
+    /// Positive finite scalar or per-physical-requirement ranking weights. `validate` checks them,
+    /// but the run keeps no physical score, so they change no output of the run.
     pub physical_weights: Option<Array1<f64>>,
     /// Base positive sample count per iteration.
     pub number_samples: usize,
@@ -846,9 +848,11 @@ pub struct LabelScorers<'a> {
     pub performance_good: Option<&'a mut dyn DeficitScore>,
     /// Rank finite violating performance rows. Rejection bypasses this callback.
     pub performance_bad: Option<&'a mut dyn DeficitScore>,
-    /// Rank satisfying physical rows. This does not change physical feasibility.
+    /// Rank satisfying physical rows in compensation scoring. This does not change physical feasibility.
+    /// Box and component labeling keep no physical score, so they never call it.
     pub physical_good: Option<&'a mut dyn DeficitScore>,
-    /// Rank finite violating physical rows. This does not change physical feasibility.
+    /// Rank finite violating physical rows in compensation scoring. This does not change physical feasibility.
+    /// Box and component labeling keep no physical score, so they never call it.
     pub physical_bad: Option<&'a mut dyn DeficitScore>,
 }
 

@@ -281,6 +281,7 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                     options.shape_samples_useful_consolidation = read(value)?
                 }
                 "reuse_previous_samples" => options.reuse_previous_samples = read(value)?,
+                "maximum_reused_samples" => options.maximum_reused_samples = read(value)?,
                 "retain_padding_samples" => options.retain_padding_samples = read(value)?,
                 "retain_shape_samples" => options.retain_shape_samples = read(value)?,
                 "retain_trimming_samples" => options.retain_trimming_samples = read(value)?,

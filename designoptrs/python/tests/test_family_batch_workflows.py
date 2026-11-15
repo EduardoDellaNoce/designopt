@@ -15,11 +15,13 @@ from numpy.typing import NDArray
 from designoptrs import (
     AssignmentScheme, BatchCaseLimits, CaseLimitsWarning, CandidateRegion, DesignBox, DesignEvaluation, assignment_schemes,
     descriptive_statistics, find_common_design, group_intervals, iter_assignment_schemes,
-    optimize_product_family, paired_difference_statistics, read_box_batch_cases,
+    optimize_product_family, optimize_product_family_runs, paired_difference_statistics, read_box_batch_cases,
     run_box_batch, write_batch_cases,
 )
 
-from designoptrs.contracts import BoxBatchCase, BoxSsoOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial
+from designoptrs.contracts import (
+    BoxBatchCase, BoxSsoOptions, FamilyOptimizationOptions, FamilyOptimizerReport, FamilyOptimizerRequest, FamilyTrial,
+)
 
 FloatArray = NDArray[np.float64]
 
@@ -88,6 +90,33 @@ class FamilyBatchBehavior(unittest.TestCase):
         for received in calls:
             received[:] = 99.0
         np.testing.assert_array_equal(design, before)
+
+    def test_shared_genetic_runs_keep_independent_results_and_solve_fewer_assignments(self) -> None:
+        """Protect optimize_product_family_runs: each run gives the independent result of its seed, with fewer solves."""
+        boxes = [DesignBox([0.0], [1.0]), DesignBox([0.5], [1.5]), DesignBox([0.8], [2.0])]
+
+        def cost(design: FloatArray, assignment: AssignmentScheme) -> float:
+            """Return the squared design norm plus one per group."""
+            return float(np.dot(design, design)) + assignment.number_of_groups
+
+        options: FamilyOptimizationOptions = {
+            "assignment_search": {"genetic": {"population_size": 3, "generations": 2, "tournament_size": 2}},
+            "continuous": {"method": "coordinate-poll", "maximum_iterations": 20},
+        }
+        independent = [optimize_product_family(cost, boxes=boxes, options=options, seed=seed) for seed in (3, 4)]
+        shared = optimize_product_family_runs(cost, seeds=[3, 4], boxes=boxes, options=options)
+        self.assertEqual(len(shared), 2)
+        for one, other in zip(independent, shared):
+            first, second = one["best"], other["best"]
+            assert first is not None and second is not None
+            self.assertEqual(first["assignment"].groups, second["assignment"].groups)
+            self.assertEqual(first["cost"], second["cost"])
+            self.assertEqual(
+                [(entry["assignment"].groups, entry["cost"]) for entry in one["assignment_results"]],
+                [(entry["assignment"].groups, entry["cost"]) for entry in other["assignment_results"]],
+            )
+        self.assertLess(shared[1]["diagnostics"]["assignment_evaluations"],
+                        independent[1]["diagnostics"]["assignment_evaluations"])
 
     def test_box_batch_uses_matched_random_starts_and_metrics_only_retention(self) -> None:
         """Equal cases receive equal first samples; metrics-only output keeps candidate geometry."""

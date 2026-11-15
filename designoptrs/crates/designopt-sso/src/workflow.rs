@@ -10,8 +10,9 @@ use crate::trimming::{
     trim_box_with_sync_measure, trimming_order_with,
 };
 use designopt_core::{
-    DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
-    box_relative_change, sample_box, score_deficits_with_callbacks,
+    DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator,
+    DesignOptError, Result, box_relative_change, label_deficits, sample_box,
+    score_deficits_with_callbacks,
 };
 use ndarray::{Array1, ArrayView1};
 use rand::{Rng, SeedableRng};
@@ -25,76 +26,57 @@ pub fn label_evaluation(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
 ) -> Result<DesignLabels> {
-    label_evaluation_with_policy(
-        evaluation,
-        space,
-        &DeficitScoringPolicy::default(),
-        &DeficitScoringPolicy::default(),
-        None,
-        None,
-    )
+    label_evaluation_with_policy(evaluation, space, &DeficitScoringPolicy::default(), None)
 }
 
-/// Label an evaluation using independent performance/physical ranking policies and optional positive weights.
+/// Label an evaluation and score its performance deficits with a ranking policy and optional positive weights.
 /// Return deficit-derived Boolean labels and performance scores. Ranking never overrides satisfaction.
+/// The physical deficits give only the physical-feasibility labels, so no physical policy or weight applies.
 pub fn label_evaluation_with_policy(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
     performance: &DeficitScoringPolicy,
-    physical: &DeficitScoringPolicy,
     performance_weights: Option<ArrayView1<'_, f64>>,
-    physical_weights: Option<ArrayView1<'_, f64>>,
 ) -> Result<DesignLabels> {
     label_evaluation_with_callbacks(
         evaluation,
         space,
         performance,
-        physical,
         performance_weights,
-        physical_weights,
-        &mut LabelScorers::default(),
+        None,
+        None,
     )
 }
 
-/// Label both deficit groups and apply optional mutable good and bad ranking callbacks.
-/// Numerical inputs follow `label_evaluation_with_policy`. Callbacks receive prepared rows and expanded positive weights.
+/// Label both deficit groups and rank the performance rows with optional mutable good and bad callbacks.
+///
+/// Inputs: the evaluation, the requirement space, the performance policy, optional finite positive
+/// performance weights (scalar or requirement width), and the optional performance callbacks. A callback
+/// receives prepared rows and the expanded positive weights, and returns one finite score per row.
+/// Output: the performance scores and the good-performance, physical-feasibility, acceptable, and useful labels.
 /// Scores may have either sign. Deficit signs alone determine all satisfaction and requirement-space labels.
 /// Explicit rejection rows bypass callbacks. Their scores remain positive infinity.
+///
+/// A physical score would rank physical rows, but no label and no output reads it. The physical
+/// labels therefore come from `designopt_core::label_deficits`: after the NaN check, a row is
+/// physically feasible when every physical deficit is nonpositive. Compensation scoring ranks
+/// physical rows, so `LabelScorers` keeps its physical callbacks there.
 pub fn label_evaluation_with_callbacks(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,
     performance: &DeficitScoringPolicy,
-    physical: &DeficitScoringPolicy,
     performance_weights: Option<ArrayView1<'_, f64>>,
-    physical_weights: Option<ArrayView1<'_, f64>>,
-    scorers: &mut LabelScorers<'_>,
+    performance_good: Option<&mut dyn DeficitScore>,
+    performance_bad: Option<&mut dyn DeficitScore>,
 ) -> Result<DesignLabels> {
     let (good, score) = score_deficits_with_callbacks(
         evaluation.performance_deficit().view(),
         performance_weights,
         performance,
-        scorers
-            .performance_good
-            .as_mut()
-            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
-        scorers
-            .performance_bad
-            .as_mut()
-            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
+        performance_good,
+        performance_bad,
     )?;
-    let (feasible, _) = score_deficits_with_callbacks(
-        evaluation.physical_feasibility_deficit().view(),
-        physical_weights,
-        physical,
-        scorers
-            .physical_good
-            .as_mut()
-            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
-        scorers
-            .physical_bad
-            .as_mut()
-            .map(|callback| &mut **callback as &mut dyn designopt_core::DeficitScore),
-    )?;
+    let feasible = label_deficits(evaluation.physical_feasibility_deficit().view())?;
     let mut acceptable = Array1::from_elem(good.len(), false);
     let mut useful = Array1::from_elem(good.len(), false);
     for index in 0..good.len() {
@@ -390,16 +372,20 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                 &evaluation,
                 options.requirement_space,
                 &options.performance_scoring,
-                &options.physical_scoring,
                 options
                     .performance_weights
                     .as_ref()
                     .map(|weights| weights.view()),
-                options
-                    .physical_weights
-                    .as_ref()
-                    .map(|weights| weights.view()),
-                &mut callbacks.scorers,
+                callbacks
+                    .scorers
+                    .performance_good
+                    .as_mut()
+                    .map(|callback| &mut **callback as &mut dyn DeficitScore),
+                callbacks
+                    .scorers
+                    .performance_bad
+                    .as_mut()
+                    .map(|callback| &mut **callback as &mut dyn DeficitScore),
             )?;
             let acceptable_count = labels.is_acceptable.iter().filter(|v| **v).count();
             let useful_count = labels.is_useful.iter().filter(|v| **v).count();

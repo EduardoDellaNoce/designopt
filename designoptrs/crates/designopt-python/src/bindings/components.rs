@@ -386,6 +386,9 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                 "reuse_previous_samples" => {
                     options.reuse_previous_samples = checked_extract(&value)?
                 }
+                "maximum_reused_samples" => {
+                    options.maximum_reused_samples = checked_extract(&value)?
+                }
                 "retain_padding_samples" => {
                     options.retain_padding_samples = checked_extract(&value)?
                 }

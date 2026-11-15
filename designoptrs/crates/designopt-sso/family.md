@@ -284,6 +284,21 @@ Only differential evolution, a custom optimizer, and component group searches dr
 Sequential quadratic programming and coordinate polling draw nothing, so both choices give the same result for them.
 For a drawing method, the per-assignment streams give other seeded results than the shared stream.
 
+## Repeated genetic runs with shared solved assignments
+
+`optimize_product_family_runs` runs one genetic family search per supplied generator, in order, in one call.
+Each run has its own generator, budget, subset memo, and result, as an independent call has.
+The memo of solved assignments is shared: the call creates it, and every run reuses the conclusive answers of earlier runs.
+A reused answer counts one cache hit and no solve work, and it still joins `assignment_results` of the run that requests it.
+The memo never leaves the call, so no caller can pass it with other regions, costs, or options.
+`run_started` receives each run index before the run starts, so progress can print as it occurs.
+A cancelled run ends the call. The search must be genetic, and `workers` must be one.
+
+A deterministic solve gives the same answer in every run, so the genetic decisions, best designs, and costs equal those of independent runs.
+A solve that draws random numbers skips its draws on a reused answer, so with `Shared` streams the later draws of that run differ.
+Later runs report fewer solves, more cache hits, fewer `subset_results`, and a smaller `elapsed_seconds`.
+Their run times therefore do not describe independent runs. Use separate calls to measure the run-time distribution.
+
 ## Parallel box-family traversal
 
 `optimize_box_product_family_parallel` runs the exhaustive traversal of one box-family component

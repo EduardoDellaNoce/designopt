@@ -442,6 +442,24 @@ pub fn trim_components_with_strategies(
     ordering: Option<&mut dyn BoxOrdering>,
     strategies: &mut ComponentTrimmingStrategies<'_>,
 ) -> Result<ComponentStrategyOutcome> {
+    trim_components_measured(input, options, rng, ordering, strategies, true)
+}
+
+/// Run `trim_components_with_strategies`, and measure the selected regions only when `measure_selected` is true.
+///
+/// With `measure_selected` false, the outcome holds no component measures and the result no `measure`,
+/// and no measure request or unavailable measure enters the work, the status, or `geometry_status`.
+/// The caller then owns the measure: the component run measures these regions later only when it needs them.
+/// The proposal box of each region is still computed here, as the measure would compute it, so the
+/// stored planar optima that later updates reuse stay the same, and so do all later boxes and draws.
+pub(crate) fn trim_components_measured(
+    input: ComponentTrimmingInput<'_>,
+    options: &ComponentTrimmingOptions,
+    rng: &mut impl RngCore,
+    ordering: Option<&mut dyn BoxOrdering>,
+    strategies: &mut ComponentTrimmingStrategies<'_>,
+    measure_selected: bool,
+) -> Result<ComponentStrategyOutcome> {
     let native_timings_available = strategies.trimmer.is_none();
     validate_input(input, options)?;
     let exclude = input.acceptable.mapv(|value| !value);
@@ -568,22 +586,35 @@ pub fn trim_components_with_strategies(
         )
         .map_err(public_error)?;
     }
-    let measured = (|| {
-        let values = selected
+    let (component_measures, measure) = if measure_selected {
+        let measured = (|| {
+            let values = selected
+                .regions
+                .iter()
+                .map(|region| tracker.measure(region, false))
+                .collect::<ComponentStrategyResult<Vec<_>>>()?;
+            let summary = summarize_measures(&values, input, &selected.inside, None)?;
+            Ok::<_, ComponentStrategyError>((values, summary.weighted))
+        })();
+        match measured {
+            Ok((values, weighted)) => (Some(values), Some(weighted)),
+            Err(ComponentStrategyError::Callback(error)) => return Err(error),
+            Err(ComponentStrategyError::GeometryUnavailable(status)) => {
+                tracker.note(status);
+                (None, None)
+            }
+        }
+    } else {
+        // A defined region computes its proposal box at the start of its measure. That box also stores
+        // the planar optima that the next update reuses, so it is computed here although no measure runs.
+        for region in selected
             .regions
             .iter()
-            .map(|region| tracker.measure(region, false))
-            .collect::<ComponentStrategyResult<Vec<_>>>()?;
-        let summary = summarize_measures(&values, input, &selected.inside, None)?;
-        Ok::<_, ComponentStrategyError>((values, summary.weighted))
-    })();
-    let (component_measures, measure) = match measured {
-        Ok((values, weighted)) => (Some(values), Some(weighted)),
-        Err(ComponentStrategyError::Callback(error)) => return Err(error),
-        Err(ComponentStrategyError::GeometryUnavailable(status)) => {
-            tracker.note(status);
-            (None, None)
+            .filter(|region| region.measure_is_defined())
+        {
+            region.sampling_box();
         }
+        (None, None)
     };
     let counts = Counts::new(input, &selected.inside, &selected.inside, &selected.inside);
     let status = if tracker.proposal_unavailable || tracker.validation_unavailable {

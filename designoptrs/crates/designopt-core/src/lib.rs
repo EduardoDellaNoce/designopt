@@ -408,6 +408,32 @@ pub fn sample_box(bounds: &DesignBox, count: usize, rng: &mut impl Rng) -> Resul
     Ok(samples)
 }
 
+/// Label deficit rows by their signs alone, without a score.
+///
+/// Input: a deficit matrix with one row per design and one column per requirement. Deficits must not
+/// contain NaN; every other value, also an infinity, is accepted. Output: one label per row. A row is
+/// true when every deficit of the row is nonpositive. Negative infinity disables a requirement, and
+/// positive infinity rejects the row. An empty row is true.
+///
+/// The labels equal the labels of `score_deficits`, `score_deficits_with_policy`, and
+/// `score_deficits_with_callbacks`, because those labels also depend on the deficit signs only.
+/// Weights, score policies, and score callbacks change the scores, never the labels, so this
+/// function takes none of them. It also computes no logarithm, exponential, or norm. Use it when
+/// a caller needs the labels and would drop the scores.
+pub fn label_deficits(deficits: ArrayView2<'_, f64>) -> Result<Array1<bool>> {
+    if deficits.iter().any(|value| value.is_nan()) {
+        return Err(DesignOptError::InvalidInput(
+            "deficits must not contain NaN".into(),
+        ));
+    }
+    Ok(Array1::from_iter(
+        deficits
+            .rows()
+            .into_iter()
+            .map(|row| row.iter().all(|value| *value <= 0.0)),
+    ))
+}
+
 /// Label deficit rows and return one default score per row.
 ///
 /// Deficits must not contain NaN. Optional weights are positive finite scalars or requirement-width vectors.
