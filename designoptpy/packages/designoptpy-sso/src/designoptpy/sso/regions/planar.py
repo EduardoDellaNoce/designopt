@@ -129,6 +129,10 @@ class PlanarCut(ImmutableArrayRecord):
     anchor: FloatArray
     inward_normal: FloatArray
     normalization: FloatArray
+    # The checked quotient inward_normal / normalization. Construction computes it once, so
+    # each half-space test reads it instead of dividing again. Equality ignores it, because
+    # the three fields above determine it.
+    _direction: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -138,7 +142,8 @@ class PlanarCut(ImmutableArrayRecord):
         The method reads ``anchor``, ``inward_normal``, and ``normalization`` from the cut.
         All are equal-width nonempty finite vectors, the normal is nonzero, and every
         normalization entry is positive. The scaled normal must remain finite and nonzero, so
-        the half-space direction remains representable in double precision.
+        the half-space direction remains representable in double precision. The method keeps
+        this checked quotient as the read-only :attr:`direction`.
 
         Returns
         -------
@@ -164,17 +169,23 @@ class PlanarCut(ImmutableArrayRecord):
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "inward_normal", normal)
         object.__setattr__(self, "normalization", normalization)
+        object.__setattr__(self, "_direction", direction)
         ImmutableArrayRecord.__post_init__(self)
 
     @classmethod
     def _from_checked(
-        cls, anchor: FloatArray, inward_normal: FloatArray, normalization: FloatArray
+        cls,
+        anchor: FloatArray,
+        inward_normal: FloatArray,
+        normalization: FloatArray,
+        direction: FloatArray,
     ) -> PlanarCut:
         """Return a cut from read-only vectors that already passed the checks of the constructor.
 
-        Proposal generation builds many cuts at once and checks them together (see
-        :func:`planar_trimming_candidates`). This path skips the per-cut checks and copies; each
-        field holds the numbers that the constructor would store.
+        Proposal generation and growth build many cuts at once and check them together (see
+        :func:`planar_trimming_candidates` and :meth:`PlanarRegion.expanded`). This path skips
+        the per-cut checks and copies; each field holds the numbers that the constructor would
+        store.
 
         Parameters
         ----------
@@ -183,6 +194,8 @@ class PlanarCut(ImmutableArrayRecord):
         normalization : FloatArray
             Read-only finite vector of positive entries, such that
             ``inward_normal / normalization`` is finite and nonzero.
+        direction : FloatArray
+            Read-only vector equal, bit for bit, to ``inward_normal / normalization``.
 
         Returns
         -------
@@ -193,6 +206,7 @@ class PlanarCut(ImmutableArrayRecord):
         object.__setattr__(cut, "anchor", anchor)
         object.__setattr__(cut, "inward_normal", inward_normal)
         object.__setattr__(cut, "normalization", normalization)
+        object.__setattr__(cut, "_direction", direction)
         return cut
 
     @property
@@ -205,10 +219,11 @@ class PlanarCut(ImmutableArrayRecord):
         -------
         FloatArray
             Finite, nonzero ``inward_normal / normalization`` pointing toward the
-            retained half-space. Construction checks this ratio.
+            retained half-space. Construction checks this ratio and computes it once, so
+            every call returns the same read-only array.
         """
 
-        return self.inward_normal / self.normalization
+        return self._direction
 
     @property
     def threshold(self) -> float:
@@ -2388,32 +2403,34 @@ def planar_trimming_candidates(
     if not (
         np.all(np.isfinite(raw))
         and np.all(np.isfinite(anchors))
-        and np.all(np.isfinite(normals / scale))
+        and np.all(np.isfinite(coefficients))
     ):
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
         )
     # Check all cuts at once with the rules of the PlanarCut constructor, then store read-only
-    # rows of the checked arrays instead of validating and copying every cut again.
+    # rows of the checked arrays instead of validating and copying every cut again. The cut
+    # directions are the coefficients of the projection pass: the same quotient, computed once.
     if not np.all(np.any(normals != 0.0, axis=1)):
         raise ValueError("inward_normal must be nonzero")
-    with np.errstate(over="ignore", under="ignore"):
-        cut_directions = normals / scale
-    if not np.all(np.isfinite(cut_directions)) or not np.all(np.any(cut_directions != 0.0, axis=1)):
+    if not np.all(np.any(coefficients != 0.0, axis=1)):
         raise ValueError(
             "planar cut direction inward_normal / normalization is outside the floating-point range"
         )
     anchors = read_only_array(anchors, dtype=np.float64)
     normals = read_only_array(normals, dtype=np.float64)
     normalization = read_only_array(scale, dtype=np.float64)
+    cut_directions = read_only_array(coefficients, dtype=np.float64)
     cuts = tuple(
-        PlanarCut._from_checked(anchor, normal, normalization)
-        for anchor, normal in zip(anchors, normals, strict=True)
+        PlanarCut._from_checked(anchor, normal, normalization, direction)
+        for anchor, normal, direction in zip(anchors, normals, cut_directions, strict=True)
     )
     # Most shifted distances follow from the first pass. Rows near a decision boundary use
     # the installed membership test, so the shortcut cannot change a removal label.
     try:
-        removal = _shifted_plane_masks(raw, remove, cuts, points, membership_tolerance)
+        removal = _shifted_plane_masks(
+            raw, remove, anchors, cut_directions, cuts, points, membership_tolerance
+        )
     except GeometryUnavailableError as error:
         raise TrimmingGeometryUnavailableError(
             "planar trimming arithmetic is outside the floating-point range"
@@ -2424,6 +2441,8 @@ def planar_trimming_candidates(
 def _shifted_plane_masks(
     first_distance: FloatArray,
     first_anchor: FloatArray,
+    anchors: FloatArray,
+    coefficients: FloatArray,
     cuts: Sequence[PlanarCut],
     points: FloatArray,
     tolerance: float | None,
@@ -2436,8 +2455,11 @@ def _shifted_plane_masks(
         Raw projections of ``points`` onto planes through ``first_anchor``.
     first_anchor : FloatArray, shape (dimension,)
         Common anchor of the first projection pass.
+    anchors, coefficients : FloatArray, shape (n_cuts, dimension)
+        Anchor and direction of each shifted plane: the rows of ``cut.anchor`` and
+        ``cut.direction`` for ``cuts``. The directions are the coefficients of the first pass.
     cuts : sequence of PlanarCut
-        Shifted planes with the same coefficients as the first pass.
+        The shifted planes as cuts, for the direct membership test of uncertain rows.
     points : FloatArray, shape (n_samples, dimension)
         Finite query rows in double precision.
     tolerance : float or None
@@ -2463,8 +2485,6 @@ def _shifted_plane_masks(
     Nonfinite bounds use a full pass. The shortcut changes work only; it cannot declare an
     uncertain label.
     """
-    coefficients = np.stack([cut.direction for cut in cuts])
-    anchors = np.stack([cut.anchor for cut in cuts])
     with np.errstate(over="ignore", invalid="ignore"):
         shift = anchors - first_anchor
         reach = np.max(np.abs(first_anchor - points), axis=0) + np.abs(shift)

@@ -239,3 +239,8 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `PlanarCut.direction` returns one read-only array that construction computes once.
+  Before, each access divided `inward_normal` by `normalization` and returned a new writable array.
+  The values are the same. Membership queries, trimming proposals, and growth read the direction of every cut in every call,
+  so they no longer divide and allocate again. A caller that needs a writable array copies it.
