@@ -450,10 +450,12 @@ Planar pruning:
   The retained cuts are the same in exact arithmetic. Rounding can keep a cut that lies within rounding of redundancy, so seeded runs can differ; the default keeps the reference path.
 - `redundancy_proof="screened"` (default) decides most of these tests with two block-diagonal programs.
   A screen first bounds every untested cut over the domain and the cuts that a witness keeps; a bound of at least the threshold plus twice the margin removes the cut in any test order.
-  One joint program then bounds each remaining test. Its point keeps a cut, and before the first removal its bound can remove one; each other test solves its own program.
+  Without a witnessed cut the screen bounds are the closed-form box minima, so the screen calls no solver.
+  One joint program then bounds each remaining test. Its point keeps a cut, and its bound can remove one.
+  After a removal, the bound of each later test of the program is recomputed from its multipliers of the remaining cuts. Each test that no bound decides solves its own program.
   Weak duality turns the solver multipliers into lower bounds that solver error can weaken but not make wrong.
 - `redundancy_proof="per-cut"` solves one program for each test, in input order.
-  The two proofs keep the same cuts unless a solver misses a minimum by more than the margin.
+  The two proofs keep the same cuts unless a solver misses a minimum by more than the margin, or a program of the per-cut proof fails on a test that a proven bound decides.
   In a component search of the drone family example (10+10 iterations, 300 samples), the screened proof needed about 0.6 times as many solver calls, with identical regions.
 - The equal-normal grouping looks up each unit normal in a dictionary of the retained normals, so the cheap rule costs one pass over the cuts.
 

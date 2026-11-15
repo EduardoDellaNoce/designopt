@@ -251,3 +251,14 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The default keeps the earlier results. Tradeoff: the retained cuts are the same in exact arithmetic, but a cut within rounding of redundancy
   can stay where a linear program would remove it, so cut counts, evidence, and seeded later iterations can differ at rounding level.
   Measured (growth plus one detailed check, median): 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms; 30 cuts in 3 coordinates, 25 to 18 ms.
+- The screened planar redundancy proof (`redundancy_proof="screened"`, the default) recomputes the weak-duality bound of each later test
+  of a joint program after a removal, from the solver multipliers of the cuts that remain. Before, each later test that its point did not keep
+  solved its own linear program. The recomputed bound is again a proven lower bound, and it removes a cut only at the threshold plus twice the margin,
+  so the retained cuts stay the same unless a solver misses a minimum by more than the margin, the agreement condition of the screened proof.
+  Result-signal change: a cut whose own program fails is now removed when its recomputed bound proves it redundant; before, the failed program kept it,
+  so later growth can differ in that case.
+  Measured: 60 needed and 20 implied cuts in 3 coordinates without witnesses, 21 to 1 solver calls and 87 to 42 ms per proof.
+- The screen of the screened proof uses the closed-form box minima when no cut has a witness, for example in the first detailed check after growth,
+  and calls no solver. The bounds are the same values.
+  Result-signal change: a solver failure on this program, which made every screen bound unavailable, can no longer occur.
+  Such a failure is not expected for a program with only box bounds.

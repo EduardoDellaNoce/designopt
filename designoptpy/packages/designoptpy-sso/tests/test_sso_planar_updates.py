@@ -1,10 +1,11 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Protect planar shape policies, coordinate bounds, and exact removal labels.
+"""Protect planar shape policies, coordinate bounds, exact removal labels, and redundancy proofs.
 
 The tests use finite double-precision geometry and compare public membership with proposed
-removal labels. They also compare reused coordinate bounds with independently rebuilt regions.
+removal labels. They also compare reused coordinate bounds with independently rebuilt regions,
+and the cuts and solver work of the redundancy proofs with a reference proof.
 """
 
 from __future__ import annotations
@@ -16,7 +17,13 @@ import pytest
 from scipy.optimize import linprog
 
 from designoptpy.core.geometry import Box
-from designoptpy.sso import PlanarCut, PlanarRegion, RegionDefinition, planar_trimming_candidates
+from designoptpy.sso import (
+    PlanarCut,
+    PlanarRegion,
+    RegionDefinition,
+    planar_trimming_candidates,
+    prune_planar_cuts,
+)
 from designoptpy.sso.regions.base import TrimmingGeometryUnavailableError
 
 
@@ -374,8 +381,8 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
             The result of :func:`scipy.optimize.linprog`.
         """
         constraints = kwargs.get("A_ub")
-        rows.append(0 if constraints is None else int(constraints.shape[0]))  # type: ignore[attr-defined]
-        return solver(*args, **kwargs)  # type: ignore[arg-type]
+        rows.append(0 if constraints is None else int(constraints.shape[0]))
+        return solver(*args, **kwargs)
 
     retained: dict[bool, np.ndarray] = {}
     solver_rows: dict[bool, int] = {}
@@ -394,3 +401,68 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     np.testing.assert_array_equal(retained[True], retained[False])
     assert solver_rows[True] == 8
     assert solver_rows[False] > solver_rows[True]
+
+
+def test_screened_proof_removes_implied_candidates_without_one_program_each(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove many candidates that other candidates imply with one joint program.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its calls, and restores it after the test.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Sixty cuts tangent to a sphere of radius 0.4 around the center of the unit cube need every
+    cut. Twenty farther cuts, at distance 0.47, lie beyond the polytope, so the near cuts imply
+    them. No cut has a witness. The screen then has no constraint row, so its bounds are the
+    closed-form box minima and it calls no solver. One joint program bounds every test. After
+    the first removal, the bound of each later far cut, recomputed from its multipliers of the
+    remaining cuts, still proves it redundant. So one solver call decides all twenty removals,
+    and the per-cut proof keeps the same cuts.
+
+    Regression: Prevents a return to one linear program per implied candidate after the first
+    removal of a block, and to a solver call for a screen without witnessed cuts.
+    """
+    rng = np.random.default_rng(63)
+    directions = rng.normal(size=(80, 3))
+    directions /= np.linalg.norm(directions, axis=1, keepdims=True)
+    radii = np.r_[np.full(60, 0.4), np.full(20, 0.47)]
+    cuts = [
+        PlanarCut(0.5 + radius * row, -row, np.ones(3))
+        for radius, row in zip(radii, directions, strict=True)
+    ]
+    cuts = [cuts[index] for index in rng.permutation(len(cuts))]
+    bounds = Box(np.zeros(3), np.ones(3))
+    per_cut, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="per-cut")
+    calls: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Count one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        calls.append(1)
+        return solver(*args, **kwargs)
+
+    monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+    screened, _ = prune_planar_cuts(cuts, bounds, redundancy_proof="screened")
+    assert [id(cut) for cut in screened] == [id(cut) for cut in per_cut]
+    assert len(screened) == 60
+    assert len(calls) == 1

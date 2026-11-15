@@ -285,8 +285,9 @@ def prune_planar_cuts(
         linear program for each cut without a witness, in input order. ``"screened"`` decides
         most cuts with block-diagonal programs and weak-duality bounds and solves only the
         remaining tests one by one (see :func:`_screened_proof`). Both give the same cuts
-        unless a solver misses a minimum by more than ``redundancy_margin``; ``"screened"``
-        needs far fewer solver calls when many cuts lack a witness.
+        unless a solver misses a minimum by more than ``redundancy_margin`` or fails on a
+        test that a proven bound decides; ``"screened"`` needs far fewer solver calls when
+        many cuts lack a witness.
 
     Returns
     -------
@@ -551,12 +552,57 @@ def _per_cut_proof(
     return keep, proofs
 
 
+def _weak_duality_bound(
+    objective: FloatArray,
+    block_rows: FloatArray,
+    block_thresholds: FloatArray,
+    multipliers: FloatArray,
+) -> float:
+    """Return a guaranteed lower bound of ``objective @ u`` over the unit box and some cuts.
+
+    Parameters
+    ----------
+    objective : ndarray of shape (d,)
+        Unit row ``g`` of the objective cut.
+    block_rows, block_thresholds : ndarray
+        Rows ``G`` and thresholds ``h`` of the constraint cuts ``G @ u >= h``, with shapes
+        ``(n_rows, d)`` and ``(n_rows,)``. ``n_rows`` can be zero.
+    multipliers : ndarray of shape (n_rows,)
+        Nonnegative multipliers ``y``, one per constraint row.
+
+    Returns
+    -------
+    float
+        A value that is at most the minimum of ``g @ u`` over ``0 <= u <= 1`` and
+        ``G @ u >= h``, also in floating-point arithmetic. Without rows it is the box minimum
+        ``sum(min(g, 0))`` less its rounding allowance.
+
+    Notes
+    -----
+    For multipliers ``y >= 0`` and every feasible ``u``,
+    ``g @ u = (g - y @ G) @ u + y @ G @ u >= sum(min(g - y @ G, 0)) + y @ h``, because
+    ``0 <= u <= 1``. The right side is a lower bound for any ``y >= 0`` (weak duality); at
+    exact optimal multipliers it equals the minimum (strong duality). Solver multipliers
+    therefore give a bound that solver error can weaken but not make wrong. The function
+    subtracts a rounding allowance of ``(n_rows + d + 2) * eps`` times the sum of the
+    magnitudes of the terms, so the bound also holds in floating-point arithmetic.
+    """
+    reduced = objective - multipliers @ block_rows
+    magnitude = (
+        multipliers @ np.abs(block_thresholds)
+        + np.sum(np.abs(objective))
+        + np.sum(multipliers @ np.abs(block_rows))
+    )
+    allowance = (block_rows.shape[0] + objective.size + 2) * np.finfo(float).eps * magnitude
+    return float(multipliers @ block_thresholds + np.sum(np.minimum(reduced, 0.0)) - allowance)
+
+
 def _block_program_bounds(
     rows: FloatArray,
     thresholds: FloatArray,
     objectives: Sequence[int],
     masks: Sequence[BoolArray],
-) -> tuple[FloatArray, FloatArray, FloatArray | None]:
+) -> tuple[FloatArray, FloatArray, FloatArray | None, list[FloatArray] | None]:
     """Bound several cut projections with one block-diagonal linear program.
 
     Block ``b`` minimizes ``rows[objectives[b]] @ u`` over the unit box and the cuts selected by
@@ -575,59 +621,56 @@ def _block_program_bounds(
     Returns
     -------
     bounds : ndarray
-        Guaranteed lower bound of each block minimum; ``-inf`` when the solver fails.
+        Guaranteed lower bound of each block minimum (:func:`_weak_duality_bound`); ``-inf``
+        when the solver fails.
     values : ndarray
-        Objective of each block at the solver point; ``inf`` when the solver fails.
+        Objective of each block at its point; ``inf`` when the solver fails.
     points : ndarray of shape (n_blocks, d) or None
-        Solver point of each block; ``None`` when the solver fails.
+        Minimizing point of each block; ``None`` when the solver fails.
+    multipliers : list of ndarray or None
+        Nonnegative multipliers of each block, one per row of ``rows[masks[b]]`` in that
+        order; ``None`` when the solver fails.
 
     Notes
     -----
-    For multipliers ``y >= 0`` of the rows ``G @ u >= h`` of one block and every feasible ``u``
-    of that block, ``g @ u = (g - y @ G) @ u + y @ G @ u >= sum(min(g - y @ G, 0)) + y @ h``,
-    because ``0 <= u <= 1``. The right side is a lower bound for any ``y >= 0`` (weak duality);
-    at exact optimal multipliers it equals the minimum (strong duality). The solver
-    multipliers therefore give a bound that solver error can weaken but not make wrong. The
-    function subtracts a rounding allowance of ``(n_rows + d + 2) * eps`` times the sum of the
-    magnitudes of the terms, so the bound also holds in floating-point arithmetic.
+    Each block extracts its rows once, for the program and for its bound. When no block has a
+    constraint row, every block minimum is the box minimum: ``u_j = 1`` where the objective
+    entry is negative and ``u_j = 0`` otherwise. The function then uses this closed form and
+    calls no solver, so this case cannot fail. The bounds are the same values that the
+    solver multipliers give, because without rows a bound does not read the solver result.
     """
     count, dimension = len(objectives), rows.shape[1]
     objective_rows = rows[list(objectives)]
-    blocks = [-rows[mask] for mask in masks]
-    total_rows = sum(block.shape[0] for block in blocks)
-    result = linprog(
-        objective_rows.reshape(-1),
-        A_ub=block_diag([coo_array(block) for block in blocks], format="csr")
-        if total_rows
-        else None,
-        b_ub=np.concatenate([-thresholds[mask] for mask in masks]) if total_rows else None,
-        bounds=(0.0, 1.0),
-        method="highs",
-    )
-    if not result.success:
-        return np.full(count, -np.inf), np.full(count, np.inf), None
-    points = np.asarray(result.x, dtype=float).reshape(count, dimension)
-    values = np.sum(objective_rows * points, axis=1)
-    multipliers = (
-        np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
-        if total_rows
-        else np.empty(0)
-    )
-    bounds = np.empty(count)
-    first = 0
-    for block, (objective, mask) in enumerate(zip(objective_rows, masks, strict=True)):
-        block_rows, block_thresholds = rows[mask], thresholds[mask]
-        y = multipliers[first : first + block_rows.shape[0]]
-        first += block_rows.shape[0]
-        reduced = objective - y @ block_rows
-        magnitude = (
-            y @ np.abs(block_thresholds)
-            + np.sum(np.abs(objective))
-            + np.sum(y @ np.abs(block_rows))
+    block_rows = [rows[mask] for mask in masks]
+    block_thresholds = [thresholds[mask] for mask in masks]
+    if not any(block.shape[0] for block in block_rows):
+        points = np.asarray(objective_rows < 0.0, dtype=float)
+        multipliers = [np.empty(0) for _ in range(count)]
+    else:
+        result = linprog(
+            objective_rows.reshape(-1),
+            A_ub=block_diag([coo_array(-block) for block in block_rows], format="csr"),
+            b_ub=np.concatenate([-block for block in block_thresholds]),
+            bounds=(0.0, 1.0),
+            method="highs",
         )
-        allowance = (block_rows.shape[0] + dimension + 2) * np.finfo(float).eps * magnitude
-        bounds[block] = y @ block_thresholds + np.sum(np.minimum(reduced, 0.0)) - allowance
-    return bounds, values, points
+        if not result.success:
+            return np.full(count, -np.inf), np.full(count, np.inf), None, None
+        points = np.asarray(result.x, dtype=float).reshape(count, dimension)
+        solver_multipliers = np.maximum(-np.asarray(result.ineqlin.marginals, dtype=float), 0.0)
+        ends = np.cumsum([block.shape[0] for block in block_rows])
+        multipliers = np.split(solver_multipliers, ends[:-1])
+    values = np.sum(objective_rows * points, axis=1)
+    bounds = np.array(
+        [
+            _weak_duality_bound(objective, block, block_threshold, y)
+            for objective, block, block_threshold, y in zip(
+                objective_rows, block_rows, block_thresholds, multipliers, strict=True
+            )
+        ],
+        dtype=float,
+    )
+    return bounds, values, points, multipliers
 
 
 def _screened_proof(
@@ -665,27 +708,31 @@ def _screened_proof(
        and ``K`` (:func:`_block_program_bounds`). The region of each test lies inside that
        region, because ``K`` is never removed. A bound of at least the threshold plus
        ``2 * margin`` therefore proves the candidate redundant for every test order. Such a cut
-       never bounds the region of another test, so these cuts leave at once.
+       never bounds the region of another test, so these cuts leave at once. When ``K`` is
+       empty, the bounds are the closed-form box minima and no solver runs.
     3. Joint bounds. For the remaining candidates, in input order and in blocks of at most
        :data:`_MAXIMUM_BLOCK_ROWS` constraint rows, one block program solves the test of each
-       candidate with the cuts kept at the start of the block. It gives a point and a lower
-       bound per test.
+       candidate with the cuts kept at the start of the block. It gives a point, a lower
+       bound, and multipliers per test.
     4. Tests, in input order. A point strictly beyond its cut keeps the cut, because a later
-       removal only enlarges the region of the test; the point becomes the witness. Before the
-       first removal in a block, a lower bound of at least the threshold plus ``2 * margin``
-       removes the cut. A removal makes the later bounds of the block out of date, because they
-       used the removed cut. Every other test solves its own program, as the per-cut proof
-       does.
+       removal only enlarges the region of the test; the point becomes the witness. A lower
+       bound of at least the threshold plus ``2 * margin`` removes the cut. A removal makes the
+       stored bounds of the later tests of the block out of date, because their multipliers
+       can weight the removed cut. After a removal, each later bound is therefore recomputed
+       from its multipliers of the cuts that remain (:func:`_weak_duality_bound`). That is
+       again a lower bound of its test, now over the enlarged region. Every test that its
+       bound does not decide solves its own program, as the per-cut proof does.
 
     Agreement with the per-cut proof: a removal here needs a proven minimum of at least the
     threshold plus ``2 * margin``, and the per-cut proof removes at a computed minimum of at
     least the threshold plus ``margin``. A keep by a point needs a minimum below the threshold,
     and the per-cut proof keeps below the threshold plus ``margin``. The decisions
     can therefore differ only when a program misses its minimum by more than ``margin``, the
-    error that the margin is chosen to exceed. The witnesses can differ, but a witness only
-    keeps a cut that its program also keeps. As in the per-cut proof, a cut that has no other
-    kept cut at its turn stays: only the last cut can meet this case, when every earlier cut
-    left.
+    error that the margin is chosen to exceed, or when a program of the per-cut proof fails:
+    the per-cut proof then keeps the cut, and a proven bound here can remove it. The
+    witnesses can differ, but a witness only keeps a cut that its program also keeps. As in
+    the per-cut proof, a cut that has no other kept cut at its turn stays: only the last cut
+    can meet this case, when every earlier cut left.
     """
     count = rows.shape[0]
     keep = np.ones(count, dtype=bool)
@@ -706,7 +753,9 @@ def _screened_proof(
         per_block = max(1, _MAXIMUM_BLOCK_ROWS // max(1, int(np.count_nonzero(decided))))
         for start in range(0, len(candidates), per_block):
             block = candidates[start : start + per_block]
-            lower_bounds, _, _ = _block_program_bounds(
+            # Without a witnessed cut the screen has no rows, and its bounds are the closed-form
+            # box minima: the screen then calls no solver.
+            lower_bounds, _, _, _ = _block_program_bounds(
                 rows, thresholds, block, [decided] * len(block)
             )
             screened.extend(
@@ -728,8 +777,11 @@ def _screened_proof(
             mask = keep.copy()
             mask[index] = False
             masks.append(mask)
+        multipliers: list[FloatArray] | None = None
         if len(block) >= 2:
-            lower_bounds, values, points = _block_program_bounds(rows, thresholds, block, masks)
+            lower_bounds, values, points, multipliers = _block_program_bounds(
+                rows, thresholds, block, masks
+            )
         else:
             lower_bounds, values, points = np.full(1, -np.inf), np.full(1, np.inf), None
         removed_in_block = False
@@ -744,7 +796,15 @@ def _screened_proof(
                 # proof removes a cut whose minimum equals its threshold.
                 proofs[index] = points[offset]
                 continue
-            if not removed_in_block and lower_bounds[offset] - thresholds[index] >= 2.0 * margin:
+            bound = float(lower_bounds[offset])
+            if removed_in_block and multipliers is not None:
+                # A removal made the stored bound out of date: it can weight a removed cut.
+                # The multipliers of the cuts that remain still bound the enlarged test.
+                remaining = keep[masks[offset]]
+                bound = _weak_duality_bound(
+                    rows[index], rows[others], thresholds[others], multipliers[offset][remaining]
+                )
+            if bound - thresholds[index] >= 2.0 * margin:
                 keep[index] = False
                 removed_in_block = True
                 continue
