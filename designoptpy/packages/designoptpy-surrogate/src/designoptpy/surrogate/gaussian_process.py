@@ -1959,15 +1959,15 @@ class GaussianProcessSurrogate:
         Notes
         -----
         A posterior prediction uses the fitted training observations.
-        Cross-covariance and its Cholesky solution each contain one value per pair.
-        Native kernels also retain a Boolean mask for extreme-distance recovery.
+        Cross-covariance and its whitened form ``L^-1 k(x)'`` each contain one value per
+        pair. Native kernels also retain a Boolean mask for extreme-distance recovery.
         Callable kernels need a square query covariance block for their prior diagonal.
         The block size depends only on the training-row count and the kernel type.
         """
 
         float_bytes = np.dtype(np.float64).itemsize
         block_elements = _PREDICTION_BLOCK_BYTES // float_bytes
-        # Cross-covariance and its Cholesky solution coexist while computing variance.
+        # Cross-covariance and its whitened form coexist while computing variance.
         # Callable kernels also need a square self-covariance block
         # to obtain the prior diagonal through the public matrix interface.
         pair_bytes = 2 * float_bytes
@@ -2873,6 +2873,11 @@ class GaussianProcessSurrogate:
         ``w = (K + sigma**2 * I)^-1 (y - H @ beta)``, and
         ``latent_variance(x) = k(x, x) - k(x) @ (K + sigma**2 * I)^-1 @ k(x)``.
 
+        With the lower Cholesky factor ``L`` of ``K + sigma**2 * I``, the subtracted
+        quadratic form equals ``v' v`` with ``v = L^-1 k(x)'``. The method computes ``v``
+        with one forward triangular solve, so the subtracted term is a sum of squares and
+        cannot be negative. A variance that rounding makes negative is clipped to 0.
+
         Response variance adds ``sigma**2``. The method processes exact query blocks to
         bound temporary matrices. Native kernels have the prior variance
         ``signal_standard_deviation**2``; custom kernels supply their diagonal.
@@ -2929,11 +2934,11 @@ class GaussianProcessSurrogate:
         -----
         Behavior. The method returns the means of :meth:`predict` bit for bit, because it
         evaluates the same mean expression on the same query blocks. It skips the variance
-        step: the Cholesky solve, the prior variance, and the square root.
+        step: the triangular solve, the prior variance, and the square root.
 
         Cost. For ``n`` training rows and ``q`` query rows, the mean of one output costs
         about ``q * n * n_dimensions`` operations for the kernel and ``q * n`` for the
-        weighted sum. The skipped variance step costs about ``2 * q * n**2`` operations.
+        weighted sum. The skipped variance step costs about ``q * n**2`` operations.
         The saving therefore grows with the training-row count.
 
         Limits. The method does not evaluate the prior diagonal of a callable kernel, so it
@@ -3006,7 +3011,6 @@ class GaussianProcessSurrogate:
         query = (x - self._x_mean) / self._x_scale
         for column, output in enumerate(selected):
             fit = self._output_fits[output]
-            factor = (fit.cholesky_factor, True)
             chunk_rows = self._prediction_chunk_rows(train.shape[0], fit.kernel)
             for start in range(0, query.shape[0], chunk_rows):
                 stop = min(start + chunk_rows, query.shape[0])
@@ -3028,16 +3032,23 @@ class GaussianProcessSurrogate:
                     )
                 if deviation is not None:
                     with np.errstate(over="ignore", invalid="ignore"):
-                        solved = cho_solve(factor, cross_covariance.T, check_finite=False)
+                        # One forward solve whitens the cross-covariance: v = L^-1 k(x)'.
+                        # Then k(x) C^-1 k(x)' = v' v, a sum of squares.
+                        whitened = solve_triangular(
+                            fit.cholesky_factor,
+                            cross_covariance.T,
+                            lower=True,
+                            check_finite=False,
+                        )
                         variance = np.maximum(
                             _prior_variance(query_block, fit)
-                            - np.einsum("ij,ji->i", cross_covariance, solved),
+                            - np.einsum("ij,ij->j", whitened, whitened),
                             0.0,
                         )
                     if uncertainty_kind == "response":
                         variance += fit.noise_standard_deviation**2
                     deviation[start:stop, column] = np.sqrt(variance)
-                    del solved
+                    del whitened
                 del cross_covariance
         return Prediction(mean, deviation, uncertainty_kind)
 

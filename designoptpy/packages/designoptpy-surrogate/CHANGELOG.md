@@ -194,3 +194,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   does not use. Now a two-class fit evaluates its kernel once per query, and `decision_function` no longer raises for
   non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
   instead of 542 ms.
+- Result-signal change: `GaussianProcessSurrogate.predict` computes the posterior variance with one forward triangular
+  solve, `v = L^-1 k(x)'`, and `latent_variance = k(x, x) - v' v`, with the lower Cholesky factor `L` of
+  `K + sigma**2 * I`. Before, a Cholesky solve (a forward and a backward triangular solve) computed `C^-1 k(x)'` and
+  contracted it with `k(x)`. The means do not change. The standard deviations change within the rounding error that the
+  computation already has: about 1e-12 relative for a well-conditioned covariance, but up to a few percent for a small
+  posterior variance of an ill-conditioned covariance, where `k(x, x) - v' v` cancels. Against a 40-digit reference, both
+  forms have errors of the same size: the largest variance error was 3.9e-8 (two solves) and 4.5e-8 (one solve) at the
+  covariance condition number 3e13, and 1.0e-13 and 7.4e-14 at 7e5. Seeded learning runs whose acquisitions compare
+  nearly equal uncertainties can choose other designs. Reason: the one-solve form is the textbook algorithm, its
+  subtracted term is a sum of squares, and it halves the triangular-solve work. The variance step of 2,000 query rows
+  takes 0.95 ms instead of 1.35 ms with 100 training rows, 5.3 ms instead of 8.9 ms with 400, and 21 ms instead of 40 ms
+  with 1,000.

@@ -159,6 +159,8 @@ response_variance  = latent_variance(x) + s2
 ```
 
 Here `K` is the training covariance matrix, `k(x)` holds the covariances to the training designs, and `s2` is the noise variance.
+Prediction computes the subtracted term as `v' v` with `v = inv(L) @ k(x)'`, where `L` is the lower Cholesky factor of `K + s2 * I`.
+One forward triangular solve gives `v`, and the term is a sum of squares, so it cannot be negative.
 A native kernel is `sf**2` times its correlation, where `sf` is the fitted signal standard deviation.
 For every covariance setting, generalized least squares (GLS) gives the trend coefficients `beta` that maximize the likelihood; the fit inserts them, which is a profile likelihood.
 The `"zero"` basis has no coefficients, so its prior mean is zero in response units. Responses are never centered, so no hidden intercept enters.
@@ -190,7 +192,7 @@ Latent and response uncertainty:
 Mean-only prediction:
 
 - `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` returns the means of `predict` bit for bit, with `standard_deviation=None`.
-  It skips the variance step, which costs about `2 * n_query * n_train**2` operations per output.
+  It skips the variance step, which costs about `n_query * n_train**2` operations per output.
   The mean alone costs about `n_query * n_train * n_dimensions`.
 - Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
   These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
