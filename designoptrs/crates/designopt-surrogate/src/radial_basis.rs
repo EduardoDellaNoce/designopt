@@ -1,7 +1,7 @@
 //! Radial basis interpolation and smoothing with optional polynomial tails.
 
 use crate::gaussian_process::{location_scale, transform};
-use crate::kernel_ridge::{direct_squared_distance, stable_distance};
+use crate::kernel_ridge::{checked_cholesky_solve, direct_squared_distance, stable_distance};
 use crate::linalg::{PREDICTION_BLOCK_ROWS, array, dense, least_squares, predict_in_blocks};
 use crate::protocol::{unfitted, validate_query};
 use crate::regression::linear_features;
@@ -124,6 +124,15 @@ impl TrainableModel for RadialBasisSurrogate {
     /// Fit radial smoothing with diagonal penalty `smoothing / relative_weight`.
     /// Zero-weight observations are omitted from the radial system but remain in the retained data.
     /// This is weighted radial smoothing, not kernel ridge regression with an interchangeable parameter scale.
+    ///
+    /// The `(n+p)`-square system is solved by singular value decomposition (SVD), which also gives its numerical
+    /// rank; a rank below `n+p` is an error. A Gaussian or inverse multiquadric basis without a tail gives a
+    /// symmetric positive-definite system. It first tries a checked Cholesky solve, which is accepted only when a
+    /// checked-inverse certificate proves that the SVD would report full rank. The system rank and every error stay
+    /// as with the SVD; the coefficients differ by rounding. In a release measurement, well-conditioned systems
+    /// (200 to 800 Gaussian centers in five to eight variables) fit 5 to 7 times faster. Ill-conditioned systems,
+    /// such as dense Gaussian centers in two variables, use the SVD after one extra Cholesky factorization (about 13
+    /// percent more time at 100 centers). A system that passes the pivot screen but fails the certificate also pays the inverse.
     fn fit_weighted(
         &mut self,
         samples: ArrayView2<'_, f64>,
@@ -180,7 +189,22 @@ impl TrainableModel for RadialBasisSurrogate {
         let mut b = DMatrix::zeros(n + p, active_y.ncols());
         b.view_mut((0, 0), (n, active_y.ncols()))
             .copy_from(&dense(active_y.view()));
-        let (coefficients, rank) = least_squares(&a, &b, None)?;
+        // Gaussian and inverse multiquadric bases are positive definite, so without a tail the system is
+        // symmetric positive definite. A checked Cholesky solve replaces the SVD only when its certificate
+        // proves that the SVD would report full rank. Every other system, and every uncertain one, uses the SVD.
+        let certified = if p == 0
+            && matches!(
+                self.options.basis,
+                RadialBasis::Gaussian | RadialBasis::InverseMultiquadric
+            ) {
+            checked_cholesky_solve(&a, &b)
+        } else {
+            None
+        };
+        let (coefficients, rank) = match certified {
+            Some(coefficients) => (coefficients, n),
+            None => least_squares(&a, &b, None)?,
+        };
         if rank != n + p {
             return Err(DesignOptError::Numerical(format!(
                 "radial basis system is singular (rank {rank}, size {}); remove repeated centers, revise the tail, or add smoothing",

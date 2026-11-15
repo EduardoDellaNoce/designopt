@@ -4,7 +4,10 @@
 //! Membership can change more than once along a ray. Sampled probes can miss narrow or earlier crossings.
 
 use crate::learning::retain_novel;
-use crate::{CandidateRequest, CandidateSelection, CandidateStrategy, Prediction, novel_rows};
+use crate::{
+    CandidateRequest, CandidateSelection, CandidateStrategy, Prediction, RegionalSamplingMode,
+    novel_rows,
+};
 use designopt_core::{
     DesignBox, DesignOptError, DistanceMetric, PreparedDistanceMetric, RaySearchStrategy, Result,
 };
@@ -12,15 +15,10 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, RngCore, seq::SliceRandom};
 use std::time::Instant;
 
-/// Return the target default random-pool or ray count for a positive design width.
+/// Return the default random-pool candidate count for a positive design width.
 /// The count is `min(1_000_000, floor(53_687_091 / (3*d+8)))`. Explicit counts can exceed it.
-///
-/// Prediction cost: a random pool predicts each candidate once. A two-ray sampler that uses this count as
-/// its ray count predicts up to `2 * (2 * maximum_line_search_iterations + 2)` rows per ray for both
-/// directions, plus the final candidate rows: up to two per ray in boundary mode and one per ray in
-/// exploration mode. With the default 20 iterations this is up to 86 predicted rows per ray, so a default
-/// two-ray call can predict up to 86 times as many rows as a default pool. An explicit smaller ray count
-/// gives a cheaper search with fewer boundary or chord points for the maximin choice.
+/// A random pool predicts each candidate once, so this count is also the predicted-row budget of one
+/// default pool. The two-ray samplers size their default ray count to the same budget ([`default_ray_count`]).
 pub fn default_candidate_count(dimension: usize) -> Result<usize> {
     let denominator = dimension
         .checked_mul(3)
@@ -46,6 +44,54 @@ pub(crate) fn resolve_candidate_count(count: Option<usize>, dimension: usize) ->
     }
 }
 
+/// Predicted rows per ray that size the default ray count of [`sample_limit_line_search`].
+///
+/// The value is `1 + 2 * (2 * 20 + 1) + 2`: one start row for both directions, the first probe and up to
+/// 20 probe and 20 refinement rows per direction with the default options, and two final boundary
+/// candidates. It is the largest number of rows that one ray predicts with the default options.
+pub const LIMIT_RAY_PREDICTION_ROWS: usize = 85;
+
+/// Predicted rows per ray that size the default ray count of [`sample_exploration_line_search`].
+///
+/// The value is the limit bound minus one, because exploration predicts one chord point per ray instead of
+/// two boundary candidates. It is the largest number of rows that one ray predicts with the default options.
+pub const EXPLORATION_RAY_PREDICTION_ROWS: usize = 84;
+
+/// Return the default ray count of a two-ray sampler for a positive design width.
+///
+/// Input: the design width `d` and the sampler mode. Output: `max(1, floor(default_candidate_count(d) / r))`,
+/// with `r` = [`LIMIT_RAY_PREDICTION_ROWS`] (85) for limit sampling and [`EXPLORATION_RAY_PREDICTION_ROWS`] (84)
+/// for exploration. This is 11,764 limit rays and 11,904 exploration rays for `d <= 15`. A zero width is an
+/// input error, as in [`default_candidate_count`].
+///
+/// Theory: one ray predicts up to `r` rows with the default 20 line-search iterations, so a default call
+/// predicts about as many rows as one default random pool. More rays give more boundary or chord points for
+/// the maximin choice, but no ray count guarantees that a sampled crossing is found. The count does not
+/// depend on `maximum_line_search_iterations`: a larger allowance makes each ray more expensive, so pass an
+/// explicit ray count to keep the budget.
+pub fn default_ray_count(dimension: usize, mode: RegionalSamplingMode) -> Result<usize> {
+    let rows_per_ray = match mode {
+        RegionalSamplingMode::Limit => LIMIT_RAY_PREDICTION_ROWS,
+        RegionalSamplingMode::Exploration => EXPLORATION_RAY_PREDICTION_ROWS,
+    };
+    Ok((default_candidate_count(dimension)? / rows_per_ray).max(1))
+}
+
+/// Resolve an omitted ray count with [`default_ray_count`]. Reject explicit zero and preserve every positive explicit count.
+fn resolve_ray_count(
+    count: Option<usize>,
+    dimension: usize,
+    mode: RegionalSamplingMode,
+) -> Result<usize> {
+    match count {
+        Some(0) => Err(DesignOptError::InvalidInput(
+            "candidate count must be positive".into(),
+        )),
+        Some(count) => Ok(count),
+        None => default_ray_count(dimension, mode),
+    }
+}
+
 /// Selected response column and scalar region limits. An absent limit leaves that side unspecified.
 /// Limit sampling interprets absent sides as unbounded. Exploration needs at least one supplied side.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -55,13 +101,14 @@ pub struct SamplingTarget {
     pub upper: Option<f64>,
 }
 
-/// Controls for both ray directions. An omitted separate ray count uses the dimension-based default.
+/// Controls for both ray directions. An omitted separate ray count uses [`default_ray_count`].
 #[derive(Debug, Clone)]
 pub struct LineSearchSamplingOptions {
     pub vector_norm: f64,
     /// Each direction permits this many initial probing iterations and this many binary refinements.
-    /// One ray therefore predicts up to `2 * maximum_line_search_iterations + 2` rows per direction:
-    /// the start, the first probe, the probe iterations, and the refinements.
+    /// One ray therefore predicts up to `2 * maximum_line_search_iterations + 1` rows per direction
+    /// (the first probe, the probe iterations, and the refinements), plus its start row, which both
+    /// directions share.
     pub maximum_line_search_iterations: usize,
     pub first_search: RaySearchStrategy,
     /// Optional positive absolute step-width tolerance. `None` keeps the full refinement allowance.
@@ -165,6 +212,8 @@ pub enum SamplingRayTermination {
 }
 
 /// One vectorized predictor query during ray search. Row indices refer to the original ray batch.
+/// The `Initial` query predicts each distinct ray start once for both directions. Its row indices name the
+/// first ray of each start. It is the first entry of the positive history; the negative history has none.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SamplingRayIteration {
     pub phase: SamplingRayPhase,
@@ -205,7 +254,8 @@ pub struct TwoRaySamplingEvidence {
     pub chord_fractions: Option<Array1<f64>>,
 }
 
-/// Actual prediction work and optional proposal evidence. Counts include both ray searches and final candidate classification.
+/// Actual prediction work and optional proposal evidence. Counts include the shared start prediction, both ray
+/// searches, and final candidate classification. They count each distinct ray start once.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct LineSearchSamplingDiagnostics {
     pub predictor_calls: usize,
@@ -324,9 +374,11 @@ impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
 /// Search both bounded directions for predicted interval crossings and select a novel endpoint near either response limit.
 /// Apply an expanding dimensionless cutoff, then maximize distance to the nearest retained training design.
 /// If no endpoint meets the maximum cutoff, return the closest finite endpoint and report that fallback separately.
-/// No uncertainty is required. Predictor counts include every queried row, including duplicate ray starts.
-/// Each ray predicts up to `2 * (2 * maximum_line_search_iterations + 2) + 2` rows, 86 with the default options.
-/// An omitted ray count uses `default_candidate_count`; pass a smaller count for a cheaper search.
+/// No uncertainty is required. Predictor counts include every queried row. Rays that start from the same
+/// training observation share one start prediction, so a repeated start is predicted once.
+/// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 2` rows, 85 with the default options.
+/// An omitted ray count uses `default_ray_count` with limit mode: 11,764 rays for up to 15 design variables,
+/// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
 pub fn sample_limit_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -335,7 +387,11 @@ pub fn sample_limit_line_search(
     callbacks: Option<&mut RaySamplingCallbacks<'_>>,
     rng: &mut dyn RngCore,
 ) -> Result<LineSearchSamplingResult> {
-    let ray_count = resolve_candidate_count(ray_count.into(), request.bounds.dimension())?;
+    let ray_count = resolve_ray_count(
+        ray_count.into(),
+        request.bounds.dimension(),
+        RegionalSamplingMode::Limit,
+    )?;
     sample_rays(request, target, ray_count, options, callbacks, rng, false)
 }
 
@@ -348,8 +404,10 @@ pub fn sample_limit_line_search(
 /// If no novel point belongs to the region, choose its largest signed regional margin and label the fallback.
 /// Two limits include their boundaries. Only an upper limit selects values above it; only a lower limit selects values below it.
 /// Selected membership describes the prediction, not the unevaluated physical truth.
-/// Each ray predicts up to `2 * (2 * maximum_line_search_iterations + 2) + 1` rows, 85 with the default options.
-/// An omitted ray count uses `default_candidate_count`; pass a smaller count for a cheaper search.
+/// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 1` rows, 84 with the default options.
+/// Rays that start from the same training observation share one start prediction.
+/// An omitted ray count uses `default_ray_count` with exploration mode: 11,904 rays for up to 15 design variables,
+/// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
 pub fn sample_exploration_line_search(
     request: &CandidateRequest<'_>,
     target: &SamplingTarget,
@@ -358,7 +416,11 @@ pub fn sample_exploration_line_search(
     callbacks: Option<&mut RaySamplingCallbacks<'_>>,
     rng: &mut dyn RngCore,
 ) -> Result<LineSearchSamplingResult> {
-    let ray_count = resolve_candidate_count(ray_count.into(), request.bounds.dimension())?;
+    let ray_count = resolve_ray_count(
+        ray_count.into(),
+        request.bounds.dimension(),
+        RegionalSamplingMode::Exploration,
+    )?;
     sample_rays(request, target, ray_count, options, callbacks, rng, true)
 }
 
@@ -448,25 +510,59 @@ fn sample_rays(
         }),
     };
     let directions = normalize_directions(raw, starts.dim(), options.vector_norm)?;
+    let negative_directions = directions.mapv(|v| -v);
+    // Check the box steps of both directions before the first prediction.
+    let positive_maximum = box_ray_steps(&starts, &directions, request.bounds)?;
+    let negative_maximum = box_ray_steps(&starts, &negative_directions, request.bounds)?;
     let mut predictor = SamplingPredictor {
         request,
         target,
         calls: 0,
         rows: 0,
     };
-    let positive = search_rays(
+    // Both directions start at the same rows, and rays drawn with replacement repeat training starts.
+    // Predict each distinct start once (at step zero) and give its membership to every ray from that start.
+    let (first_rays, start_of_ray) = distinct_starts(&indices, available.len());
+    let start_rows = ray_points(
+        &starts,
+        &directions,
+        &first_rays,
+        &Array1::zeros(first_rays.len()),
+        request.bounds,
+    )?;
+    let start_states = predictor
+        .predict(start_rows.view())?
+        .mapv(|value| membership(value, target, exploration));
+    let initial = Array1::from_shape_fn(ray_count, |ray| start_states[start_of_ray[ray]]);
+    let mut positive = search_rays(
         &mut predictor,
         &starts,
         &directions,
+        positive_maximum,
+        &initial,
         request.bounds,
         options,
         exploration,
     )?;
-    let negative_directions = directions.mapv(|v| -v);
+    if let Some(history) = &mut positive.history {
+        // The shared start query belongs to the history once, before the first positive probe.
+        history.insert(
+            0,
+            SamplingRayIteration {
+                phase: SamplingRayPhase::Initial,
+                steps: Array1::zeros(first_rays.len()),
+                ray_indices: first_rays,
+                designs: start_rows,
+                membership: start_states,
+            },
+        );
+    }
     let negative = search_rays(
         &mut predictor,
         &starts,
         &negative_directions,
+        negative_maximum,
+        &initial,
         request.bounds,
         options,
         exploration,
@@ -645,18 +741,48 @@ pub(crate) fn predicted_means(
     Ok(mean.column(0).to_owned())
 }
 
+/// Return the first ray of each distinct start and, for each ray, the position of its start in that list.
+///
+/// Inputs: the start index of every ray, each below `available`. Output: `(first_rays, start_of_ray)`.
+/// `first_rays` lists, in ray order, the first ray that uses each distinct start index.
+/// Ray `i` starts at the start of ray `first_rays[start_of_ray[i]]`.
+fn distinct_starts(indices: &[usize], available: usize) -> (Vec<usize>, Vec<usize>) {
+    let mut position = vec![None; available];
+    let mut first_rays = Vec::new();
+    let start_of_ray = indices
+        .iter()
+        .enumerate()
+        .map(|(ray, &index)| {
+            *position[index].get_or_insert_with(|| {
+                first_rays.push(ray);
+                first_rays.len() - 1
+            })
+        })
+        .collect();
+    (first_rays, start_of_ray)
+}
+
 /// Search a batch of bounded rays by initial bracketing and binary refinement, retaining the initial-state endpoint.
+///
+/// Inputs: the ray starts and normalized directions, the box step `maximum` of each ray, and the predicted
+/// membership `initial` of each start. The caller predicts the starts once for both directions, so this
+/// search queries only probe and refinement steps, and its history holds only those queries.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the ray batch, its shared start states, and the search controls explicit."
+)]
 fn search_rays(
     predictor: &mut SamplingPredictor<'_, '_>,
     starts: &Array2<f64>,
     directions: &Array2<f64>,
+    maximum: Array1<f64>,
+    initial: &Array1<bool>,
     bounds: &DesignBox,
     options: &LineSearchSamplingOptions,
     exploration: bool,
 ) -> Result<SamplingRayResult> {
     let count = starts.nrows();
     let indices: Vec<usize> = (0..count).collect();
-    let maximum = box_ray_steps(starts, directions, bounds)?;
     let mut history = options.retain_history.then(Vec::new);
     let mut query = |rows: &[usize], steps: &Array1<f64>, phase| -> Result<Array1<bool>> {
         let designs = ray_points(starts, directions, rows, steps, bounds)?;
@@ -674,7 +800,6 @@ fn search_rays(
         }
         Ok(states)
     };
-    let initial = query(&indices, &Array1::zeros(count), SamplingRayPhase::Initial)?;
     let mut low = Array1::zeros(count);
     let mut high = maximum.mapv(|maximum| match options.first_search {
         RaySearchStrategy::Bracketing => {
@@ -766,7 +891,7 @@ fn search_rays(
     }
     let changed = (0..count).map(|i| found[i].then_some(high[i])).collect();
     Ok(SamplingRayResult {
-        initial_membership: initial,
+        initial_membership: initial.clone(),
         same_state_steps: low,
         changed_state_steps: changed,
         box_boundary_steps: maximum,

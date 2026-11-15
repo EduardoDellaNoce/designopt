@@ -86,6 +86,7 @@ fn optimal_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<OptimalSa
 impl PyScheduledSelector {
     /// Configure native random, two-ray line-search, or optimal acquisition sampling for future scheduled limit/exploration requests.
     /// Random and line search use dimension-based counts when omitted. Optimal keeps its separate trial-count default ten.
+    /// An omitted ray count is the default pool count divided by 85 (limit) or 84 (exploration) rows per ray, at least one.
     /// Inputs use owned-copy callback protocols. Native numerical validation and actual work evidence remain with each selected algorithm.
     #[new]
     #[pyo3(signature=(method="random", *, candidate_count=None, ray_count=None, options=None, sampler=None, start_selector=None, direction_sampler=None, acquisition=None, optimizer=None))]

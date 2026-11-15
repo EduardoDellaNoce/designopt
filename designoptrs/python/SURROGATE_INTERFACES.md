@@ -51,7 +51,9 @@ Prediction counts measure actual request-model calls and rows, separately from p
 Uncertainty and distance strategies preserve their existing native candidate rules.
 Scheduled top-down learning issues per-output combined limits, upper-first split limits, and interval/exterior exploration requests.
 Its default split cadence is three. Supplemental exploration is disabled by default.
-Omitted scheduled pool/ray counts use `min(1_000_000, floor(53_687_091/(3*d+8)))` for positive dimension d.
+Omitted scheduled pool counts use `default_candidate_count(d)`, which is `min(1_000_000, floor(53_687_091/(3*d+8)))` for positive dimension d.
+Omitted two-ray counts use `max(1, floor(default_candidate_count(d) / r))` with `r = 85` for limit and `r = 84` for exploration rays.
+That is 11,764 limit rays and 11,904 exploration rays for `d <= 15`, about the predicted rows of one default pool.
 General plain strategy records and explicit classifier options retain their stated 1,000-row defaults.
 Every request sees the same pre-round model and ledger. Joint novelty and budget filtering happen in the native workflow.
 Default limit acquisition requires predictive uncertainty.
@@ -368,7 +370,7 @@ Both selectors receive the same original pre-round counted native request, targe
 The native scheduler preserves combined/split/exterior request order and joint novelty handling.
 
 Random configurations retain native regional growth, distance ranking, and tolerance-cutoff fallbacks.
-Omitted random candidate and two-ray counts use the dimension rule above.
+Omitted random candidate and two-ray counts use the dimension rules above.
 Positive explicit counts remain authoritative. Two-ray selection preserves native bracketing.
 Optimal configurations use native ten-start controls and explicit nonconvergence policy.
 Each algorithm returns its complete existing sampler evidence inside the workflow selection record.
@@ -1775,6 +1777,10 @@ Limit sampling uses an inclusive interval with missing sides unbounded.
 Exploration with two supplied sides uses an inclusive interval.
 One-sided random and two-ray exploration uses the strict exterior of the supplied limit.
 Two-ray search probes both directions. It can miss narrow or earlier crossings.
+An omitted `ray_count` uses `max(1, floor(default_candidate_count(d) / 85))` limit rays or the same rule with 84 for exploration.
+A default call then predicts about as many rows as one default random pool. Pass a count for another budget.
+Each distinct ray start is predicted once for both directions. `predictor_calls` and `predictor_rows` count that query once.
+The shared start query is the first entry of the positive ray history; the negative history starts with its first probe.
 Distance metrics use original design coordinates. Supplied variance and covariance stay fixed.
 Random pool growth uses the observed regional box, clipped to the full design domain.
 
@@ -2106,6 +2112,10 @@ Keep failed and released identities reusable without a strong ownership ledger o
 ## Native numerical execution
 
 Regularized radial kernel ridge can use checked Cholesky fitting and guarded matrix prediction products.
+Linear kernels and polynomial kernels with a nonnegative coefficient can also use checked Cholesky fitting.
+The sigmoid kernel always uses the SVD. Cholesky and SVD coefficients differ by rounding.
+Radial-basis models with a Gaussian or inverse multiquadric basis and no tail also try checked Cholesky fitting.
+Their rank decision and errors stay those of the SVD. Systems with a polynomial tail always use the SVD.
 Numerical-rank checks and solve residuals control admission. Uncertain cases retain the original SVD or kernel route.
 Ordinary radial fitting bounds its rounded matrix against the ideal positive-semidefinite Gaussian kernel.
 The original-system rank and residual budgets remain required. Uncertain fits use the original stable system.

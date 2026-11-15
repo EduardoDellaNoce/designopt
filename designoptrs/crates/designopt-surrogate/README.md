@@ -210,6 +210,12 @@ Network size, starts, regularization, and iteration limits can change prediction
 
 `sample_limit_line_search` and `sample_exploration_line_search` accept a `CandidateRequest`, `SamplingTarget`, positive ray count,
 `LineSearchSamplingOptions`, optional borrowed `RaySamplingCallbacks`, and a mutable random source.
+An omitted ray count uses `default_ray_count`: `max(1, floor(default_candidate_count(d) / r))`.
+The divisor `r` is 85 rows per ray for limit sampling and 84 for exploration.
+This gives 11,764 limit rays and 11,904 exploration rays for up to 15 design variables.
+A default call then predicts about as many rows as one default random pool.
+More rays give more boundary or chord points for the maximin choice, but no ray count guarantees a found crossing.
+The default does not grow with `maximum_line_search_iterations`. Pass an explicit count for another budget.
 They return `LineSearchSamplingResult`, which contains the existing `CandidateSelection` and independent sampling evidence.
 `CandidateSelection` retains its existing fields and semantics.
 These samplers need finite predicted means and retained training observations. Predictive uncertainty is optional.
@@ -247,10 +253,15 @@ Finite response subtraction that overflows the selected regional margin returns 
 Configured infinite limits can still produce legitimate infinite margins. They do not trigger this arithmetic-overflow error.
 An exhausted novel pool returns zero rows and no selected membership labels.
 
-Diagnostics count actual predictor calls and rows across both rays and final candidate classification.
-Counts include duplicate ray starts, while final candidate classification excludes suppressed repeats.
+Both directions start at the same rows, and starts drawn with replacement repeat training observations.
+The search therefore predicts each distinct start once and gives its membership to every ray from that start.
+Diagnostics count actual predictor calls and rows: the shared start query, both ray searches, and final candidate classification.
+A repeated start counts once, and final candidate classification excludes suppressed repeats.
+With the default 20 iterations, one ray predicts at most 85 rows in limit sampling and 84 in exploration.
 Optional ray evidence retains normalized directions, both brackets, and interpolation fractions.
 Optional histories retain each queried step, design, membership, and original ray index.
+The shared start query is the first entry of the positive history. Its rows name the first ray of each start.
+The negative history starts with its first probe.
 Optional candidate evidence retains the final novel pool, predicted responses, and margins without calling distances acquisition scores.
 `LimitLineSearchStrategy` and `ExplorationLineSearchStrategy` implement `CandidateStrategy` and propose at most one design per call.
 Their `last_diagnostics` retain successful selection evidence. Exploration also retains `last_membership`.
@@ -399,8 +410,9 @@ General binding calls default its exploration factor to zero; optimal limit samp
 Expected improvement and probability of improvement retain their Gaussian distribution assumptions.
 Native bounded coordinate pattern search differs from SciPy SLSQP and does not certify a global optimum.
 
-Sampling entry points that accept an omitted count use
+Random-pool entry points that accept an omitted count use
 `min(1_000_000, floor(53_687_091/(3*dimensions+8)))`.
+Two-ray entry points divide that count by their per-ray row bound (`default_ray_count`), with a minimum of one ray.
 Zero dimensions and a resolved zero count are invalid. Positive explicit counts remain authoritative.
 Standalone `ClassifierActiveLearningOptions`, `ClassifierBoundaryOptions`, and explicit strategy records retain their own count fields.
 Their current defaults remain 1,000 where specified; the dimension rule does not replace every native strategy default.
@@ -490,10 +502,21 @@ Format only this crate's files while parallel work is active.
 
 ## Dense numerical execution
 
-Regularized radial-basis kernel ridge fits can use a checked Cholesky solve instead of singular value decomposition (SVD).
+Regularized kernel ridge fits can use a checked Cholesky solve instead of singular value decomposition (SVD).
 Cholesky factors a positive-definite matrix into a lower triangular factor and its transpose.
+The radial-basis kernel, the linear kernel, and polynomial kernels with a nonnegative coefficient can use this route,
+with alpha in `[1e-50, 1e50]`. These kernels are positive semidefinite. The sigmoid kernel keeps the SVD.
 The faster route must establish full numerical rank above the existing SVD cutoff and check the solve residual.
+Linear and polynomial systems use the checked-inverse certificate: a computed inverse bounds the inverse norm.
+Its Cholesky solve costs about 3.3 n^3 operations, against 10 to 20 n^3 for the SVD with both factors.
+Coefficients from the two routes differ by rounding.
 Uncertain, singular, unregularized, or unsupported systems retain the SVD route.
+
+Radial-basis interpolation with a Gaussian or inverse multiquadric basis and no tail solves a symmetric positive-definite system.
+It tries the same checked-inverse Cholesky route first. An admitted system reports rank `n`, as the SVD would.
+The factor pivots first screen the condition number, so a hopeless system skips the inverse and pays only one factorization.
+Ill-conditioned systems, such as dense Gaussian centers in two variables, then use the SVD and its rank decision.
+Systems with a polynomial tail are indefinite saddle-point systems and always use the SVD.
 The weight scale, regularization, numerical-rank cutoff, and success-only fit commitment remain unchanged.
 Private radial training can reuse one symmetric triangle.
 The stable fallback keeps the original pair formula and coordinate order.

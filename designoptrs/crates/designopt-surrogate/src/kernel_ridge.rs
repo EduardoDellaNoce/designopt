@@ -1,9 +1,17 @@
 //! Kernel ridge regression with explicit native kernel formulas and observation weights.
 //!
-//! Guarded moderate training bounds its difference from the stable kernel and retains the original SVD rank threshold.
-//! Private moderate radial training interleaves stable pairs and reuses kernel symmetry.
+//! Each fit solves one n-by-n system. A certified Cholesky solve replaces the singular value decomposition (SVD)
+//! only when a certificate proves that the SVD would report full numerical rank n. Otherwise the SVD runs.
+//!
+//! Radial kernels: guarded moderate training bounds its difference from the stable kernel and retains the original
+//! SVD rank threshold. Private moderate radial training interleaves stable pairs and reuses kernel symmetry.
 //! A direct Gaussian PSD comparison certifies the guarded path. The polynomial witness remains on the stable fallback.
-//! A checked inverse remains the fallback certificate for other well-conditioned systems.
+//! A checked inverse remains the fallback certificate for other well-conditioned radial systems.
+//!
+//! Linear kernels and polynomial kernels with a nonnegative coefficient are positive semidefinite (PSD).
+//! With alpha in `[1e-50, 1e50]`, their systems try the checked-inverse certificate before the SVD.
+//! The sigmoid kernel can be indefinite and always uses the SVD. Certified and SVD coefficients differ by rounding.
+//!
 //! Only kernel ridge prediction uses guarded squared-distance matrix multiplication.
 //! The shared public kernel remains unchanged for support-vector models.
 
@@ -200,19 +208,26 @@ impl TrainableModel for KernelRidgeSurrogate {
             });
             // Keep the original stable kernel for fitting and for every SVD fallback.
             // A successful factorization alone does not establish the SVD numerical rank.
-            let admitted = if self.options.kernel == RegressionKernel::RadialBasis
-                && (1.0e-50..=1.0e50).contains(&self.options.alpha)
-            {
-                ridge_radial_cholesky(
+            let moderate_alpha = (1.0e-50..=1.0e50).contains(&self.options.alpha);
+            let admitted = match self.options.kernel {
+                RegressionKernel::RadialBasis if moderate_alpha => ridge_radial_cholesky(
                     &a,
                     &b,
                     centers.view(),
                     roots.view(),
                     gamma,
                     self.options.alpha,
-                )
-            } else {
-                None
+                ),
+                // Linear kernels and polynomial kernels with a nonnegative coefficient are positive
+                // semidefinite, so a well-conditioned system can pass the checked-inverse certificate.
+                RegressionKernel::Linear if moderate_alpha => checked_cholesky_solve(&a, &b),
+                RegressionKernel::Polynomial
+                    if moderate_alpha && self.options.coefficient >= 0.0 =>
+                {
+                    checked_cholesky_solve(&a, &b)
+                }
+                // The sigmoid kernel can be indefinite, so it keeps the SVD.
+                _ => None,
             };
             let certified_cholesky = admitted.is_some();
             let (coefficients, rank) = match admitted {
@@ -928,6 +943,45 @@ fn ridge_radial_cholesky(
         factor = Some(certificate.factor);
     }
     ridge_cholesky_certificate(matrix, factor)
+        .and_then(|certificate| ridge_cholesky_solution(matrix, response, &certificate))
+}
+
+/// Solve a symmetric positive-definite system by Cholesky after the checked-inverse certificate admits it.
+///
+/// Inputs: a finite square system `A` and its response columns. Output: the checked solution, or None, after which
+/// the caller runs its singular value decomposition (SVD) solve. Kernel ridge uses it for linear and
+/// nonnegative-coefficient polynomial kernels; radial-basis interpolation uses it for positive-definite bases
+/// without a tail.
+///
+/// The certificate ([`ridge_cholesky_certificate`]) bounds the inverse norm from a computed inverse, not from the
+/// matrix family. It requires the smallest singular value to exceed the SVD rank cutoff by a factor of 64, so an
+/// admitted system also has SVD numerical rank `n`. A positive-semidefinite kernel plus a positive diagonal is
+/// positive definite in exact arithmetic, so the factorization can succeed.
+///
+/// Before the inverse is formed, the factor screens the condition number. For `A = L L^T`, each pivot `L_kk^2`
+/// lies between the smallest and the largest eigenvalue of `A`, so `(max L_kk / min L_kk)^2` is a lower bound of
+/// the 2-norm condition number. The certificate needs `roundoff(2n+8) * condition <= sqrt(EPSILON)`. When the
+/// pivot bound already exceeds that limit, the function returns None without the inverse and its residual product,
+/// which cost about three times as much as the factorization. The screen chooses only which correct route runs.
+pub(crate) fn checked_cholesky_solve(
+    matrix: &DMatrix<f64>,
+    response: &DMatrix<f64>,
+) -> Option<DMatrix<f64>> {
+    let count = matrix.nrows();
+    if count == 0 || matrix.ncols() != count {
+        return None;
+    }
+    let factor = cholesky(matrix.clone())?;
+    let pivots = factor.l_dirty().diagonal();
+    let largest = pivots.iter().copied().fold(0.0_f64, f64::max);
+    let smallest = pivots.iter().copied().fold(f64::INFINITY, f64::min);
+    let pivot_condition = (largest / smallest).powi(2);
+    if !pivot_condition.is_finite()
+        || ridge_roundoff(2 * count + 8) * pivot_condition > f64::EPSILON.sqrt()
+    {
+        return None;
+    }
+    ridge_cholesky_certificate(matrix, Some(factor))
         .and_then(|certificate| ridge_cholesky_solution(matrix, response, &certificate))
 }
 

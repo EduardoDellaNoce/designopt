@@ -251,6 +251,27 @@ fn radial_models_interpolate_and_reject_singular_centers() {
     );
 }
 
+/// Protects the checked Cholesky route of positive-definite radial systems without a tail.
+/// Well-separated Gaussian and inverse multiquadric centers interpolate and report full system rank.
+#[test]
+fn positive_definite_radial_systems_interpolate_with_full_rank() {
+    let x = array![[-2.0], [0.0], [2.0]];
+    let y = array![[1.0], [-1.0], [3.0]];
+    for basis in [RadialBasis::Gaussian, RadialBasis::InverseMultiquadric] {
+        let mut model = RadialBasisSurrogate::new(RadialBasisOptions {
+            basis,
+            standardize: false,
+            ..RadialBasisOptions::default()
+        });
+        model.fit(x.view(), y.view()).unwrap();
+        assert_eq!(model.diagnostics.as_ref().unwrap().system_rank, 3);
+        let mean = model.predict(x.view()).unwrap().mean;
+        for row in 0..3 {
+            close(mean[[row, 0]], y[[row, 0]], 1e-12);
+        }
+    }
+}
+
 /// Weighted diagnostics exclude zero-weight rows except maximum error and retain undefined-ratio signals.
 #[test]
 fn regression_metrics_keep_weighting_and_undefined_signals_truthful() {

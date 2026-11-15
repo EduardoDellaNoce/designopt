@@ -287,6 +287,7 @@ fn classifier_predicates_normalize_absent_bounds_and_compare_channels() {
 }
 
 /// Default counts and bounded retry counts are arithmetic decisions; testing them allocates no large candidate pools.
+/// The two-ray defaults protect the per-ray prediction budget: the pool count divided by 85 (limit) or 84 (exploration).
 #[test]
 fn sampler_defaults_and_classifier_retries_follow_dimension_rules() {
     for (dimension, count) in [
@@ -298,6 +299,22 @@ fn sampler_defaults_and_classifier_retries_follow_dimension_rules() {
         assert_eq!(default_candidate_count(dimension).unwrap(), count);
     }
     assert!(default_candidate_count(0).is_err());
+    // A width of one million leaves a pool of 17 rows, so the ray rule keeps its minimum of one ray.
+    for (dimension, limit, exploration) in [
+        (15, 11_764, 11_904),
+        (16, 11_278, 11_413),
+        (1_000_000, 1, 1),
+    ] {
+        assert_eq!(
+            default_ray_count(dimension, RegionalSamplingMode::Limit).unwrap(),
+            limit
+        );
+        assert_eq!(
+            default_ray_count(dimension, RegionalSamplingMode::Exploration).unwrap(),
+            exploration
+        );
+    }
+    assert!(default_ray_count(0, RegionalSamplingMode::Limit).is_err());
     assert_eq!(classifier_retry_count(2, 1).unwrap(), 20);
     assert_eq!(classifier_retry_count(300_000, 1).unwrap(), 2_000_000);
     assert_eq!(classifier_retry_count(3, 1_000_000).unwrap(), 22);

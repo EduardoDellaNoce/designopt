@@ -162,7 +162,7 @@ pub(super) fn sample_pool(
     };
     Ok(results::pool_result(result)?.into_value())
 }
-/// Return the dimension-based count without generating samples.
+/// Return the dimension-based random-pool count without generating samples.
 fn default_candidate_count(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     Ok(designopt_surrogate::default_candidate_count(args.usize("n_dimensions")?)?.into_value())
 }
@@ -237,7 +237,7 @@ pub(super) fn register(registry: &mut Registry) {
     operation(
         registry,
         "default_candidate_count",
-        "Dimension-based native pool or ray count.",
+        "Dimension-based native random-pool count. Two-ray samplers divide it by 85 (limit) or 84 (exploration) rows per ray, at least one ray.",
         const { &[required("n_dimensions", ParamKind::UInt)] },
         default_candidate_count,
     );

@@ -19,7 +19,8 @@ use pyo3::types::{PyDict, PyList};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-/// Return the dimension-based default pool or ray count without allocating samples.
+/// Return the dimension-based default random-pool count without allocating samples.
+/// The two-ray samplers divide this count by 85 (limit) or 84 (exploration) rows per ray, with a minimum of one ray.
 #[pyfunction]
 fn default_candidate_count(
     #[pyo3(from_py_with=checked_extract)] n_dimensions: usize,
@@ -619,6 +620,7 @@ fn sample_pool<'py>(
 
 /// Select up to one novel design using native limit line search and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
+/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 85)` rays: about the predicted rows of one default pool.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(
@@ -664,6 +666,7 @@ fn sample_limit_line_search<'py>(
 
 /// Select up to one novel design using native exploration line search and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
+/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 85)` rays: about the predicted rows of one default pool.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(

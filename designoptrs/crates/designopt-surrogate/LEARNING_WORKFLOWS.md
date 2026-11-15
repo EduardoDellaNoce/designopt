@@ -232,10 +232,14 @@ Top-down continues because a later round can use another sampler.
 
 ## Sampling defaults
 
-An omitted random candidate count or line-search ray count uses
-`min(1_000_000, floor(53_687_091/(3*d+8)))` for design width `d`.
-Explicit positive counts remain available and can exceed that default.
-The larger default improves search resolution and increases work and memory.
+An omitted random candidate count uses `min(1_000_000, floor(53_687_091/(3*d+8)))` for design width `d`.
+A random pool predicts each candidate once, so this count is also its predicted-row budget.
+An omitted line-search ray count uses `default_ray_count`: the pool count divided by 85 for limit sampling
+and by 84 for exploration, with a minimum of one ray. That is 11,764 and 11,904 rays for `d <= 15`.
+One ray predicts at most 85 (limit) or 84 (exploration) rows with the default 20 line-search iterations.
+A default ray call therefore predicts about as many rows as a default pool.
+Explicit positive counts remain available and can exceed these defaults.
+A larger count improves search resolution and increases work and memory. No count guarantees a found crossing.
 Each scheduled sampler owns its own count, exploration factor, and callbacks.
 The trainer carries no evolving acquisition state or acquisition updater.
 

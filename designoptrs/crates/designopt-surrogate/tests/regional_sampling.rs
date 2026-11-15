@@ -50,6 +50,8 @@ impl SurrogateModel for CoordinateModel {
     }
 }
 
+/// Protects the actual work counts: two rays from one training start predict that start once for both directions.
+/// The shared start query is the first positive history entry, and the traced rows add up to the reported rows.
 #[test]
 fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
     let model = CoordinateModel::new(&[0.0, 0.5, 1.0]);
@@ -96,12 +98,20 @@ fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
     assert_eq!(result.diagnostics.predictor_calls, model.calls.get());
     assert_eq!(result.diagnostics.predictor_rows, model.rows.get());
     let rays = result.diagnostics.rays.unwrap();
-    let traced_rows: usize = rays
-        .positive
-        .history
-        .unwrap()
+    let positive = rays.positive.history.unwrap();
+    let negative = rays.negative.history.unwrap();
+    assert_eq!(positive[0].phase, SamplingRayPhase::Initial);
+    assert_eq!(positive[0].ray_indices, vec![0]);
+    assert!(
+        positive[1..]
+            .iter()
+            .chain(negative.iter())
+            .all(|item| item.phase != SamplingRayPhase::Initial)
+    );
+    assert_eq!(rays.negative.initial_membership.len(), 2);
+    let traced_rows: usize = positive
         .iter()
-        .chain(rays.negative.history.unwrap().iter())
+        .chain(negative.iter())
         .map(|item| item.designs.nrows())
         .sum();
     assert_eq!(
@@ -111,6 +121,65 @@ fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
     assert!(result.selection.acquisition.is_none());
     assert!(result.selection.used_region_fallback.is_none());
     assert!(result.is_in_requested_region.is_none());
+}
+
+/// Protects the decided default ray counts: an omitted count requests `default_ray_count` rays from the start
+/// selector, and the whole call predicts at most one default random pool of rows.
+#[test]
+fn omitted_ray_counts_use_the_prediction_budget_defaults() {
+    let model = CoordinateModel::new(&[0.0, 0.5, 1.0]);
+    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+    let ledger = Array2::zeros((0, 1));
+    let request = CandidateRequest {
+        model: &model,
+        bounds: &bounds,
+        evaluation_ledger: ledger.view(),
+        allow_repeated_evaluations: false,
+        requested_count: 1,
+    };
+    let target = SamplingTarget {
+        output: 0,
+        lower: Some(0.25),
+        upper: Some(0.75),
+    };
+    for (mode, expected) in [
+        (RegionalSamplingMode::Limit, 11_764),
+        (RegionalSamplingMode::Exploration, 11_904),
+    ] {
+        let requested = Cell::new(0);
+        let mut first = |_: usize, count: usize, _: &mut dyn RngCore| {
+            requested.set(count);
+            Ok(vec![0; count])
+        };
+        let mut callbacks = RaySamplingCallbacks {
+            start_selector: Some(&mut first),
+            direction_sampler: None,
+        };
+        let options = LineSearchSamplingOptions::default();
+        let rng = &mut ChaCha8Rng::seed_from_u64(2);
+        let result = match mode {
+            RegionalSamplingMode::Limit => sample_limit_line_search(
+                &request,
+                &target,
+                None,
+                &options,
+                Some(&mut callbacks),
+                rng,
+            ),
+            RegionalSamplingMode::Exploration => sample_exploration_line_search(
+                &request,
+                &target,
+                None,
+                &options,
+                Some(&mut callbacks),
+                rng,
+            ),
+        }
+        .unwrap();
+        assert_eq!(requested.get(), expected);
+        assert_eq!(default_ray_count(1, mode).unwrap(), expected);
+        assert!(result.diagnostics.predictor_rows <= default_candidate_count(1).unwrap());
+    }
 }
 
 #[test]
@@ -278,7 +347,8 @@ fn fixed_domain_exhaustion_and_invalid_callbacks_do_not_fabricate_candidates() {
         );
         if !repeats {
             assert!(result.is_in_requested_region.is_none());
-            assert_eq!(result.diagnostics.predictor_rows, 8);
+            // Both rays start at the one training row: one shared start row and one probe row per ray and direction.
+            assert_eq!(result.diagnostics.predictor_rows, 5);
         }
     }
     let mut direction =
