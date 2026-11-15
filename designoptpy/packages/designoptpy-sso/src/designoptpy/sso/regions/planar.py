@@ -920,16 +920,21 @@ class PlanarRegion(ImmutableArrayRecord):
         favor shape rows.
     trimming_options : PlanarTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
-    move_witnesses_with_growth : bool
-        If true, :meth:`expanded` moves each stored non-redundancy witness with the anchor of
-        its cut instead of discarding it. The default false keeps the reference policy: the
-        first detailed check after growth starts without witnesses, so every cut enters its
-        linear programs. With plane-direction growth a moved witness usually still holds, and
-        that check then solves programs mainly for the new cuts. Every moved point is tested
-        again before it keeps a cut, so in exact arithmetic the retained cuts are the same.
-        Tradeoff: in floating-point arithmetic a cut within rounding of redundancy can stay
-        where a linear program would remove it, and later checks solve other programs. Cut
-        counts, evidence, and seeded later iterations can then differ at rounding level.
+    extended_proof_reuse : bool
+        If true, reuse stored proof points beyond the reference policy instead of solving
+        linear programs again. Three points are reused: :meth:`expanded` moves each
+        non-redundancy witness with the anchor of its cut instead of discarding it,
+        :meth:`updated` offers the anchor of each new cut as its witness, and a chain of updates
+        keeps the coordinate-bound optima of the last solved :attr:`sampling_box`, also through
+        updates whose box nobody read. The default false keeps the reference policy. A detailed
+        check then solves programs mainly for the cuts whose stored point fails, and the first
+        sampling box after a chain solves programs only for the optima that a cut of the chain
+        excludes. Every point is tested again before use, so in exact arithmetic the retained
+        cuts and the sampling box are the same. Tradeoff: in floating-point arithmetic a cut
+        within rounding of redundancy can stay where a linear program would remove it, and a
+        reused coordinate bound keeps the value of its earlier solve instead of a new solve.
+        Cut counts, evidence, proposal boxes, measure samples, and seeded later iterations can
+        then differ at rounding level.
 
     Notes
     -----
@@ -939,11 +944,13 @@ class PlanarRegion(ImmutableArrayRecord):
     and is not compared. The next update passes the witnesses back, so a detailed check
     solves linear programs only for new cuts and for cuts whose witness a new cut excludes.
     Each witness is checked again before use, so in exact arithmetic the state changes only
-    the run time, not the results. Growth discards the witnesses, unless
-    ``move_witnesses_with_growth`` is true.
+    the run time, not the results. Growth discards the witnesses, and new cuts start without
+    one, unless ``extended_proof_reuse`` is true.
     Coordinate-bound optima are also retained after a sampling-box solve, so later updates
-    can keep bounds with feasible optima. ``dataclasses.replace`` and the other construction
-    routes start without witnesses or coordinate-bound optima.
+    can keep bounds with feasible optima. An update passes them on only when its source has
+    computed its sampling box, unless ``extended_proof_reuse`` is true.
+    ``dataclasses.replace`` and the other construction routes start without witnesses or
+    coordinate-bound optima.
     """
 
     bounds: Box
@@ -966,7 +973,7 @@ class PlanarRegion(ImmutableArrayRecord):
     redundancy_check_count: int = 0
     trimming_options: PlanarTrimmingOptions = field(default_factory=PlanarTrimmingOptions)
     shape_definition: str = "none"
-    move_witnesses_with_growth: bool = False
+    extended_proof_reuse: bool = False
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
@@ -1040,7 +1047,7 @@ class PlanarRegion(ImmutableArrayRecord):
             "check_duplicate_points_update",
             "perform_detailed_redundancy_check",
             "compute_variant_score",
-            "move_witnesses_with_growth",
+            "extended_proof_reuse",
         ):
             object.__setattr__(self, name, _binary_logical(getattr(self, name), name))
         normalized_growth = self.growth_direction_type.casefold().replace("_", "-")
@@ -1644,10 +1651,18 @@ class PlanarRegion(ImmutableArrayRecord):
         outside the kept envelope is labeled outside. The labels read only the envelope and the
         cuts. The tightened :attr:`sampling_box` costs up to ``2 * dimension`` bounded
         linear programs at its first use when the cuts are not axis-aligned. Stored optima
-        that remain feasible keep their exact prior bounds and need no new solve.
+        that remain feasible keep their exact prior bounds and need no new solve. With
+        ``extended_proof_reuse``, the anchor of each new cut is its witness candidate, and
+        stored optima also pass through an update whose source never computed its box.
         """
         combined = self.cuts + tuple(cuts)
-        witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + (None,) * len(cuts)
+        # An anchor lies on its own plane, and a trimming anchor lies between two current
+        # members, so it often satisfies every other cut. With extended_proof_reuse it is the
+        # witness candidate of its new cut; the detailed check tests it before it keeps the cut.
+        new_witnesses: tuple[FloatArray | None, ...] = (
+            tuple(cut.anchor for cut in cuts) if self.extended_proof_reuse else (None,) * len(cuts)
+        )
+        witnesses = (self._redundancy_witnesses or (None,) * len(self.cuts)) + new_witnesses
         new_points = (
             np.empty((0, self.bounds.dimension), dtype=float)
             if definition is None
@@ -1712,6 +1727,18 @@ class PlanarRegion(ImmutableArrayRecord):
             else:
                 object.__setattr__(region, "_sampling_previous_box", self._sampling_cache)
                 object.__setattr__(region, "_sampling_new_cuts", tuple(cuts))
+            object.__setattr__(region, "_sampling_points", self._sampling_points)
+        elif (
+            can_reuse_bounds
+            and self.extended_proof_reuse
+            and self._sampling_previous_box is not None
+            and self._sampling_points is not None
+        ):
+            # This region never computed its box, but it still holds the optima of an earlier
+            # box. They stay valid for the smaller region when they satisfy every cut added
+            # since their solve, so the result tests them against all those cuts.
+            object.__setattr__(region, "_sampling_previous_box", self._sampling_previous_box)
+            object.__setattr__(region, "_sampling_new_cuts", self._sampling_new_cuts + tuple(cuts))
             object.__setattr__(region, "_sampling_points", self._sampling_points)
         return region
 
@@ -1878,7 +1905,7 @@ class PlanarRegion(ImmutableArrayRecord):
         A moved cut that retains the whole domain is dropped. With
         ``check_redundant_trimming_growth``, cuts with exactly equal unit normals then keep only
         the strictest one. Growth runs no detailed linear-program check. The grown region keeps
-        no non-redundancy witness by default. With ``move_witnesses_with_growth``, each witness
+        no non-redundancy witness by default. With ``extended_proof_reuse``, each witness
         moves by the unit-domain displacement of its anchor and stays aligned with the
         retained cuts (see :meth:`_moved_witnesses`).
 
@@ -1958,11 +1985,11 @@ class PlanarRegion(ImmutableArrayRecord):
         full_plane_growth = self.growth_direction_type == "plane-direction" and not np.any(
             clipped_anchor[keep_cut]
         )
-        # By default the moved cuts start without witnesses. With move_witnesses_with_growth,
+        # By default the moved cuts start without witnesses. With extended_proof_reuse,
         # each witness moves by the displacement of its anchor; the next detailed check tests
         # every moved point again before it keeps a cut.
         witnesses: tuple[FloatArray | None, ...] = ()
-        if self.move_witnesses_with_growth and self._redundancy_witnesses:
+        if self.extended_proof_reuse and self._redundancy_witnesses:
             witnesses = tuple(
                 witness
                 for witness, keep in zip(

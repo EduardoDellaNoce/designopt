@@ -347,7 +347,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     -------
     None
         Assertions compare the retained cuts and the solver rows of both settings of
-        ``move_witnesses_with_growth``.
+        ``extended_proof_reuse``.
 
     Notes
     -----
@@ -389,7 +389,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     solver_rows: dict[bool, int] = {}
     for move in (False, True):
         region = PlanarRegion(
-            domain, check_redundancy_cadence=1, move_witnesses_with_growth=move
+            domain, check_redundancy_cadence=1, extended_proof_reuse=move
         ).generated(domain.as_array(), envelope=domain)
         grown = region.updated(_octagon_cuts(0.3)).expanded(0.02)
         rows.clear()
@@ -500,3 +500,133 @@ def test_repeated_hull_reconstruction_keeps_the_work_limit_and_returns_read_only
     assert region.convex_hull_evidence(maximum_candidates=65).status == "work-limit"
     with pytest.raises(GeometryUnavailableError, match="maximum_candidates"):
         region.convex_hull(maximum_candidates=65)
+
+
+def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The anchor of a new cut can prove it needed, so the check solves smaller programs.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps the solver to count its constraint rows, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the retained cuts and the solver rows of both settings of
+        ``extended_proof_reuse``.
+
+    Notes
+    -----
+    The added cut cuts off one octagon vertex. Its anchor lies on its own plane and inside
+    every octagon cut, so the anchor is a witness of the added cut. The cut excludes the
+    witnesses of its two neighbor cuts, so those two cuts still enter a program. Without the
+    option, the added cut enters the programs too.
+
+    Regression: Prevents the anchor witnesses from changing the retained cuts, and prevents the
+    option from losing the anchor candidates.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    angle = np.pi / 8
+    outward = np.array([np.cos(angle), np.sin(angle)])
+    added = PlanarCut(0.5 + 0.31 * outward, -outward, np.ones(2))
+    rows: list[int] = []
+    solver = linprog
+
+    def counted(*args: object, **kwargs: object) -> object:
+        """Record the constraint rows of one solver call and solve it.
+
+        Parameters
+        ----------
+        *args, **kwargs : object
+            Solver inputs, passed on unchanged.
+
+        Returns
+        -------
+        object
+            The result of :func:`scipy.optimize.linprog`.
+        """
+        constraints = kwargs.get("A_ub")
+        rows.append(0 if constraints is None else int(constraints.shape[0]))
+        return solver(*args, **kwargs)
+
+    retained: dict[bool, np.ndarray] = {}
+    solver_rows: dict[bool, int] = {}
+    for reuse in (False, True):
+        region = PlanarRegion(
+            domain, check_redundancy_cadence=1, extended_proof_reuse=reuse
+        ).generated(domain.as_array(), envelope=domain)
+        region = region.updated(_octagon_cuts(0.3))
+        rows.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr("designoptpy.sso.regions.planar.linprog", counted)
+            checked = region.updated((added,))
+        retained[reuse] = np.stack([cut.anchor for cut in checked.cuts])
+        solver_rows[reuse] = sum(rows)
+    np.testing.assert_array_equal(retained[True], retained[False])
+    assert retained[True].shape == (9, 2)
+    assert solver_rows[True] < solver_rows[False]
+
+
+def test_coordinate_optima_survive_a_chain_of_unread_updates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the stored coordinate optima through updates whose sampling box nobody read.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Replaces the solver with a function that fails, and restores it after the test.
+
+    Returns
+    -------
+    None
+        Assertions compare the box after the chain with the box of the reference policy.
+
+    Notes
+    -----
+    Two updates add cuts that keep the whole domain, so they exclude no stored optimum. With
+    ``extended_proof_reuse``, the second update keeps the optima of the first box although the
+    first update never computed its own box, so the box after the chain needs no linear
+    program. The reference policy solves the box again and gets the same bounds.
+
+    Regression: Prevents a chain of unread updates from losing the stored optima under the
+    option, and prevents the reused optima from changing the box.
+    """
+    domain = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    cuts = (
+        PlanarCut([0.6, 0.6, 0.3], [0.1, -0.1, 0.6], np.ones(3)),
+        PlanarCut([0.6, 0.3, 0.6], [0.1, -0.5, 0.4], np.ones(3)),
+        PlanarCut([0.4, 0.6, 0.5], [1.3, 0.9, -0.7], np.ones(3)),
+    )
+    harmless = (
+        PlanarCut([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0], np.ones(3)),
+        PlanarCut([-1.0, -1.0, -1.0], [1.0, 2.0, 1.0], np.ones(3)),
+    )
+    boxes: dict[bool, np.ndarray] = {}
+    for reuse in (False, True):
+        region = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain, extended_proof_reuse=reuse)
+        _ = region.sampling_box
+        chained = region.updated((harmless[0],)).updated((harmless[1],))
+        if reuse:
+
+            def no_solve(*args: object, **kwargs: object) -> None:
+                """Fail if the box after the chain solves a linear program.
+
+                Parameters
+                ----------
+                *args, **kwargs : object
+                    Solver inputs; unused.
+
+                Returns
+                -------
+                None
+                    This function always raises.
+                """
+                raise AssertionError("optima that satisfy the chain cuts need no solve")
+
+            monkeypatch.setattr("designoptpy.sso.regions.planar.linprog", no_solve)
+        boxes[reuse] = chained.sampling_box.as_array()
+    np.testing.assert_allclose(boxes[True], boxes[False], rtol=0.0, atol=1e-12)
