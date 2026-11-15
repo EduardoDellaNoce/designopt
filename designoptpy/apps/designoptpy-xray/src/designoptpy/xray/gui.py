@@ -48,7 +48,11 @@ from PySide6.QtCore import Qt, QThread, QTimer
 from PySide6.QtGui import QGuiApplication, QPixmap
 from PySide6.QtWidgets import QLineEdit
 
-from designoptpy.core.configuration import capture_configuration, configuration_status
+from designoptpy.core.configuration import (
+    ConfigurationCapture,
+    capture_configuration,
+    configuration_status,
+)
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
 from designoptpy.sso.xray import (
@@ -209,6 +213,29 @@ class _RenderStamp:
     """
 
     projection_result: XRayProjectionResult | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Freshness:
+    """Record the freshness of the retained results, from one capture of the current inputs.
+
+    One user-interface event, such as one pointer move of a bound drag, changes no input after
+    its edit. Every freshness check of that event therefore reads this record, instead of
+    capturing the domain again and comparing it again with the producing inputs.
+
+    Attributes
+    ----------
+    current : ConfigurationCapture
+        Capture of the domain after the last edit of the event.
+    projection : dict[str, bool | str]
+        :meth:`XRaySession.result_configuration_status` of the projection result.
+    optimization_current : bool
+        :meth:`XRaySession.is_current` of the optimization result; False without one.
+    """
+
+    current: ConfigurationCapture
+    projection: dict[str, bool | str]
+    optimization_current: bool
 
 
 @dataclass(eq=False, slots=True, weakref_slot=True)
@@ -692,7 +719,9 @@ class XRayController:
             self._selected_marker = None
             self.window.clear_selection()
         projections = self.runtime.projections
-        self._update_freshness_notice()
+        # The redraw changes no input, so one capture serves every freshness check below.
+        freshness = self._freshness()
+        self._update_freshness_notice(freshness)
         drawn_result = self.runtime.projection_result
         rendered = True
         projection_map = {item.dimensions: item for item in projections}
@@ -748,7 +777,9 @@ class XRayController:
             self.last_error = error
             rendered = False
         if self.last_error is None:
-            if projections and not self.runtime.is_current("projection"):
+            if projections and not self.runtime.is_current(
+                "projection", current=freshness.current
+            ):
                 self._set_status("Plot update required before saving", warning=True)
             else:
                 outcome, message, warning = self._completion_message(
@@ -761,7 +792,7 @@ class XRayController:
         else:
             self._pending_optimization_outcome = None
             self._set_status(str(self.last_error), error=True)
-        self._update_optimization_state()
+        self._update_optimization_state(freshness)
         try:
             # Render now, not at the next idle event: Matplotlib parses texts such as legend
             # labels only while it draws, so only a completed draw proves the figure.
@@ -772,7 +803,7 @@ class XRayController:
             rendered = False
         if rendered:
             self._render_stamp = _RenderStamp(drawn_result)
-        self._update_save_state()
+        self._update_save_state(freshness)
         return projections
 
     def _completion_message(
@@ -954,17 +985,30 @@ class XRayController:
             )
         return fraction
 
-    def _update_optimization_state(self) -> None:
+    def _update_optimization_state(self, freshness: _Freshness | None = None) -> None:
         """Show on the Export tab whether an optimization result is stored and current.
 
-        The method has no inputs and returns None. A stored result that no longer matches the
-        inputs blocks a combined export, so the text tells the user how to continue.
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`. None checks the stored
+            optimization result directly.
+
+        Returns
+        -------
+        None
+            No return value. A stored result that no longer matches the inputs blocks a
+            combined export, so the text tells the user how to continue.
         """
         reason = getattr(self.runtime.optimization, "termination_reason", None)
         code = "" if reason is None else f" Its termination reason code is {reason}."
         if self.runtime.optimization_result is None:
             self.window.show_optimization_state("No optimization result is stored.", False)
-        elif self.runtime.is_current("optimization"):
+        elif (
+            self.runtime.is_current("optimization")
+            if freshness is None
+            else freshness.optimization_current
+        ):
             self.window.show_optimization_state(
                 "An optimization result is stored. It matches the current inputs, so a save "
                 f"includes it.{code}",
@@ -3684,14 +3728,18 @@ class XRayController:
             self._set_ticks(axes, pair)
             self._rescale_auto_markers(axes)
 
-    def _move_boundaries(self) -> None:
+    def _move_boundaries(self, freshness: _Freshness | None = None) -> None:
         """Move registered lines and patches to the current domain bounds without sampling.
-
-        No explicit inputs.
 
         Each boundary record identifies its variable, endpoint, and orientation. Shared-variable
         projections therefore move together. Patches keep their width or height so the visible
         selection area follows its line. The notice about input changes is also updated.
+
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`, passed to the notice. None
+            computes it.
 
         Returns
         -------
@@ -3726,7 +3774,7 @@ class XRayController:
         box = self.domain.solution_box
         for outline, (x, y) in self._box_outlines.items():
             outline.set_data(*_outline(box.lower[x], box.upper[x], box.lower[y], box.upper[y]))
-        self._update_freshness_notice()
+        self._update_freshness_notice(freshness)
         if changed:
             self._blit_overlays(changed)
 
@@ -3765,6 +3813,7 @@ class XRayController:
         """
         if self._closed:
             return
+        report = False
         if self._active_job is None:
             revision, shown = self.domain.revision, self.window.status_field.text()
             # The edit reports its own outcome, such as an adjustment, so the note of an earlier
@@ -3792,19 +3841,26 @@ class XRayController:
             else:
                 self.window.mark_invalid(None)
                 self._rejected_note = ""
-                if self.domain.revision != revision and self.window.status_field.text() == shown:
-                    self._set_status(self._edit_message(target), rich=True)
+                report = (
+                    self.domain.revision != revision and self.window.status_field.text() == shown
+                )
+        # The rest of the event changes no input, so one capture serves every check.
+        freshness = self._freshness()
+        if report:
+            self._set_status(self._edit_message(target, freshness), rich=True)
         self.window.show_domain(self.domain)
-        self._update_optimization_state()
-        self._move_boundaries()
+        self._update_optimization_state(freshness)
+        self._move_boundaries(freshness)
 
-    def _edit_message(self, target: str) -> str:
+    def _edit_message(self, target: str, freshness: _Freshness) -> str:
         """Return the status message of an accepted edit, with the steps that it makes available.
 
         Parameters
         ----------
         target : str
             Rich-text name of the edited value.
+        freshness : _Freshness
+            Freshness of the edit event from :meth:`_freshness`.
 
         Returns
         -------
@@ -3819,7 +3875,7 @@ class XRayController:
         only the change, so it never asks for an update that is not needed.
         """
         message = f"Changed {target}."
-        if self.runtime.result_configuration_status("projection")["inputs_changed"]:
+        if freshness.projection["inputs_changed"]:
             # The notice above the projections already asks for Update Plot, so the status
             # names only the consequence for Save.
             message += " Save needs a plot update first."
@@ -4462,14 +4518,44 @@ class XRayController:
         if changed:
             self._blit_overlays(changed)
 
-    def _update_freshness_notice(self) -> None:
+    def _freshness(self) -> _Freshness:
+        """Capture the current inputs once and compare them with both retained results.
+
+        No explicit inputs.
+
+        Returns
+        -------
+        _Freshness
+            The capture, the projection status, and whether a stored optimization is current.
+
+        Notes
+        -----
+        Call this method after the last input change of an event. The checks of the event then
+        share one capture and one comparison per result. A later event takes a new record, so
+        a declared collaborator edit that bypasses the domain setters is seen at the next event.
+        """
+        current = capture_configuration(self.domain)
+        return _Freshness(
+            current,
+            self.runtime.result_configuration_status("projection", current=current),
+            self.runtime.is_current("optimization", current=current),
+        )
+
+    def _update_freshness_notice(self, freshness: _Freshness | None = None) -> None:
         """Show whether current inputs changed since the last retained plot update.
 
-        The method has no explicit inputs and returns None. It reads the session's projection
-        configuration evidence and updates the persistent text above the projections. An
-        unchanged opaque model remains unverifiable because its hidden inputs cannot be
-        inspected. While a job runs, the notice states what the job does, because Update Plot is
-        then disabled.
+        Parameters
+        ----------
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`. None computes it.
+
+        Returns
+        -------
+        None
+            No return value. The method reads the session's projection configuration evidence
+            and updates the persistent text above the projections. An unchanged opaque model
+            remains unverifiable because its hidden inputs cannot be inspected. While a job
+            runs, the notice states what the job does, because Update Plot is then disabled.
 
         Notes
         -----
@@ -4486,9 +4572,11 @@ class XRayController:
         if job is not None:
             key = "optimizing" if job.kind is XRayJobKind.OPTIMIZATION else "updating"
             self.window.show_freshness(*messages[key])
-            self._update_save_state()
+            self._update_save_state(freshness)
             return
-        status = self.runtime.result_configuration_status("projection")
+        if freshness is None:
+            freshness = self._freshness()
+        status = freshness.projection
         tooltip = ""
         if not status["producing_inputs_available"]:
             key = "empty"
@@ -4508,7 +4596,7 @@ class XRayController:
         self.window.show_freshness(
             *messages[key], revert=any(any(flags) for flags in changed), tooltip=tooltip
         )
-        self._update_save_state(bool(status["inputs_match"]))
+        self._update_save_state(freshness)
 
     def _notice_messages(self) -> dict[str, tuple[str, str]]:
         """Return every text of the notice above the projections, with its color state.
@@ -4589,14 +4677,14 @@ class XRayController:
             for index, variable in enumerate(self.domain.variables)
         ]
 
-    def _update_save_state(self, inputs_match: bool | None = None) -> None:
+    def _update_save_state(self, freshness: _Freshness | None = None) -> None:
         """Enable Save only when a save can succeed, and state the reason otherwise.
 
         Parameters
         ----------
-        inputs_match : bool or None, default=None
-            Whether the inputs of the shown samples match the current inputs, when the caller
-            already computed it. None computes it.
+        freshness : _Freshness or None, default=None
+            Freshness of the current event from :meth:`_freshness`, when the caller already
+            computed it. None computes it when the decision needs it.
 
         Returns
         -------
@@ -4612,22 +4700,18 @@ class XRayController:
         """
         if self._closed:
             return
-        if inputs_match is None:
-            inputs_match = bool(
-                self.runtime.result_configuration_status("projection")["inputs_match"]
-            )
+        if freshness is None:
+            freshness = self._freshness()
         if self._active_job is not None:
             available, reason = False, "a background job is running."
-        elif not self.runtime.projections or not inputs_match:
+        elif not self.runtime.projections or not freshness.projection["inputs_match"]:
             available, reason = (
                 False,
                 "the plot does not show the current inputs. Press Update Plot.",
             )
         elif not self._figure_shows_retained_projections():
             available, reason = False, "the figure is not drawn completely yet."
-        elif self.runtime.optimization_result is not None and not self.runtime.is_current(
-            "optimization"
-        ):
+        elif self.runtime.optimization_result is not None and not freshness.optimization_current:
             available = False
             reason = "the optimization result is out of date. Discard it or optimize again."
         else:

@@ -9,8 +9,9 @@ its variable or quantity when configuration records are reordered.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+import hashlib
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -38,6 +39,10 @@ class XRaySampleData(ImmutableArrayRecord):
     negative infinity remains an unbounded satisfying measure where its limits allow it.
     Arrays are independent read-only copies. This record states observations only; rows
     between stored designs have no evaluated response.
+
+    Construction also computes one SHA-256 digest of the exact bits and shapes of the three
+    matrices. :meth:`configuration_snapshot` declares this digest, so a freshness check of a
+    stored-data domain does not hash the stored rows again.
     """
 
     design_samples: FloatArray
@@ -45,12 +50,16 @@ class XRaySampleData(ImmutableArrayRecord):
     physical_measures: FloatArray | None = None
     variable_names: tuple[str, ...] = ()
     quantity_names: tuple[str, ...] = ()
+    _digest: str = field(
+        default="", init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def __post_init__(self) -> None:
-        """Validate aligned numeric matrices, then copy their immutable values.
+        """Validate aligned numeric matrices, copy their immutable values, and digest them.
 
         No call-time inputs or return value. Invalid row counts, names, or NaN measures
         raise ``ValueError`` before any configuration can retain these observations.
+        The digest is computed after the copy, so it describes the stored read-only arrays.
         """
         designs = as_float_array(self.design_samples, name="design_samples")
         performance = as_float_array(self.performance_measures, name="performance_measures")
@@ -86,11 +95,71 @@ class XRaySampleData(ImmutableArrayRecord):
             self, "quantity_names", _column_names(self.quantity_names, performance.shape[1])
         )
         ImmutableArrayRecord.__post_init__(self)
+        object.__setattr__(self, "_digest", self._array_digest())
 
     @property
     def number_rows(self) -> int:
         """Return the positive number of stored rows; no inputs are required."""
         return len(self.design_samples)
+
+    def configuration_snapshot(self) -> tuple[Mapping[str, object], bool]:
+        """Declare the stored observations for result freshness checks.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple[Mapping[str, object], bool]
+            ``(inputs, complete)``. ``inputs`` holds the row count, the column count of each
+            matrix, the column names, and the SHA-256 digest of the stored arrays.
+            ``complete`` is True for this exact class; a subclass must declare its added
+            inputs to claim completeness.
+
+        Notes
+        -----
+        :func:`designoptpy.core.configuration.capture_configuration` reads this declaration
+        instead of the record fields. A capture therefore costs a few values, not a pass
+        over every stored row. The digest is computed once at construction, because the
+        arrays are independent read-only copies that ordinary code cannot change. An array
+        whose write flag a caller enabled again is hashed again at each call, so an edit
+        through that array is still detected. An edit made while the flag was enabled and
+        then disabled again is not detected. Two different arrays have an equal SHA-256
+        digest only by an accidental collision, whose probability is negligible.
+        """
+        arrays = (self.design_samples, self.performance_measures, self.physical_measures)
+        writable = any(array is not None and array.flags.writeable for array in arrays)
+        return {
+            "number_rows": self.number_rows,
+            "design_columns": self.design_samples.shape[1],
+            "performance_columns": self.performance_measures.shape[1],
+            "physical_columns": (
+                0 if self.physical_measures is None else self.physical_measures.shape[1]
+            ),
+            "variable_names": self.variable_names,
+            "quantity_names": self.quantity_names,
+            "sha256": self._array_digest() if writable else self._digest,
+        }, type(self) is XRaySampleData
+
+    def _array_digest(self) -> str:
+        """Return the SHA-256 digest of the shapes and exact bits of the stored matrices.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        str
+            Hexadecimal digest. Each matrix contributes its row and column counts as two
+            64-bit integers and then its float64 elements in row-major order. A missing
+            physical matrix contributes a separate marker, so it differs from every matrix.
+        """
+        digest = hashlib.sha256()
+        for array in (self.design_samples, self.performance_measures, self.physical_measures):
+            if array is None:
+                digest.update(b"none")
+                continue
+            digest.update(np.asarray(array.shape, dtype="<i8").tobytes())
+            digest.update(np.ascontiguousarray(array, dtype="<f8").data)
+        return digest.hexdigest()
 
     def aligned(
         self, variable_names: Sequence[str], quantity_names: Sequence[str]

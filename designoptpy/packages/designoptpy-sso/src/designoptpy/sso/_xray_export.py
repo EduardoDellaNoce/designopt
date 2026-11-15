@@ -34,6 +34,8 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from designoptpy.core.configuration import capture_configuration
+
 from .models import BoxOptimizationResult, BoxSsoOptions, ProjectionEvaluation
 
 if TYPE_CHECKING:
@@ -72,12 +74,15 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     unavailable when absent. The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
+    All four freshness entries compare one capture of the current inputs, because the record
+    changes no input while it is built.
     """
     domain = session.domain
     projection = session.projection_result
     optimization = session.optimization_result
-    projection_freshness = session.result_configuration_status("projection")
-    optimization_freshness = session.result_configuration_status("optimization")
+    current = capture_configuration(domain)
+    projection_freshness = session.result_configuration_status("projection", current=current)
+    optimization_freshness = session.result_configuration_status("optimization", current=current)
     return {
         "schema": "designoptpy.xray.session.v2",
         "domain_identity": domain.identity,
@@ -144,12 +149,12 @@ def _session_record(session: XRaySession) -> dict[str, object]:
             "unavailable"
             if not session.projections
             else "current"
-            if session.is_current("projection")
+            if session.is_current("projection", current=current)
             else "stale"
         ),
         "optimization_status": "unavailable"
         if session.optimization is None
-        else ("current" if session.is_current("optimization") else "stale"),
+        else ("current" if session.is_current("optimization", current=current) else "stale"),
         "projection_freshness": projection_freshness,
         "optimization_freshness": optimization_freshness,
         "projection_configuration": _portable_value(

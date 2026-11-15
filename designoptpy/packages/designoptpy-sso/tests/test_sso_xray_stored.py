@@ -77,6 +77,41 @@ def test_stored_panels_keep_input_row_indices_without_sampling() -> None:
         session.evaluate_projections(number_samples=2)
 
 
+def test_stored_freshness_follows_the_stored_values_through_the_declared_digest() -> None:
+    """Protect stored-data freshness after the digest moved into the sample record.
+
+    Regression: a freshness check misses a change of the stored observations.
+
+    Notes
+    -----
+    An equal copy of the observations has the same digest, so the projections stay current.
+    One changed measure changes the digest. An array whose write flag was enabled again is
+    hashed again at each check, so an edit through it is also detected.
+    """
+    domain = _stored_domain()
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=0)
+    original = domain.sample_data
+    assert original is not None
+    domain.sample_data = replace(original)
+    assert session.is_current()
+    changed = original.performance_measures.copy()
+    changed[0, 0] = 0.25
+    domain.sample_data = replace(original, performance_measures=changed)
+    assert session.result_configuration_status()["inputs_changed"]
+    domain.sample_data = original
+    assert session.is_current()
+    measures = original.performance_measures
+    measures.setflags(write=True)
+    try:
+        measures[0, 0] = 0.25
+        assert not session.is_current()
+        measures[0, 0] = 0.5
+        assert session.is_current()
+    finally:
+        measures.setflags(write=False)
+
+
 def test_stored_default_bounds_use_the_range_or_a_half_width_for_a_constant_column() -> None:
     """A varying column gets 2 percent per end, and a constant one a half-width.
 

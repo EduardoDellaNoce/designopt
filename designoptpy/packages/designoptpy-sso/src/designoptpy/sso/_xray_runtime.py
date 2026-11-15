@@ -1060,13 +1060,20 @@ class XRaySession:
             )
         return replace(result, projections=tuple(projections), work_plan=work_plan)
 
-    def is_current(self, kind: str = "projection") -> bool:
+    def is_current(
+        self, kind: str = "projection", *, current: ConfigurationCapture | None = None
+    ) -> bool:
         """Return whether a retained result of ``kind`` belongs to the current inputs.
 
         Parameters
         ----------
         kind : {"projection", "optimization"}
             Result group to check.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change. None captures the inputs now. See
+            :meth:`result_configuration_status`.
 
         Returns
         -------
@@ -1090,15 +1097,24 @@ class XRaySession:
                 return False
         else:
             raise ValueError("kind must be projection or optimization")
-        return not self.result_configuration_status(kind)["inputs_changed"]
+        return not self.result_configuration_status(kind, current=current)["inputs_changed"]
 
-    def result_configuration_status(self, kind: str = "projection") -> dict[str, bool | str]:
+    def result_configuration_status(
+        self, kind: str = "projection", *, current: ConfigurationCapture | None = None
+    ) -> dict[str, bool | str]:
         """Compare the current inputs with the producing inputs of a retained result.
 
         Parameters
         ----------
         kind : {"projection", "optimization"}
             Result group to compare.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change. None captures the inputs now. A caller that checks several
+            results in one event without an input change between the checks passes one
+            capture to each check, so the domain is captured once. A capture of another
+            domain, or one taken before an edit, gives a wrong status.
 
         Returns
         -------
@@ -1111,6 +1127,8 @@ class XRaySession:
         -----
         An undeclared model reference stays unverifiable. A declared model coefficient
         edit counts as a change; a counter that the model does not declare does not.
+        Without a producing record the status is ``"unavailable_producing_inputs"`` for
+        every current input, so the method then captures nothing.
         """
         if kind == "projection":
             producing = (
@@ -1122,7 +1140,12 @@ class XRaySession:
             producing = self.optimization_configuration
         else:
             raise ValueError("kind must be projection or optimization")
-        return configuration_status(capture_configuration(self.domain), producing)
+        if producing is None:
+            # configuration_status ignores the current inputs without a producing record.
+            return configuration_status(((), False), None)
+        if current is None:
+            current = capture_configuration(self.domain)
+        return configuration_status(current, producing)
 
     def projection_rows_current(self) -> bool:
         """Return whether each retained projection row still holds its current values.
