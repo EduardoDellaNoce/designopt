@@ -46,6 +46,7 @@ from designoptpy.point import (
     SequentialOptimizationResult,
     SlpOptions,
     SqpOptions,
+    StationarityOptions,
     TrustRegionOptions,
     describe_solver,
     list_solvers,
@@ -901,6 +902,48 @@ def test_feasible_start_moves_an_infeasible_start_before_the_solver() -> None:
     assert recovered.feasibility_result is not None
     assert recovered.initial_point[0] <= 0.8 + 1e-6
     np.testing.assert_allclose(recovered.point, [0.8], atol=1e-6)
+
+
+def test_recovery_without_stationarity_check_keeps_the_recovered_design() -> None:
+    """Turning off the recovery stationarity check saves constraint rows and keeps every design.
+
+    Regression: Prevent ``FeasibleStartOptions.stationarity`` from being ignored, and prevent
+    the check from changing the recovered design or the main solve.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The start (0.9, 0.9, 0.9) violates x0 + x1 + x2 <= 1.5, so SLSQP recovery runs. Its
+    stationarity check estimates two gradients of the recovery objective, which evaluates the
+    constraint callback. Without the check, the run needs fewer constraint rows. The check runs
+    after SciPy returns, so the recovered design and the main result stay the same.
+    """
+    problem = OptimizationProblem(
+        lambda x: np.sum((x - 1.0) ** 2, axis=1),
+        np.full((1, 3), 0.9),
+        Bounds(np.zeros(3), np.full(3, 2.0)),
+        NonlinearConstraints(inequality=lambda x: (np.sum(x, axis=1) - 1.5).reshape(-1, 1)),
+    )
+    checked = solve(problem, "scipy-minimize", feasible_start=FeasibleStartOptions())
+    unchecked = solve(
+        problem,
+        "scipy-minimize",
+        feasible_start=FeasibleStartOptions(stationarity=StationarityOptions(verify=False)),
+    )
+    assert isinstance(checked, OptimizationResult) and isinstance(unchecked, OptimizationResult)
+    assert checked.feasibility_result is not None and unchecked.feasibility_result is not None
+    assert unchecked.counts.constraints < checked.counts.constraints
+    np.testing.assert_array_equal(
+        unchecked.feasibility_result.point, checked.feasibility_result.point
+    )
+    np.testing.assert_array_equal(unchecked.point, checked.point)
+    assert unchecked.status is checked.status
 
 
 def test_seeded_integer_recovery_reuses_generator_and_retains_controls() -> None:

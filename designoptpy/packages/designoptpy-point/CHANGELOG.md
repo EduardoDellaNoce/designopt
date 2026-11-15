@@ -140,3 +140,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The second panel swaps the axes and shows the transposed grid. Before, each panel evaluated its own grid:
   the background now costs 10,000 instead of 20,000 objective rows at the default resolution of 100.
   The figure is identical for a deterministic objective that evaluates each row independently.
+- `FeasibleStartOptions.stationarity` (default `StationarityOptions()`, the present check) sets the first-order check
+  of the continuous SLSQP recovery. Before, the recovery always ran the default check of `scipy_minimize`.
+  Its verdict only labels `feasibility_result`; the recovered design and the main solve do not depend on it.
+  `StationarityOptions(verify=False)` skips two gradient estimates of the recovery objective: in a three-variable run,
+  the constraint rows of the workflow fell from 47 to 35. Tradeoff: every SLSQP success then reports CONVERGED in `feasibility_result`,
+  so a stall can pass as convergence in that record, and a budget stop can occur later.

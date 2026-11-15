@@ -714,6 +714,9 @@ The retained `feasibility_result` evaluates the nonlinear violation as its objec
 Its domain and linear feasibility do not certify the original nonlinear residual constraints.
 With recovery or best-feasible selection, the counts include recovery work, selection checks, and one final constraint check.
 `FeasibleStartOptions.evaluation_budget` limits recovery separately from the problem budget.
+`FeasibleStartOptions.stationarity` sets the first-order check after an SLSQP recovery success (default on, as in `scipy_minimize`).
+Its verdict only labels `feasibility_result` (STALLED or CONVERGED); the recovered design does not depend on it.
+`StationarityOptions(verify=False)` saves about `4 * n_free` rows of each nonlinear constraint callback, but every SLSQP success then reports CONVERGED in that record.
 See [`workflow_wrappers.py`](src/designoptpy/point/workflow_wrappers.py) and [`options.py`](src/designoptpy/point/options.py) for recovery budgets and evidence.
 
 `nonlinear_constraint_violation` computes the positive inequality violation plus the squared equality violation.

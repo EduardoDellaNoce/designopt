@@ -891,6 +891,7 @@ def _find_feasible_initial(
                     "ftol": max(tolerance, 1e-12),
                     "disp": False,
                 },
+                stationarity=controls.stationarity,
             ),
         )
     feasibility = replace(feasibility, feasibility_options=controls)
