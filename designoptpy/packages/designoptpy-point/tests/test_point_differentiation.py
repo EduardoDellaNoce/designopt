@@ -22,8 +22,10 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
+    LocalOptions,
     NonlinearConstraints,
     OptimizationProblem,
+    quasi_newton,
     sequential_linear_programming,
     sequential_quadratic_programming,
 )
@@ -1057,6 +1059,53 @@ def test_bfgs_updates_satisfy_secant_equations() -> None:
     assert accepted_inverse
     assert_allclose(hessian @ step, gradient_change)
     assert_allclose(inverse @ gradient_change, step)
+
+
+def test_rank_two_inverse_update_equals_the_product_form() -> None:
+    """The rank-two inverse BFGS form gives the product-form matrix up to rounding.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Expanding ``(I - rho s y.T) H (I - rho y s.T) + rho s s.T`` gives
+    ``H - rho (s (Hy).T + (Hy) s.T) + rho (1 + rho y.T H y) s s.T``, the same matrix in exact
+    arithmetic. Both forms satisfy the inverse secant relation ``H_new y = s`` and keep a
+    positive definite matrix for positive curvature. A quasi-Newton run with either form then
+    reaches the same minimizer of a quadratic.
+
+    Regression: Prevent the rank-two option from changing the BFGS update or its guard.
+    """
+    rng = np.random.default_rng(4)
+    factor = rng.normal(size=(6, 6))
+    inverse = factor @ factor.T / 6.0 + np.eye(6)
+    step = rng.normal(size=6)
+    change = step + 0.2 * rng.normal(size=6)
+    product, product_applied = bfgs_inverse_update(inverse, step, change)
+    rank_two, rank_two_applied = bfgs_inverse_update(inverse, step, change, form="rank-two")
+    assert product_applied and rank_two_applied
+    assert_allclose(rank_two, product, rtol=1e-12, atol=1e-12)
+    assert_allclose(rank_two @ change, step, rtol=1e-12, atol=1e-12)
+    assert np.all(np.linalg.eigvalsh(rank_two) > 0.0)
+    _, rejected = bfgs_inverse_update(inverse, step, -step, form="rank-two")
+    assert not rejected
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: (x[:, 0] - 1.0) ** 2 + 3.0 * (x[:, 1] + 0.5) ** 2 + x[:, 0] * x[:, 1],
+        initial_design=[0.0, 0.0],
+        lower=[-3.0, -3.0],
+        upper=[3.0, 3.0],
+    )
+    runs = [
+        quasi_newton(problem, options=LocalOptions(inverse_update_form=form))
+        for form in ("product", "rank-two")
+    ]
+    assert all(run.success for run in runs)
+    assert_allclose(runs[1].point, runs[0].point, atol=1e-6)
 
 
 def test_damped_bfgs_update_keeps_negative_curvature_information() -> None:

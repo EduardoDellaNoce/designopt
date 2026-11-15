@@ -296,6 +296,7 @@ def quasi_newton(
                     current - previous_point,
                     gradient - previous_gradient,
                     curvature_tolerance=options.curvature_tolerance,
+                    form=options.inverse_update_form,
                 )
             # Solve B_FF d_F = -g_F on the free set with the Schur complement of H; the active
             # coordinates stay.

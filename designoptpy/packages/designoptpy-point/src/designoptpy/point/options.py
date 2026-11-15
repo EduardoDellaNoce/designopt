@@ -19,7 +19,11 @@ from numpy.random import Generator
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
-from designoptpy.point.differentiation import DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP
+from designoptpy.point.differentiation import (
+    DEFAULT_GRADIENT_STEP,
+    DEFAULT_HESSIAN_STEP,
+    InverseUpdateForm,
+)
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.line_search import GoldenSectionOptions
 from designoptpy.point.problem import EvaluationBudget, _normalize_real_fields
@@ -329,6 +333,14 @@ class LocalOptions(ImmutableArrayRecord):
     curvature_tolerance : float
         Finite nonnegative curvature threshold used by quasi-Newton updates;
         default ``1e-12``.
+    inverse_update_form : {"product", "rank-two"}
+        Arithmetic of the quasi-Newton inverse BFGS update; default ``"product"``, two dense
+        matrix products, ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"``
+        evaluates the equal expanded formula with one matrix-vector product, ``O(n**2)`` work
+        (see :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the
+        rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the
+        update guard and ``update_applied`` can differ. The gain matters for some hundreds of
+        variables with an analytic gradient.
     normalize_direction : bool
         Whether the search direction is rescaled to unit norm before the line search.
         Only the line-search copy is rescaled. The conjugate-gradient recurrence keeps the
@@ -356,6 +368,7 @@ class LocalOptions(ImmutableArrayRecord):
     typical_x: float | FloatArray = 1.0
     batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-12
+    inverse_update_form: InverseUpdateForm = "product"
     retain_evaluations: bool = True
     retain_line_search: bool = True
     retain_derivatives: bool = True
@@ -394,6 +407,8 @@ class LocalOptions(ImmutableArrayRecord):
             object.__setattr__(self, name, _positive_coordinate_control(getattr(self, name), name))
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        if self.inverse_update_form not in ("product", "rank-two"):
+            raise ValueError('inverse_update_form must be "product" or "rank-two".')
         if not isinstance(self.line_search, GoldenSectionOptions):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):

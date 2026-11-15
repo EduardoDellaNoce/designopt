@@ -1175,6 +1175,8 @@ Method options set other steps:
 - The trust-region Hessian stencil reuses the current objective value, as the gradient stencil does.
 - The augmented Lagrangian `gradient_step` defaults to 1e-6.
 - Quasi-Newton exposes the inverse BFGS `curvature_tolerance`, default 1e-12, through `LocalOptions`. It rejects an update with too little curvature.
+  `LocalOptions.inverse_update_form="rank-two"` (default `"product"`) evaluates the same update with one matrix-vector product instead of two dense matrix products, `O(n**2)` instead of `O(n**3)` work.
+  The rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard and `update_applied` can differ.
   SQP instead damps such an update (`damped_bfgs_hessian_update`), so it has no curvature tolerance.
 
 ### Final stationarity check of constrained methods

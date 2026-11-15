@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -43,6 +44,9 @@ A three-point first difference has truncation error ``O(h**2)`` and rounding err
 ``O(eps / h)``, where eps is the float64 machine epsilon (about ``2.2e-16``). The two errors
 balance near ``h = eps**(1/3)``.
 """
+
+InverseUpdateForm = Literal["product", "rank-two"]
+"""Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
 
 DEFAULT_HESSIAN_STEP = 1e-4
 """Default relative step of second derivatives, ``1e-4``.
@@ -1178,6 +1182,7 @@ def bfgs_inverse_update(
     gradient_change: object,
     *,
     curvature_tolerance: float = 1e-12,
+    form: InverseUpdateForm = "product",
 ) -> tuple[FloatArray, bool]:
     """Apply a guarded BFGS inverse-Hessian update.
 
@@ -1203,6 +1208,16 @@ def bfgs_inverse_update(
         requires ``s.T @ y > t * norm(s) * norm(y)`` for displacement s and gradient change y.
         This relative guard rejects insufficient positive curvature
         and nearly orthogonal secant data.
+    form : {"product", "rank-two"}
+        Arithmetic of the update; default ``"product"``. ``"product"`` forms
+        ``(I - rho s y.T) H (I - rho y s.T) + rho s s.T`` with two dense matrix products, at a
+        cost of ``O(n**3)``. ``"rank-two"`` forms the expanded, equal formula
+        ``H - (u (Hy).T + (Hy) u.T) + (1 + y.T Hy / (s.T y)) u s.T`` with ``u = s / (s.T y)``:
+        one matrix-vector product and three outer products, ``O(n**2)``. Tradeoff: the two
+        forms agree in exact arithmetic only. The rounding of the matrix differs, so iterates
+        can differ in the last bits, and an intermediate overflow can differ, so the finiteness
+        guard and the returned flag can differ at extreme magnitudes. The product form is a
+        congruence of H, which keeps positive definiteness more robustly under rounding.
 
     Returns
     -------
@@ -1214,7 +1229,7 @@ def bfgs_inverse_update(
     Raises
     ------
     ValueError
-        ``curvature_tolerance`` is negative or not finite.
+        ``curvature_tolerance`` is negative or not finite, or ``form`` is not a listed name.
 
     Notes
     -----
@@ -1227,6 +1242,8 @@ def bfgs_inverse_update(
     """
 
     curvature_tolerance = _validated_curvature_tolerance(curvature_tolerance)
+    if form not in ("product", "rank-two"):
+        raise ValueError('form must be "product" or "rank-two".')
     matrix = as_float_array(inverse_hessian, name="inverse_hessian")
     step_vector = as_float_array(step, name="step").reshape(-1)
     gradient_difference = as_float_array(gradient_change, name="gradient_change").reshape(-1)
@@ -1234,12 +1251,29 @@ def bfgs_inverse_update(
     scale = np.linalg.norm(gradient_difference) * np.linalg.norm(step_vector)
     if not np.isfinite(curvature) or curvature <= curvature_tolerance * scale:
         return matrix.copy(), False
-    inverse_curvature = 1.0 / curvature
-    identity = np.eye(step_vector.size)
     # Overflow gives a matrix that is not finite; the check below skips the update.
     with np.errstate(over="ignore", invalid="ignore"):
-        left = identity - inverse_curvature * np.outer(step_vector, gradient_difference)
-        updated = left @ matrix @ left.T + inverse_curvature * np.outer(step_vector, step_vector)
+        if form == "product":
+            inverse_curvature = 1.0 / curvature
+            identity = np.eye(step_vector.size)
+            left = identity - inverse_curvature * np.outer(step_vector, gradient_difference)
+            updated = left @ matrix @ left.T + inverse_curvature * np.outer(
+                step_vector, step_vector
+            )
+        else:
+            # Expand the product with Hy = H y and rho = 1 / (s.T y). The scaled vector
+            # u = rho s carries one factor rho, so no rho**2 is formed.
+            curvature_direction = matrix @ gradient_difference
+            scaled_step = step_vector / curvature
+            factor = 1.0 + float(gradient_difference @ curvature_direction) / curvature
+            updated = (
+                matrix
+                - (
+                    np.outer(scaled_step, curvature_direction)
+                    + np.outer(curvature_direction, scaled_step)
+                )
+                + factor * np.outer(scaled_step, step_vector)
+            )
         symmetric = 0.5 * updated + 0.5 * updated.T
     if not np.all(np.isfinite(symmetric)):
         return matrix.copy(), False

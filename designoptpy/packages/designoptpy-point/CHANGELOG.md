@@ -142,3 +142,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The Armijo search uses the one-sided directional derivative of the L1 merit from the gradient, the Jacobians, and the residuals of the iteration, so a feasibility-restoring step that raises the objective is still a descent step.
   With analytic derivatives and `use_bfgs=True` on a two-variable problem with a circle constraint, the objective rows fell from 72 to 16 (7 to 6 iterations, same status).
   Tradeoff: Armijo accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ from the golden-section default.
+- New option `LocalOptions.inverse_update_form` (default `"product"`) and keyword `form` of `bfgs_inverse_update`.
+  Before, every quasi-Newton update formed `(I - rho s y.T) H (I - rho y s.T)` with two dense matrix products, `O(n**3)` work.
+  `"rank-two"` evaluates the equal expanded formula with one matrix-vector product and outer products of the scaled step `s / (s.T y)`, so no `rho**2` is formed.
+  One update of a 200-variable matrix took 0.28 ms instead of 1.6 ms.
+  Tradeoff: the rounding differs, so iterates can differ in the last bits, and at extreme magnitudes the finiteness guard and `update_applied` can differ.
