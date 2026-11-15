@@ -1557,7 +1557,7 @@ Differential evolution does not evaluate the objective of a member that violates
 SciPy takes the inequality and equality residuals as two separate constraint groups and requests each group in its own call.
 SciPy also requests some designs again: SLSQP and trust-constr request one group at an iterate and its finite-difference probes and then the other group at the same designs,
 and COBYQA requests its interpolation points again in later iterations.
-By default (`reuse_constraint_residuals=True` in both options records), the adapter keeps the residuals of the last `2 * n_variables + 2` designs, keyed by the exact bits of the design vector.
+By default (`reuse_constraint_residuals=True` in both options records), the adapter keeps the residuals of the last `2 * n_variables + 2` designs, or of every design of a larger vectorized population request, keyed by the exact bits of the design vector.
 A request at a stored design reuses them and costs no callback row; the stationarity check after a SciPy success reads its base residuals from the same store.
 This exact reuse assumes a deterministic model. Set `reuse_constraint_residuals=False` for a model whose residuals can change between calls at the same design.
 A request that the store cannot answer runs only the callbacks of its group: a separate `inequality` or `equality` callback runs only for its own group.
