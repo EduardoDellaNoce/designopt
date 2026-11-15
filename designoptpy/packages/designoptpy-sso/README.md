@@ -176,9 +176,10 @@ Under Omega2, such a row counts toward purity but is not useful.
 Omega3 labels a physically infeasible row acceptable, so its performance cannot force trimming; the row stays not useful.
 Choose the rule that matches the scientific meaning of the requirements.
 
-`CommonSsoOptions.performance_scoring` and `physical_scoring` take a core `DeficitScoringPolicy`.
-The same policies work in `label_evaluation` and `score_threshold_decision`.
+`CommonSsoOptions.performance_scoring` takes a core `DeficitScoringPolicy`. It ranks rows by performance; the same policy works in `label_evaluation` and `score_threshold_decision`.
 Scorer weights and options change the ranking of rows. Labels still come from the deficit signs, even if a custom score changes its sign.
+The physical feasibility label needs no score: a row is physically feasible when every physical deficit is at or below zero (`designoptpy.core.deficit_labels`).
+So the run options, `label_evaluation`, and the projection functions take no physical scoring policy. `score_threshold_decision` keeps its physical scoring, because it compares physical scores with thresholds.
 
 ### Multifidelity selection and calibration decisions
 

@@ -393,7 +393,6 @@ def evaluate_projection_pair(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None] | None = None,
     cancel_requested: Callable[[], bool] | None = None,
@@ -438,8 +437,9 @@ def evaluate_projection_pair(
         Boolean vector with one entry per performance-deficit column. ``None`` activates
         every column. Every physical feasibility column always takes part in the
         feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Deficit weights and scoring functions. ``None`` selects the default policy.
+    performance_scoring : DeficitScoringPolicy, optional
+        Performance-deficit weights and scoring functions. ``None`` selects the default
+        policy. The physical feasibility label needs no score, so it takes no policy.
     marker_colors_criterion : {"worst", "random"}, default="worst"
         Rule that selects the violated performance column reported for each bad row.
     admit_arrays : callable, optional
@@ -504,7 +504,6 @@ def evaluate_projection_pair(
         requirement_space=requirement_space,
         performance_active=performance_active,
         performance_scoring=performance_scoring,
-        physical_scoring=physical_scoring,
         marker_colors_criterion=marker_colors_criterion,
     )
 
@@ -517,7 +516,6 @@ def classify_projection_evaluation(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     marker_colors_criterion: Literal["worst", "random"] = "worst",
 ) -> ProjectionPairEvaluation:
     """Label evaluated design rows without sampling or evaluating a model.
@@ -534,8 +532,9 @@ def classify_projection_evaluation(
         Rule combining performance and physical feasibility labels.
     performance_active : array-like of bool or None
         Enabled performance requirements. None enables every column.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Ranking policies. None uses the default policies.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy. None uses the default policy. The physical feasibility
+        label needs no score, so it takes no policy.
     marker_colors_criterion : {"worst", "random"}
         Rule selecting a violated performance requirement for each ordinary bad row.
 
@@ -562,7 +561,6 @@ def classify_projection_evaluation(
         DesignEvaluation(active_performance, physical),
         requirement_space,
         performance_scoring=performance_scoring,
-        physical_scoring=physical_scoring,
     )
 
     requirement_violated = np.zeros(samples.shape[0], dtype=np.int64)

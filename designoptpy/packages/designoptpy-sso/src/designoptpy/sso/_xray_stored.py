@@ -156,7 +156,6 @@ def trim_stored_box(
         rng,
         performance_active=domain._active_mask(),
         performance_scoring=options.performance_scoring,
-        physical_scoring=options.physical_scoring,
     )
     valid = evidence.is_good & evidence.is_feasible & ~evidence.model_rejected
     admitted_valid = valid & domain.design_space.contains(data.design_samples)

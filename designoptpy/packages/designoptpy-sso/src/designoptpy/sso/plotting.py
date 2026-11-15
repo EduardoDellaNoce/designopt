@@ -1510,7 +1510,6 @@ def evaluate_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
@@ -1576,8 +1575,9 @@ def evaluate_selective_projection(
         labels, scores, and violation indices; ``None`` selects every column.
         Explicit positive-infinity rejection remains active regardless of this mask.
         Every physical feasibility column always takes part in the feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Independent ranking policies; disabled requirements are neutral negative infinity.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy; disabled requirements are neutral negative infinity.
+        The physical feasibility label needs no score, so it takes no policy.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -1663,12 +1663,10 @@ def evaluate_selective_projection(
         retain_full_evidence,
         maximum_total_samples if design_samples is None else None,
     )
-    for name, policy in (
-        ("performance_scoring", performance_scoring),
-        ("physical_scoring", physical_scoring),
+    if performance_scoring is not None and not isinstance(
+        performance_scoring, DeficitScoringPolicy
     ):
-        if policy is not None and not isinstance(policy, DeficitScoringPolicy):
-            raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+        raise TypeError("performance_scoring must be DeficitScoringPolicy or None")
     if not isinstance(batch_across_pairs, bool):
         raise TypeError("batch_across_pairs must be bool")
     generator = np.random.default_rng(rng)
@@ -1713,7 +1711,6 @@ def evaluate_selective_projection(
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
-            physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
     combined = None
@@ -1741,7 +1738,6 @@ def evaluate_selective_projection(
             requirement_space=requirement_space,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
-            physical_scoring=physical_scoring,
             marker_colors_criterion=marker_colors_criterion,
         )
     output: list[ProjectionEvaluation] = []
@@ -1763,7 +1759,6 @@ def evaluate_selective_projection(
                 requirement_space=requirement_space,
                 performance_active=performance_active,
                 performance_scoring=performance_scoring,
-                physical_scoring=physical_scoring,
                 marker_colors_criterion=marker_colors_criterion,
             )
         else:
@@ -2075,7 +2070,6 @@ def plot_selective_projection(
     marker_colors_criterion: Literal["worst", "random"] = "worst",
     performance_active: ArrayLike | None = None,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
     performance_measure_lower_limit: float | FloatArray | None = None,
     performance_measure_upper_limit: float | FloatArray | None = None,
     physical_feasibility_lower_limit: float | FloatArray = -np.inf,
@@ -2153,8 +2147,9 @@ def plot_selective_projection(
         Boolean vector selecting performance-deficit columns for good-performance
         labels, scores, and violation indices; ``None`` selects every column. Every
         physical feasibility column always takes part in the feasibility label.
-    performance_scoring, physical_scoring : DeficitScoringPolicy or None
-        Independent ranking policies; disabled requirements are neutral negative infinity.
+    performance_scoring : DeficitScoringPolicy or None
+        Performance ranking policy; disabled requirements are neutral negative infinity.
+        The physical feasibility label needs no score, so it takes no policy.
     performance_measure_lower_limit : float | FloatArray | None
         One lower limit or an array that broadcasts to the data shape.
     performance_measure_upper_limit : float | FloatArray | None
@@ -2308,7 +2303,6 @@ def plot_selective_projection(
             marker_colors_criterion=marker_colors_criterion,
             performance_active=performance_active,
             performance_scoring=performance_scoring,
-            physical_scoring=physical_scoring,
             performance_measure_lower_limit=performance_measure_lower_limit,
             performance_measure_upper_limit=performance_measure_upper_limit,
             physical_feasibility_lower_limit=physical_feasibility_lower_limit,
@@ -2358,7 +2352,6 @@ def plot_selective_projection(
             "marker_colors_criterion": marker_colors_criterion,
             "performance_active": performance_active,
             "performance_scoring": performance_scoring,
-            "physical_scoring": physical_scoring,
             "performance_measure_lower_limit": performance_measure_lower_limit,
             "performance_measure_upper_limit": performance_measure_upper_limit,
             "physical_feasibility_lower_limit": physical_feasibility_lower_limit,

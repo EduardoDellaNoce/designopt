@@ -1840,7 +1840,6 @@ def optimize_box(
                 evaluation_data,
                 config.requirement_space,
                 performance_scoring=config.performance_scoring,
-                physical_scoring=config.physical_scoring,
             )
             label_time = perf_counter() - start
             start = perf_counter()

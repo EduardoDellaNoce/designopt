@@ -39,6 +39,7 @@ from designoptpy.core import (
     SurrogateMappingMetadata,
     coerce_evaluation,
     coerce_mapping_result,
+    deficit_labels,
     requirement_space_labels,
 )
 from designoptpy.core.arrays import (
@@ -94,7 +95,6 @@ def label_evaluation(
     requirement_space: RequirementSpace = RequirementSpace.OMEGA_2,
     *,
     performance_scoring: DeficitScoringPolicy | None = None,
-    physical_scoring: DeficitScoringPolicy | None = None,
 ) -> DesignLabels:
     """Derive aligned labels and scores from requirement deficits.
 
@@ -105,35 +105,37 @@ def label_evaluation(
     requirement_space : RequirementSpace, default=RequirementSpace.OMEGA_2
         Rule combining good performance and physical feasibility into acceptable and useful
         masks.
-    performance_scoring, physical_scoring : DeficitScoringPolicy, optional
-        Performance and physical-deficit weights, scoring functions, and configured function
-        options. Omission selects the default policy. Custom rank signs do not change Boolean
-        satisfaction.
+    performance_scoring : DeficitScoringPolicy, optional
+        Performance-deficit weights, scoring functions, and configured function options of
+        the score. Omission selects the default policy. Custom rank signs do not change
+        Boolean satisfaction.
 
     Returns
     -------
     DesignLabels
-        One-dimensional arrays aligned with evaluation rows.
+        One-dimensional arrays aligned with evaluation rows. The score ranks performance
+        only.
 
     Raises
     ------
     TypeError
-        If ``performance_scoring`` or ``physical_scoring`` is neither a
-        ``DeficitScoringPolicy`` nor ``None``.
+        If ``performance_scoring`` is neither a ``DeficitScoringPolicy`` nor ``None``.
+
+    Notes
+    -----
+    A row is physically feasible when every physical feasibility deficit is at or below
+    zero (:func:`designoptpy.core.deficit_labels`). The labels need no physical score, so
+    no physical weight or scorer takes part.
     """
 
-    for name, policy in (
-        ("performance_scoring", performance_scoring),
-        ("physical_scoring", physical_scoring),
+    if performance_scoring is not None and not isinstance(
+        performance_scoring, DeficitScoringPolicy
     ):
-        if policy is not None and not isinstance(policy, DeficitScoringPolicy):
-            raise TypeError(f"{name} must be DeficitScoringPolicy or None")
+        raise TypeError("performance_scoring must be DeficitScoringPolicy or None")
     good, score = (performance_scoring or DeficitScoringPolicy()).score(
         evaluation.performance_deficit
     )
-    feasible, _ = (physical_scoring or DeficitScoringPolicy()).score(
-        evaluation.physical_feasibility_deficit
-    )
+    feasible = deficit_labels(evaluation.physical_feasibility_deficit)
     acceptable, useful = requirement_space_labels(requirement_space, good, feasible)
     return DesignLabels(score, good, feasible, acceptable, useful)
 

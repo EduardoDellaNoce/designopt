@@ -1379,9 +1379,10 @@ class CommonSsoOptions:
         expose incomplete search independently of residual rejected samples.
         Every trimmer receives this cap as ``controls.maximum_passes``. With a cap, a
         trimmer must return ``passes_completed`` and ``search_complete`` evidence.
-    performance_scoring, physical_scoring : DeficitScoringPolicy
-        Read-only performance and physical-deficit ranking policies. Satisfaction labels are derived
-        directly from deficits, independently of configured function score signs.
+    performance_scoring : DeficitScoringPolicy
+        Read-only performance ranking policy. Satisfaction labels are derived directly from
+        deficits, independently of configured function score signs. The physical feasibility
+        label needs no score, so the options hold no physical scoring policy.
     trimming_order : TrimmingOrderMode
         Ordering used to propose exclusions. The default,
         ``SCORE_ASCENDING_THEN_DESCENDING``, evaluates independently stable ascending and
@@ -1509,7 +1510,6 @@ class CommonSsoOptions:
     maximum_consolidation_evaluations: int | None = None
     maximum_trimming_passes: int | None = None
     performance_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
-    physical_scoring: DeficitScoringPolicy = field(default_factory=DeficitScoringPolicy)
     maximum_exploration_iterations: int | None = None
     maximum_consolidation_iterations: int | None = None
     fixed_exploration_iterations: bool = True
@@ -1550,9 +1550,8 @@ class CommonSsoOptions:
         None
             No return value.
         """
-        for name in ("performance_scoring", "physical_scoring"):
-            if not isinstance(getattr(self, name), DeficitScoringPolicy):
-                raise TypeError(f"{name} must be DeficitScoringPolicy")
+        if not isinstance(self.performance_scoring, DeficitScoringPolicy):
+            raise TypeError("performance_scoring must be DeficitScoringPolicy")
         # A text or other value would pass here and fail only at the first growth update, or
         # be ignored without adaptive growth. Batch tables map the policy names to functions.
         if self.growth_adaptation is not None and not callable(self.growth_adaptation):

@@ -290,3 +290,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the drawn region can miss a hole, an island, or a thin part narrower than `f` grid steps.
   Measured with a two-cut polygon: 2-D default step, `f=10`: 1,002,001 rows in 0.27 s become 99,778 rows in 0.08 s;
   3-D step 0.02, `f=5`: 132,651 rows become 75,863 rows, but the surface extraction dominates the time there.
+- Remove `physical_scoring` from `CommonSsoOptions` (so from `BoxSsoOptions`, `ComponentSsoOptions`, and their batch
+  table keys), `label_evaluation`, `classify_projection_evaluation`, `evaluate_projection_pair`,
+  `evaluate_selective_projection`, and `plot_selective_projection`. Before, these computed a full physical score and
+  discarded it; only the label was used. Now the physical feasibility label comes from `designoptpy.core.deficit_labels`:
+  after the NaN check, a row is physically feasible when every physical deficit is at or below zero. Labels and results
+  do not change. A caller that passes the removed keyword or batch key gets an input error; there is no alias.
+  Result-signal change: an invalid physical weight or scorer, a raising physical scorer, or a nonfinite physical score
+  no longer raises an error in labeling, because no physical score is computed. `CompensationScoring` keeps its
+  physical weights for the solver constraints, and `score_threshold_decision` keeps its physical scoring.
