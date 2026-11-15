@@ -1790,17 +1790,19 @@ def _improving_columns(
     threshold = tolerance * float(np.max(np.abs(costs))) if costs.size else 0.0
     gain_tolerance = tolerance * max(objective_unit, abs(float(tableau[-1, -1])))
     improving = nonbasic & (costs > threshold)
-    rhs = tableau[: basis.size, -1]
-    for column in np.flatnonzero(nonbasic & (costs > 0.0) & ~improving):
-        coefficient = tableau[: basis.size, column]
-        positive = coefficient > 0.0
-        maximum_step = (
-            float(np.min(np.maximum(rhs[positive], 0.0) / coefficient[positive]))
-            if np.any(positive)
-            else np.inf
-        )
-        improving[column] = (
-            not np.isfinite(maximum_step) or costs[column] * maximum_step > gain_tolerance
+    candidates = np.flatnonzero(nonbasic & (costs > 0.0) & ~improving)
+    if candidates.size:
+        # One ratio test for all small positive costs: the largest step of a column is the
+        # smallest max(rhs, 0) / coefficient over its positive coefficients, and infinity
+        # when no row blocks it.
+        coefficients = tableau[: basis.size, candidates]
+        positive = coefficients > 0.0
+        steps = np.full(coefficients.shape, np.inf)
+        rhs = np.broadcast_to(np.maximum(tableau[: basis.size, -1], 0.0)[:, None], steps.shape)
+        np.divide(rhs, coefficients, out=steps, where=positive)
+        maximum_step = np.min(steps, axis=0, initial=np.inf)
+        improving[candidates] = ~np.isfinite(maximum_step) | (
+            costs[candidates] * maximum_step > gain_tolerance
         )
     return np.flatnonzero(improving)
 
