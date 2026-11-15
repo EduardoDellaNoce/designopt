@@ -506,6 +506,12 @@ Constraint selection:
 - Tradeoff: results on a directly constrained problem differ from a scalar comparison, and a run can use more evaluations, because infeasible convergence is blocked.
 - Each iteration record keeps the excess that selection used in `population_constraint_excess`.
 - A fixed box stops after the initial evaluation, with `CONVERGED` and zero generations.
+- `skip_infeasible_objectives` (default False, `"feasible-first"` only) evaluates the constraints of each batch first and the objective only at the feasible rows.
+  Feasible-first selection reads the objective of an infeasible design only to break an exact excess tie, so the objective rows drop by the infeasible share.
+  A skipped row has the value positive infinity (unavailable), and its positive excess marks it.
+  Two infeasible designs with equal excess then no longer compare objectives, so the result can differ.
+  The supported criteria are the default one, `population_objective_range`, and `best_objective_change`. Another `convergence_function` and a custom genetic `fitness_function` raise `ValueError`.
+  Under a finite budget, the final check can need a new constraint query. In the mapped workflows the option adds model rows, so keep it off there.
 
 Differential evolution:
 
@@ -543,6 +549,16 @@ Shared behavior:
 - Every population batch also evaluates the constraints. Under a finite budget, the final check therefore reuses the constraint rows observed with the returned design and needs no new row.
 - The population methods keep no witness of their own, so the accounting boundary compares every recorded observation of the returned design.
   Their verdicts must agree. Otherwise the final check queries the constraints again. See [callback accounting](#callback-accounting-and-budgets).
+
+Exact-design reuse (`reuse_evaluated_designs`, default False):
+
+- Differential evolution, the genetic algorithm, and particle swarm accept the option. With it, one store per run maps the exact bits of each evaluated design to its first observation.
+- Each evaluation call then receives only the new distinct rows. The other rows take the stored merit and constraint excess.
+  On integer and mixed-integer domains, projection rounds many trial designs onto designs that the run already evaluated, so the saving can reach most rows of the late generations.
+- The iteration records mark each reused row (`evaluation_is_reused`) and name its original observation (`evaluation_origin`: generation and row; generation 0 is the initial population).
+  `PopulationOptimizationResult.reused_design_rows` counts the served rows.
+- Contract: deterministic, row-independent callbacks and a row-independent scalarization policy. The callbacks receive smaller batches in another composition.
+- Tradeoff: a run under an evaluation budget can continue further and return another result. Memory grows with the number of distinct designs. The random stream does not change.
 
 Result signals of the four population methods:
 
@@ -729,6 +745,9 @@ The solver itself runs unchanged. Custom and residual solvers reject these optio
   It applies when that design improves the result or replaces an infeasible final design, for example a sampling sweep point outside the bounds. It applies to scalar solvers.
   A returned earlier design has status `BEST_FEASIBLE_SELECTED`; `solver_status` keeps the solver termination.
   See [Result signals](#result-signals).
+  With `reuse_history_residuals=True` (default), the selection reuses the residuals that the history records of the gradient methods hold for the same design.
+  It then evaluates the constraints only at the other candidates, at least the start. This assumes a deterministic constraint model.
+  `reuse_history_residuals=False` evaluates every candidate again, for a model that can change between calls.
 - `refinement="scipy-minimize"` runs a second scalar solver from the design that the first solver returns.
   For example, `solve(problem, "pattern-search", refinement="scipy-minimize")` seeds SLSQP with the pattern-search result.
   `refinement_options` sets the options of the second solver, for example `ScipyMinimizeOptions(scipy_options={"maxiter": 50})`. The other workflow options apply to both phases.

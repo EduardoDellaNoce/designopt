@@ -16,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.point.problem import (
     ConstraintValues,
     OptimizationProblem,
@@ -866,6 +866,142 @@ class ObjectiveEvaluator:
             constraints = ConstraintValues.empty(values.shape[0])
         return values, constraints
 
+    def constraints_then_feasible_values(
+        self, points: object
+    ) -> tuple[FloatArray, ConstraintValues, BoolArray]:
+        """Evaluate the constraints of every design, then the objective of the feasible designs.
+
+        The method first evaluates the linear and nonlinear constraints of the whole batch. A
+        row is feasible when its largest excess beyond the tolerance of each constraint source is
+        zero, ``ConstraintValues.violation(None) == 0``, the rule of feasible-first selection.
+        The method then sends only the feasible rows, in their batch order, to the objective
+        callback. An infeasible row gets positive infinity, which marks an unavailable value
+        here, not a barrier rejection. The returned mask distinguishes the two cases.
+
+        The merit of an evaluated row equals the merit of :meth:`values_and_constraints`, because
+        the policy has no constraint term: no positive ``penalty_constant``, and zero
+        multipliers and merit weights. Feasible-first selection already requires this policy.
+        This skip of the objective is valid because feasible-first selection reads the objective
+        of an infeasible design only to break an exact excess tie. It requires a
+        row-independent objective callback, because the objective batch holds only the
+        feasible rows. The objective counter grows by the feasible rows only.
+
+        Parameters
+        ----------
+        points : object
+            Design points with one sample per row, or one design vector.
+
+        Returns
+        -------
+        values : FloatArray
+            Merit per row, shape (n_samples,): the merit at a feasible row, and positive infinity
+            (unavailable) at an infeasible row.
+        constraints : ConstraintValues
+            Constraint values of every row, in the supplied row order, with source tolerances.
+        evaluated : BoolArray
+            True for a row whose objective was evaluated, that is, a feasible row, shape
+            (n_samples,).
+
+        Raises
+        ------
+        ValueError
+            The evaluation policy has a constraint term, or the callbacks, the scalarizer, or the
+            raw values are invalid.
+        """
+        constraint_terms = self.options.penalty_constant > 0.0 or any(
+            np.any(np.asarray(getattr(self.options, name)) != 0.0)
+            for name in (
+                "inequality_lagrange",
+                "equality_lagrange",
+                "inequality_merit_weight",
+                "equality_merit_weight",
+            )
+        )
+        if constraint_terms:
+            raise ValueError(
+                "constraints_then_feasible_values requires an evaluation policy without "
+                "penalty, multiplier, or merit-weight terms."
+            )
+        samples = as_points(points, dimension=self.problem.bounds.dimension)
+        constraints = self.problem._evaluate_validated_constraints(samples)
+        if self.problem.constraints is not None:
+            self.constraint_evaluations += (
+                samples.shape[0] * self.problem.constraints.callback_count
+            )
+        evaluated = constraints.violation(None) == 0.0
+        values = np.full(samples.shape[0], np.inf)
+        if np.any(evaluated):
+            _, values[evaluated] = self._scalarized_objective(samples[evaluated])
+        return values, constraints, evaluated
+
+    def _scalarized_objective(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Evaluate the objective callback once and scalarize its columns.
+
+        The method validates the objective output, adds the row count to
+        ``objective_evaluations``, and reduces several objective columns to one scalar per row
+        with the scalarizer of the policy, or with the row sum by default.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Validated design rows, shape (n_samples, n_variables).
+
+        Returns
+        -------
+        base : FloatArray
+            Raw objective matrix, shape (n_samples, n_objectives).
+        unconstrained : FloatArray
+            Scalarized objective per row, shape (n_samples,): finite, or positive infinity from
+            a penalized objective value.
+
+        Raises
+        ------
+        ValueError
+            The objective output has another shape or a non-finite raw value, or the scalarizer
+            returns invalid values.
+        """
+        raw = self.problem.objective(samples)
+        penalized = isinstance(raw, PenalizedObjectiveValues)
+        base = as_float_array(
+            raw.values if isinstance(raw, PenalizedObjectiveValues) else raw, name="objective"
+        )
+        if base.ndim == 0:
+            if samples.shape[0] != 1:
+                raise ValueError("objective returned one scalar for multiple samples.")
+            base = base.reshape(1, 1)
+        elif base.ndim == 1:
+            if base.size == samples.shape[0]:
+                base = base.reshape(-1, 1)
+            elif samples.shape[0] == 1:
+                base = base.reshape(1, -1)
+            else:
+                raise ValueError("objective returned an incompatible vector.")
+        if base.ndim != 2 or base.shape[0] != samples.shape[0]:
+            raise ValueError("objective must return one row per sample.")
+        if samples.shape[0] and base.shape[1] == 0:
+            raise ValueError("objective must contain at least one column.")
+        if not penalized and not np.all(np.isfinite(base)):
+            raise ValueError("objective returned non-finite values.")
+        self.objective_evaluations += samples.shape[0]
+        if base.shape[1] == 1:
+            unconstrained = base[:, 0].copy()
+        elif self.options.scalarizer is None:
+            # Default ScalarizationOptions select the unit-weight raw term of every column, so
+            # scalarize_linear(base) is the row sum. The sum runs over a C-ordered array, as in
+            # scalarize_linear, so the rounding is the same. A penalized infinite value stays an
+            # error there and here.
+            if not np.all(np.isfinite(base)):
+                raise ValueError("values must be a finite sample-major objective matrix.")
+            unconstrained = np.sum(np.ascontiguousarray(base), axis=1)
+        else:
+            unconstrained = as_float_array(
+                self.options.scalarizer(base), name="scalarizer"
+            ).reshape(-1)
+        valid = np.isfinite(unconstrained) | (penalized & np.isposinf(unconstrained))
+        if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
+            raise ValueError("scalarizer must return one finite scalar per sample.")
+        return base, unconstrained
+
     def _evaluate(
         self, points: object, *, include_records: bool
     ) -> tuple[FloatArray, ConstraintValues | None, Callable[[int], ObjectiveEvaluation] | None]:
@@ -923,46 +1059,7 @@ class ObjectiveEvaluator:
             or a policy returns invalid values, or the merit contains NaN or negative infinity.
         """
         samples = as_points(points, dimension=self.problem.bounds.dimension)
-        raw = self.problem.objective(samples)
-        penalized = isinstance(raw, PenalizedObjectiveValues)
-        base = as_float_array(
-            raw.values if isinstance(raw, PenalizedObjectiveValues) else raw, name="objective"
-        )
-        if base.ndim == 0:
-            if samples.shape[0] != 1:
-                raise ValueError("objective returned one scalar for multiple samples.")
-            base = base.reshape(1, 1)
-        elif base.ndim == 1:
-            if base.size == samples.shape[0]:
-                base = base.reshape(-1, 1)
-            elif samples.shape[0] == 1:
-                base = base.reshape(1, -1)
-            else:
-                raise ValueError("objective returned an incompatible vector.")
-        if base.ndim != 2 or base.shape[0] != samples.shape[0]:
-            raise ValueError("objective must return one row per sample.")
-        if samples.shape[0] and base.shape[1] == 0:
-            raise ValueError("objective must contain at least one column.")
-        if not penalized and not np.all(np.isfinite(base)):
-            raise ValueError("objective returned non-finite values.")
-        self.objective_evaluations += samples.shape[0]
-        if base.shape[1] == 1:
-            unconstrained = base[:, 0].copy()
-        elif self.options.scalarizer is None:
-            # Default ScalarizationOptions select the unit-weight raw term of every column, so
-            # scalarize_linear(base) is the row sum. The sum runs over a C-ordered array, as in
-            # scalarize_linear, so the rounding is the same. A penalized infinite value stays an
-            # error there and here.
-            if not np.all(np.isfinite(base)):
-                raise ValueError("values must be a finite sample-major objective matrix.")
-            unconstrained = np.sum(np.ascontiguousarray(base), axis=1)
-        else:
-            unconstrained = as_float_array(
-                self.options.scalarizer(base), name="scalarizer"
-            ).reshape(-1)
-        valid = np.isfinite(unconstrained) | (penalized & np.isposinf(unconstrained))
-        if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
-            raise ValueError("scalarizer must return one finite scalar per sample.")
+        base, unconstrained = self._scalarized_objective(samples)
 
         # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
         # their policy callbacks otherwise, unless records request the full decomposition.

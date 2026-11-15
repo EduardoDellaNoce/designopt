@@ -52,6 +52,7 @@ from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationBudgetExceededError,
     EvaluationCounts,
+    GradientIteration,
     MultiobjectiveOptimizationResult,
     OptimizationResult,
     OptimizationStatus,
@@ -277,6 +278,7 @@ def _run_scalar_workflow(
     log_history_limit: int | None,
     feasible_start: FeasibleStartOptions | None,
     return_best_feasible: bool,
+    reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
 ) -> OptimizationResult:
@@ -303,6 +305,9 @@ def _run_scalar_workflow(
         Recovery settings, or None to skip recovery.
     return_best_feasible : bool
         True selects the best feasible retained design after the solve.
+    reuse_history_residuals : bool
+        True (default) lets the best-feasible selection reuse the constraint residuals that
+        gradient-method history records hold; False evaluates every candidate again.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
     evaluation_policy : EvaluationOptions
@@ -334,6 +339,7 @@ def _run_scalar_workflow(
         log_history_limit=log_history_limit,
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
+        reuse_history_residuals=reuse_history_residuals,
         recovery_generator=recovery_generator,
         evaluation_policy=evaluation_policy,
     )
@@ -368,6 +374,7 @@ def _run_scalar_policies(
     log_history_limit: int | None,
     feasible_start: FeasibleStartOptions | None,
     return_best_feasible: bool,
+    reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
 ) -> OptimizationResult:
@@ -392,6 +399,9 @@ def _run_scalar_policies(
         Recovery settings, or None to skip recovery.
     return_best_feasible : bool
         True selects the best feasible retained design after the solve.
+    reuse_history_residuals : bool
+        True (default) lets the best-feasible selection reuse the constraint residuals that
+        gradient-method history records hold; False evaluates every candidate again.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
     evaluation_policy : EvaluationOptions
@@ -423,7 +433,9 @@ def _run_scalar_policies(
         feasibility_options=None if feasibility is None else feasibility.feasibility_options,
         evaluation_options=_recorded_policy(solved, evaluation_policy),
     )
-    return _return_best_feasible(problem, result) if return_best_feasible else result
+    if not return_best_feasible:
+        return result
+    return _return_best_feasible(problem, result, reuse_history_residuals=reuse_history_residuals)
 
 
 @account_evaluations
@@ -436,6 +448,7 @@ def _run_sequential_workflow(
     log_history_limit: int | None,
     feasible_start: FeasibleStartOptions | None,
     return_best_feasible: bool,
+    reuse_history_residuals: bool = True,
     search_generator: np.random.Generator | None,
     refinement_generator: np.random.Generator | None,
     search_policy: EvaluationOptions,
@@ -478,6 +491,9 @@ def _run_sequential_workflow(
         Recovery settings, or None to skip recovery.
     return_best_feasible : bool
         True applies best-feasible selection to each phase.
+    reuse_history_residuals : bool
+        True (default) lets the best-feasible selection reuse the constraint residuals that
+        gradient-method history records hold; False evaluates every candidate again.
     search_generator, refinement_generator : np.random.Generator | None
         Shared random generators of the two phases, used for integer recovery, or None.
     search_policy, refinement_policy : EvaluationOptions
@@ -501,6 +517,7 @@ def _run_sequential_workflow(
         log_history_limit=log_history_limit,
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
+        reuse_history_residuals=reuse_history_residuals,
         recovery_generator=search_generator,
         evaluation_policy=search_policy,
     )
@@ -511,6 +528,7 @@ def _run_sequential_workflow(
         log_history_limit=log_history_limit,
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
+        reuse_history_residuals=reuse_history_residuals,
         recovery_generator=refinement_generator,
         evaluation_policy=refinement_policy,
     )
@@ -899,7 +917,10 @@ def _find_feasible_initial(
 
 
 def _return_best_feasible(
-    problem: OptimizationProblem, result: OptimizationResult
+    problem: OptimizationProblem,
+    result: OptimizationResult,
+    *,
+    reuse_history_residuals: bool = True,
 ) -> OptimizationResult:
     """Select the best feasible design among the start, retained history, and final result.
 
@@ -911,6 +932,18 @@ def _return_best_feasible(
     example a sampling sweep point outside the bounds. The function evaluates the candidate
     constraints in one batch. It reuses those residuals for the final-design check and for the
     residual record of a selected design.
+
+    Residual reuse. The gradient methods (steepest descent, conjugate gradient, quasi-Newton,
+    modified Newton, L-BFGS, and trust region) keep in each ``GradientIteration.evaluation`` the
+    residuals of the same problem constraints at the record point. With
+    ``reuse_history_residuals`` (default True), a record whose evaluation point equals its point
+    gives its residuals without a new callback row, and so does the final design when it equals
+    the last record point. Only the other candidates, at least the start, enter the batch. The
+    stored residuals are used only when their columns and tolerances equal those of the batch;
+    otherwise their rows are evaluated too. This reuse is exact reuse of an observation at the
+    same design and assumes a deterministic constraint model; False evaluates every candidate
+    again, for a model that can change between calls. Records of other solvers hold no residuals
+    and enter the batch.
 
     A selected design gets status BEST_FEASIBLE_SELECTED and success False. The solver did not
     stop at that design, so its termination is not a convergence certificate for it.
@@ -948,7 +981,39 @@ def _return_best_feasible(
     objectives = as_float_array(values, name="values").reshape(-1)
     if objectives.size != samples.shape[0]:
         return result
-    residuals = problem.evaluate_constraints(samples)
+    # Rows 1..H are the history records, and the last row is the final design.
+    stored: dict[int, ConstraintValues] = {}
+    if reuse_history_residuals:
+        for row, item in enumerate(result.history, start=1):
+            evaluation = item.evaluation
+            if (
+                isinstance(item, GradientIteration)
+                and evaluation is not None
+                and evaluation.constraints is not None
+                and np.array_equal(evaluation.point, samples[row])
+            ):
+                stored[row] = evaluation.constraints
+        final = samples.shape[0] - 1
+        if final - 1 in stored and np.array_equal(samples[final], samples[final - 1]):
+            stored[final] = stored[final - 1]
+    # The start has no record, so the batch holds at least one row.
+    batch_rows = [row for row in range(samples.shape[0]) if row not in stored]
+    batch = problem.evaluate_constraints(samples[batch_rows])
+    parts = [(batch_rows, batch)]
+    if all(_same_residual_layout(record, batch) for record in stored.values()):
+        parts.extend(([row], record) for row, record in stored.items())
+    else:
+        # Another column layout: the records do not describe these constraints.
+        stored_rows = sorted(stored)
+        parts.append((stored_rows, problem.evaluate_constraints(samples[stored_rows])))
+    inequality = np.empty((samples.shape[0], batch.inequality.shape[1]))
+    equality = np.empty((samples.shape[0], batch.equality.shape[1]))
+    for rows, part in parts:
+        inequality[rows] = part.inequality
+        equality[rows] = part.equality
+    residuals = ConstraintValues(
+        inequality, equality, batch.inequality_tolerance, batch.equality_tolerance
+    )
     feasible = residuals.feasible() & problem.domain_contains(samples)
     if not np.any(feasible):
         return result
@@ -982,6 +1047,38 @@ def _return_best_feasible(
             ),
         )
     return selected
+
+
+def _same_residual_layout(record: ConstraintValues, batch: ConstraintValues) -> bool:
+    """Return whether stored residuals have the columns and tolerances of a fresh batch.
+
+    Parameters
+    ----------
+    record : ConstraintValues
+        Residuals that a solver record stored for one design.
+    batch : ConstraintValues
+        Residuals of the problem constraints, evaluated now.
+
+    Returns
+    -------
+    bool
+        True when both have the same inequality and equality column counts and equal
+        per-column tolerances (or both lack a tolerance).
+    """
+    if record.inequality.shape[1] != batch.inequality.shape[1]:
+        return False
+    if record.equality.shape[1] != batch.equality.shape[1]:
+        return False
+    for stored, fresh in (
+        (record.inequality_tolerance, batch.inequality_tolerance),
+        (record.equality_tolerance, batch.equality_tolerance),
+    ):
+        if stored is None or fresh is None:
+            if stored is not fresh:
+                return False
+        elif not np.array_equal(stored, fresh):
+            return False
+    return True
 
 
 def _sum_available_counts(left: int | None, right: int | None) -> int | None:

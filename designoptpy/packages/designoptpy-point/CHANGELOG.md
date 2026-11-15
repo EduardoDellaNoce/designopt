@@ -388,3 +388,66 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Under an evaluation budget that admits the check at the returned design but not the start gradient, a passing check now gives
   `CONVERGED` instead of `MAX_EVALUATIONS`. With SLSQP and one constraint callback, the objective rows fell from 54 to 46
   (four variables) and from 205 to 185 (ten variables); trust-constr on ten variables, from 1141 to 1121.
+- Population methods: `DifferentialEvolutionOptions`, `GeneticAlgorithmOptions`, and `ParticleSwarmOptions` accept
+  `reuse_evaluated_designs` (default False, inherited from `PopulationOptions`). Before, particle swarm evaluated every moved
+  position, also an unchanged rounded position; differential evolution skipped only a trial equal to its own target; and the
+  genetic algorithm reused only the values of current population rows. With the option on, one store per run maps the exact bits
+  of each evaluated design to its first observation. Each evaluation call receives only the new distinct rows, and the other rows take
+  the stored merit and constraint excess. The iteration records of the three methods gain `evaluation_origin` (generation and row
+  of the original observation), particle swarm and differential evolution gain `evaluation_is_reused`, and
+  `PopulationOptimizationResult.reused_design_rows` reports the served row count (None without the store).
+  Reason: on integer and mixed-integer domains, projection rounds many trial designs onto designs that the run already evaluated.
+  On an all-integer three-variable problem (lattice of 11^3 designs, 20 members, 60 generations), the objective rows fell from 1220
+  to 84 (particle swarm), from 366 to 177 (differential evolution), and from 212 to 115 (genetic algorithm), with the same designs,
+  values, and statuses. A continuous run gained at most 2 rows. Tradeoff: the reuse is valid only for deterministic,
+  row-independent callbacks and a row-independent scalarization policy, because the callbacks receive smaller batches in another
+  composition. A run under an evaluation budget can continue further and return another result. Memory grows with the number of
+  distinct designs. The default keeps the present behavior.
+- Population methods: `DifferentialEvolutionOptions`, `GeneticAlgorithmOptions`, `ParticleSwarmOptions` (through `PopulationOptions`),
+  and `CovarianceMatrixAdaptationOptions` accept `skip_infeasible_objectives` (default False). Before, every batch called the objective and then
+  the constraints of every row. With the option on, a batch calls the constraints first and the objective only at the rows with zero excess.
+  `ObjectiveEvaluator.constraints_then_feasible_values` gives the merits, the constraint values, and the mask of evaluated rows.
+  Reason: feasible-first selection reads the objective of an infeasible design only to break an exact excess tie.
+  On a four-variable problem with a small feasible disk (20 members, 80 generations), the objective rows fell from 1620 to 731
+  (particle swarm), from 1620 to 670 (differential evolution), from 376 to 60 (genetic algorithm), and from 641 to 417 (CMA-ES),
+  with the same designs, values, and statuses. Changed signals with the option on: a skipped row has the objective value positive infinity
+  (unavailable), so the best objective and `initial_objective_value` are positive infinity while their design is infeasible;
+  two infeasible designs with equal excess no longer compare objectives; `counts.objective` counts only the evaluated rows; and the
+  callback order becomes constraints first. The genetic NO_FINITE_CANDIDATE test reads only the evaluated rows, so a population without a
+  feasible member continues and ranks by excess, and an infeasible incumbent keeps the stop reason of the loop.
+  The option requires `constraint_selection="feasible-first"`, the default criterion, `population_objective_range`, or
+  `best_objective_change`, and the default genetic fitness; other combinations raise `ValueError`. Under a finite evaluation budget,
+  the final check can need a new constraint query. Contract: a row-independent objective callback. In the mapped workflows the
+  option adds model rows; keep it off there. The default keeps the present behavior.
+- `bayesian_optimization`: the direct acquisition constraints (default `use_surrogate_constraints=False`) evaluate only the residual group
+  that each SciPy constraint dictionary requests, through `OptimizationProblem.evaluate_constraint_group`. Before, each dictionary
+  evaluated every constraint source and kept one group, so with separate inequality and equality callbacks each callback ran twice per
+  SLSQP point. Result-signal change: `counts.constraints` and `constraint_batches` drop, so a run under a finite evaluation budget can
+  continue further and return another design or status, and a stateful constraint callback sees fewer calls. The residual values are
+  the same. A combined callback still runs once per group request. In a two-variable run with both groups (6 initial designs,
+  6 iterations, 30 trial starts), the constraint rows fell from 4952 to 2488 and the run time from 1.60 s to 0.82 s, with the same design.
+- `GaussianProcess.predict` of `bayesian_optimization` computes the latent variance in the whitened form `s2 - ||L^-1 k||**2`
+  with one forward triangular solve. Before, it used `s2 - k' K^-1 k` with a full Cholesky solve (a forward and a backward solve).
+  The analytic acquisition gradient uses the same variance and one backward solve for `K^-1 k`.
+  Result-signal change: the deviations change in the last digits (relative change at most 2.4e-11 at 200 training rows), and the
+  means do not change. Acquisition scores and SLSQP paths can differ in low-order digits, so seeded runs can differ.
+  Reason: the variance needs only the forward solve. With 200 training rows the variance solve took 43 instead of 136 microseconds
+  for one query and 665 instead of 984 microseconds for 400 queries.
+- `optimize_performance_score` applies the solver-name rule of `solve` (case and underscores do not matter) before it decides to omit
+  the constant rejection inequality. Before, only the exact spelling `"scipy-minimize"` took the omission path, so `"scipy_minimize"`
+  or `"SciPy-Minimize"` ran the same SLSQP adapter but kept the constant column, whose finite differences cost model rows at every iterate.
+  Result-signal change: runs with another spelling of the default solver now get the same problem as the exact spelling, so their
+  evaluation counts and possibly their returned designs change. The exact spelling is unchanged, and the final qualification still
+  reports a rejected returned design.
+- `solve` accepts `reuse_history_residuals` (default True). With `return_best_feasible=True`, the best-feasible selection reuses the
+  constraint residuals that the `GradientIteration.evaluation` records of steepest descent, conjugate gradient, quasi-Newton,
+  modified Newton, L-BFGS, and trust region hold for the same design, and the final design reuses the residuals of the last record
+  when it equals that record point. Before, the selection evaluated the constraints again for the start, every retained record,
+  and the final design (H + 2 rows per nonlinear callback for H records). Now only the other candidates, at least the start, enter
+  the batch; stored residuals count only when their columns and tolerances match the problem constraints.
+  Result-signal change: `counts.constraints` and the budget use fall, and a stateful constraint callback sees fewer calls.
+  Under a tight budget, a later final check can run where it was denied before, so `feasible` and the status can change.
+  For deterministic callbacks the feasibility mask, the selected design, and the status stay the same. In a two-variable
+  steepest-descent run with 9 retained records, the constraint rows of the workflow fell from 170 to 160. The reuse assumes a
+  deterministic constraint model; `reuse_history_residuals=False` restores the full evaluation. Records of other solvers hold no
+  residuals and keep the batch evaluation.

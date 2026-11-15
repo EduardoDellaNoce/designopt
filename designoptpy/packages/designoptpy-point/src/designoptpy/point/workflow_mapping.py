@@ -938,7 +938,9 @@ def optimize_performance_score(
     mode, and an accepted start strictly inside the free bounds (see Notes). The default solver
     is ``"scipy-minimize"`` with SLSQP, or ``ScipyMinimizeOptions`` with SLSQP or trust-constr;
     these methods estimate a constraint Jacobian by finite differences, so the constant column
-    would cost model rows at every iterate. Other solvers keep the inequality.
+    would cost model rows at every iterate. The name follows the rule of :func:`solve`: case and
+    underscores do not matter, so ``"SciPy_Minimize"`` selects the same solver and the same
+    omission. Other solvers keep the inequality.
 
     Parameters
     ----------
@@ -1118,7 +1120,10 @@ def optimize_performance_score(
         """
         return finite_solver_residuals(physical, physical_feasibility_weight)
 
-    default_gradient_solver = solver == "scipy-minimize" and (
+    # The name rule of solve: case and underscores do not change the selected solver.
+    default_gradient_solver = (
+        isinstance(solver, str) and solver.casefold().replace("_", "-") == "scipy-minimize"
+    ) and (
         options is None
         or (
             isinstance(options, ScipyMinimizeOptions)

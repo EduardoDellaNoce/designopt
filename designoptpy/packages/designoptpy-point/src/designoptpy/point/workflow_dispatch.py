@@ -350,6 +350,7 @@ def solve(
     log_history_limit: int | None = None,
     feasible_start: FeasibleStartOptions | None = None,
     return_best_feasible: bool = False,
+    reuse_history_residuals: bool = True,
     refinement: str | SolverSpec | None = None,
     refinement_options: SolverOptions | None = None,
 ) -> SolverResult:
@@ -418,6 +419,16 @@ def solve(
         ``solver_status`` keeps the termination of the solver run. A solver's stopping test
         certifies the point where it stopped, not an earlier iterate, so a replacement never
         reports convergence.
+    reuse_history_residuals : bool
+        Default True: the best-feasible selection reuses the constraint residuals that the
+        history records of the gradient methods (steepest descent, conjugate gradient,
+        quasi-Newton, modified Newton, L-BFGS, and trust region) hold for the same design, and
+        evaluates the constraints only at the other candidates, at least the start. Stored
+        residuals count only when their columns and tolerances match the problem constraints.
+        The reuse is exact reuse of an observation at the same design and assumes a
+        deterministic constraint model. Set False for a model that can change between calls:
+        every candidate is then evaluated again, which costs one constraint row per retained
+        record. The option has an effect only with ``return_best_feasible``.
     refinement : str | SolverSpec | None
         Bundled scalar solver that starts from the returned design of ``solver``. The result is
         a :class:`~designoptpy.point.results.SequentialOptimizationResult`. Default None.
@@ -477,6 +488,8 @@ def solve(
 
     if not isinstance(log_evaluations, bool) or not isinstance(return_best_feasible, bool):
         raise TypeError("log_evaluations and return_best_feasible must be booleans.")
+    if not isinstance(reuse_history_residuals, bool):
+        raise TypeError("reuse_history_residuals must be a boolean.")
     if feasible_start is not None and not isinstance(feasible_start, FeasibleStartOptions):
         raise TypeError("feasible_start must be FeasibleStartOptions or None.")
     if refinement is not None and not isinstance(refinement, (str, SolverSpec)):
@@ -558,6 +571,7 @@ def solve(
             log_history_limit=log_history_limit,
             feasible_start=feasible_start,
             return_best_feasible=return_best_feasible,
+            reuse_history_residuals=reuse_history_residuals,
             recovery_generator=recovery_generator,
             evaluation_policy=getattr(effective_options, "evaluation", EvaluationOptions()),
         )
@@ -580,6 +594,7 @@ def solve(
         log_history_limit=log_history_limit,
         feasible_start=feasible_start,
         return_best_feasible=return_best_feasible,
+        reuse_history_residuals=reuse_history_residuals,
         search_generator=recovery_generator,
         refinement_generator=refinement_generator,
         search_policy=getattr(effective_options, "evaluation", EvaluationOptions()),

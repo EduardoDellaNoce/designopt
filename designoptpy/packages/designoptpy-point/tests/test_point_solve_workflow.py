@@ -2226,3 +2226,52 @@ def test_refinement_workflow_returns_a_qualified_refinement_that_costs_no_more()
         assert_allclose(result.point, result.refinement_result.point, atol=0.0)
         assert result.point[0] == pytest.approx(0.2, abs=1e-5)
         assert result.feasible
+
+
+@pytest.mark.parametrize("solver", ["quasi-newton", "steepest-descent"])
+def test_best_feasible_selection_reuses_the_residuals_of_gradient_records(solver: str) -> None:
+    """Selection reuses stored gradient-record residuals and keeps the selected design.
+
+    Regression: with ``reuse_history_residuals`` (default True) the best-feasible selection must
+    evaluate the constraints only at the start, and turning the reuse off must evaluate every
+    retained record and the final design again with the same selected design and status.
+
+    Parameters
+    ----------
+    solver : str
+        Bundled gradient method whose records hold the residuals. Cases: ``"quasi-newton"`` and
+        ``"steepest-descent"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The constraint ``x0 + x1 - 1.5 <= 0`` is deterministic, so a stored residual equals a new
+    one. The final design equals the last record point, so only the start lacks a record: the
+    reuse saves one constraint row per retained record plus one for the final design.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum((points - 1.0) ** 2, axis=1),
+        [[-0.5, 0.2]],
+        [-2.0, -2.0],
+        [2.0, 2.0],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: points[:, 0] + points[:, 1] - 1.5
+        ),
+    )
+    reused, fresh = (
+        solve(problem, solver, return_best_feasible=True, reuse_history_residuals=reuse)
+        for reuse in (True, False)
+    )
+    assert isinstance(reused, OptimizationResult) and isinstance(fresh, OptimizationResult)
+    assert reused.history
+    assert reused.status is fresh.status
+    np.testing.assert_array_equal(reused.point, fresh.point)
+    assert reused.objective_value == fresh.objective_value
+    assert reused.feasible is fresh.feasible
+    assert fresh.counts.constraints - reused.counts.constraints == len(reused.history) + 1
+    with pytest.raises(TypeError, match="reuse_history_residuals"):
+        solve(problem, solver, reuse_history_residuals=1)  # type: ignore[arg-type]

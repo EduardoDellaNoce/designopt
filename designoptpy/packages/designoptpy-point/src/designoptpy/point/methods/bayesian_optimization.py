@@ -75,10 +75,12 @@ constraints do not provide a probabilistic feasibility guarantee. BayesianIterat
 pre-evaluation model for its scores and the refitted model for its retained surrogate.
 
 The evaluation budget of the problem counts every objective and constraint row, including direct
-acquisition constraint queries and the fresh final observation. A denied batch ends the run with
-status MAX_EVALUATIONS; an interrupted acquisition iteration keeps no record. A denied initial
-batch leaves no observation: the result holds the first planned design with a NaN objective and
-``selected_observation_index=None``.
+acquisition constraint queries and the fresh final observation. Each direct query evaluates only
+the residual group that SciPy requests, so a separate inequality or equality callback runs once per
+request of its own group, and a combined callback runs once per request. A denied batch ends the
+run with status MAX_EVALUATIONS; an interrupted acquisition iteration keeps no record. A denied
+initial batch leaves no observation: the result holds the first planned design with a NaN
+objective and ``selected_observation_index=None``.
 
 Examples
 --------
@@ -113,7 +115,7 @@ from typing import Any, Literal, Protocol
 import numpy as np
 from numpy.random import Generator
 from numpy.typing import ArrayLike
-from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
@@ -236,8 +238,9 @@ class BayesianOptions(ImmutableArrayRecord):
         noisier model than a near-interpolating start, and acquisition choices change.
     use_surrogate_constraints : bool
         If true, acquisition uses predicted constraint means as constraints.
-        Otherwise, it evaluates constraints directly. Actual residuals determine final
-        feasibility. Predicted means do not establish a feasibility probability.
+        Otherwise, it evaluates constraints directly, one requested residual group per SciPy
+        constraint query. Actual residuals determine final feasibility. Predicted means do not
+        establish a feasibility probability.
     fit_hyperparameters : bool
         Whether the length scale, signal variance, and noise variance are refit by maximizing
         the marginal likelihood after each batch of evaluations. Default True. The length scale
@@ -728,26 +731,20 @@ def bayesian_optimization(
                     for model in equality_models
                 )
             else:
+                # Each dictionary evaluates only its own residual group, so a separate
+                # inequality or equality callback runs once per SciPy request.
                 if constraints.inequality.shape[1]:
                     scipy_constraints.append(
                         {
                             "type": "ineq",
-                            "fun": partial(
-                                _direct_constraint,
-                                constraints=problem.evaluate_constraints,
-                                equality=False,
-                            ),
+                            "fun": partial(_direct_constraint, problem=problem, group="inequality"),
                         }
                     )
                 if constraints.equality.shape[1]:
                     scipy_constraints.append(
                         {
                             "type": "eq",
-                            "fun": partial(
-                                _direct_constraint,
-                                constraints=problem.evaluate_constraints,
-                                equality=True,
-                            ),
+                            "fun": partial(_direct_constraint, problem=problem, group="equality"),
                         }
                     )
         acquisition_objective = partial(
@@ -1310,8 +1307,14 @@ class GaussianProcess(ImmutableArrayRecord):
         The default uncertainty_kind='response' adds observation noise to latent posterior variance.
         For 'latent', the method reports the variance of the underlying process instead. It clips
         small negative calculated latent variances to zero before taking square roots.
-        Cross-covariance and the fitted Cholesky solve condition predictions on the stored
+        Cross-covariance and the fitted Cholesky factor condition predictions on the stored
         observations.
+
+        The latent variance uses the whitened form ``s2 - ||L^-1 k||**2``. Here ``K = L L'`` is
+        the Cholesky factorization of the training covariance and ``k`` the cross-covariance of
+        a query. The form equals ``s2 - k' K^-1 k``, because ``k' K^-1 k = (L^-1 k)' (L^-1 k)``.
+        It needs one forward triangular solve instead of a forward and a backward solve. Its
+        rounding differs from the product form in the last digits.
 
         Posterior predictions condition the model on the stored observations.
         Cross-covariance measures dependence between query and training designs.
@@ -1347,8 +1350,9 @@ class GaussianProcess(ImmutableArrayRecord):
             self._standardized_points, standardized_query, self.length_scale
         )
         standardized_mean = self._beta + cross.T @ self._alpha
-        solved = cho_solve(self._factor, cross, check_finite=False)
-        variance = np.maximum(self.signal_variance - np.sum(cross * solved, axis=0), 0.0)
+        # Whitened cross-covariance L^-1 k: one forward solve with the lower Cholesky factor.
+        whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
+        variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
         if uncertainty_kind == "response":
             variance = variance + self.noise
         return GaussianProcessPrediction(
@@ -1423,7 +1427,9 @@ class GaussianProcess(ImmutableArrayRecord):
         ``dk_i/dx = k_i * (U_i - u) / (l**2 * scale)``. The standardized mean
         ``beta + k' alpha`` has the gradient ``alpha' dk/dx``. The standardized latent variance
         ``v = s2 - k' K^-1 k`` has the gradient ``-2 (K^-1 k)' dk/dx``, because ``K`` is
-        symmetric. The response scaling multiplies the mean gradient by ``std_y``. The deviation
+        symmetric. The method computes ``v = s2 - ||L^-1 k||**2`` as :meth:`predict` does, and
+        then ``K^-1 k = L'^-1 (L^-1 k)`` with one backward solve for the gradient. The response
+        scaling multiplies the mean gradient by ``std_y``. The deviation
         ``std_y * sqrt(v)`` has the gradient ``std_y * (dv/dx) / (2 * sqrt(v))`` for ``v > 0``.
 
         Parameters
@@ -1448,9 +1454,12 @@ class GaussianProcess(ImmutableArrayRecord):
             self._standardized_points, standardized_query, self.length_scale
         )
         standardized_mean = self._beta + cross.T @ self._alpha
-        solved = cho_solve(self._factor, cross, check_finite=False)
-        raw_variance = self.signal_variance - np.sum(cross * solved, axis=0)
-        variance = np.maximum(raw_variance, 0.0)
+        # The whitened form of predict, then the backward solve that gives K^-1 k.
+        whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
+        solved = solve_triangular(
+            self._factor[0], whitened, lower=True, trans="T", check_finite=False
+        )
+        variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
         mean = float(
             np.asarray(
                 self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
@@ -2625,23 +2634,27 @@ def _bayesian_samples(
 def _direct_constraint(
     point: FloatArray,
     *,
-    constraints: Callable[[ArrayLike], ConstraintValues],
-    equality: bool,
+    problem: OptimizationProblem,
+    group: Literal["inequality", "equality"],
 ) -> FloatArray:
-    """Adapt one design's residuals to SciPy dictionary-constraint signs.
+    """Adapt one design's residuals of one group to SciPy dictionary-constraint signs.
 
     The function returns equality residuals unchanged and negates inequalities.
     DesignOptPy uses c<=0, while SciPy expects nonnegative inequality values.
-    ``constraints`` evaluates every constraint source of the problem.
+    It evaluates only the requested group with
+    :meth:`~designoptpy.point.problem.OptimizationProblem.evaluate_constraint_group`: the
+    linear rows of the group and the nonlinear callbacks of the group. A separate callback of
+    the other group does not run; a combined callback runs once per group request.
 
     Parameters
     ----------
     point : FloatArray
         Design vector, shape (n_variables,).
-    constraints : Callable[[ArrayLike], ConstraintValues]
-        Evaluator of all constraint sources.
-    equality : bool
-        True returns equality residuals; False returns negated inequality residuals.
+    problem : OptimizationProblem
+        Problem whose constraint sources are evaluated.
+    group : {"inequality", "equality"}
+        ``"equality"`` returns equality residuals; ``"inequality"`` returns negated inequality
+        residuals.
 
     Returns
     -------
@@ -2650,8 +2663,8 @@ def _direct_constraint(
         nonnegative for satisfied inequalities. Source tolerances do not apply here.
     """
 
-    values = constraints(point)
-    return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
+    values = problem.evaluate_constraint_group(point, group).reshape(-1)
+    return values if group == "equality" else -values
 
 
 def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> float:

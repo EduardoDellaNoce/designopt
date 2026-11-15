@@ -24,7 +24,9 @@ row i, called the target row x_i:
    takes u_ij = v_ij when a uniform draw in [0, 1) is below the crossover constant CR, or when j
    is the one forced coordinate j_rand drawn for row i. Otherwise it keeps u_ij = x_ij.
 3. Evaluation: the solver evaluates each trial that differs from its target. A trial equal to
-   its target reuses the known target value.
+   its target reuses the known target value. With ``reuse_evaluated_designs=True`` a trial that
+   the run evaluated before also takes its first observation (see
+   :mod:`designoptpy.point.methods.population`).
 4. Selection: the solver replaces the target only when its trial ranks strictly before it. A
    feasible trial ranks before an infeasible target. Feasible pairs compare the objective.
    Infeasible pairs compare the largest constraint excess, then the objective.
@@ -91,12 +93,14 @@ from designoptpy.point.methods.population import (
     PopulationSampler,
     _best_index,
     _denied_initial_population_result,
+    _DesignObservationStore,
     _fixed_domain_status,
     _initialize_population,
     _population_has_converged,
     _population_result,
     _ranks_before,
-    _selection_excess,
+    _validate_skipped_objectives,
+    _values_and_excess,
 )
 from designoptpy.point.options import PopulationOptions
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
@@ -196,6 +200,16 @@ class DifferentialEvolutionIteration(PopulationIteration):
         ``True`` at this coordinate in every row.
     accepted : BoolArray
         Per-target mask of strict rank improvements accepted into the population.
+    evaluation_is_reused : BoolArray | None
+        With ``reuse_evaluated_designs=True``: per-target mask of trials that differ from their
+        target and that the exact-design store served from an earlier observation instead of a
+        new evaluation. None when the run kept no store (the default).
+    evaluation_origin : IntArray | None
+        With ``reuse_evaluated_designs=True``: generation and row of the observation of each
+        trial, shape (n_population, 2). Generation 0 is the initial population; in a later
+        generation the row indexes ``trial_vectors``. A trial evaluated in this generation names
+        this generation and its own row. A trial equal to its target requests no observation and
+        holds (-1, -1). None when the run kept no store.
     """
 
     donor_indices: IntArray
@@ -204,6 +218,8 @@ class DifferentialEvolutionIteration(PopulationIteration):
     recombination_mask: BoolArray
     forced_coordinates: IntArray
     accepted: BoolArray
+    evaluation_is_reused: BoolArray | None = None
+    evaluation_origin: IntArray | None = None
 
 
 @account_evaluations
@@ -250,6 +266,9 @@ def differential_evolution(
         feasible. A convergence decision remains subject to final feasibility. If omitted, the
         solver compares the objective range of the current population with
         ``options.population_tolerance``.
+        With ``options.skip_infeasible_objectives``, only the default criterion,
+        :func:`population_objective_range`, and :func:`best_objective_change` are accepted;
+        another criterion raises ValueError before any evaluation.
     convergence_options : Mapping[str, object] | None
         Dictionary-like keyword arguments for ``convergence_function``. Omission passes no
         keywords. The criterion does not receive the method's option record. Without
@@ -282,6 +301,7 @@ def differential_evolution(
     """
 
     options = DifferentialEvolutionOptions() if options is None else options
+    _validate_skipped_objectives(options, convergence_function)
     # Convert the rng control once and keep the state before the first draw for replay.
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
@@ -294,20 +314,28 @@ def differential_evolution(
         {} if sampling_options is None else sampling_options,
     )
     initial_population = population.copy()
+    # The optional exact-design store serves repeated rows from their first observation.
+    store = _DesignObservationStore(options) if options.reuse_evaluated_designs else None
     try:
-        values, constraints = evaluator.values_and_constraints(population)
+        if store is None:
+            values, excess = _values_and_excess(evaluator, population, options)
+        else:
+            values, excess, _, _ = store.evaluate(evaluator, population, 0)
     except EvaluationBudgetExceededError as error:
         return _denied_initial_population_result(
             problem, initial_population, error, evaluator, initial_rng_state
         )
-    excess = _selection_excess(constraints, options.constraint_selection)
     initial_values = values.copy()
     best_index = _best_index(values, excess)
     best_point, best_objective_value = population[best_index].copy(), float(values[best_index])
     initial_point, initial_objective_value = best_point.copy(), best_objective_value
     history: list[DifferentialEvolutionIteration] = []
     # No generation can change a design of a fixed domain.
-    fixed_status = _fixed_domain_status(problem, best_objective_value)
+    fixed_status = _fixed_domain_status(
+        problem,
+        best_objective_value,
+        objective_skipped=options.skip_infeasible_objectives and excess[best_index] > 0.0,
+    )
     status = OptimizationStatus.MAX_ITERATIONS if fixed_status is None else fixed_status
     generations = options.max_iterations if fixed_status is None else 0
     # Declare the extents as int; ndarray.shape is typed as a tuple of Any.
@@ -339,18 +367,27 @@ def differential_evolution(
         use_donor[rows, forced_coordinates] = True
         trials = np.where(use_donor, donors, population)
 
-        # Step 3: Evaluation. A trial equal to its target keeps the known target value.
+        # Step 3: Evaluation. A trial equal to its target keeps the known target value. The
+        # optional store evaluates only the new distinct trials.
         is_new = np.any(trials != population, axis=1)
         trial_values = values.copy()
         trial_excess = excess.copy()
+        # Store diagnostics: a trial equal to its target requests no observation.
+        reused = np.zeros(size, dtype=bool)
+        origins = np.full((size, 2), -1, dtype=np.int64)
         if np.any(is_new):
             try:
-                trial_values[is_new], trial_constraints = evaluator.values_and_constraints(
-                    trials[is_new]
-                )
-                trial_excess[is_new] = _selection_excess(
-                    trial_constraints, options.constraint_selection
-                )
+                if store is None:
+                    trial_values[is_new], trial_excess[is_new] = _values_and_excess(
+                        evaluator, trials[is_new], options
+                    )
+                else:
+                    (
+                        trial_values[is_new],
+                        trial_excess[is_new],
+                        reused[is_new],
+                        origins[is_new],
+                    ) = store.evaluate(evaluator, trials[is_new], iteration, rows[is_new])
             except EvaluationBudgetExceededError:
                 # The denied generation leaves the evaluated population unchanged.
                 status = OptimizationStatus.MAX_EVALUATIONS
@@ -378,6 +415,8 @@ def differential_evolution(
                 recombination_mask=use_donor,
                 forced_coordinates=forced_coordinates,
                 accepted=accepted,
+                evaluation_is_reused=None if store is None else reused,
+                evaluation_origin=None if store is None else origins,
             )
         )
         _retain_history(history, options.history_stride, options.history_limit)
@@ -398,6 +437,7 @@ def differential_evolution(
             population_previous=previous_population,
             objective_value_population_previous=previous_values,
             constraint_excess=excess,
+            skip_infeasible_objectives=options.skip_infeasible_objectives,
         ):
             status = OptimizationStatus.CONVERGED
             break
@@ -415,6 +455,7 @@ def differential_evolution(
         population,
         values,
         initial_rng_state,
+        None if store is None else store.reused_rows,
     )
 
 
