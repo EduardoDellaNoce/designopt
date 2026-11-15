@@ -1996,6 +1996,15 @@ class ComponentSsoOptions(CommonSsoOptions):
         can differ, so the measures and later iterations can differ. An unavailable update
         keeps the component unchanged for the whole pass; it has no fallback to the first safe
         cut. Other regions keep one update per row.
+    fast_leanness_diagnostics : bool, default=False
+        With ``save_trimming_diagnostics``, leanness builds the region of each retained cut of
+        a planar region as a trial copy without the detailed redundancy proof, as trimming
+        does for its trial copies. The regions of the search stay the same when every proof
+        completes. Tradeoff: a stored diagnostic measure can differ slightly, because the copy
+        can keep a redundant cut. A diagnostic copy whose update is unavailable makes the
+        search incomplete, and the copy geometry differs, so ``trimming_search_complete`` can
+        differ in rare floating-point cases. Corner regions keep their detailed pruning, so the
+        option does not apply to them.
     """
 
     minimum_padding: Schedule | None = None
@@ -2031,6 +2040,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
     save_trimming_diagnostics: bool = False
     defer_leanness_updates: bool = False
+    fast_leanness_diagnostics: bool = False
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -2107,6 +2117,7 @@ class ComponentSsoOptions(CommonSsoOptions):
             "save_candidate_regions_before_trim",
             "save_candidate_regions_after_trim",
             "defer_leanness_updates",
+            "fast_leanness_diagnostics",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")

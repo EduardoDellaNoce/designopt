@@ -264,3 +264,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   An unavailable update keeps the component unchanged for the whole pass, without the fallback to the first safe cut.
   In a planar run with 300 samples (4+3 iterations), leanness took 3.0 s instead of 10.8 s and the run 13.0 s instead of 16.6 s,
   but the final regions kept 484 and 466 cuts instead of 131 and 358. A run with 100 samples showed no gain.
+- Add `ComponentSsoOptions.fast_leanness_diagnostics` (default `False`) and its batch key.
+  With `save_trimming_diagnostics=True`, leanness builds one full region per retained cut of a planar region,
+  and at a redundancy-cadence opportunity each of these copies repeats the detailed redundancy proof.
+  With the option, these copies are trial copies that skip the proof, as the trial copies of trimming do.
+  The search keeps the same regions when every proof completes. Tradeoff: a stored diagnostic measure can differ slightly,
+  because a copy can keep a redundant cut, and the unavailable-geometry evidence of a copy, which can make the search
+  incomplete, can differ in rare floating-point cases. Corner regions keep their detailed pruning for trial copies.
+  Planar leanness with diagnostics on 400 rows took 4.3 s instead of 6.0 s.

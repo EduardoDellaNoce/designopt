@@ -1169,10 +1169,14 @@ def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailab
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
 
 
-def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() -> None:
-    """Deferred leanness updates keep the evaluated-row membership of one update per row.
+@pytest.mark.parametrize("option", ["defer_leanness_updates", "fast_leanness_diagnostics"])
+def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row(option: str) -> None:
+    """A leanness speed option keeps the evaluated-row membership of the default leanness.
 
-    No inputs.
+    Parameters
+    ----------
+    option : str
+        Boolean option of ``ComponentSsoOptions`` that the second run turns on.
 
     Returns
     -------
@@ -1184,12 +1188,13 @@ def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() 
     Two planar components search a 4-D ellipsoid below the plane ``x0 + x2 = 0.2``, which is
     a physical feasibility requirement. Leanness therefore removes the physically infeasible
     rows. With ``defer_leanness_updates``, a planar region applies its leanness cuts once per
-    pass. The masks decide the same cuts, so each evaluated row has the same membership in the
-    returned regions. The run has one iteration: a later iteration can differ, because the
-    stored regions differ. A run without leanness keeps more rows, which shows that leanness
-    cut.
+    pass. With ``fast_leanness_diagnostics``, the retained leanness cuts are measured on trial
+    copies. In both cases the masks decide the same cuts, so each evaluated row has the same
+    membership in the returned regions. All runs retain the cut history. The run has one
+    iteration: a later iteration can differ, because the stored regions can differ. A run
+    without leanness keeps more rows, which shows that leanness cut.
 
-    Regression: A deferred leanness update that changes which evaluated rows a region keeps.
+    Regression: A leanness speed option that changes which evaluated rows a region keeps.
     """
     scales = np.array([0.9, 0.8, 0.7, 0.6])
 
@@ -1213,15 +1218,15 @@ def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() 
 
     layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
 
-    def kept_rows(apply_leanness: LeannessPolicy, defer: bool) -> BoolArray:
+    def kept_rows(apply_leanness: LeannessPolicy, enabled: bool) -> BoolArray:
         """Run a seeded search and classify its evaluated rows with the returned regions.
 
         Parameters
         ----------
         apply_leanness : LeannessPolicy
             Leanness policy of the run.
-        defer : bool
-            ``defer_leanness_updates`` of the run.
+        enabled : bool
+            Value of the tested option.
 
         Returns
         -------
@@ -1234,8 +1239,9 @@ def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() 
             maximum_consolidation_iterations=0,
             growth_rate=0.1,
             apply_leanness=apply_leanness,
-            defer_leanness_updates=defer,
             save_evaluated_samples=True,
+            save_trimming_diagnostics=True,
+            **{option: enabled},
         )
         result = optimize_components(
             MappingEvaluator(
@@ -1263,11 +1269,11 @@ def test_deferred_leanness_updates_keep_the_membership_of_every_evaluated_row() 
             ]
         )
 
-    per_row = kept_rows(LeannessPolicy.ALWAYS, defer=False)
-    deferred = kept_rows(LeannessPolicy.ALWAYS, defer=True)
-    without_leanness = kept_rows(LeannessPolicy.NEVER, defer=False)
-    np.testing.assert_array_equal(deferred, per_row)
-    assert np.count_nonzero(without_leanness) > np.count_nonzero(per_row)
+    default = kept_rows(LeannessPolicy.ALWAYS, enabled=False)
+    faster = kept_rows(LeannessPolicy.ALWAYS, enabled=True)
+    without_leanness = kept_rows(LeannessPolicy.NEVER, enabled=False)
+    np.testing.assert_array_equal(faster, default)
+    assert np.count_nonzero(without_leanness) > np.count_nonzero(default)
 
 
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:

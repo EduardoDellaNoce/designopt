@@ -731,8 +731,8 @@ def _apply_component_leanness(
     layout : ComponentLayout
         Mapping from components to full-design coordinate columns.
     options : ComponentSsoOptions
-        Supplies ``leanness_orderer``, the diagnostics retention choice, and
-        ``defer_leanness_updates``.
+        Supplies ``leanness_orderer``, the diagnostics retention choice,
+        ``defer_leanness_updates``, and ``fast_leanness_diagnostics``.
     rng : numpy.random.Generator
         Generator passed to the removal orderer.
     work : _TrimWork
@@ -772,6 +772,7 @@ def _apply_component_leanness(
             collect_diagnostics=options.save_trimming_diagnostics,
             work=work,
             defer_updates=options.defer_leanness_updates,
+            fast_diagnostics=options.fast_leanness_diagnostics,
         )
         measure_start = perf_counter()
         measures = _component_measures(lean_regions)

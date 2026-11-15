@@ -33,6 +33,7 @@ from .regions import (
     CandidateRegion,
     ComponentLayout,
     ConvexHullRegion,
+    PlanarRegion,
 )
 from .regions.base import (
     RankDeficientEvidenceError,
@@ -2743,6 +2744,7 @@ def _component_leanness_pass(
     collect_diagnostics: bool = True,
     work: _TrimWork | None = None,
     defer_updates: bool = False,
+    fast_diagnostics: bool = False,
 ) -> tuple[tuple[CandidateRegion, ...], tuple[CutDiagnostics, ...]]:
     """Run leanness trimming and report the regions plus per-cut diagnostics.
 
@@ -2791,6 +2793,16 @@ def _component_leanness_pass(
     defer_updates : bool, default=False
         Apply the cuts of a region with exact proposal masks once per pass instead of once per
         rejected row (see Notes). Regions without exact masks keep one update per row.
+    fast_diagnostics : bool, default=False
+        Build the region of each retained diagnostic of a planar region with exact masks as a
+        trial copy, which skips the detailed redundancy proof, as trimming does for its trial
+        copies. The membership is the same, so the search does not change when every proof
+        completes. The copy can keep a redundant cut, so its evidence holds one more anchor
+        and its Monte Carlo measure uses another sample count. The stored measures can then
+        differ slightly. The copy updates record an unavailable update in ``work``, and the
+        copy geometry differs, so such a record, and with it the completeness of the search,
+        can differ in rare floating-point cases. Corner regions keep their detailed pruning for
+        trial copies, so the option does not apply to them.
 
     Returns
     -------
@@ -3002,7 +3014,14 @@ def _component_leanness_pass(
                     proposals.append(
                         (
                             cut,
-                            _apply_region_trimming(region, local, labels, (cut,), work=work)
+                            _apply_region_trimming(
+                                region,
+                                local,
+                                labels,
+                                (cut,),
+                                work=work,
+                                trial=fast_diagnostics and isinstance(region, PlanarRegion),
+                            )
                             if collect_diagnostics
                             else None,
                             removal_masks[:, index],

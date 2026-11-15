@@ -674,6 +674,8 @@ Consolidation and leanness:
 - By default, leanness updates a region once per removed row. `defer_leanness_updates=True` (default `False`) updates a region with exact proposal masks once per pass with all its cuts.
   Every evaluated row keeps its membership, and leanness needs far fewer region updates.
   The redundancy proof then runs less often, so regions can keep more redundant cuts, and their measures and later iterations can differ.
+- With `save_trimming_diagnostics=True`, leanness builds one region per retained cut to measure it. `fast_leanness_diagnostics=True` (default `False`) builds these regions of planar components as trial copies without the detailed redundancy proof.
+  The search keeps the same regions, but a stored diagnostic measure can differ slightly.
   It builds the combined update, and the update of the first safe cut only when it falls back to that cut.
   A region without exact masks gets one full trial update per proposal.
   Both ways give the same regions: an exact mask is the membership of the applied cut (see above).
