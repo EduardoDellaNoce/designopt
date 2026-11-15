@@ -8,15 +8,25 @@ use crate::sampling::validate_projection_samples;
 use crate::{
     BuiltinProjectionSampler, ConfigurationStamp, EvaluatorMetadata, JobControl, MarkerCriterion,
     NumericChannel, NumericChannelLayout, ProjectionSampler, Result, SamplingDiagnostics,
-    XRayConfig, XRayDomain, XRayError, XRayEvaluator, XRayWorkPlan,
+    SamplingOutcome, XRayConfig, XRayDomain, XRayError, XRayEvaluation, XRayEvaluator,
+    XRayWorkPlan,
 };
 use designopt_core::DesignBox;
+use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_sso::label_evaluation;
 use ndarray::{Array2, ArrayView1, Axis, Slice};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::BTreeMap,
+    panic::AssertUnwindSafe,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 
 /// One aligned two-variable projection. Primary deficits retain the raw normalized model output.
 /// Only labels, scores, and markers use performance activation. Every physical deficit remains mandatory.
@@ -156,13 +166,7 @@ pub fn compute_projections_with_sampler<
             control.advance(0, 1, 0)?;
             continue;
         }
-        let mut lower = solution.lower().clone();
-        let mut upper = solution.upper().clone();
-        for &i in &pair {
-            lower[i] = design.lower()[i];
-            upper[i] = design.upper()[i];
-        }
-        let bounds = DesignBox::new(lower, upper)?;
+        let bounds = pair_sampling_box(&solution, &design, pair)?;
         let outcome = sampler.sample(
             &bounds,
             config.samples_per_pair,
@@ -179,15 +183,7 @@ pub fn compute_projections_with_sampler<
         }
         let samples = outcome.samples;
         let n = samples.nrows();
-        let qp = config.quantities.len();
-        let qf = config.physical_quantities.len();
-        let mut raw_p = Array2::zeros((n, qp));
-        let mut raw_f = Array2::zeros((n, qf));
-        let mut measure_p = None;
-        let mut measure_f = None;
-        let mut numeric_channels = BTreeMap::<String, NumericChannel>::new();
-        let mut chunk_lengths = Vec::new();
-        let mut batch_metadata = Vec::new();
+        let mut arrays = PairArrays::new(n, config);
         for offset in (0..n).step_by(config.batch_size) {
             control.check()?;
             if !domain.stamp_matches_checked(&producing_configuration, control)? {
@@ -201,107 +197,13 @@ pub fn compute_projections_with_sampler<
             control.advance(end - offset, 0, 0)?;
             control.check()?;
             validate_batch(&output, end - offset, config)?;
-            let schema = numeric_layout(
-                qp,
-                qf,
-                output.performance_measure.as_ref().map(Array2::ncols),
-                output.physical_measure.as_ref().map(Array2::ncols),
-                &output.numeric_channels,
-            )?;
-            if expected_schema
-                .as_ref()
-                .is_some_and(|expected| expected != &schema)
-            {
-                return Err(XRayError::InvalidInput(
-                    "numeric channel schema changed between evaluator batches or projection pairs"
-                        .into(),
-                ));
-            }
-            if expected_schema.is_none() {
-                plan.numeric_channel_layout = numeric_layout(
-                    qp,
-                    qf,
-                    output
-                        .performance_measure
-                        .as_ref()
-                        .filter(|_| config.retain_raw_measures)
-                        .map(Array2::ncols),
-                    output
-                        .physical_measure
-                        .as_ref()
-                        .filter(|_| config.retain_raw_measures)
-                        .map(Array2::ncols),
-                    &output.numeric_channels,
-                )?;
-                plan.retained_numeric_bytes =
-                    retained_numeric_bytes(&plan.numeric_channel_layout, plan.sample_count)?;
-                expected_schema = Some(schema);
-            }
-            chunk_lengths.push(end - offset);
-            batch_metadata.push(output.metadata);
-            for (name, channel) in output.numeric_channels {
-                let aggregate = numeric_channels
-                    .entry(name)
-                    .or_insert_with(|| NumericChannel {
-                        rows: 0,
-                        columns: channel.columns,
-                        dtype: channel.dtype.clone(),
-                        bytes: Vec::new(),
-                    });
-                aggregate.rows = aggregate.rows.checked_add(channel.rows).ok_or_else(|| {
-                    XRayError::InvalidInput("numeric channel row count overflows".into())
-                })?;
-                aggregate.bytes.extend_from_slice(&channel.bytes);
-            }
-            raw_p
-                .slice_axis_mut(Axis(0), Slice::from(offset..end))
-                .assign(output.evaluation.performance_deficit());
-            raw_f
-                .slice_axis_mut(Axis(0), Slice::from(offset..end))
-                .assign(output.evaluation.physical_feasibility_deficit());
-            if config.retain_raw_measures {
-                if let Some(data) = output.performance_measure {
-                    measure_p
-                        .get_or_insert_with(|| Array2::zeros((n, qp)))
-                        .slice_axis_mut(Axis(0), Slice::from(offset..end))
-                        .assign(&data);
-                }
-                if let Some(data) = output.physical_measure {
-                    measure_f
-                        .get_or_insert_with(|| Array2::zeros((n, qf)))
-                        .slice_axis_mut(Axis(0), Slice::from(offset..end))
-                        .assign(&data);
-                }
-            }
+            arrays.join_batch(output, offset..end, &mut expected_schema, &mut plan, config)?;
             batches += 1;
         }
         // The raw deficits come from evaluations, which reject NaN, so a separate NaN check of
         // the raw matrices could never fail.
-        let labels = label_panel(&raw_p, &raw_f, config, &mut rng)?;
-        projections.push(Projection {
-            pair,
-            samples: Arc::new(samples),
-            performance_deficit: Arc::new(raw_p),
-            physical_deficit: Arc::new(raw_f),
-            performance_active: config
-                .quantities
-                .iter()
-                .map(|quantity| quantity.active)
-                .collect(),
-            numeric_channels: Arc::new(numeric_channels),
-            chunk_lengths,
-            batch_metadata: Arc::new(batch_metadata),
-            performance_measure: measure_p.map(Arc::new),
-            physical_measure: measure_f.map(Arc::new),
-            score: labels.score,
-            is_good_performance: labels.is_good_performance,
-            is_physically_feasible: labels.is_physically_feasible,
-            is_acceptable: labels.is_acceptable,
-            is_useful: labels.is_useful,
-            model_rejected: labels.model_rejected,
-            violated_requirement: labels.violated_requirement,
-            source_indices: None,
-        });
+        let labels = label_panel(&arrays.raw_p, &arrays.raw_f, config, &mut rng)?;
+        projections.push(arrays.into_projection(pair, Arc::new(samples), labels, config));
         control.advance(0, 1, 0)?;
     }
     control.check()?;
@@ -320,6 +222,596 @@ pub fn compute_projections_with_sampler<
         elapsed_seconds: start.elapsed().as_secs_f64(),
         relabel: None,
     })
+}
+
+/// Compute projections as `compute_projections_with_sampler` does, with the model work of the
+/// drawn pairs spread over `workers` threads.
+///
+/// Inputs: `domain`; `evaluator`, the model instance of the first worker; `more_evaluators`, which
+/// makes one more independent model instance for each further worker; `sampler`; `seed`;
+/// `control`; and `workers`, the largest number of threads. Output: the result of
+/// `compute_projections_with_sampler` with `evaluator`, or the same first error.
+///
+/// Behavior: with one worker, or for stored observations, this function is
+/// `compute_projections_with_sampler` with `evaluator`, and `more_evaluators` is never called.
+/// With more workers, the run has three phases.
+/// 1. The calling thread makes one model instance per thread, at most one per drawn pair. Then it
+///    draws and checks the samples of every drawn pair, in pair order, from the one seeded stream.
+/// 2. Worker threads evaluate the drawn pairs. Each item is one whole pair, evaluated batch by
+///    batch with one model instance. Each worker checks cancellation, the deadline, and the inputs
+///    before every batch, as the serial loop does. After a failed pair, no worker starts a new pair.
+/// 3. The calling thread joins the batches, labels the pairs, copies the reused pairs, and reports
+///    the progress, in pair order. It returns the first error of that order.
+///
+/// Theory: after its samples exist, a drawn pair depends on no other pair. Its model instance gives
+/// outputs that depend only on its input rows, so the pairs are independent work items. The Worst
+/// marker criterion draws no random value, so phase 1 takes the values of the stream in the order
+/// of the serial loop. So the samples, labels, markers, records, and counts equal those of one
+/// worker. The Random criterion draws its markers from the same stream between the samples of two
+/// pairs, so the samples of a later pair depend on the labels of an earlier one. With the Random
+/// criterion, more than one worker is therefore an input error.
+/// Phase 3 reports the progress counts of the serial order: on an error, `control` holds the counts
+/// that the serial loop holds at that error. Work that a worker did on a later pair before the stop
+/// is not counted, and its output is dropped. A panic of model, sampler, or observer code is held
+/// with its pair, and phase 3 continues it on the calling thread at the place of the serial loop.
+///
+/// Requirements and limits: `evaluator` and every instance of `more_evaluators` must be
+/// independent: no shared hidden state and no dependence on earlier calls. Then the result does not
+/// depend on the worker count. A factory failure of `more_evaluators` stops the run before the first
+/// sample. The sampler runs only on the calling thread. The progress counts advance only in
+/// phase 3, so a live progress display stays still while the workers evaluate.
+pub fn compute_projections_in_parallel<S: ProjectionSampler + ?Sized>(
+    domain: &XRayDomain,
+    evaluator: &mut (dyn XRayEvaluator + Send),
+    more_evaluators: &(dyn Fn() -> Result<Box<dyn XRayEvaluator + Send>> + Sync),
+    sampler: &mut S,
+    seed: u64,
+    control: &JobControl,
+    workers: WorkerCount,
+) -> Result<ProjectionResult> {
+    if workers.is_serial() || domain.config().sample_data.is_some() {
+        return compute_projections_with_sampler(domain, evaluator, sampler, seed, control);
+    }
+    let config = domain.config();
+    config.validate()?;
+    let mut plan = config.plan_workload()?;
+    if config.marker_criterion == MarkerCriterion::Random {
+        return Err(XRayError::InvalidInput(
+            "more than one projection worker needs the worst marker criterion; the random criterion draws its markers from the sample stream between pairs".into(),
+        ));
+    }
+    control.check()?;
+    let start = Instant::now();
+    let producing_configuration = domain.stamp_checked(control)?;
+    let pairs = config.projection_pairs();
+    let sources = config.sample_sources();
+
+    // Phase 1: one model instance per thread, then the samples of every drawn pair in pair order.
+    let drawn_count = sources.iter().filter(|source| source.is_none()).count();
+    let threads = workers.get().min(drawn_count);
+    let mut extra_evaluators = Vec::with_capacity(threads.saturating_sub(1));
+    for _ in 1..threads {
+        extra_evaluators.push(more_evaluators()?);
+    }
+    let mut instances: Vec<&mut (dyn XRayEvaluator + Send)> = Vec::with_capacity(threads);
+    instances.push(evaluator);
+    for instance in &mut extra_evaluators {
+        instances.push(instance.as_mut());
+    }
+    let instances = Mutex::new(instances);
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let mut sampling = SamplingDiagnostics::default();
+    let solution = config.solution_box()?;
+    let design = config.design_space()?;
+    let mut drawn = Vec::with_capacity(drawn_count);
+    let mut draw_failure = None;
+    for (&pair, source) in pairs.iter().zip(&sources) {
+        if source.is_some() {
+            continue;
+        }
+        // A panic of sampler or observer code stops phase 1 like an error. Phase 3 raises it again
+        // after the earlier pairs, where the serial loop raises it.
+        let draw = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            draw_pair(
+                domain,
+                [&solution, &design],
+                pair,
+                sampler,
+                &mut rng,
+                &mut sampling,
+                &producing_configuration,
+                control,
+            )
+        }));
+        match draw.unwrap_or_else(|payload| {
+            Err(DrawFailure {
+                recorded: None,
+                cause: Stop::Panic(payload),
+            })
+        }) {
+            Ok(outcome) => drawn.push(outcome),
+            Err(failure) => {
+                draw_failure = Some(failure);
+                break;
+            }
+        }
+    }
+
+    // Phase 2: each drawn pair reads only its own samples and uses one model instance at a time,
+    // so the pairs are independent and the order in which the workers finish changes no output.
+    let stop = AtomicBool::new(false);
+    let evaluations = map_ordered(workers, &drawn, |_, outcome| {
+        if stop.load(Ordering::Acquire) {
+            return None;
+        }
+        let evaluation = evaluate_drawn_pair(
+            &instances,
+            &outcome.samples,
+            domain,
+            &producing_configuration,
+            control,
+        );
+        if evaluation.failure.is_some() {
+            stop.store(true, Ordering::Release);
+        }
+        Some(evaluation)
+    });
+
+    // Phase 3: join, label, and report in pair order, as the serial loop does.
+    let mut evaluated = drawn.into_iter().zip(evaluations);
+    let mut projections: Vec<Projection> = Vec::with_capacity(pairs.len());
+    let mut batches = 0;
+    let mut expected_schema = None;
+    for (&pair, source) in pairs.iter().zip(&sources) {
+        if let Some(&source) = source.as_ref() {
+            control.check()?;
+            let mut copy = projections[source].clone();
+            copy.pair = pair;
+            projections.push(copy);
+            control.advance(0, 1, 0)?;
+            continue;
+        }
+        let Some((outcome, evaluation)) = evaluated.next() else {
+            // Phase 1 stopped at this pair. The serial loop records a returned sampler call
+            // before it checks the samples.
+            let failure = draw_failure.take().ok_or_else(|| {
+                XRayError::Worker("a drawn pair has neither samples nor a sampling failure".into())
+            })?;
+            if let Some(outcome) = &failure.recorded {
+                control.record_sampling(outcome)?;
+            }
+            return Err(failure.cause.raise());
+        };
+        control.record_sampling(&outcome)?;
+        // Workers skip only pairs after a failed pair, and phase 3 returns at that failure first.
+        let evaluation = evaluation.ok_or_else(|| {
+            XRayError::Worker("a pair before the first failure was not evaluated".into())
+        })?;
+        let samples = outcome.samples;
+        let mut arrays = PairArrays::new(samples.nrows(), config);
+        for batch in evaluation.batches {
+            control.advance(batch.rows.len(), 0, 0)?;
+            arrays.join_batch(
+                batch.output,
+                batch.rows,
+                &mut expected_schema,
+                &mut plan,
+                config,
+            )?;
+            batches += 1;
+        }
+        if let Some(failure) = evaluation.failure {
+            if let Some(rows) = failure.returned_rows {
+                control.advance(rows, 0, 0)?;
+            }
+            return Err(failure.cause.raise());
+        }
+        // The Worst criterion draws nothing, so the stream stays as the serial loop leaves it.
+        let labels = label_panel(&arrays.raw_p, &arrays.raw_f, config, &mut rng)?;
+        projections.push(arrays.into_projection(pair, Arc::new(samples), labels, config));
+        control.advance(0, 1, 0)?;
+    }
+    control.check()?;
+    if !domain.stamp_matches_checked(&producing_configuration, control)? {
+        return Err(XRayError::StaleResult);
+    }
+    Ok(ProjectionResult {
+        projections,
+        producing_configuration,
+        configuration: config.clone(),
+        work_plan: plan,
+        seed,
+        random_algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
+        evaluation_batches: batches,
+        sampling,
+        elapsed_seconds: start.elapsed().as_secs_f64(),
+        relabel: None,
+    })
+}
+
+/// Why a pair stops `compute_projections_in_parallel`: an error, or a panic of model, sampler, or
+/// observer code. Phase 3 returns the error, or continues the panic, at the place of the serial loop.
+enum Stop {
+    Error(XRayError),
+    Panic(Box<dyn std::any::Any + Send>),
+}
+
+impl Stop {
+    /// Return the error, or continue the panic on the calling thread.
+    fn raise(self) -> XRayError {
+        match self {
+            Self::Error(error) => error,
+            Self::Panic(payload) => std::panic::resume_unwind(payload),
+        }
+    }
+}
+
+/// The first failure of phase 1 of `compute_projections_in_parallel`.
+struct DrawFailure {
+    /// The sampler return of the failed pair when the serial loop records it before the failure.
+    recorded: Option<SamplingOutcome>,
+    cause: Stop,
+}
+
+/// Draw and check the samples of one pair, with the steps and checks of the serial loop.
+///
+/// Inputs: the domain, the solution box and the design space, the pair, the sampler, the shared
+/// stream, the sampling record of the result, the producing stamp, and the job control.
+/// Output: the sampler return, or the failure. Unlike the serial loop, this function does not
+/// record the call in `control`; phase 3 of `compute_projections_in_parallel` records it in pair
+/// order, so the progress counts on an error equal those of the serial loop.
+#[allow(clippy::too_many_arguments)]
+fn draw_pair<S: ProjectionSampler + ?Sized>(
+    domain: &XRayDomain,
+    [solution, design]: [&DesignBox; 2],
+    pair: [usize; 2],
+    sampler: &mut S,
+    rng: &mut ChaCha8Rng,
+    sampling: &mut SamplingDiagnostics,
+    stamp: &ConfigurationStamp,
+    control: &JobControl,
+) -> std::result::Result<SamplingOutcome, DrawFailure> {
+    let config = domain.config();
+    let unrecorded = |error| DrawFailure {
+        recorded: None,
+        cause: Stop::Error(error),
+    };
+    control.check().map_err(unrecorded)?;
+    let bounds = pair_sampling_box(solution, design, pair).map_err(unrecorded)?;
+    let outcome = sampler
+        .sample(
+            &bounds,
+            config.samples_per_pair,
+            rng,
+            &config.projection_sampling,
+            control,
+        )
+        .map_err(unrecorded)?;
+    sampling.record(&outcome).map_err(unrecorded)?;
+    let checked = control
+        .check()
+        .and_then(|()| {
+            validate_projection_samples(&outcome.samples, &bounds, config.samples_per_pair)
+        })
+        .and_then(|()| inputs_unchanged(domain, stamp, control));
+    match checked {
+        Ok(()) => Ok(outcome),
+        Err(error) => Err(DrawFailure {
+            recorded: Some(outcome),
+            cause: Stop::Error(error),
+        }),
+    }
+}
+
+/// One evaluator return of a drawn pair that `validate_batch` accepted.
+struct EvaluatedBatch {
+    rows: std::ops::Range<usize>,
+    output: XRayEvaluation,
+}
+
+/// The first failure of a drawn pair in phase 2.
+struct BatchFailure {
+    /// The rows of an evaluator call that returned before the failure. The serial loop counts them.
+    returned_rows: Option<usize>,
+    cause: Stop,
+}
+
+/// The evaluated batches of one drawn pair, up to its first failure.
+struct PairEvaluation {
+    batches: Vec<EvaluatedBatch>,
+    failure: Option<BatchFailure>,
+}
+
+/// Evaluate one drawn pair with a free model instance of `instances`, and return the instance.
+///
+/// `compute_projections_in_parallel` makes one instance per thread, and a thread holds at most one
+/// instance at a time, so a free instance always exists. A panic of model or observer code becomes
+/// the failure of this pair, and the instance that panicked is not used again.
+fn evaluate_drawn_pair(
+    instances: &Mutex<Vec<&mut (dyn XRayEvaluator + Send)>>,
+    samples: &Array2<f64>,
+    domain: &XRayDomain,
+    stamp: &ConfigurationStamp,
+    control: &JobControl,
+) -> PairEvaluation {
+    let taken = instances
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .pop();
+    let Some(evaluator) = taken else {
+        return PairEvaluation {
+            batches: Vec::new(),
+            failure: Some(BatchFailure {
+                returned_rows: None,
+                cause: Stop::Error(XRayError::Worker(
+                    "no free model instance for a projection pair".into(),
+                )),
+            }),
+        };
+    };
+    let mut batches = Vec::new();
+    let finished = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        evaluate_pair_batches(
+            &mut *evaluator,
+            samples,
+            domain,
+            stamp,
+            control,
+            &mut batches,
+        )
+    }));
+    let failure = match finished {
+        Ok(failure) => {
+            instances
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(evaluator);
+            failure
+        }
+        Err(payload) => Some(BatchFailure {
+            returned_rows: None,
+            cause: Stop::Panic(payload),
+        }),
+    };
+    PairEvaluation { batches, failure }
+}
+
+/// Evaluate the batches of one pair with the checks of the serial loop, up to the first failure.
+///
+/// Before each batch: cancellation, the deadline, and the inputs. After each evaluator return: the
+/// deadline and `validate_batch`. Output: the accepted batches in `batches`, and the failure, if any.
+/// The schema check across batches and pairs needs the earlier pairs, so phase 3 does it.
+fn evaluate_pair_batches(
+    evaluator: &mut dyn XRayEvaluator,
+    samples: &Array2<f64>,
+    domain: &XRayDomain,
+    stamp: &ConfigurationStamp,
+    control: &JobControl,
+    batches: &mut Vec<EvaluatedBatch>,
+) -> Option<BatchFailure> {
+    let config = domain.config();
+    let n = samples.nrows();
+    for offset in (0..n).step_by(config.batch_size) {
+        let end = (offset + config.batch_size.min(n - offset)).min(n);
+        let returned = control
+            .check()
+            .and_then(|()| inputs_unchanged(domain, stamp, control))
+            .and_then(|()| {
+                evaluator.evaluate(
+                    samples.slice_axis(Axis(0), Slice::from(offset..end)),
+                    config,
+                )
+            });
+        let output = match returned {
+            Ok(output) => output,
+            Err(error) => {
+                return Some(BatchFailure {
+                    returned_rows: None,
+                    cause: Stop::Error(error),
+                });
+            }
+        };
+        if let Err(error) = control
+            .check()
+            .and_then(|()| validate_batch(&output, end - offset, config))
+        {
+            return Some(BatchFailure {
+                returned_rows: Some(end - offset),
+                cause: Stop::Error(error),
+            });
+        }
+        batches.push(EvaluatedBatch {
+            rows: offset..end,
+            output,
+        });
+    }
+    None
+}
+
+/// Return `Ok` when `stamp` still describes the domain, and `XRayError::StaleResult` otherwise.
+/// The checks and errors are those of `stamp_matches_checked`.
+fn inputs_unchanged(
+    domain: &XRayDomain,
+    stamp: &ConfigurationStamp,
+    control: &JobControl,
+) -> Result<()> {
+    if domain.stamp_matches_checked(stamp, control)? {
+        Ok(())
+    } else {
+        Err(XRayError::StaleResult)
+    }
+}
+
+/// Return the sampling box of one pair.
+///
+/// Input: the selected solution box, the outer design space, and the pair of shown coordinates.
+/// Output: a box whose two shown coordinates span the design space and whose other coordinates
+/// stay inside the solution box.
+fn pair_sampling_box(
+    solution: &DesignBox,
+    design: &DesignBox,
+    pair: [usize; 2],
+) -> Result<DesignBox> {
+    let mut lower = solution.lower().clone();
+    let mut upper = solution.upper().clone();
+    for &i in &pair {
+        lower[i] = design.lower()[i];
+        upper[i] = design.upper()[i];
+    }
+    Ok(DesignBox::new(lower, upper)?)
+}
+
+/// The row-aligned arrays of one model pair, filled one evaluator batch after another.
+struct PairArrays {
+    raw_p: Array2<f64>,
+    raw_f: Array2<f64>,
+    measure_p: Option<Array2<f64>>,
+    measure_f: Option<Array2<f64>>,
+    numeric_channels: BTreeMap<String, NumericChannel>,
+    chunk_lengths: Vec<usize>,
+    batch_metadata: Vec<EvaluatorMetadata>,
+}
+
+impl PairArrays {
+    /// Return zero deficit matrices for `rows` samples and no batch yet.
+    fn new(rows: usize, config: &XRayConfig) -> Self {
+        Self {
+            raw_p: Array2::zeros((rows, config.quantities.len())),
+            raw_f: Array2::zeros((rows, config.physical_quantities.len())),
+            measure_p: None,
+            measure_f: None,
+            numeric_channels: BTreeMap::new(),
+            chunk_lengths: Vec::new(),
+            batch_metadata: Vec::new(),
+        }
+    }
+
+    /// Join one evaluator batch that `validate_batch` accepted for the sample rows `rows`.
+    ///
+    /// The first batch of a run fixes the numeric channel schema in `expected_schema` and writes
+    /// the retained channel layout and its byte count into `plan`. Every later batch, also of a
+    /// later pair, must have the same schema. Output: an error for a changed schema or an
+    /// overflowing channel row count; otherwise the batch rows are copied into the arrays.
+    fn join_batch(
+        &mut self,
+        output: XRayEvaluation,
+        rows: std::ops::Range<usize>,
+        expected_schema: &mut Option<Vec<NumericChannelLayout>>,
+        plan: &mut XRayWorkPlan,
+        config: &XRayConfig,
+    ) -> Result<()> {
+        let (qp, qf) = (config.quantities.len(), config.physical_quantities.len());
+        let n = self.raw_p.nrows();
+        let schema = numeric_layout(
+            qp,
+            qf,
+            output.performance_measure.as_ref().map(Array2::ncols),
+            output.physical_measure.as_ref().map(Array2::ncols),
+            &output.numeric_channels,
+        )?;
+        if expected_schema
+            .as_ref()
+            .is_some_and(|expected| expected != &schema)
+        {
+            return Err(XRayError::InvalidInput(
+                "numeric channel schema changed between evaluator batches or projection pairs"
+                    .into(),
+            ));
+        }
+        if expected_schema.is_none() {
+            plan.numeric_channel_layout = numeric_layout(
+                qp,
+                qf,
+                output
+                    .performance_measure
+                    .as_ref()
+                    .filter(|_| config.retain_raw_measures)
+                    .map(Array2::ncols),
+                output
+                    .physical_measure
+                    .as_ref()
+                    .filter(|_| config.retain_raw_measures)
+                    .map(Array2::ncols),
+                &output.numeric_channels,
+            )?;
+            plan.retained_numeric_bytes =
+                retained_numeric_bytes(&plan.numeric_channel_layout, plan.sample_count)?;
+            *expected_schema = Some(schema);
+        }
+        self.chunk_lengths.push(rows.len());
+        self.batch_metadata.push(output.metadata);
+        for (name, channel) in output.numeric_channels {
+            let aggregate = self
+                .numeric_channels
+                .entry(name)
+                .or_insert_with(|| NumericChannel {
+                    rows: 0,
+                    columns: channel.columns,
+                    dtype: channel.dtype.clone(),
+                    bytes: Vec::new(),
+                });
+            aggregate.rows = aggregate.rows.checked_add(channel.rows).ok_or_else(|| {
+                XRayError::InvalidInput("numeric channel row count overflows".into())
+            })?;
+            aggregate.bytes.extend_from_slice(&channel.bytes);
+        }
+        let rows = Slice::from(rows);
+        self.raw_p
+            .slice_axis_mut(Axis(0), rows)
+            .assign(output.evaluation.performance_deficit());
+        self.raw_f
+            .slice_axis_mut(Axis(0), rows)
+            .assign(output.evaluation.physical_feasibility_deficit());
+        if config.retain_raw_measures {
+            if let Some(data) = output.performance_measure {
+                self.measure_p
+                    .get_or_insert_with(|| Array2::zeros((n, qp)))
+                    .slice_axis_mut(Axis(0), rows)
+                    .assign(&data);
+            }
+            if let Some(data) = output.physical_measure {
+                self.measure_f
+                    .get_or_insert_with(|| Array2::zeros((n, qf)))
+                    .slice_axis_mut(Axis(0), rows)
+                    .assign(&data);
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the projection of `pair` with these arrays, its `samples`, and its `labels`.
+    fn into_projection(
+        self,
+        pair: [usize; 2],
+        samples: Arc<Array2<f64>>,
+        labels: PanelLabels,
+        config: &XRayConfig,
+    ) -> Projection {
+        Projection {
+            pair,
+            samples,
+            performance_deficit: Arc::new(self.raw_p),
+            physical_deficit: Arc::new(self.raw_f),
+            performance_active: config
+                .quantities
+                .iter()
+                .map(|quantity| quantity.active)
+                .collect(),
+            numeric_channels: Arc::new(self.numeric_channels),
+            chunk_lengths: self.chunk_lengths,
+            batch_metadata: Arc::new(self.batch_metadata),
+            performance_measure: self.measure_p.map(Arc::new),
+            physical_measure: self.measure_f.map(Arc::new),
+            score: labels.score,
+            is_good_performance: labels.is_good_performance,
+            is_physically_feasible: labels.is_physically_feasible,
+            is_acceptable: labels.is_acceptable,
+            is_useful: labels.is_useful,
+            model_rejected: labels.model_rejected,
+            violated_requirement: labels.violated_requirement,
+            source_indices: None,
+        }
+    }
 }
 
 /// The labels, scores, rejection flags, and markers of one model panel.

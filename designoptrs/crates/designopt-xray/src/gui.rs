@@ -16,13 +16,14 @@ use crate::{
     REJECTED_COLOR, Result, SampleLayer, VALID_COLOR, XRayConfig, XRayError, XRaySession,
     XRayWorker,
 };
+use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_sso::SsoTerminationReason;
 pub use eframe::egui;
 use egui::{
     Align, Color32, FontId, Id, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense,
-    Shape, Stroke, TextFormat, TextStyle, Vec2,
+    Shape, Stroke, TextFormat, TextStyle, TextureId, Vec2,
     epaint::{
-        Mesh, TextShape,
+        ClippedShape, Mesh, Primitive, TextShape,
         tessellator::{TessellationOptions, Tessellator},
     },
     text::LayoutJob,
@@ -75,8 +76,11 @@ const NOTICE_HEIGHT: f32 = 30.0;
 /// Width of the legend beside an enlarged projection, in GUI points.
 const FOCUS_LEGEND_WIDTH: f32 = 400.0;
 /// Largest samples per projection with an automatic white outline on good dots. The outline
-/// costs about 15 % of the drawing time, so it stays off for large sample counts.
+/// adds a white disk or stroke to every dot, so it stays off for large sample counts.
 const AUTOMATIC_OUTLINE_SAMPLES: usize = 5000;
+/// Smallest number of samples in the changed meshes of one frame that the mesh threads build.
+/// A smaller rebuild takes less time than the start of the threads, so the window thread builds it.
+const PARALLEL_MESH_SAMPLES: usize = 4000;
 /// Marker size and opacity of the Dense markers preset.
 const DENSE_MARKER_SCALE: f32 = 0.7;
 const DENSE_MARKER_OPACITY: f32 = 0.55;
@@ -873,6 +877,95 @@ struct PanelKey {
     hidden: Vec<SampleClass>,
     /// Bit patterns of the marker scale and opacity, and the outline and halo flags.
     marker: [u32; 4],
+    /// The atlas disc quads of the dots. Their texture coordinates change when the font atlas grows.
+    discs: DotDiscs,
+}
+
+/// The quad that egui draws for a small filled circle: a square that shows a disc of the font
+/// atlas. Egui calls such a disc a prerasterized disc.
+#[derive(Clone, Copy, PartialEq)]
+struct DiscQuad {
+    /// Side of the square, in GUI points.
+    side: f32,
+    /// Texture coordinates of the disc in the font atlas.
+    uv: Rect,
+}
+
+impl DiscQuad {
+    /// Add this quad at `center` in `color` to `mesh`, as egui adds a prerasterized disc.
+    fn add(self, mesh: &mut Mesh, center: Pos2, color: Color32) {
+        mesh.add_rect_with_uv(
+            Rect::from_center_size(center, Vec2::splat(self.side)),
+            self.uv,
+            color,
+        );
+    }
+}
+
+/// The atlas disc quads of the filled circles of one marker style, or `None` where egui draws a
+/// circle of that radius as a polygon.
+#[derive(Clone, Copy, PartialEq)]
+struct DotDiscs {
+    /// A good or valid dot.
+    dot: Option<DiscQuad>,
+    /// The white disk below an outlined dot. Only opaque outlined dots use it.
+    outline: Option<DiscQuad>,
+    /// The white disk below each marker of an emphasized class.
+    halo: Option<DiscQuad>,
+}
+
+impl DotDiscs {
+    /// Return the disc quads that `ctx` draws for the filled circles of `style`.
+    ///
+    /// Egui keeps prerasterized discs of up to 8 pixels radius in its font atlas, but its public
+    /// interface does not give them. So this function asks egui to tessellate one white circle of
+    /// each radius and keeps the quad that comes back. A dot of the cache is then this quad at the
+    /// dot center, exactly as egui draws a single circle. A circle that egui draws as a polygon
+    /// gives `None`.
+    fn probe(ctx: &egui::Context, style: MarkerStyle, pixels_per_point: f32) -> Self {
+        let disc = |radius: f32| probe_disc(ctx, radius, pixels_per_point);
+        Self {
+            dot: disc(2.8 * style.scale),
+            outline: if style.outline && style.opacity >= 1.0 {
+                disc(2.8 * style.scale + 0.7)
+            } else {
+                None
+            },
+            halo: if style.halo {
+                disc(5.0 * style.scale)
+            } else {
+                None
+            },
+        }
+    }
+}
+
+/// Return the quad of a prerasterized disc that `ctx` draws for a white filled circle of `radius`
+/// points, or `None` when the tessellation gives anything else, for example a polygon.
+fn probe_disc(ctx: &egui::Context, radius: f32, pixels_per_point: f32) -> Option<DiscQuad> {
+    let circle = ClippedShape {
+        clip_rect: Rect::EVERYTHING,
+        shape: Shape::circle_filled(Pos2::ZERO, radius, Color32::WHITE),
+    };
+    let primitives = ctx.tessellate(vec![circle], pixels_per_point);
+    let [primitive] = primitives.as_slice() else {
+        return None;
+    };
+    let Primitive::Mesh(mesh) = &primitive.primitive else {
+        return None;
+    };
+    if mesh.vertices.len() != 4
+        || mesh.indices.len() != 6
+        || mesh.texture_id != TextureId::default()
+    {
+        return None;
+    }
+    let positions: Vec<Pos2> = mesh.vertices.iter().map(|vertex| vertex.pos).collect();
+    let uvs: Vec<Pos2> = mesh.vertices.iter().map(|vertex| vertex.uv).collect();
+    Some(DiscQuad {
+        side: Rect::from_points(&positions).width(),
+        uv: Rect::from_points(&uvs),
+    })
 }
 
 /// Sample markers and evidence lines of one projection, ready for the graphics card.
@@ -1212,6 +1305,10 @@ pub struct XRayApp {
     native_window: bool,
     placed_monitor: Option<usize>,
     panel_caches: Vec<Option<PanelCache>>,
+    /// Threads that build the changed sample meshes of one frame (see `set_mesh_workers`).
+    mesh_workers: WorkerCount,
+    /// The font atlas size when this frame probed the disc quads of the sample meshes.
+    disc_atlas_size: Option<[usize; 2]>,
     /// The legend class under the pointer or keyboard focus in the last frame. The plots then fade
     /// the other samples, so one class can be traced across all plots.
     emphasis: Option<SampleClass>,
@@ -1324,6 +1421,8 @@ impl XRayApp {
             native_window: false,
             placed_monitor: None,
             panel_caches: Vec::new(),
+            mesh_workers: WorkerCount::ONE,
+            disc_atlas_size: None,
             emphasis: None,
             auto_from_hide: false,
             column_choice: false,
@@ -1382,6 +1481,28 @@ impl XRayApp {
     /// the relabel; any other edit still draws new samples (see `relabel_projections`).
     pub fn set_relabel_retained_samples(&mut self, relabel: bool) {
         self.relabel_retained_samples = relabel;
+    }
+    /// Choose the number of threads that evaluate the model over the projection pairs of Update Plot.
+    ///
+    /// Default: `WorkerCount::ONE`, the serial loop on the job thread. With more threads, a model
+    /// projection job uses `compute_projections_in_parallel`: the result is the same when the
+    /// registry factory makes independent model instances, and the Random marker criterion gives an
+    /// error. The progress bar then advances only after all pairs are evaluated. See
+    /// `XRayWorker::set_workers`. A running job keeps its count.
+    pub fn set_model_workers(&mut self, workers: WorkerCount) {
+        self.worker.set_workers(workers);
+    }
+    /// Choose the number of threads that build the changed sample meshes of one frame.
+    ///
+    /// Default: `WorkerCount::ONE`, which builds every mesh on the window thread. A frame builds a
+    /// mesh again when its plot size, scale, colors, hidden classes, marker style, emphasized class,
+    /// or evidence changed, so a resize drag or a color edit rebuilds all meshes in each frame. Each
+    /// mesh is a pure function of its inputs and has its own tessellator, so the meshes, and so the
+    /// drawn frame, are the same for every count. A frame that rebuilds fewer than
+    /// `PARALLEL_MESH_SAMPLES` samples stays on the window thread, because starting the threads
+    /// would take longer than the build.
+    pub fn set_mesh_workers(&mut self, workers: WorkerCount) {
+        self.mesh_workers = workers;
     }
     /// Set the folder below which Save writes each new `XRay-<time>` folder.
     pub fn set_save_root(&mut self, root: impl Into<String>) {
@@ -1768,9 +1889,19 @@ impl XRayApp {
                     resize_grip(ui);
                 });
         }
+        self.disc_atlas_size = None;
         egui::CentralPanel::default().show(ctx, |ui| self.projection_panel(ui, &mut edits));
         self.file_browser(ctx);
         self.finish_field_edit(ctx);
+        // The disc quads of the sample meshes hold texture coordinates of the font atlas. Text of
+        // this frame can grow the atlas after the meshes were built. The next frame then probes the
+        // new atlas and builds the meshes again, so it comes at once.
+        if self
+            .disc_atlas_size
+            .is_some_and(|size| size != ctx.fonts(|fonts| fonts.font_image_size()))
+        {
+            ctx.request_repaint();
+        }
         let finished = std::mem::take(&mut self.fields.finished);
         // The panels drew the earlier values, so a frame that applies an edit asks for one more
         // frame at once. Otherwise the plots would show the edit only after the next input.
@@ -6411,6 +6542,14 @@ impl XRayApp {
                 .unwrap_or(most <= AUTOMATIC_OUTLINE_SAMPLES),
             halo: false,
         };
+        // The emphasized class is drawn again above the faded samples, each marker on a white disk.
+        let halo_style = MarkerStyle {
+            halo: true,
+            ..style
+        };
+        let discs = DotDiscs::probe(ui.ctx(), style, pixels_per_point);
+        let halo_discs = DotDiscs::probe(ui.ctx(), halo_style, pixels_per_point);
+        self.disc_atlas_size = Some(ui.ctx().fonts(|fonts| fonts.font_image_size()));
         self.panel_caches.resize_with(count, || None);
         self.emphasis_caches.resize_with(count, || None);
         // A legend row under the pointer or the focus fades the other classes. A hidden class
@@ -6516,6 +6655,93 @@ impl XRayApp {
                     egui::StrokeKind::Inside,
                 );
                 let origin = area.min.to_vec2();
+                // Prepare pass: build every changed sample mesh of the shown tiles before the tile
+                // loop draws them. Each mesh is a pure function of its projection, the display
+                // configuration, the plot rectangle, the point scale, the hidden classes, and the
+                // marker style, and each build has its own tessellator. So the builds are
+                // independent, and threads give the same triangles as a build in the tile loop.
+                // The plot rectangles, keys, and visibility tests are those of the tile loop.
+                let mut builds = Vec::new();
+                for (i, tile) in &placements {
+                    let plot = plot_rect(tile.translate(origin), text);
+                    if !plot.expand(2.0).intersect(painter.clip_rect()).is_positive() {
+                        continue;
+                    }
+                    let key = panel_key(
+                        identity,
+                        plot,
+                        pixels_per_point,
+                        &colors,
+                        &hidden,
+                        style,
+                        discs,
+                    );
+                    if self.panel_caches[*i].as_ref().is_none_or(|c| c.key != key) {
+                        builds.push(MeshBuild {
+                            index: *i,
+                            plot,
+                            key,
+                            hidden: &hidden,
+                            style,
+                            discs,
+                            emphasis: false,
+                        });
+                    }
+                    if let Some(others) = &emphasis_hidden {
+                        let key = panel_key(
+                            identity,
+                            plot,
+                            pixels_per_point,
+                            &colors,
+                            others,
+                            halo_style,
+                            halo_discs,
+                        );
+                        if self.emphasis_caches[*i].as_ref().is_none_or(|c| c.key != key) {
+                            builds.push(MeshBuild {
+                                index: *i,
+                                plot,
+                                key,
+                                hidden: others,
+                                style: halo_style,
+                                discs: halo_discs,
+                                emphasis: true,
+                            });
+                        }
+                    }
+                }
+                let rebuilt: usize = builds
+                    .iter()
+                    .map(|build| result.projections[build.index].samples.nrows())
+                    .sum();
+                let workers = if rebuilt >= PARALLEL_MESH_SAMPLES {
+                    self.mesh_workers
+                } else {
+                    WorkerCount::ONE
+                };
+                let meshes = map_ordered(workers, &builds, |_, build| {
+                    panel_mesh(
+                        &result.projections[build.index],
+                        &display,
+                        build.plot,
+                        pixels_per_point,
+                        build.hidden,
+                        build.style,
+                        build.discs,
+                    )
+                });
+                for (build, mesh) in builds.into_iter().zip(meshes) {
+                    let cache = if build.emphasis {
+                        &mut self.emphasis_caches[build.index]
+                    } else {
+                        &mut self.panel_caches[build.index]
+                    };
+                    *cache = Some(PanelCache {
+                        key: build.key,
+                        origin: build.plot.min,
+                        mesh: Arc::new(mesh),
+                    });
+                }
                 for (i, tile) in &placements {
                     let (i, tile) = (*i, tile.translate(origin));
                     if scroll_target == Some(i) {
@@ -6568,28 +6794,26 @@ impl XRayApp {
                     if focused.is_some() {
                         draw_grid_lines(&painter, plot, &producing[a], &producing[b]);
                     }
-                    let key = PanelKey {
-                        evidence: identity,
-                        size: [plot.width().to_bits(), plot.height().to_bits()],
-                        pixels_per_point: pixels_per_point.to_bits(),
-                        colors: colors.clone(),
-                        hidden: hidden.clone(),
-                        marker: [
-                            style.scale.to_bits(),
-                            style.opacity.to_bits(),
-                            u32::from(style.outline),
-                            u32::from(style.halo),
-                        ],
-                    };
-                    let emphasis_key = emphasis_hidden.as_ref().map(|others| PanelKey {
-                        hidden: others.clone(),
-                        marker: [key.marker[0], key.marker[1], key.marker[2], 1],
-                        ..key.clone()
+                    let key = panel_key(
+                        identity,
+                        plot,
+                        pixels_per_point,
+                        &colors,
+                        &hidden,
+                        style,
+                        discs,
+                    );
+                    let emphasis_key = emphasis_hidden.as_ref().map(|others| {
+                        panel_key(
+                            identity,
+                            plot,
+                            pixels_per_point,
+                            &colors,
+                            others,
+                            halo_style,
+                            halo_discs,
+                        )
                     });
-                    let halo_style = MarkerStyle {
-                        halo: true,
-                        ..style
-                    };
                     let samples_clip = plot.expand(2.0).intersect(painter.clip_rect());
                     let samples_painter = painter.with_clip_rect(samples_clip);
                     // The samples of a tile outside the scrolled view have an empty clip
@@ -6597,9 +6821,11 @@ impl XRayApp {
                     // moves no mesh: the cache keeps its last position, and the mesh moves once
                     // when the tile scrolls into view. Axes, counts, and controls stay drawn.
                     let samples_visible = samples_clip.is_positive();
+                    // The prepare pass built every changed mesh, so these calls only move a
+                    // kept mesh. The build closures stay as the definition of each mesh.
                     if samples_visible {
                         let mesh = cached_mesh(&mut self.panel_caches[i], key, plot, || {
-                            panel_mesh(p, &display, plot, pixels_per_point, &hidden, style)
+                            panel_mesh(p, &display, plot, pixels_per_point, &hidden, style, discs)
                         });
                         samples_painter.add(Shape::Mesh(mesh));
                     }
@@ -6625,7 +6851,15 @@ impl XRayApp {
                             draw_grid_lines(&samples_painter, plot, &producing[a], &producing[b]);
                         }
                         let mesh = cached_mesh(&mut self.emphasis_caches[i], key, plot, || {
-                            panel_mesh(p, &display, plot, pixels_per_point, others, halo_style)
+                            panel_mesh(
+                                p,
+                                &display,
+                                plot,
+                                pixels_per_point,
+                                others,
+                                halo_style,
+                                halo_discs,
+                            )
                         });
                         samples_painter.add(Shape::Mesh(mesh));
                     }
@@ -7154,9 +7388,17 @@ impl eframe::App for XRayApp {
 }
 
 /// Open the native desktop application and start initial projection work when no current evidence is present.
+/// `workers` sets both `XRayApp::set_model_workers` and `XRayApp::set_mesh_workers`; one worker keeps every loop serial.
 /// Call this only from an interactive main thread. Automated qualification uses `XRayApp::render_headless` instead.
-pub fn run_native(session: XRaySession, registry: EvaluatorRegistry, seed: u64) -> Result<()> {
+pub fn run_native(
+    session: XRaySession,
+    registry: EvaluatorRegistry,
+    seed: u64,
+    workers: WorkerCount,
+) -> Result<()> {
     let mut app = XRayApp::new(session, registry, seed);
+    app.set_model_workers(workers);
+    app.set_mesh_workers(workers);
     app.native_window = true;
     if !app.session.projections_current() {
         app.refresh()?;
@@ -8423,6 +8665,49 @@ fn selected_design_marker(painter: &egui::Painter, center: Pos2) {
     ));
 }
 
+/// Return the cache key of the sample mesh of one plot.
+///
+/// Inputs: the evidence identity, the plot rectangle of this frame, the point scale, the
+/// violation colors, the classes that the mesh does not draw, the marker style, and the disc quads
+/// of that style. The key holds the plot size but not its position, so a scrolled plot keeps its
+/// mesh.
+fn panel_key(
+    evidence: EvidenceKey,
+    plot: Rect,
+    pixels_per_point: f32,
+    colors: &[[u8; 3]],
+    hidden: &[SampleClass],
+    style: MarkerStyle,
+    discs: DotDiscs,
+) -> PanelKey {
+    PanelKey {
+        evidence,
+        size: [plot.width().to_bits(), plot.height().to_bits()],
+        pixels_per_point: pixels_per_point.to_bits(),
+        colors: colors.to_vec(),
+        hidden: hidden.to_vec(),
+        marker: [
+            style.scale.to_bits(),
+            style.opacity.to_bits(),
+            u32::from(style.outline),
+            u32::from(style.halo),
+        ],
+        discs,
+    }
+}
+
+/// One sample mesh that the prepare pass of the plot tiles builds: the normal mesh of a projection,
+/// or with `emphasis`, the mesh of its emphasized class.
+struct MeshBuild<'a> {
+    index: usize,
+    plot: Rect,
+    key: PanelKey,
+    hidden: &'a [SampleClass],
+    style: MarkerStyle,
+    discs: DotDiscs,
+    emphasis: bool,
+}
+
 /// Return the triangles of `cache`, built again by `build` only when `key` changed.
 /// A scrolled view moves the kept triangles to the new `plot` position, so a scroll builds nothing.
 fn cached_mesh(
@@ -8453,6 +8738,14 @@ fn cached_mesh(
 /// opacity of the markers; it changes no sample and no count.
 /// Each shape goes to the tessellator as soon as it is made, in drawing order, so no list of
 /// shapes with one entry per marker is kept. The triangles equal those of the whole list.
+///
+/// A filled circle with a quad in `discs` (a dot, the white disk of an outlined dot, or a halo) is
+/// that quad of a prerasterized disc of the font atlas: 4 vertices and 6 indices instead of a
+/// feathered polygon of 16 or 32 vertices and 66 or 138 indices. An opaque outlined dot is a white disk 0.7
+/// points larger below the colored dot, instead of a dot with a white stroke. Egui draws each
+/// frame by copying every cached vertex, so the smaller quads shorten every frame. Only the edge
+/// pixels change, because the atlas disc has its own anti-aliasing. Rings, crosses, requirement
+/// markers, translucent outlined dots, and circles larger than the atlas discs keep their polygons.
 fn panel_mesh(
     p: &Projection,
     config: &XRayConfig,
@@ -8460,6 +8753,7 @@ fn panel_mesh(
     pixels_per_point: f32,
     hidden: &[SampleClass],
     style: MarkerStyle,
+    discs: DotDiscs,
 ) -> Mesh {
     let [a, b] = p.pair;
     let (x_variable, y_variable) = (&config.variables[a], &config.variables[b]);
@@ -8470,7 +8764,6 @@ fn panel_mesh(
     let mut tessellator = Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
     tessellator.set_clip_rect(Rect::EVERYTHING);
     let mut mesh = Mesh::default();
-    let mut add = |shape: Shape| tessellator.tessellate_shape(shape, &mut mesh);
     for layer in SampleLayer::DRAWING_ORDER {
         let class = match layer {
             SampleLayer::Infeasible => Some(SampleClass::Infeasible),
@@ -8504,21 +8797,51 @@ fn panel_mesh(
                 let color =
                     Color32::from_rgb(color[0], color[1], color[2]).gamma_multiply(style.opacity);
                 if style.halo {
-                    add(Shape::circle_filled(
+                    add_disc(
+                        &mut tessellator,
+                        &mut mesh,
+                        discs.halo,
                         center,
                         5.0 * style.scale,
                         Color32::WHITE,
-                    ));
+                    );
                 }
-                if style.outline && marker == Marker::Dot {
-                    add(Shape::Circle(egui::epaint::CircleShape {
+                match (marker, style.outline, discs.outline) {
+                    (Marker::Dot, true, Some(outline)) if discs.dot.is_some() => {
+                        outline.add(&mut mesh, center, Color32::WHITE);
+                        add_disc(
+                            &mut tessellator,
+                            &mut mesh,
+                            discs.dot,
+                            center,
+                            2.8 * style.scale,
+                            color,
+                        );
+                    }
+                    (Marker::Dot, true, _) => tessellator.tessellate_shape(
+                        Shape::Circle(egui::epaint::CircleShape {
+                            center,
+                            radius: 2.8 * style.scale,
+                            fill: color,
+                            stroke: Stroke::new(0.7_f32, Color32::WHITE),
+                        }),
+                        &mut mesh,
+                    ),
+                    (Marker::Dot, false, _) => add_disc(
+                        &mut tessellator,
+                        &mut mesh,
+                        discs.dot,
                         center,
-                        radius: 2.8 * style.scale,
-                        fill: color,
-                        stroke: Stroke::new(0.7_f32, Color32::WHITE),
-                    }));
-                } else {
-                    push_marker(&mut add, center, marker, color, style.scale);
+                        2.8 * style.scale,
+                        color,
+                    ),
+                    _ => push_marker(
+                        &mut |shape| tessellator.tessellate_shape(shape, &mut mesh),
+                        center,
+                        marker,
+                        color,
+                        style.scale,
+                    ),
                 }
             }
         }
@@ -8543,7 +8866,7 @@ fn panel_mesh(
             4.0,
         )
         .into_iter()
-        .for_each(&mut add);
+        .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh));
     }
     for value in y {
         Shape::dashed_line(
@@ -8556,15 +8879,34 @@ fn panel_mesh(
             4.0,
         )
         .into_iter()
-        .for_each(&mut add);
+        .for_each(|shape| tessellator.tessellate_shape(shape, &mut mesh));
     }
-    add(Shape::rect_stroke(
-        Rect::from_two_pos(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1])),
-        0.0,
-        Stroke::new(4.0_f32, Color32::BLACK),
-        egui::StrokeKind::Middle,
-    ));
+    tessellator.tessellate_shape(
+        Shape::rect_stroke(
+            Rect::from_two_pos(Pos2::new(x[0], y[0]), Pos2::new(x[1], y[1])),
+            0.0,
+            Stroke::new(4.0_f32, Color32::BLACK),
+            egui::StrokeKind::Middle,
+        ),
+        &mut mesh,
+    );
     mesh
+}
+
+/// Add a filled circle of `radius` points at `center` to `mesh`: the quad of `disc` when egui has
+/// a prerasterized disc for this radius, otherwise the feathered polygon of `tessellator`.
+fn add_disc(
+    tessellator: &mut Tessellator,
+    mesh: &mut Mesh,
+    disc: Option<DiscQuad>,
+    center: Pos2,
+    radius: f32,
+    color: Color32,
+) {
+    match disc {
+        Some(disc) => disc.add(mesh, center, color),
+        None => tessellator.tessellate_shape(Shape::circle_filled(center, radius, color), mesh),
+    }
 }
 
 /// Add the shapes of one sample marker at the display `scale`, in drawing order, through `add`.

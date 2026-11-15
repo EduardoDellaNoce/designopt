@@ -6,8 +6,9 @@
 use crate::{
     EvaluatorRegistry, OptimizationResult, ProjectionResult, RelabelScope, Result,
     SamplingDiagnostics, SamplingOutcome, StoredTrimResult, XRayDomain, XRayError,
-    compute_optimization, compute_projections_with_sampler, relabel_projections,
+    compute_optimization, compute_projections_in_parallel, relabel_projections,
 };
+use designopt_core::parallel::WorkerCount;
 use std::{
     sync::{
         Arc, Mutex,
@@ -157,9 +158,27 @@ struct ActiveJob {
 #[derive(Default)]
 pub struct XRayWorker {
     active: Option<ActiveJob>,
+    /// Threads for the model evaluation of a projection job. Default: one.
+    workers: WorkerCount,
 }
 
 impl XRayWorker {
+    /// Choose the number of threads that a model projection job uses for its pairs.
+    ///
+    /// Input: `workers`, the largest number of threads. Default: `WorkerCount::ONE`, the serial loop
+    /// of `compute_projections_with_sampler` on the job thread. With more workers, a later model
+    /// projection job runs `compute_projections_in_parallel`, which makes one more model instance per
+    /// further thread with the registry factory of the model. Its result equals the serial result
+    /// when the factory makes independent instances; see that function for the conditions. The Random
+    /// marker criterion then gives an input error. Optimization, relabel, and stored-data jobs stay
+    /// serial. A running job keeps the count that it started with.
+    pub fn set_workers(&mut self, workers: WorkerCount) {
+        self.workers = workers;
+    }
+    /// Return the number of threads of a model projection job (see `set_workers`).
+    pub fn workers(&self) -> WorkerCount {
+        self.workers
+    }
     /// Return whether a job still owns this worker, including cancelled model calls that have not returned.
     pub fn is_busy(&self) -> bool {
         self.active.is_some()
@@ -182,6 +201,7 @@ impl XRayWorker {
         }
     }
     /// Start one job against a copied domain using a fresh registered Rust model instance.
+    /// A model projection job uses the thread count of `set_workers`, with one more instance per further thread.
     /// Reject concurrent starts. Factory construction runs in the worker and its panic becomes a typed failure.
     /// A model projection job is admitted here with `XRayConfig::plan_workload`. A stored projection
     /// job is planned by the worker: after `validate`, its plan has no other error, and the worker
@@ -265,6 +285,7 @@ impl XRayWorker {
         control.check()?;
         let registry = registry.clone();
         let worker_control = control.clone();
+        let workers = self.workers;
         let (sender, receiver) = mpsc::channel();
         let handle = std::thread::Builder::new()
             .name("designopt-xray".into())
@@ -302,12 +323,17 @@ impl XRayWorker {
                     match kind {
                         JobKind::Projections | JobKind::Relabel => {
                             let mut sampler = registry.samplers.create_for_domain(&domain)?;
-                            projections(compute_projections_with_sampler(
+                            // With one worker, this is `compute_projections_with_sampler`. Each
+                            // further worker gets its own instance from the registry factory.
+                            let more_evaluators = || registry.create_for_domain(&domain);
+                            projections(compute_projections_in_parallel(
                                 &domain,
                                 evaluator.as_mut(),
+                                &more_evaluators,
                                 sampler.as_mut(),
                                 seed,
                                 &worker_control,
+                                workers,
                             ))
                         }
                         JobKind::Optimization => {

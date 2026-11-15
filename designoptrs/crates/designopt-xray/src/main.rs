@@ -4,9 +4,10 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::parallel::WorkerCount;
 use designopt_xray::{
-    JobControl, Result, XRayDomain, XRayError, XRaySession, compute_optimization,
-    compute_projections, demo,
+    BuiltinProjectionSampler, JobControl, Result, XRayDomain, XRayError, XRaySession,
+    compute_optimization, compute_projections_in_parallel, demo,
 };
 use std::path::PathBuf;
 
@@ -29,6 +30,8 @@ struct Arguments {
     diagnostic_archive: Option<PathBuf>,
     sampler: Option<String>,
     sampler_options: Option<serde_json::Value>,
+    /// Threads for model evaluation over projection pairs and for plot meshes. Default: one.
+    workers: WorkerCount,
 }
 
 /// Run one explicit native command and report typed failures with a nonzero exit status.
@@ -140,7 +143,7 @@ fn run() -> Result<()> {
             return Err(XRayError::InvalidInput("stored trimming has no model-optimization diagnostic archive; export its row evidence instead".into()));
         }
         if !args.headless && !args.render_check {
-            return open_window(session, registry, args.seed);
+            return open_window(session, registry, args.seed, args.workers);
         }
         let control = JobControl::new(session.domain.config().limits.maximum_wall_time_seconds)?;
         let result =
@@ -156,7 +159,7 @@ fn run() -> Result<()> {
             println!("Exported {} files to {}", files.len(), path.display());
         }
         if args.render_check {
-            return render_check(session, registry, args.seed);
+            return render_check(session, registry, args.seed, args.workers);
         }
         return Ok(());
     }
@@ -181,7 +184,18 @@ fn run() -> Result<()> {
             );
         }
         let control = JobControl::new(session.domain.config().limits.maximum_wall_time_seconds)?;
-        let result = compute_projections(&session.domain, evaluator.as_mut(), args.seed, &control)?;
+        // With one worker, this is the serial `compute_projections`. Each further worker gets its
+        // own model instance from the registry factory.
+        let more_evaluators = || registry.create_for_domain(&session.domain);
+        let result = compute_projections_in_parallel(
+            &session.domain,
+            evaluator.as_mut(),
+            &more_evaluators,
+            &mut BuiltinProjectionSampler,
+            args.seed,
+            &control,
+            args.workers,
+        )?;
         println!(
             "Projection sampler: {} version {}; completed sampler calls: {}; returned sample rows: {}; predictor work: {}",
             result.configuration.projection_sampling.id,
@@ -206,22 +220,26 @@ fn run() -> Result<()> {
             println!("Exported {} files to {}", files.len(), path.display());
         }
         if args.render_check {
-            return render_check(session, registry, args.seed);
+            return render_check(session, registry, args.seed, args.workers);
         }
         return Ok(());
     }
-    open_window(session, registry, args.seed)
+    open_window(session, registry, args.seed, args.workers)
 }
 
 /// Render one offscreen frame of the native GUI and print the paint counts. Requires the `gui` feature.
+/// `workers` is the number of mesh threads (see `XRayApp::set_mesh_workers`).
 fn render_check(
     session: XRaySession,
     registry: designopt_xray::EvaluatorRegistry,
     seed: u64,
+    workers: WorkerCount,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
         let mut app = designopt_xray::gui::XRayApp::new(session, registry, seed);
+        app.set_model_workers(workers);
+        app.set_mesh_workers(workers);
         let rendering = app.render_headless(1280.0, 900.0)?;
         println!(
             "Headless egui: {} shapes; {} primitives; {} panels; {} samples; {} columns",
@@ -235,26 +253,27 @@ fn render_check(
     }
     #[cfg(not(feature = "gui"))]
     {
-        let _ = (session, registry, seed);
+        let _ = (session, registry, seed, workers);
         Err(XRayError::InvalidInput(
             "--render-check requires the optional gui feature".into(),
         ))
     }
 }
 
-/// Open the native desktop window. Requires the `gui` feature.
+/// Open the native desktop window with `workers` threads for the model and the meshes. Requires the `gui` feature.
 fn open_window(
     session: XRaySession,
     registry: designopt_xray::EvaluatorRegistry,
     seed: u64,
+    workers: WorkerCount,
 ) -> Result<()> {
     #[cfg(feature = "gui")]
     {
-        designopt_xray::gui::run_native(session, registry, seed)
+        designopt_xray::gui::run_native(session, registry, seed, workers)
     }
     #[cfg(not(feature = "gui"))]
     {
-        let _ = (session, registry, seed);
+        let _ = (session, registry, seed, workers);
         Err(XRayError::InvalidInput(
             "this build has no desktop GUI; use --headless or rebuild with --features gui".into(),
         ))
@@ -282,6 +301,11 @@ fn parse_arguments() -> Result<Option<Arguments>> {
                 println!(
                     "Sampling options:\n  --sampler ID           uniform (default) or latin-hypercube\n  --sampler-options JSON A numerical options object; Latin supports scramble (default true)"
                 );
+                println!(
+                    "Thread options:
+  --workers N            Threads for model evaluation over projection pairs and for plot meshes (default 1)
+                         More than one needs the worst marker criterion and independent model instances"
+                );
                 return Ok(None);
             }
             "--demo" => {}
@@ -296,6 +320,15 @@ fn parse_arguments() -> Result<Option<Arguments>> {
                 args.sampler_options = Some(serde_json::from_str(&value()?).map_err(|error| {
                     XRayError::InvalidInput(format!("sampler options require valid JSON: {error}"))
                 })?)
+            }
+            "--workers" => {
+                args.workers = value()?
+                    .parse()
+                    .ok()
+                    .and_then(WorkerCount::new)
+                    .ok_or_else(|| {
+                        XRayError::InvalidInput("workers must be a positive integer".into())
+                    })?
             }
             "--seed" => {
                 args.seed = value()?.parse().map_err(|_| {

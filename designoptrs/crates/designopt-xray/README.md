@@ -114,6 +114,8 @@ Use `--write-workbook NEW_FILE` to save configuration.
 Use `--output NEW_FOLDER` to export a headless result.
 Existing export files and folders are not overwritten.
 `--max-seconds` sets a cooperative per-calculation time limit.
+`--workers N` sets the threads for the model evaluation over projection pairs and for the plot meshes of the window.
+The default is one thread. See [Threads for model pairs and plot meshes](#threads-for-model-pairs-and-plot-meshes).
 
 The examples crate provides the shipped crash workbook and its compiled crash evaluator:
 
@@ -355,6 +357,41 @@ Closing the application requests cancellation and detaches the worker without wa
 The operating system ends remaining process threads when the application exits.
 No partial, cancelled, or over-deadline candidate is committed.
 
+## Threads for model pairs and plot meshes
+
+Both thread options are off by default. One thread runs the serial loops, and every output stays as before.
+
+`compute_projections_in_parallel` evaluates the drawn pairs of a model projection on several threads.
+It takes the model instance of the first thread, a factory for one more instance per further thread, and a `WorkerCount`.
+With one worker, it is `compute_projections_with_sampler`. With more workers, it runs three phases:
+
+1. The calling thread draws the samples of every drawn pair, in pair order, from the one seeded stream.
+2. Worker threads evaluate the pairs. Each pair is one work item with its own model instance.
+   Each worker checks cancellation, the deadline, and the declared inputs before every batch.
+3. The calling thread joins the batches, labels the pairs, and reports the progress, in pair order.
+
+After its samples exist, a pair depends on no other pair. So, with independent model instances, the samples, labels,
+markers, records, and progress counts equal those of one thread, also at the first error.
+Work of later pairs that ran before an error is not counted.
+The Worst marker criterion draws no random value, so the stream keeps its serial order.
+The Random criterion draws markers from the same stream between the samples of two pairs.
+More than one worker with the Random criterion is therefore an input error.
+The model instances must not share hidden state or depend on earlier calls.
+The sampler runs on the calling thread only.
+The progress counts advance only in phase 3, so a progress bar stays still while the workers evaluate.
+The gain is largest for a model that dominates the run: the time falls by up to the number of threads or drawn pairs.
+A cheap model gains little.
+
+`XRayWorker::set_workers` selects this function for later model projection jobs; the registry factory makes the extra instances.
+Optimization, relabel, and stored-data jobs stay serial. The Python binding keeps one thread, because its models are Python callables.
+
+`XRayApp::set_mesh_workers` builds the changed sample meshes of one frame on several threads.
+A frame rebuilds the meshes after a change of the evidence, the plot size, the colors, the hidden classes,
+the marker style, or the emphasized class. A resize drag therefore rebuilds every mesh in each frame.
+Each mesh is a pure function of its inputs and has its own tessellator, so the drawn frame is the same for every thread count.
+A frame that rebuilds fewer than 4,000 samples stays on the window thread.
+`XRayApp::set_model_workers` forwards to `XRayWorker::set_workers`, and `gui::run_native` takes one count for both.
+
 `relabel_projections` computes the labels of retained model projections again without a model call.
 `relabel_scope` tells whether the edits since the retained result admit it.
 Activation, requirement-space, marker-criterion, and optimization-option edits need no declaration.
@@ -445,6 +482,13 @@ With Fit all, the grid uses the column count that gives the largest tiles, up to
 Auto columns lifts that maximum.
 With Larger plots, the grid uses the chosen plots per row, or the automatic count, and ignores that maximum.
 A grid that does not fit the panel scrolls, and it draws every sample without subsampling.
+Each plot keeps its markers as one cached triangle mesh, and egui copies every vertex of the shown meshes in each frame.
+A dot, the white disk of an opaque outlined dot, and the white disk of an emphasized marker are therefore drawn as
+egui draws a small filled circle: one square that shows a prerasterized disc of the font atlas, with 4 vertices.
+A feathered polygon needs 16 or 32 vertices. The window asks egui to tessellate one circle of each radius and keeps
+that square, so the plots match egui's own small circles. Only the edge pixels differ from the polygon.
+A circle larger than the atlas discs (about 6.7 pixels radius), a translucent outlined dot, and every other marker keep their polygons.
+With 27,000 shown outlined good dots, a frame needs about 6 times fewer vertices and draws about 2.5 times faster.
 In the normal view, a tile keeps at least 220 points of width while the panel is that wide, so narrow windows reduce
 the column count. The matrix view keeps its fixed column count, so its tiles can be narrower.
 

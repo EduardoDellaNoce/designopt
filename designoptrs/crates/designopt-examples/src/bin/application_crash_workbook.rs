@@ -140,7 +140,12 @@ fn main() -> designopt_xray::Result<()> {
     let mut session = XRaySession::new(domain);
     if arguments.gui {
         #[cfg(feature = "gui")]
-        return designopt_xray::gui::run_native(session, registry, arguments.seed);
+        return designopt_xray::gui::run_native(
+            session,
+            registry,
+            arguments.seed,
+            designopt_core::parallel::WorkerCount::ONE,
+        );
         #[cfg(not(feature = "gui"))]
         return Err(XRayError::InvalidInput(
             "--gui requires the examples gui feature; headless execution needs no GUI dependency"
