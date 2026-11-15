@@ -218,6 +218,8 @@ def _merge_labeled_evidence(
     Labels alone do not establish membership between the sampled points.
     The region's ``_fitted_membership`` performs this fit and test. A built-in box region fits
     only its box; hull regions and box subclasses fit a complete region and classify with it.
+    A built-in box or hull region tests only the prior rows that are still labeled inside,
+    because a row labeled outside stays outside; other regions test every prior row.
     """
     points = _points(samples, region.bounds.dimension)
     labels = (
@@ -228,7 +230,16 @@ def _merge_labeled_evidence(
     if region.definition is not None:
         prior_labels = region.definition.is_inside.copy()
         if np.any(labels) and np.any(~labels):
-            prior_labels &= region._fitted_membership(points, labels, region.definition.samples)
+            if _labels_are_row_independent(region):
+                # A prior row labeled outside stays outside, so only the prior inside rows need
+                # the fitted test. A built-in region labels each row alone, so the labels of
+                # these rows are the same as in a test of every prior row.
+                inside_rows = np.flatnonzero(prior_labels)
+                prior_labels[inside_rows] = region._fitted_membership(
+                    points, labels, region.definition.samples[inside_rows]
+                )
+            else:
+                prior_labels &= region._fitted_membership(points, labels, region.definition.samples)
         points = np.vstack((region.definition.samples, points))
         labels = np.r_[prior_labels, labels]
     if points.shape[0]:

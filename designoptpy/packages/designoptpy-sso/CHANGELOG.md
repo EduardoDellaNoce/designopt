@@ -265,3 +265,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `attempted_count`, `batches`, and the point of a sampling limit change; the individual sampler can need more
   batches. The default keeps the present batches. The `random_sample` function of `designoptpy.core` has no such
   option yet.
+- The evidence merge of a built-in box or hull region tests only the earlier rows that are still labeled inside
+  against the new mixed-label fit. Before, it tested every earlier row, although a row labeled outside stays outside.
+  Merged rows and labels do not change. In a hull example with 1540 evidence rows and 77 inside rows, one trial
+  membership fell from 14 ms to 5 ms.
+  Result-signal change: a facet-projection error on an earlier row labeled outside no longer occurs.
