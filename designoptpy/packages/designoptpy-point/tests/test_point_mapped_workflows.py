@@ -755,19 +755,21 @@ def test_row_subset_of_the_latest_batch_requires_a_new_observation() -> None:
     assert result.number_of_evaluations == 3
 
 
-@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
-def test_mapped_retention_limit_rejects_invalid_options_before_model_work(
-    limit: bool | int | float,
+@pytest.mark.parametrize(("cache_size", "model_rows"), [(1, 3), (2, 2)])
+def test_larger_response_cache_reuses_an_older_identical_request(
+    cache_size: int, model_rows: int
 ) -> None:
-    """A malformed retention cap is diagnosed before invoking a model.
+    """A store of two requests serves a request that repeats the request before the latest one.
 
-    Regression: Invalid retention limits must fail before invoking the model.
+    Regression: Prevent a constraint request that repeats an earlier objective request from
+    paying a model row when the caller stores more than the latest response.
 
     Parameters
     ----------
-    limit : bool | int | float
-        Invalid response-record cap: zero, a negative integer, a boolean, or a fractional
-        value. Cases: ``0``, ``-1``, ``True``, ``1.5``.
+    cache_size : int
+        Value of ``response_cache_size``: 1 (default, latest request only) or 2.
+    model_rows : int
+        Expected number of model rows of the run.
 
     Returns
     -------
@@ -776,7 +778,74 @@ def test_mapped_retention_limit_rejects_invalid_options_before_model_work(
 
     Notes
     -----
-    A response cap must be a positive integer; booleans and fractional values do not specify
+    The solver requests the objective at 0.2 and at 0.4, then the constraints at 0.2, and
+    returns 0.2. With size 1, the constraint request misses, because 0.4 is the latest request.
+    The final check of 0.2 then reuses that new response: three model rows. With size 2, the
+    constraint request and the final check reuse the first response: two model rows. The model
+    ``x**2`` is deterministic, so the design and the objective 0.04 are the same in both cases.
+    """
+
+    def solver(problem: OptimizationProblem, **options: object) -> OptimizationResult:
+        """Request the objective at two designs, then the constraints at the first design.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Scalar-design problem with the mapped objective and constraints.
+        options : object
+            Extra solver keyword arguments accepted for the workflow interface; ignored.
+
+        Returns
+        -------
+        OptimizationResult
+            Stopped result at x = 0.2 with objective 0.04 and zero solver counts.
+        """
+        del options
+        problem.objective(np.array([[0.2]]))
+        problem.objective(np.array([[0.4]]))
+        problem.constraints.evaluate(np.array([[0.2]]))
+        return _stopped_result(problem, np.array([0.2]), 0.04)
+
+    result = optimize_quantities_of_interest(
+        CallableMapping(lambda samples: samples**2),
+        [0.8],
+        [0.0],
+        [1.0],
+        lambda performance, physical: performance[:, 0],
+        inequality=lambda performance, physical: performance - 1.0,
+        solver=solver,
+        response_cache_size=cache_size,
+    )
+    assert result.number_of_evaluations == model_rows
+    assert_allclose(result.design, [0.2], atol=1e-12)
+    assert result.objective == pytest.approx(0.04, abs=1e-12)
+
+
+@pytest.mark.parametrize("option", ["maximum_response_records", "response_cache_size"])
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5])
+def test_mapped_record_cap_and_cache_size_reject_invalid_values_before_model_work(
+    option: str, limit: bool | int | float
+) -> None:
+    """A malformed retention cap or response-cache size is diagnosed before invoking a model.
+
+    Regression: Invalid retention limits and cache sizes must fail before invoking the model.
+
+    Parameters
+    ----------
+    option : str
+        Keyword under test: ``maximum_response_records`` or ``response_cache_size``.
+    limit : bool | int | float
+        Invalid count: zero, a negative integer, a boolean, or a fractional value. Cases:
+        ``0``, ``-1``, ``True``, ``1.5``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Both counts must be positive integers; booleans and fractional values do not specify
     record counts.
     """
 
@@ -800,14 +869,14 @@ def test_mapped_retention_limit_rejects_invalid_options_before_model_work(
         """
         raise AssertionError(f"unexpected rows {len(samples)}")
 
-    with pytest.raises(ValueError, match="maximum_response_records"):
+    with pytest.raises(ValueError, match=option):
         optimize_quantities_of_interest(
             CallableMapping(unexpected),
             [0.8],
             [0],
             [1],
             lambda p, f: p[:, 0],
-            maximum_response_records=limit,
+            **{option: limit},
         )
 
 

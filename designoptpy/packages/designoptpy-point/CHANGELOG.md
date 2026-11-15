@@ -115,3 +115,12 @@ The [README](README.md) states the problem, the solver choices, the result signa
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- Mapped workflows: `optimize_quantities_of_interest`, `optimize_quantities_of_interest_pareto`, and `optimize_performance_score`
+  accept `response_cache_size` (default 1). Before, the response cache kept only the latest free-coordinate request matrix.
+  Now it keeps the latest `response_cache_size` distinct request matrices and evicts the least recently used one. Only an identical matrix reuses a response.
+  Reason: a gradient solver differentiates the objective and then the constraints over the same probe designs, so each constraint probe missed the latest-only cache.
+  In a four-variable run with one constraint, size 9 (`2 * n_free + 1`) lowered the model rows from 53 to 28 (`scipy-minimize`),
+  from 134 to 106 (`sqp`), and from 279 to 150 (`slp`). The designs, objectives, and statuses stayed the same.
+  The default keeps the present behavior. A larger size assumes a deterministic mapping. It lowers `number_of_evaluations`,
+  keeps fewer records in `evaluations`, and can make `final_evaluation` an earlier record of the same design.

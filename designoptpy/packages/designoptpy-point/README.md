@@ -815,7 +815,7 @@ Related fields:
 - `solver_status` keeps the termination of the solver run, for example `CONVERGED` or `MAX_ITERATIONS`, because the qualification describes the returned design and not the run.
 - A rejected Bayesian design also reports `optimization.objective_value=inf`. `selected_observation_index`, the point, and `evaluated_objectives` keep the observation and its finite placeholder.
 - `final_evaluation` is the mapping record that qualified the returned design.
-  In deterministic mode it is the response of the returned design, which needs no model row when the latest request was that design.
+  In deterministic mode it is the response of the returned design, which needs no model row when a stored request is that design.
 - A deterministic Bayesian result is qualified by `selected_observation_index` instead and keeps `final_evaluation=None`. `response_retention="all"` keeps the mapping record of that observation.
 
 Quantity mappers receive performance and physical-feasibility matrices, rather than design coordinates.
@@ -828,10 +828,19 @@ Quantity mappers receive performance and physical-feasibility matrices, rather t
 
 Response reuse:
 
-- Only a request with exactly the latest free-coordinate matrix reuses the latest response. Equal signed zeros match.
+- The cache stores the responses of the latest `response_cache_size` distinct free-coordinate request matrices (default 1, only the latest request).
+  When the store is full, a new request evicts the request that was used least recently.
+- Only a request with exactly a stored free-coordinate matrix reuses its response. Equal signed zeros match.
 - This reuse assumes a deterministic mapping.
-- A row subset or reordering of the latest batch is a new request, for example the final check of one population member.
+- A row subset or reordering of a stored batch is a new request, for example the final check of one population member.
   Such runs can therefore need extra model rows. The returned design does not change.
+- A gradient solver estimates the objective gradient and then the constraint Jacobian by finite differences over the same probe designs.
+  With the default size, each constraint probe misses, because the latest request is another probe.
+  A size of `2 * n_free + 1`, with `n_free` free coordinates, lets the constraint sweep reuse the objective sweep.
+  In a four-variable run with one constraint, size 9 lowered the model rows from 53 to 28 (`scipy-minimize`), from 134 to 106 (`sqp`), and from 279 to 150 (`slp`).
+  The designs, objectives, and statuses stayed the same.
+- A larger store lowers `number_of_evaluations`, keeps fewer records in `evaluations`, and can make `final_evaluation` an earlier record of the same design.
+  It keeps up to `response_cache_size` records in memory.
 
 Noisy repeated evaluations:
 
