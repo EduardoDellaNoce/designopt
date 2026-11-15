@@ -1217,6 +1217,55 @@ def test_previous_evaluations_are_reused_without_reevaluation() -> None:
     assert [item.number_evaluated_samples for item in result.iterations] == [2, 2]
 
 
+@pytest.mark.parametrize(("maximum", "reused"), [(None, [0, 2, 4, 6]), (3, [0, 2, 3, 3])])
+def test_reused_sample_cap_keeps_only_the_newest_reused_rows(
+    maximum: int | None, reused: list[int]
+) -> None:
+    """Consolidation trims with at most the capped number of reused rows.
+
+    Parameters
+    ----------
+    maximum : int or None
+        ``maximum_reused_samples`` of the run; ``None`` sets no cap.
+    reused : list[int]
+        Expected reused rows of each iteration record.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each iteration evaluates two rows, and no consolidation batch is pure, so every
+    consolidation batch trims. The reused rows accumulate: 2, 4, then 6 rows. A cap of three
+    keeps the newest three reused rows before each batch is appended. Every iteration still
+    evaluates only its own two rows.
+
+    Regression: A reuse cap that the trimming rows ignore, or that changes the evaluated rows.
+    """
+    evaluator = CountingThresholdEvaluator()
+    trimmer = RecordingComponentTrimmer()
+    options = ComponentSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=3,
+        number_samples=2,
+        candidate_sampler=FixedComponentSampler(),
+        trimmer=trimmer,
+        reuse_previous_samples=True,
+        maximum_reused_samples=maximum,
+        use_shape_samples_exploration=False,
+        use_shape_samples_consolidation=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    result = optimize_components(
+        evaluator, _UNIT_SQUARE, _UNIT_SQUARE, _TWO_COMPONENTS, options=options
+    )
+    assert [item.number_reused_samples for item in result.iterations] == reused
+    assert [points.shape[0] for points, _ in trimmer.calls] == [2 + count for count in reused]
+    assert [item.number_evaluated_samples for item in result.iterations] == [2, 2, 2, 2]
+
+
 def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
     """Supplement retained padding within the requested hard maximum.
 

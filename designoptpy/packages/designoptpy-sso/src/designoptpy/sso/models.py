@@ -1917,7 +1917,18 @@ class ComponentSsoOptions(CommonSsoOptions):
         The mode combines component shape coordinates in shared rows. It fills missing local
         coordinates from the proposal box. Changed evidence can change trimmed geometry.
     reuse_previous_samples : bool
-        Whether retained samples from the prior iteration are reused.
+        Whether consolidation trims with earlier evaluated rows as well as its own batch. The
+        reused rows are the last accepted exploration batch and every earlier accepted
+        consolidation batch, so they accumulate. They are evaluated once; reuse adds no model
+        evaluation.
+    maximum_reused_samples : int or None, default=None
+        Nonnegative cap on the reused rows of one consolidation iteration. Before it appends
+        its batch, consolidation keeps only the newest ``maximum_reused_samples`` reused rows.
+        ``None`` keeps them all. The cap bounds the trimming rows, so the trim cost of an
+        iteration stops growing with the iteration index. Fewer reused rows give each cut and
+        each leanness and witness check less evidence, so the regions, the record counts, and
+        the final status can change: this trades solution quality for speed. The iteration
+        records keep every evaluated row; ``number_reused_samples`` counts the kept reused rows.
     save_padding_samples : bool
         Whether generated padding samples are retained in iteration records.
     save_sampling_box_before_trim : bool
@@ -1987,6 +1998,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     shape_type_exploration: ShapeType = ShapeType.ADVANCED
     shape_type_consolidation: ShapeType = ShapeType.SIMPLE
     reuse_previous_samples: bool = False
+    maximum_reused_samples: int | None = None
     save_padding_samples: bool = False
     save_sampling_box_before_trim: bool = False
     save_sampling_box_after_trim: bool = False
@@ -2062,6 +2074,12 @@ class ComponentSsoOptions(CommonSsoOptions):
             or self.maximum_sampler_evaluations <= 0
         ):
             raise ValueError("maximum_sampler_evaluations must be a positive integer or None")
+        if self.maximum_reused_samples is not None and (
+            isinstance(self.maximum_reused_samples, bool)
+            or not isinstance(self.maximum_reused_samples, int)
+            or self.maximum_reused_samples < 0
+        ):
+            raise ValueError("maximum_reused_samples must be a nonnegative integer or None")
         for name in (
             "use_padding",
             "use_shape_samples_exploration",

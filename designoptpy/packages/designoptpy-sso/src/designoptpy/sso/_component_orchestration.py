@@ -142,6 +142,15 @@ def _adjust_padding(
     return adjusted
 
 
+_LABEL_FIELDS = (
+    "score",
+    "is_good_performance",
+    "is_physically_feasible",
+    "is_acceptable",
+    "is_useful",
+)
+
+
 def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabels:
     """Concatenate two aligned label batches along their sample axis.
 
@@ -156,17 +165,46 @@ def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabe
         Labels with ``n_first + n_second`` rows.
     """
     return DesignLabels(
-        *(
-            np.concatenate((getattr(first, name), getattr(second, name)))
-            for name in (
-                "score",
-                "is_good_performance",
-                "is_physically_feasible",
-                "is_acceptable",
-                "is_useful",
-            )
-        )
+        *(np.concatenate((getattr(first, name), getattr(second, name))) for name in _LABEL_FIELDS)
     )
+
+
+def _reused_rows(
+    samples: FloatArray,
+    labels: DesignLabels,
+    batch_samples: FloatArray,
+    batch_labels: DesignLabels,
+    maximum: int | None,
+) -> tuple[FloatArray, DesignLabels]:
+    """Return the rows that one consolidation iteration considers: reused rows, then its batch.
+
+    The reused rows are ordered from old to new, because each iteration appends its batch. A
+    cap keeps only the newest ``maximum`` reused rows before the batch is appended.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_reused, n_variables)
+        Earlier evaluated rows that consolidation reuses, oldest first.
+    labels : DesignLabels
+        Labels of ``samples``.
+    batch_samples : FloatArray, shape (n_batch, n_variables)
+        Evaluated rows of this iteration.
+    batch_labels : DesignLabels
+        Labels of ``batch_samples``.
+    maximum : int or None
+        Nonnegative cap on the reused rows (``ComponentSsoOptions.maximum_reused_samples``), or
+        ``None`` for no cap.
+
+    Returns
+    -------
+    tuple[FloatArray, DesignLabels]
+        The kept reused rows followed by the batch rows, with their labels.
+    """
+    if maximum is not None and samples.shape[0] > maximum:
+        start = samples.shape[0] - maximum
+        samples = samples[start:]
+        labels = DesignLabels(*(getattr(labels, name)[start:] for name in _LABEL_FIELDS))
+    return np.vstack((samples, batch_samples)), _concatenate_labels(labels, batch_labels)
 
 
 def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> ComponentTrimResult:
@@ -547,7 +585,8 @@ def _prepare_component_trim(
     rng : numpy.random.Generator
         Generator of the shape sampler.
     previous_samples : FloatArray
-        Evaluated samples of the previous iteration.
+        Earlier evaluated rows that consolidation reuses, oldest first (see
+        ``ComponentSsoOptions.reuse_previous_samples`` and ``maximum_reused_samples``).
     previous_labels : DesignLabels | None
         Labels of ``previous_samples``, or ``None`` without a previous iteration.
     shape_sampler : callable
@@ -576,8 +615,9 @@ def _prepare_component_trim(
         and options.reuse_previous_samples
         and previous_labels is not None
     ):
-        considered_samples = np.vstack((previous_samples, samples))
-        considered_labels = _concatenate_labels(previous_labels, labels)
+        considered_samples, considered_labels = _reused_rows(
+            previous_samples, previous_labels, samples, labels, options.maximum_reused_samples
+        )
     shape_samples = np.empty((0, samples.shape[1]), dtype=float)
     shape_seconds = 0.0
     use_shapes = (
@@ -1368,8 +1408,13 @@ def optimize_components(
                 considered_samples = samples
                 considered_labels = labels
                 if config.reuse_previous_samples and previous_labels is not None:
-                    considered_samples = np.vstack((previous_samples, samples))
-                    considered_labels = _concatenate_labels(previous_labels, labels)
+                    considered_samples, considered_labels = _reused_rows(
+                        previous_samples,
+                        previous_labels,
+                        samples,
+                        labels,
+                        config.maximum_reused_samples,
+                    )
                 reused_count = considered_samples.shape[0] - samples.shape[0]
                 considered_padding = np.zeros(considered_samples.shape[0], dtype=bool)
                 last_trimming_data = (

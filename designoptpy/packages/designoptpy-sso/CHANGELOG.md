@@ -247,3 +247,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   A custom pass chooser receives pass records whose diagnostics measure on first read.
   An invalid measure of a custom region in a discarded pass no longer raises `ValueError`.
   A planar trim of two 2-D components with 400 rows and four passes took 0.5 s instead of 2.7 s.
+- Add `ComponentSsoOptions.maximum_reused_samples` (default `None`, no cap) and its batch key.
+  With `reuse_previous_samples=True`, the reused rows accumulate over the consolidation iterations,
+  so the trim cost of an iteration grows with its index. A cap `k` keeps only the newest `k` reused rows
+  before each batch is appended. `Inf` in a batch table means no cap.
+  Tradeoff: fewer reused rows give each cut and each leanness and witness check less evidence, so the regions,
+  the record counts, and the final status can change. The default keeps every reused row, as before.
+  The documentation of `reuse_previous_samples` now states that the reused rows accumulate.
+  A planar run (100 samples, 3+8 iterations) took 5.5 s with a cap of 100 instead of 13.9 s without a cap.

@@ -662,6 +662,9 @@ Consolidation and leanness:
 - Purity skips ordinary trimming, not leanness. With `LeannessPolicy.ALWAYS`, a pure consolidation batch still runs iteration leanness.
 - Its rows remain evidence for final leanness and the retained-evidence check.
   With `reuse_previous_samples=True`, a component run also reuses them, together with the earlier reused rows.
+  The reused rows therefore accumulate, and the trim cost of a consolidation iteration grows with its index.
+  `maximum_reused_samples` keeps only the newest reused rows before each batch is appended (default `None`, no cap).
+  A cap gives each cut less evidence, so the regions, the record counts, and the final status can change.
 - Each pure batch therefore costs one leanness pass, and the region can shrink earlier in consolidation.
 - Useful shape rows support intermediate construction.
 - Leanness means removing geometry unsupported by kept evaluated samples.
@@ -1139,7 +1142,7 @@ The batch runner then applies these cell rules:
 - `[]` sets an optional field to `None` and replaces the fixed value. `maximum_iterations` `[]` selects the automatic allocation, and `exploration_samples` `[]` removes the phase schedule. `[]` fails for a field that has no `None` setting.
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is a flat vector too, so it sets the schedule `(2, 4)`.
-- `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
+- `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, `maximum_sampler_evaluations`, and `maximum_reused_samples`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
 - Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
 - A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.

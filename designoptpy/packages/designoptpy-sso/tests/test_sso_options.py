@@ -406,6 +406,30 @@ def test_invalid_maximum_sampler_evaluations_is_rejected_by_options(value: int |
         ComponentSsoOptions(maximum_sampler_evaluations=value)
 
 
+@pytest.mark.parametrize("value", [-1, False, 2.0])
+def test_invalid_maximum_reused_samples_is_rejected_by_options(value: float | bool) -> None:
+    """A reused-row cap must be a nonnegative integer or None.
+
+    Parameters
+    ----------
+    value : float | bool
+        Invalid cap: negative one, False, or the float 2.0.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Zero is a valid cap that keeps no reused row. A Boolean is not a count.
+
+    Regression: Accept a negative, Boolean, or fractional-type reused-row cap.
+    """
+    with pytest.raises(ValueError, match="maximum_reused_samples"):
+        ComponentSsoOptions(maximum_reused_samples=value)  # type: ignore[arg-type]
+
+
 def test_option_spellings_normalize_to_behavioral_enums() -> None:
     """Public option spellings resolve to the requested leanness and shape policies.
 
