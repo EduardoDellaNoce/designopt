@@ -633,6 +633,15 @@ def optimize_component_product_family_metaheuristic_runs(
     key is memoization. An optimizer or finder that draws random numbers, or a model that
     changes between calls, breaks this equality; keep the store off for them.
 
+    Cancellation is external control state, so the equality does not cover a run that receives
+    a cancellation request. The ``cancellation`` predicate of a :class:`CommonDesignOptions`
+    record is checked before each read of a stored answer. When it returns True, the request
+    reads no stored answer and continues as in an independent run: each group search that the
+    memo of the run does not hold returns its cancelled search miss. A run that read stored
+    answers before the request searched fewer groups itself, so it can then report a search
+    miss for an assignment that a separate call would still solve from its memo. A caller
+    finder that stops on its own cancellation is not deterministic; keep the store off for it.
+
     Tradeoff: the work records of later runs show fewer assignment evaluations, more cache
     hits, fewer common-design searches and ``subset_results``, and a smaller
     ``elapsed_seconds``, so the run times no longer describe independent runs. A run that reads
@@ -957,7 +966,9 @@ class _ComponentFamilyProblem:
         search miss can be retried. With :attr:`shared_subproblems`, a result that an earlier
         run of the same call stored there is reused next. It counts as one cache hit, and the
         memo of this run stores it, so ``assignment_results`` lists every conclusive
-        assignment that this run requested.
+        assignment that this run requested. The ``cancellation`` predicate of the witness-search
+        options is checked before that read. When it returns True, the request does not read the
+        store and continues as in an independent run.
 
         Parameters
         ----------
@@ -995,8 +1006,15 @@ class _ComponentFamilyProblem:
         if stored is not None:
             return stored
         shared = self.shared_subproblems
-        if shared is not None and assignment.groups in shared:
-            # An earlier run of this call solved the same problem for this assignment.
+        cancellation = None if search.options is None else search.options.cancellation
+        if (
+            shared is not None
+            and assignment.groups in shared
+            and not (cancellation is not None and cancellation())
+        ):
+            # An earlier run of this call solved the same problem for this assignment. After a
+            # cancellation request, the request takes the path of an independent run instead, so
+            # a group search that this run has not stored returns its cancelled search miss.
             memo.diagnostics.cache_hits += 1
             memo.store_subproblem(assignment, shared[assignment.groups])
             return shared[assignment.groups]

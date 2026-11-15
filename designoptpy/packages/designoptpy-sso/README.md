@@ -1397,6 +1397,7 @@ Memoization:
   For deterministic callbacks, optimizer, and witness search, a stored answer equals a new solve and draws no random number, so the genetic decisions, designs, and costs stay those of separate calls.
   Tradeoff: the run times and work counters of the later runs no longer describe independent runs.
   A run with fewer own group searches can also report an assignment with an infeasible group as a search miss instead of certified infeasible; its cost is infinite either way.
+  After a cancellation request through `CommonDesignOptions.cancellation`, a run reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
 - Results list the conclusive answers of the call in `subset_results` (`SubsetResult`: members and their `CommonDesignResult`).
   The metaheuristic also lists them in `assignment_results` (`AssignmentResult`: canonical assignment, recomputed cost, and `SearchOutcome`).
 

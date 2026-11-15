@@ -661,4 +661,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   For deterministic callbacks, optimizer, and witness search, the genetic decisions, designs, and costs are those of separate calls.
   Tradeoff: the run times and the work counters of the later runs no longer describe independent runs, and a run with fewer own group
   searches can report an assignment with an infeasible group as a search miss instead of certified infeasible (its cost is infinite either way).
+  The `cancellation` predicate of `CommonDesignOptions` is checked before each read of a stored answer. After a cancellation request, a run
+  reads no stored answer, so its requests reach the cancelled group searches as in a separate call.
   In the drone family study (five runs per component), step 6 made 226 instead of 631 assignment evaluations and took about 14 s instead of 37 s.

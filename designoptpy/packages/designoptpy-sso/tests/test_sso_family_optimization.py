@@ -2927,6 +2927,93 @@ def test_repeated_metaheuristic_runs_return_the_results_of_separate_calls(share:
     )
 
 
+@pytest.mark.parametrize("share", [False, True])
+def test_cancellation_before_a_later_run_leaves_that_run_without_a_design(share: bool) -> None:
+    """A cancellation requested before the second run leaves that run unresolved.
+
+    Parameters
+    ----------
+    share : bool
+        Value of ``share_solved_assignments``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents a run that shares solved assignments from returning the stored design
+    of an earlier run after a cancellation request, where an independent run returns a
+    cancelled search miss.
+
+    The two regions are the same unit interval, so the first run solves its assignments. The
+    ``run_started`` callback requests cancellation before the second run starts. Every witness
+    search of the second run then stops, so its selected assignment has no design.
+    """
+    regions = tuple(BoundingBoxRegion(Box([0.0], [1.0])) for _ in range(2))
+    cancelled = False
+
+    def cancellation() -> bool:
+        """Return whether the second run has started.
+
+        Returns
+        -------
+        bool
+            The cancellation request of the witness searches.
+        """
+        return cancelled
+
+    def started(run: int) -> None:
+        """Request cancellation when the second run starts.
+
+        Parameters
+        ----------
+        run : int
+            Zero-based index of the run that starts.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        nonlocal cancelled
+        cancelled = cancelled or run == 1
+
+    def cost(design: NDArray[np.float64], assignment: AssignmentScheme) -> float:
+        """Return the squared norm of the packed design.
+
+        Parameters
+        ----------
+        design : numpy.ndarray
+            Finite packed vector with one design block per assignment group.
+        assignment : AssignmentScheme
+            Assignment of the design; the cost does not read it.
+
+        Returns
+        -------
+        float
+            Sum of the squared design entries.
+        """
+        return float(np.sum(design**2))
+
+    runs = optimize_component_product_family_metaheuristic_runs(
+        cost,
+        regions,
+        rngs=[1, 1],
+        share_solved_assignments=share,
+        metaheuristic_options=AssignmentGeneticOptions(population_size=4, generations=1),
+        common_design=CommonDesignOptions(cancellation=cancellation),
+        run_started=started,
+    )
+    first, second = (run.candidate.optimization for run in runs)
+    assert first.design is not None and np.isfinite(first.cost)
+    assert second.design is None
+    assert second.cost == np.inf
+    assert second.evidence is not None and second.evidence.reason == "search-miss-group"
+    assert runs[1].assignment_results == ()
+
+
 def test_metaheuristic_forwards_all_solver_options_and_reports_assignment_answers() -> None:
     """Outer, commonality, cost, and constraint options remain independent.
 
