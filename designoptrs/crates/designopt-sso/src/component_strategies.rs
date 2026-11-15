@@ -14,10 +14,12 @@ use crate::components::{
 };
 use crate::models::TrimmingTimings;
 use crate::{BoxOrdering, TrimmingPasses, trimming_order_with};
+use designopt_core::parallel::map_ordered;
 use designopt_core::{DesignOptError, Result};
 use designopt_regions::{
-    CandidateRegion, DynamicWorkEvidence, GeometryStatus, MeasureEstimate, PreparedTrimmingTrials,
-    Region, RegionCut, RegionError, TrialMembershipRule, TrimmingProposal, estimate_measure,
+    CandidateRegion, ConvexHullRegion, DynamicWorkEvidence, GeometryStatus, GeometryWorkPolicy,
+    MeasureEstimate, PlanarCut, PreparedTrimmingTrials, Region, RegionCut, RegionError,
+    RegionResult, SharedHullTrials, TrialMembershipRule, TrimmingProposal, estimate_measure,
     geometry_is_subset,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
@@ -1549,7 +1551,19 @@ fn native_trim_with_initial(
                         && rankers.cut.is_none()
                         && options.ranking == ComponentCutRanking::SampleCounts)
                         .then(|| MaskCounts::new(input, &state.inside, component_members));
-                    for proposal in proposals.iter() {
+                    // With several workers, the hull trials of this target run first on scoped threads.
+                    // The loop below takes each result at its proposal, so it counts and ranks in proposal order.
+                    let mut computed = parallel_hull_trials(
+                        options,
+                        skips_repeated_masks,
+                        &trials,
+                        &proposals,
+                        target_local,
+                        component_members,
+                        &indices,
+                        members.as_ref().map(|rows| rows.view()),
+                    );
+                    for (proposal_index, proposal) in proposals.iter().enumerate() {
                         tracker.work.proposals_considered += 1;
                         if proposal.removal.len() != indices.len() {
                             return Err(invalid(
@@ -1597,6 +1611,9 @@ fn native_trim_with_initial(
                             &context,
                             input,
                             tracker,
+                            computed
+                                .as_mut()
+                                .and_then(|trials| trials[proposal_index].take()),
                         ) {
                             Ok(value) => value,
                             Err(error) => {
@@ -1909,6 +1926,9 @@ fn invalid_mask() -> DesignOptError {
 }
 
 /// Find the membership of one proposal, from its mask, from a helper, or from a trial region.
+///
+/// `computed` holds the trial of this proposal when a worker thread already ran it (see `parallel_hull_trials`).
+/// It then takes the place of the trial and its member labels, with the same count and the same errors.
 #[allow(
     clippy::too_many_arguments,
     reason = "The cut, its labels, its position in the search, and the search context are independent."
@@ -1923,6 +1943,7 @@ fn usable_candidate(
     context: &TrialContext<'_>,
     input: ComponentTrimmingInput<'_>,
     tracker: &mut Tracker,
+    computed: Option<ComputedHullTrial>,
 ) -> ComponentStrategyResult<Candidate> {
     let rows = input.samples.nrows();
     let region = &context.state.regions[component];
@@ -1956,6 +1977,12 @@ fn usable_candidate(
         {
             candidate.source = MembershipSource::Helper;
             Array1::from_shape_fn(rows, |i| component_members[i] && labels[i])
+        } else if let Some(computed) = computed {
+            // A worker thread ran this trial. It counts as the one trial construction of `Candidate::trial`.
+            tracker.work.trial_regions += 1;
+            let (hull, labels) = computed?;
+            candidate.trial = Some(Ok(Region::ConvexHull(hull)));
+            labels?
         } else {
             let selected_members = context.members.map(|members| (context.indices, members));
             let trial = candidate.trial(context, tracker)?;
@@ -1975,6 +2002,121 @@ fn usable_candidate(
     candidate.keeps_anchor =
         anchor.is_none_or(|row| !component_members[row] || candidate.component_inside[row]);
     Ok(candidate)
+}
+
+/// A hull trial that a worker thread ran: the refit hull and the membership of every row in it, or the refit error.
+/// A member-label error stays inside, because the serial step reports it only after a successful refit.
+type ComputedHullTrial = RegionResult<(ConvexHullRegion, RegionResult<Array1<bool>>)>;
+
+/// Run the hull trials of one target on scoped threads, before the serial proposal loop takes them.
+///
+/// Inputs: the trimming options; whether the loop skips repeated masks (true without a custom cut ranker); the
+/// prepared trials of the step; the proposals; the local target position; the member labels of all rows; the
+/// member row indices; and the local coordinates of the member rows.
+/// Output: `None` when the serial loop runs the trials itself, else one entry per proposal. An entry holds the
+/// trial of each proposal that the loop tries: it removes the target, and its mask occurs for the first time.
+///
+/// Behavior: the trials run only for a fitted or pending hull without `fast_trial_membership`, with more than
+/// one worker, and with at least two trials. Step 1 (serial) selects the proposals that the serial loop tries.
+/// It stops at the first misaligned mask, where the serial loop returns its error. Step 2 (parallel) refits the
+/// hull and classifies the member rows for each selected proposal. Step 3 is the serial loop: it counts, ranks,
+/// and selects in proposal order, so every count, status, and decision is the same as without threads.
+/// Theory: the trials of one target refit the same prepared hull with the same rows, and only the retained
+/// labels differ, so they are independent. A trial whose candidate the serial loop rejects early still runs;
+/// its result is dropped, and it adds no count. A callback error of an earlier proposal can also stop the loop,
+/// and the later trials are then dropped in the same way.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The step, its proposals, and its member rows are independent inputs of one trial batch."
+)]
+fn parallel_hull_trials(
+    options: &ComponentTrimmingOptions,
+    skips_repeated_masks: bool,
+    trials: &PreparedTrimmingTrials<'_>,
+    proposals: &[TrimmingProposal],
+    target_local: usize,
+    members: &Array1<bool>,
+    indices: &[usize],
+    member_rows: Option<ArrayView2<'_, f64>>,
+) -> Option<Vec<Option<ComputedHullTrial>>> {
+    if options.workers.is_serial() || !skips_repeated_masks {
+        return None;
+    }
+    let Region::ConvexHull(hull) = trials.region() else {
+        return None;
+    };
+    if hull.options().fast_trial_membership {
+        return None;
+    }
+    let shared = trials.shared_hull_trials()?;
+    let member_rows = member_rows?;
+    // Step 1: the proposals that the serial loop tries, with their retained labels and their planar cuts.
+    // A `RegionCut` can hold a provider description that must stay on this thread, so the workers receive
+    // the planar cut itself. A hull proposal has a planar cut; any other cut leaves the trials to the serial loop.
+    let mut seen: HashSet<&Array1<bool>> = HashSet::new();
+    let mut selected: Vec<(usize, Array1<bool>, PlanarCut)> = Vec::new();
+    for (index, proposal) in proposals.iter().enumerate() {
+        if proposal.removal.len() != indices.len() {
+            break;
+        }
+        if !proposal.removal[target_local] || !seen.insert(&proposal.removal) {
+            continue;
+        }
+        let RegionCut::Planar(cut) = &proposal.cut else {
+            return None;
+        };
+        let mut retained = members.clone();
+        for (j, &i) in indices.iter().enumerate() {
+            retained[i] &= !proposal.removal[j];
+        }
+        selected.push((index, retained, cut.clone()));
+    }
+    if selected.len() < 2 {
+        return None;
+    }
+    // Step 2: each trial reads only the shared prepared hull, its own labels and cut, and the member rows.
+    let outcomes = map_ordered(options.workers, &selected, |_, (_, retained, cut)| {
+        hull_trial(
+            shared,
+            retained,
+            cut,
+            indices,
+            member_rows,
+            members.len(),
+            &options.geometry_work,
+        )
+    });
+    let mut computed: Vec<Option<ComputedHullTrial>> = (0..proposals.len()).map(|_| None).collect();
+    for ((index, _, _), outcome) in selected.iter().zip(outcomes) {
+        computed[*index] = Some(outcome);
+    }
+    Some(computed)
+}
+
+/// Refit the hull of one trial and classify the member rows in it, as `Candidate::trial` and `member_labels` do.
+///
+/// Inputs: the shared hull trials of the step, the retained labels of all rows, the planar cut, the member row
+/// indices, the local coordinates of the member rows, the row count, and the work policy.
+/// Output: the refit hull and one label per row, or the refit error. A row outside the members stays outside.
+fn hull_trial(
+    trials: SharedHullTrials<'_, '_>,
+    retained: &Array1<bool>,
+    cut: &PlanarCut,
+    indices: &[usize],
+    member_rows: ArrayView2<'_, f64>,
+    rows: usize,
+    policy: &GeometryWorkPolicy,
+) -> ComputedHullTrial {
+    let cuts = [RegionCut::Planar(cut.clone())];
+    let hull = trials.apply_trimmings_trial(retained.view(), &cuts, policy)?;
+    let labels = hull.inside_labels(member_rows).map(|labels| {
+        let mut inside = Array1::from_elem(rows, false);
+        for (&row, &label) in indices.iter().zip(&labels) {
+            inside[row] = label;
+        }
+        inside
+    });
+    Ok((hull, labels))
 }
 
 /// Return the membership of an updated component region among the current component members, one label per row.

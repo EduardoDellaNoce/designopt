@@ -147,6 +147,25 @@ the calls without this store. The store keeps states up to an estimated 32 MiB, 
 new states without keeping them. Results are bit-identical. Measured: box SSO with 300 samples, 2.3 s to 1.1 s in six
 coordinates and 1.3 s to 0.7 s in four coordinates (Full mode, three seeds), and about 11 percent less in Reduced mode.
 
+### Parallel anchored passes
+
+`TrimOptions::workers` (default `WorkerCount::ONE`) runs the anchored passes of `TrimmingPasses::Full` on scoped
+threads, one pass per work item. The unanchored passes run first on the calling thread, because they record the
+replay data. Each anchored pass then reads only the rows, the initial membership, and the finished unanchored pass of
+its order, so the anchored passes are independent. Their results are folded in the serial pass order with the same tie
+rule, and a pass cap truncates the ordered pass list before the threads start. The selected box, its measure,
+`passes_completed`, `search_complete`, `residual_exclusions`, and the first error are therefore the same for every
+worker count. The passes share the state store behind a lock, so the number of measure calls can differ.
+Single and Reduced modes stay serial: Reduced mode decides which anchors to skip from earlier anchor groups.
+A search below `PARALLEL_BOX_WORK` (anchored passes times rows times coordinates) also stays on the calling thread.
+
+More than one worker needs a measure that threads can share. `trim_box` and the workflow with its built-in measure
+qualify, and `trim_box_with_sync_measure` takes a custom `Fn + Sync` measure. `trim_box_with_measure` and a custom
+`BoxSsoCallbacks.measure` run on the calling thread, so they return an input error for more than one worker.
+Measured (release build, 3 coordinates, Full mode, two orders, a loaded 12-thread computer, medians of 7 runs):
+1000 rows, 42 ms with one worker, 16 ms with four, and 12 ms with eight; 300 rows, 2.8 to 4.5 ms with one worker
+and 2.5 ms with four. With 100 rows the search stays below the threshold.
+
 `ComponentTrimResult.timings` retains `TrimmingTimings` with `propose`, `rank`, and `apply` seconds.
 `ComponentIterationRecord.trimming_timings` retains this summary independently of detailed trimming history.
 Progress receives it even when iteration history is also disabled.

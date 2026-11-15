@@ -6,7 +6,8 @@
 
 use crate::models::*;
 use crate::trimming::{
-    checked_measure, default_box_measure, make_box_lean, trim_box_with_measure, trimming_order_with,
+    checked_measure, default_box_measure, make_box_lean, trim_box_with_measure,
+    trim_box_with_sync_measure, trimming_order_with,
 };
 use designopt_core::{
     DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
@@ -263,6 +264,9 @@ pub fn optimize_box_seeded<E: DesignEvaluator + ?Sized>(
 /// Custom measures receive geometry and an optional useful fraction. `None` marks a lean box without sample rows.
 /// They must return a finite nonnegative value.
 /// Progress observes every completed iteration independently of history retention.
+/// `options.trimming.workers` above one runs the anchored trimming passes of Full mode on threads, with the
+/// same results. It needs the built-in measure or a custom trimmer: a custom measure runs on the calling
+/// thread, so that combination is an input error before any evaluation.
 pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
     evaluator: &mut E,
     initial: &DesignBox,
@@ -272,6 +276,14 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
     callbacks: &mut BoxSsoCallbacks<'_>,
 ) -> Result<BoxOptimizationResult> {
     options.validate()?;
+    if !options.trimming.workers.is_serial()
+        && callbacks.measure.is_some()
+        && callbacks.trimmer.is_none()
+    {
+        return Err(DesignOptError::InvalidInput(
+            "box trimming with more than one worker needs the built-in measure, because a custom measure runs on the calling thread".into(),
+        ));
+    }
     if initial.dimension() != domain.dimension()
         || initial
             .lower()
@@ -512,14 +524,25 @@ pub fn optimize_box_with<E: DesignEvaluator + ?Sized, R: Rng>(
                             &options.trimming,
                             measure,
                         )?
-                    } else {
+                    } else if let Some(custom) = callbacks.measure {
+                        // A custom measure can need the calling thread, so its passes run there.
                         trim_box_with_measure(
                             samples.view(),
                             joint.view(),
                             &orders,
                             &before,
                             &options.trimming,
-                            measure,
+                            custom,
+                        )?
+                    } else {
+                        // The built-in measure is a plain function, so `options.trimming.workers` applies.
+                        trim_box_with_sync_measure(
+                            samples.view(),
+                            joint.view(),
+                            &orders,
+                            &before,
+                            &options.trimming,
+                            &default_box_measure,
                         )?
                     };
                     if raw.candidate_box.dimension() != before.dimension()

@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{
     DeficitScore, DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignOptError, Result,
 };
@@ -343,15 +344,22 @@ pub struct TrimOptions {
     pub passes: TrimmingPasses,
     /// Positive pass cap. None examines every configured pass.
     pub maximum_passes: Option<usize>,
+    /// Threads for the anchored passes of `TrimmingPasses::Full`. Default `WorkerCount::ONE`: the serial search.
+    /// The selected box and every reported count are the same for each worker count. More than one worker
+    /// needs a measure that threads can share: the built-in measure, or `trim_box_with_sync_measure`.
+    /// The value is a run-time control, so it is not serialized.
+    #[serde(skip)]
+    pub workers: WorkerCount,
 }
 
 impl Default for TrimOptions {
-    /// Return slack 0.5, full anchor search, and no pass cap.
+    /// Return slack 0.5, full anchor search, no pass cap, and one worker.
     fn default() -> Self {
         Self {
             slack: 0.5,
             passes: TrimmingPasses::Full,
             maximum_passes: None,
+            workers: WorkerCount::ONE,
         }
     }
 }

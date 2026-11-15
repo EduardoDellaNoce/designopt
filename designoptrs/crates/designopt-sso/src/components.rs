@@ -14,6 +14,7 @@ use crate::{
     LeannessPolicy, OptimizationPhase, RandomProvenance, RequirementSpace, TrimmingOrderMode,
     TrimmingPasses, growth_rate_multiplier, label_evaluation_with_callbacks, trimming_order_with,
 };
+use designopt_core::parallel::{WorkerCount, map_ordered};
 use designopt_core::{
     DeficitScoringPolicy, DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, Result,
     sample_box,
@@ -233,10 +234,18 @@ pub struct ComponentTrimmingOptions {
     pub measure: MeasureOptions,
     /// Retain per-selected-cut diagnostics when true.
     pub retain_diagnostics: bool,
+    /// Threads for the hull trials of one target in component trimming and leanness. Default `WorkerCount::ONE`.
+    /// More than one worker refits the distinct proposal masks of a convex hull on scoped threads. It applies
+    /// without a custom cut ranker and without `fast_trial_membership`. Results, counts, statuses, and records are
+    /// the same for every worker count; only the `rank` time of `TrimmingTimings` and the leanness time change.
+    /// `planar.workers` controls the proposal threads separately. The value is a run-time control, so it is not serialized.
+    #[serde(skip)]
+    pub workers: WorkerCount,
 }
 
 impl Default for ComponentTrimmingOptions {
-    /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, and all corner orientations.
+    /// Use the reduced anchor search (the DesignOptPy default), all keep-plane references, all corner orientations,
+    /// and one worker.
     fn default() -> Self {
         Self {
             ranking: ComponentCutRanking::SampleCounts,
@@ -248,6 +257,7 @@ impl Default for ComponentTrimmingOptions {
             geometry_work: GeometryWorkPolicy::default(),
             measure: MeasureOptions::default(),
             retain_diagnostics: false,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -1147,7 +1157,12 @@ fn run_leanness_exclusions(
             // Every trial of this target updates the same region with the same rows, so a hull prepares the
             // label-independent part of these updates once (see `PreparedTrimmingTrials`).
             let prepared = current[component].prepare_trimming_trials(local_all.view());
-            for proposal in proposals {
+            // With several workers, the hull updates of this target run first on scoped threads.
+            // The loop below takes each result at its proposal, so it counts and decides in proposal order.
+            let mut computed = parallel_leanness_trials(
+                options, &prepared, &proposals, position, &members, &indices,
+            );
+            for (proposal_index, proposal) in proposals.into_iter().enumerate() {
                 if !proposal.removal[position] {
                     continue;
                 }
@@ -1181,12 +1196,24 @@ fn run_leanness_exclusions(
                     Ok(None) => {
                         // The safety decision needs the membership of the final update, so this is not a trial=true update.
                         result.candidates_evaluated += 1;
-                        prepared
-                            .apply_trimming(labels.view(), &proposal.cut, &options.geometry_work)
-                            .and_then(|region| {
-                                let inside = region.inside_labels(local_all.view())?;
-                                Ok((inside, Some(region)))
-                            })
+                        match computed
+                            .as_mut()
+                            .and_then(|trials| trials[proposal_index].take())
+                        {
+                            // A worker thread ran this update (see `parallel_leanness_trials`).
+                            Some(update) => update
+                                .map(|(inside, hull)| (inside, Some(Region::ConvexHull(hull)))),
+                            None => prepared
+                                .apply_trimming(
+                                    labels.view(),
+                                    &proposal.cut,
+                                    &options.geometry_work,
+                                )
+                                .and_then(|region| {
+                                    let inside = region.inside_labels(local_all.view())?;
+                                    Ok((inside, Some(region)))
+                                }),
+                        }
                     }
                     Err(error) => Err(error),
                 };
@@ -1391,6 +1418,77 @@ fn run_leanness_exclusions(
         Err(error) => return Err(region_error(error)),
     }
     Ok((result, true))
+}
+
+/// A leanness hull update that a worker thread ran: the membership of every row and the updated hull, or its error.
+type ComputedLeannessUpdate = RegionResult<(Array1<bool>, ConvexHullRegion)>;
+
+/// Run the hull updates of one leanness target on scoped threads, before the serial proposal loop takes them.
+///
+/// Inputs: the trimming options, the prepared trials of the step, the proposals, the local target position, the
+/// member labels of all rows, and the member row indices.
+/// Output: `None` when the serial loop runs the updates itself, else one entry per proposal. An entry holds the
+/// update of each proposal that the loop tries: it removes the target, and its mask occurs for the first time.
+///
+/// Behavior: the updates run only for a hull without `fast_trial_membership`, with more than one worker
+/// (`ComponentTrimmingOptions::workers`), and with at least two updates. Step 1 (serial) selects the proposals
+/// that the loop tries, with their retained labels and planar cuts. Step 2 (parallel) applies each cut with
+/// `trial=false` and classifies every row. The loop then counts and decides in proposal order, so every count,
+/// status, and region is the same as without threads.
+/// Theory: the updates of one target change the same prepared hull with the same rows, and only the retained
+/// labels differ, so they are independent. A dropped update adds no count, because the loop counts at use.
+fn parallel_leanness_trials(
+    options: &ComponentTrimmingOptions,
+    prepared: &designopt_regions::PreparedTrimmingTrials<'_>,
+    proposals: &[designopt_regions::TrimmingProposal],
+    position: usize,
+    members: &Array1<bool>,
+    indices: &[usize],
+) -> Option<Vec<Option<ComputedLeannessUpdate>>> {
+    if options.workers.is_serial() {
+        return None;
+    }
+    let Region::ConvexHull(hull) = prepared.region() else {
+        return None;
+    };
+    if hull.options().fast_trial_membership {
+        return None;
+    }
+    let shared = prepared.shared_hull_trials()?;
+    let rows = prepared.samples();
+    // Step 1: the proposals that the serial loop tries. A `RegionCut` can hold a provider description that must
+    // stay on this thread, so the workers receive the planar cut itself; any other cut stays serial.
+    let mut seen: HashSet<&Array1<bool>> = HashSet::new();
+    let mut selected: Vec<(usize, Array1<bool>, designopt_regions::PlanarCut)> = Vec::new();
+    for (index, proposal) in proposals.iter().enumerate() {
+        if !proposal.removal[position] || !seen.insert(&proposal.removal) {
+            continue;
+        }
+        let RegionCut::Planar(cut) = &proposal.cut else {
+            return None;
+        };
+        let mut labels = members.clone();
+        for (i, &global) in indices.iter().enumerate() {
+            labels[global] &= !proposal.removal[i];
+        }
+        selected.push((index, labels, cut.clone()));
+    }
+    if selected.len() < 2 {
+        return None;
+    }
+    // Step 2: each update reads only the shared prepared hull, its own labels and cut, and the rows.
+    let outcomes = map_ordered(options.workers, &selected, |_, (_, labels, cut)| {
+        let cut = RegionCut::Planar(cut.clone());
+        let hull = shared.apply_trimming(labels.view(), &cut, &options.geometry_work)?;
+        let inside = hull.inside_labels(rows)?;
+        Ok((inside, hull))
+    });
+    let mut computed: Vec<Option<ComputedLeannessUpdate>> =
+        (0..proposals.len()).map(|_| None).collect();
+    for ((index, _, _), outcome) in selected.iter().zip(outcomes) {
+        computed[*index] = Some(outcome);
+    }
+    Some(computed)
 }
 
 /// A finite count schedule indexed by zero-based phase iteration. The last entry repeats.

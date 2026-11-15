@@ -184,6 +184,26 @@ Inclusive boundaries and unavailable separating directions can leave residual ex
 `search_complete` describes the configured search. It does not claim that all exclusions were removed.
 A dropped proposal makes it false, because a skipped proposal gives no completion certificate.
 
+### Worker threads
+
+Two opt-in controls run native work of one target on scoped threads. Both default to `WorkerCount::ONE`, the
+serial loop. Regions, memberships, counts, statuses, and records are the same for every worker count; only elapsed
+times change. The threads never run a callback, a dynamic provider, or a ranker.
+
+- `trimming.planar.workers` builds the planar proposals of one target, one normal per work item. It serves boxes,
+  hulls, and planar regions in trimming and in leanness. A target below `PARALLEL_PLANAR_WORK` stays serial.
+- `trimming.workers` runs the hull trials of one target: the refit of each distinct proposal mask and the
+  membership of the current rows. It applies to convex hulls without a custom cut ranker and without
+  `fast_trial_membership`. The serial loop then counts, ranks, and selects the trials in proposal order. A trial
+  that the loop does not reach, because it stops at an earlier error, adds no count. Leanness runs its hull
+  updates of one target the same way.
+
+Measured (release build, a shared 12-thread computer, medians of 3 runs, two runs each): two three-dimensional hull
+components, one Single trim of 100 rows, 1.4 to 1.8 s with one worker and 0.45 s with four; of 300 rows, 36 to 44 s
+and 7.4 to 10 s. Five three-dimensional planar components with 300 evaluated and 1000 padding rows (Single passes),
+one trim, 2.1 s with one planar worker, 1.0 s with four, and 0.9 s with eight; with 3000 padding rows, 8.5 s, 2.8 s,
+and 2.4 s. The proposals took 84 to 92 percent of these trims with one worker.
+
 ## Padding, shape evidence, and reuse
 
 Padding supports geometric construction without model calls. `use_padding` defaults to true.

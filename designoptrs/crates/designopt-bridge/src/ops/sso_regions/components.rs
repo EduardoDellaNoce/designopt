@@ -75,6 +75,12 @@ pub(super) fn planar_options(dictionary: Option<&Value>) -> BridgeResult<PlanarT
                 "normalize_variables" => options.normalize_variables = read(value)?,
                 "tolerance" => options.tolerance = read(value)?,
                 "maximum_candidates" => options.maximum_candidates = read(value)?,
+                "workers" => {
+                    options.workers = designopt_core::parallel::WorkerCount::new(read(value)?)
+                        .ok_or_else(|| {
+                            BridgeError::invalid("planar_options workers must be positive")
+                        })?
+                }
                 _ => {
                     return Err(BridgeError::invalid(format!(
                         "unknown planar_options option: {name}"
@@ -159,6 +165,12 @@ pub(super) fn trimming_options(
                 "geometry_work" => options.geometry_work = geometry_options(Some(value))?,
                 "measure" => options.measure = measure_options(Some(value))?,
                 "retain_diagnostics" => options.retain_diagnostics = read(value)?,
+                "workers" => {
+                    options.workers = designopt_core::parallel::WorkerCount::new(read(value)?)
+                        .ok_or_else(|| {
+                            BridgeError::invalid("trimming_options workers must be positive")
+                        })?
+                }
                 _ => {
                     return Err(BridgeError::invalid(format!(
                         "unknown trimming_options option: {name}"

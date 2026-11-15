@@ -11,9 +11,10 @@ use crate::base::{
 };
 use crate::hull::PreparedHullTrials;
 use crate::{
-    CandidateRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut, Region, RegionError,
-    RegionResult,
+    CandidateRegion, ConvexHullRegion, CornerCut, GeometryStatus, GeometryWorkPolicy, PlanarCut,
+    Region, RegionError, RegionResult,
 };
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashSet};
@@ -48,10 +49,17 @@ pub struct PlanarTrimmingOptions {
     pub tolerance: Option<f64>,
     /// Optional pre-enumeration proposal-count cap. Default None, as in Python.
     pub maximum_candidates: Option<usize>,
+    /// Threads that build the proposals of one target, one normal per work item.
+    /// Default `WorkerCount::ONE`: the serial loop on the calling thread.
+    /// The proposals, their order, and the errors are the same for every worker count.
+    /// A target with less work than `PARALLEL_PLANAR_WORK` runs serially, because starting threads would cost more.
+    /// The value is a run-time control, so it is not serialized.
+    #[serde(skip)]
+    pub workers: WorkerCount,
 }
 
 impl Default for PlanarTrimmingOptions {
-    /// Examine all keep references with half of the nearest allowed displacement.
+    /// Examine all keep references with half of the nearest allowed displacement, on one worker.
     fn default() -> Self {
         Self {
             reference_designs: ReferenceDesigns::Keep,
@@ -60,9 +68,19 @@ impl Default for PlanarTrimmingOptions {
             normalize_variables: true,
             tolerance: None,
             maximum_candidates: None,
+            workers: WorkerCount::ONE,
         }
     }
 }
+
+/// Smallest work of one planar proposal call, in row-normal pairs (`normals * rows`), for which
+/// `PlanarTrimmingOptions::workers` starts threads.
+///
+/// Each normal makes two passes over the rows: its projections with their allowances, and its mask.
+/// One row-normal pair took about 80 nanoseconds with three coordinates in a release build, so this size is
+/// about half a millisecond of serial work. A smaller call stays serial, because starting and joining the
+/// threads costs some tens of microseconds per thread. The size changes no result.
+pub const PARALLEL_PLANAR_WORK: usize = 1 << 13;
 
 impl PlanarTrimmingOptions {
     /// Require finite slack in `[0,1]` and a finite nonnegative optional projection tolerance.
@@ -172,6 +190,12 @@ pub fn planar_trimming_candidates(
 }
 
 /// Construct planar masks using a stored nonnegative membership tolerance, separate from proposal eligibility tolerance.
+///
+/// Behavior: one proposal per distinct unit normal, in normal order. With `options.workers` above one and a
+/// target of at least `PARALLEL_PLANAR_WORK`, the normals run on scoped threads. The proposals and the error
+/// are the same as those of the serial loop: the first cut error in normal order, or else the first mask error.
+/// Theory: each normal reads only the shared displacement rows, the keep labels, and the options, and it builds
+/// its own cut and mask, so the normals are independent work items.
 pub fn planar_trimming_candidates_with_tolerance(
     samples: ArrayView2<'_, f64>,
     target: usize,
@@ -184,36 +208,81 @@ pub fn planar_trimming_candidates_with_tolerance(
             "membership tolerance must be finite and nonnegative".into(),
         ));
     }
-    // `prepare_planar_cuts` checks finite rows of the cut width, so each row passes the checks of `PlanarCut::deficit`.
-    // The mask therefore uses the same prevalidated projection with the stored cut direction.
-    prepare_planar_cuts(samples, target, keep, options)?
+    let Some(setup) = prepare_planar_normals(samples, target, keep, options)? else {
+        return Ok(Vec::new());
+    };
+    let work = setup.normals.len().saturating_mul(samples.nrows());
+    let workers = if work >= PARALLEL_PLANAR_WORK {
+        options.workers
+    } else {
+        WorkerCount::ONE
+    };
+    // The serial search forms every cut before any mask. A cut error is therefore returned before every mask
+    // error, so each item returns its cut error as `Err` and keeps its mask result inside `Ok`.
+    let built = try_map_ordered(workers, &setup.normals, |_, normal| {
+        let cut = planar_cut(&setup, normal, keep, options)?;
+        let removal = planar_removal(&cut, samples, tolerance);
+        Ok::<_, RegionError>((cut, removal))
+    })?;
+    built
         .into_iter()
-        .map(|cut| {
-            let removal = Array1::from_iter(
-                samples
-                    .rows()
-                    .into_iter()
-                    .map(|row| {
-                        cut.deficit_prevalidated(row, tolerance)
-                            .map(|value| value > 0.0)
-                    })
-                    .collect::<RegionResult<Vec<_>>>()?,
-            );
+        .map(|(cut, removal)| {
             Ok(TrimmingProposal {
-                removal,
+                removal: removal?,
                 cut: RegionCut::Planar(cut),
             })
         })
         .collect()
 }
 
-/// Prepare finite planar anchors from raw geometric gaps. Eligibility allowance never increases the geometric slack.
-fn prepare_planar_cuts(
+/// Return the removal mask of one planar cut: true for each row with a positive deficit.
+///
+/// `prepare_planar_normals` checks finite rows of the cut width, so each row passes the checks of `PlanarCut::deficit`.
+/// The mask therefore uses the same prevalidated projection with the stored cut direction.
+/// The error is the first unavailable projection in row order.
+fn planar_removal(
+    cut: &PlanarCut,
+    samples: ArrayView2<'_, f64>,
+    tolerance: Option<f64>,
+) -> RegionResult<Array1<bool>> {
+    Ok(Array1::from_iter(
+        samples
+            .rows()
+            .into_iter()
+            .map(|row| {
+                cut.deficit_prevalidated(row, tolerance)
+                    .map(|value| value > 0.0)
+            })
+            .collect::<RegionResult<Vec<_>>>()?,
+    ))
+}
+
+/// The direction-independent data of the planar proposals of one target.
+struct PlanarNormals {
+    /// Distinct unit normals in normalized coordinates, in proposal order.
+    normals: Vec<Array1<f64>>,
+    /// Scaled displacement `(target - row) / scale` of every row, one row per sample.
+    displacements: Array2<f64>,
+    /// Upper bound of the eligibility allowance of each row, for every unit normal (see `prepare_planar_normals`).
+    row_bounds: Vec<f64>,
+    /// The allowance factor `K * eps`, with `K = max(10, d + 2)`.
+    factor: f64,
+    /// Coordinate scales of the normalized coordinates.
+    scale: Array1<f64>,
+    /// The target row.
+    remove: Array1<f64>,
+}
+
+/// Validate the inputs and prepare the normals of the planar proposals of one target.
+///
+/// Return `None` when no row is a preferred keep row, so no proposal exists.
+/// Eligibility allowance never increases the geometric slack.
+fn prepare_planar_normals(
     samples: ArrayView2<'_, f64>,
     target: usize,
     keep: ArrayView1<'_, bool>,
     options: &PlanarTrimmingOptions,
-) -> RegionResult<Vec<PlanarCut>> {
+) -> RegionResult<Option<PlanarNormals>> {
     options.validate()?;
     validate_proposal_inputs(samples, target, keep, options.trimming_slack)?;
     if options.tolerance.is_some_and(|v| !v.is_finite() || v < 0.0) {
@@ -222,7 +291,7 @@ fn prepare_planar_cuts(
         ));
     }
     if !keep.iter().any(|value| *value) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let kept: Vec<usize> = keep
         .iter()
@@ -309,51 +378,74 @@ fn prepare_planar_cuts(
         .into_iter()
         .map(|displacement| 2.0 * (factor * displacement.iter().map(|a| a.abs()).sum::<f64>()))
         .collect();
-    let mut proposals = Vec::new();
-    for normal in normals {
-        // A row limits the plane when `projection - allowance <= 0`, which holds exactly when
-        // `projection <= allowance`. The allowance is never negative, so a nonpositive projection is always
-        // eligible, and a projection above the row bound never is. Only the rows between these limits need
-        // the exact allowance. Every projection still gets its finite check.
-        let mut available = f64::INFINITY;
-        for (i, displacement) in displacements.rows().into_iter().enumerate() {
-            let projection = displacement.dot(&normal);
-            if !projection.is_finite() {
-                return Err(unavailable(
-                    GeometryStatus::ArithmeticUnavailable,
-                    "planar trimming projection overflowed",
-                ));
-            }
-            if options.consider_only_keep_in_slack && !keep[i] {
-                continue;
-            }
-            let eligible = match options.tolerance {
-                Some(tolerance) => projection - tolerance <= 0.0,
-                None if projection <= 0.0 => true,
-                None if projection > row_bounds[i] => false,
-                None => {
-                    let allowance = factor
-                        * displacement
-                            .iter()
-                            .zip(&normal)
-                            .map(|(a, b)| (a * b).abs())
-                            .sum::<f64>();
-                    projection - allowance <= 0.0
-                }
-            };
-            if eligible {
-                available = available.min((-projection).max(0.0));
-            }
+    Ok(Some(PlanarNormals {
+        normals,
+        displacements,
+        row_bounds,
+        factor,
+        scale,
+        remove: remove.to_owned(),
+    }))
+}
+
+/// Place the planar cut of one unit normal at the nearest allowed retained-side projection.
+///
+/// Inputs: the prepared data of the target, one of its normals, the keep labels, and the options.
+/// Output: the cut, or the first unavailable projection in row order, or an invalid cut.
+fn planar_cut(
+    setup: &PlanarNormals,
+    normal: &Array1<f64>,
+    keep: ArrayView1<'_, bool>,
+    options: &PlanarTrimmingOptions,
+) -> RegionResult<PlanarCut> {
+    let PlanarNormals {
+        displacements,
+        row_bounds,
+        factor,
+        scale,
+        remove,
+        ..
+    } = setup;
+    // A row limits the plane when `projection - allowance <= 0`, which holds exactly when
+    // `projection <= allowance`. The allowance is never negative, so a nonpositive projection is always
+    // eligible, and a projection above the row bound never is. Only the rows between these limits need
+    // the exact allowance. Every projection still gets its finite check.
+    let mut available = f64::INFINITY;
+    for (i, displacement) in displacements.rows().into_iter().enumerate() {
+        let projection = displacement.dot(normal);
+        if !projection.is_finite() {
+            return Err(unavailable(
+                GeometryStatus::ArithmeticUnavailable,
+                "planar trimming projection overflowed",
+            ));
         }
-        if !available.is_finite() {
-            available = 0.0;
+        if options.consider_only_keep_in_slack && !keep[i] {
+            continue;
         }
-        let displacement = (1.0 - options.trimming_slack) * available;
-        let anchor = &remove + &(&normal * &scale * displacement);
-        let cut = PlanarCut::new(anchor, normal, scale.clone())?;
-        proposals.push(cut);
+        let eligible = match options.tolerance {
+            Some(tolerance) => projection - tolerance <= 0.0,
+            None if projection <= 0.0 => true,
+            None if projection > row_bounds[i] => false,
+            None => {
+                let allowance = factor
+                    * displacement
+                        .iter()
+                        .zip(normal)
+                        .map(|(a, b)| (a * b).abs())
+                        .sum::<f64>();
+                projection - allowance <= 0.0
+            }
+        };
+        if eligible {
+            available = available.min((-projection).max(0.0));
+        }
     }
-    Ok(proposals)
+    if !available.is_finite() {
+        available = 0.0;
+    }
+    let displacement = (1.0 - options.trimming_slack) * available;
+    let anchor = remove + &(normal * scale * displacement);
+    PlanarCut::new(anchor, normal.clone(), scale.clone())
 }
 
 /// Build strict-corner proposals using all orientations unless Away is explicitly selected.
@@ -908,19 +1000,14 @@ impl<'a> PreparedTrimmingTrials<'a> {
         trial: bool,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Region> {
-        let Some(hull) = &self.hull else {
+        let Some(hull) = self.shared_hull_trials() else {
             return self
                 .region
                 .apply_trimmings_trial(self.samples, retained, cuts, trial, policy);
         };
-        // The rows passed `validate_points` at preparation.
-        check_retained_labels(retained, self.samples.nrows())?;
-        // A pending hull refits without a cut check, as in `Region::apply_trimmings_trial`.
-        if hull.region().is_fitted() {
-            check_cut_dimensions(cuts, self.region.bounds().dimension())?;
-            check_hull_cuts(cuts)?;
-        }
-        Ok(Region::ConvexHull(hull.refit(retained, policy)?))
+        Ok(Region::ConvexHull(
+            hull.apply_trimmings_trial(retained, cuts, policy)?,
+        ))
     }
 
     /// Return `Region::apply_trimming` of the stored rows with the labels `retained` and one `cut`.
@@ -932,20 +1019,76 @@ impl<'a> PreparedTrimmingTrials<'a> {
         cut: &RegionCut,
         policy: &GeometryWorkPolicy,
     ) -> RegionResult<Region> {
-        let Some(hull) = &self.hull else {
+        let Some(hull) = self.shared_hull_trials() else {
             return self
                 .region
                 .apply_trimming(self.samples, retained, cut, policy);
         };
+        Ok(Region::ConvexHull(
+            hull.apply_trimming(retained, cut, policy)?,
+        ))
+    }
+
+    /// Return the hull trials of this step as a value that threads may share.
+    ///
+    /// Output: `None` for a region that is not a hull, and for a hull whose rows failed `validate_points`.
+    /// A `Region` can hold a dynamic provider that must stay on its thread, so it cannot cross threads.
+    /// A hull holds only arrays and options, and its prepared parts are set once behind a `OnceLock`,
+    /// so the returned value can serve several worker threads that try the proposals of one target at once.
+    pub fn shared_hull_trials(&self) -> Option<SharedHullTrials<'_, 'a>> {
+        self.hull.as_ref().map(|hull| SharedHullTrials { hull })
+    }
+}
+
+/// The hull trials of one search step in a form that threads may share (see `shared_hull_trials`).
+///
+/// Each method returns the hull of the matching method of `PreparedTrimmingTrials`, bit for bit, also its
+/// errors: the checks run in the same order, and then the same prepared refit runs.
+#[derive(Clone, Copy)]
+pub struct SharedHullTrials<'b, 'a> {
+    hull: &'b PreparedHullTrials<'a>,
+}
+
+impl SharedHullTrials<'_, '_> {
+    /// Return the updated hull of `PreparedTrimmingTrials::apply_trimmings_trial` for the labels `retained` and the `cuts`.
+    ///
+    /// Inputs: one label per prepared row, and planar cuts of the hull dimension; a pending hull checks no cut.
+    /// Output: the refit hull, or the first failed check or the refit error.
+    pub fn apply_trimmings_trial(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        cuts: &[RegionCut],
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<ConvexHullRegion> {
         // The rows passed `validate_points` at preparation.
-        check_retained_labels(retained, self.samples.nrows())?;
-        check_cut_dimension(cut, self.region.bounds().dimension())?;
+        check_retained_labels(retained, self.hull.rows())?;
+        // A pending hull refits without a cut check, as in `Region::apply_trimmings_trial`.
+        if self.hull.region().is_fitted() {
+            check_cut_dimensions(cuts, self.hull.region().bounds().dimension())?;
+            check_hull_cuts(cuts)?;
+        }
+        self.hull.refit(retained, policy)
+    }
+
+    /// Return the updated hull of `PreparedTrimmingTrials::apply_trimming` for the labels `retained` and one `cut`.
+    ///
+    /// Inputs: one label per prepared row, and one planar cut of the hull dimension.
+    /// Output: the refit hull, or the first failed check or the refit error.
+    pub fn apply_trimming(
+        &self,
+        retained: ArrayView1<'_, bool>,
+        cut: &RegionCut,
+        policy: &GeometryWorkPolicy,
+    ) -> RegionResult<ConvexHullRegion> {
+        // The rows passed `validate_points` at preparation.
+        check_retained_labels(retained, self.hull.rows())?;
+        check_cut_dimension(cut, self.hull.region().bounds().dimension())?;
         if !matches!(cut, RegionCut::Planar(_)) {
             return Err(RegionError::InvalidInput(
                 "cut type does not match region geometry".into(),
             ));
         }
-        Ok(Region::ConvexHull(hull.refit(retained, policy)?))
+        self.hull.refit(retained, policy)
     }
 }
 

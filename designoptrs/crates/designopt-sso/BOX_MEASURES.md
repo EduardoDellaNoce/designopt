@@ -112,6 +112,9 @@ let measure = |bounds: &DesignBox, fraction: Option<f64>| {
 ```
 
 Pass this closure to `trim_box_with_measure` or through `BoxSsoCallbacks.measure`.
+These forms run on the calling thread, so they need `TrimOptions::workers` equal to one.
+A closure that threads can share (`Fn + Sync`, such as this one) can go to `trim_box_with_sync_measure`,
+which runs the anchored passes of Full mode on `workers` threads with the same result.
 The callback receives `None` for a lean box without sample rows, because such a box gives no useful fraction.
 The default workflow measure is then unweighted, and a custom measure decides what `None` means.
 The normal workflow propagates measure errors.

@@ -157,6 +157,13 @@ then share that work. Other variants call the methods of `Region`. Component tri
 target and component. Measured per exact hull trial: about 6 to 11 percent less time in two and three coordinates,
 and no change in four coordinates, where the fits dominate.
 
+`PreparedTrimmingTrials::shared_hull_trials` returns the hull trials of one step as a `SharedHullTrials` value that
+threads may share. A `Region` cannot cross threads, because its dynamic variant holds a provider that must stay on its
+thread. A hull holds only arrays and options, and its prepared parts are set once behind a `OnceLock`, so several
+threads can run the trials of one target at once. `SharedHullTrials::apply_trimmings_trial` and `apply_trimming`
+return the hull of the matching `PreparedTrimmingTrials` methods, bit for bit, also their errors. Component trimming
+and leanness use it for `ComponentTrimmingOptions::workers`.
+
 A hull trial is rank-deficient when the inside rows of one of its fits cannot span a full-dimensional hull:
 at most `dimension` rows, or rows that fail the rank test of a hull fit. The fits are the preliminary fit of the kept
 rows and the fit of the merged rows. The trial geometry is then a point, a segment, or another set of zero measure,
@@ -319,6 +326,14 @@ The removed set can only shrink inside the outer domain.
 Optional reference modes use all rows, keep extrema, or only the centroid.
 Restricted modes cost less work and can miss useful cuts.
 The nearest allowed retained-side projection limits plane displacement.
+`PlanarTrimmingOptions::workers` (default `WorkerCount::ONE`) builds the proposals of one target on scoped threads,
+one normal per work item. Each normal reads only the shared scaled displacements, the keep labels, and the options,
+and it forms its own cut and mask, so the normals are independent. The proposals keep the normal order, and the error
+is the error of the serial loop: the first cut error, or else the first mask error. A target below
+`PARALLEL_PLANAR_WORK` (8192 row-normal pairs) stays serial, because starting threads would cost more than it saves.
+Boxes, hulls, and planar regions use these proposals in component trimming and leanness.
+Measured (release build, 3 coordinates, 240 keep rows, a loaded 12-thread computer, medians of 5 to 21 runs):
+10300 rows, 59 to 109 ms with one worker and 17 to 33 ms with four; 1300 rows, 9 to 17 ms and 3 to 6 ms.
 
 `corner_removal_candidates` examines every `2^dimension` orientation by default.
 `CornerSearch::Away` explicitly selects one direction away from the keep centroid.

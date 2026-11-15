@@ -13,6 +13,7 @@ from designoptrs import (
     CandidateRegion, ComponentLayout, DesignBox, DesignEvaluation,
     component_phase_iterations, component_sso_defaults, estimate_region_measure,
     initialize_component_regions, optimize_components, sample_individual_feasible, sample_region,
+    trim_components,
 )
 
 from designoptrs import (
@@ -99,6 +100,32 @@ class ComponentRegionBehavior(unittest.TestCase):
             sample_region(region, cast(int, True))
         with self.assertRaises(TypeError):
             ComponentLayout([[cast(int, True)]], 1)
+
+    def test_hull_trial_workers_keep_the_serial_trim(self) -> None:
+        """Three workers for hull trials give the trim of one worker, and zero workers raise ValueError.
+
+        Protects `ComponentTrimmingOptions.workers` against changed regions, counts, or statuses.
+        """
+        layout = ComponentLayout([[0, 1], [2, 3]], 4)
+        domain = DesignBox(np.zeros(4), np.ones(4))
+        regions = initialize_component_regions(domain, domain, layout, ["convex-hull", "convex-hull"])
+        rows = np.arange(60)
+        samples = np.column_stack([((rows * (7 + 2 * j) + 3 * j) % 61) / 61.0 for j in range(4)])
+        first = (samples[:, 0] - 0.5) ** 2 + (samples[:, 1] - 0.5) ** 2 - 0.12
+        second = (samples[:, 2] - 0.5) ** 2 + (samples[:, 3] - 0.5) ** 2 - 0.12
+        score = np.maximum(first, second)
+        acceptable = score <= 0.0
+        useful = np.ones(rows.size, dtype=bool)
+        serial = trim_components(regions, layout, samples, acceptable, useful, score, seed=3)
+        parallel = trim_components(regions, layout, samples, acceptable, useful, score,
+                                   options={"workers": 3}, seed=3)
+        np.testing.assert_array_equal(serial["is_inside"], parallel["is_inside"])
+        for name in ("measure", "retained_viable", "residual_exclusions", "passes_completed",
+                     "candidates_evaluated", "search_complete", "status", "unavailable_trials",
+                     "shortcut_trials", "rank_deficient_trials"):
+            self.assertEqual(serial[name], parallel[name])
+        with self.assertRaises(ValueError):
+            trim_components(regions, layout, samples, acceptable, useful, score, options={"workers": 0})
 
     def test_layout_preserves_local_order_and_phase_counts_use_native_resolution(self) -> None:
         """A complete reordered layout samples full rows; omitted phase counts resolve to 20 and 20."""

@@ -84,6 +84,13 @@ Shape and padding rows are auxiliary geometric evidence. They do not become mode
 
 Options are partial overrides. Use total=False for their TypedDict declarations.
 Defaults dictionaries contain every option. Results contain every listed field, with explicit None where annotated.
+The exception is `workers`, a positive thread count for native work. It is an input only: defaults and results omit it,
+because no result depends on it. `PlanarTrimmingOptions.workers` (default 1) builds the planar proposals of one target
+on that many threads, one normal per work item. A target with fewer than 8192 row-normal pairs stays serial.
+`ComponentTrimmingOptions.workers` (default 1) runs the hull trials of one target in component trimming and leanness
+on that many threads. It applies to convex hulls without a `cut_ranker` and without `fast_trial_membership`.
+The worker threads never call Python. Proposals, cuts, masks, regions, counts, statuses, and errors are the same
+for every count; only elapsed times change.
 CountSchedule input also accepts an integer or a repeat-last integer sequence.
 Its effective output is `{"fixed": int}` or `{"values": list[int]}`.
 
@@ -177,6 +184,7 @@ class PlanarTrimmingOptions(TypedDict, total=False):
     normalize_variables: bool
     tolerance: float | None
     maximum_candidates: int | None
+    workers: int
 
 class CornerTrimmingOptions(TypedDict, total=False):
     corners_to_test: Literal["all", "away"]
@@ -206,6 +214,7 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     geometry_work: GeometryWorkPolicy
     measure: MeasureOptions
     retain_diagnostics: bool
+    workers: int
 
 class ComponentSsoOptions(TypedDict, total=False):
     sample_schedule: CountSchedule | None

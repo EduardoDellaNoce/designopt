@@ -5,9 +5,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::{BoxMeasure, BoxOrdering, TrimOptions, TrimResult, TrimmingOrderMode, TrimmingPasses};
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use rand::{Rng, seq::SliceRandom};
+use std::sync::Mutex;
 
 /// Return the product of interval lengths times a finite useful fraction in `[0, 1]`.
 ///
@@ -250,6 +252,7 @@ fn counted_statistics(
 }
 
 /// One face move that can remove a target row: the new bound and the rows that the moved box keeps.
+#[derive(Clone)]
 struct FaceMove {
     /// New coordinate of the moved face.
     bound: f64,
@@ -336,6 +339,7 @@ fn face_moves(
 /// A state is the current box, the rows inside it, and the target row. Its face moves and their counts follow from
 /// the inside rows and the target (`face_moves`). The ranking statistics of a face follow from the moved box and
 /// those counts. The anchor only decides which faces a pass may select.
+#[derive(Clone)]
 struct StateFaces {
     /// One `[lower face, upper face]` pair per dimension, from `face_moves`.
     moves: Vec<[FaceMove; 2]>,
@@ -362,6 +366,26 @@ struct StateKey {
     target: usize,
 }
 
+impl StateKey {
+    /// Return the key of the state `(inside, current, target)`.
+    fn new(inside: &[bool], current: &DesignBox, target: usize) -> Self {
+        let mut flags = vec![0u64; inside.len().div_ceil(64)];
+        for (i, &flag) in inside.iter().enumerate() {
+            flags[i / 64] |= u64::from(flag) << (i % 64);
+        }
+        Self {
+            inside: flags,
+            bounds: current
+                .lower()
+                .iter()
+                .chain(current.upper())
+                .map(|value| value.to_bits())
+                .collect(),
+            target,
+        }
+    }
+}
+
 /// Bounded store of the face data of the trimming states of one trim call.
 ///
 /// Anchored passes resume where their unanchored pass removed the anchor. Anchors that leave at the same step start
@@ -374,6 +398,8 @@ struct StateKey {
 ///
 /// The store keeps states until its estimated size reaches `STATE_STORE_BYTES` (32 MiB, as in DesignOptPy).
 /// It computes a later new state without keeping it. It is used only when anchored passes can run.
+/// Parallel anchored passes share one store behind a lock (`PassStore::Shared`). Which states it keeps then
+/// depends on the thread schedule, so the measure calls can differ, but the results cannot.
 struct StateStore {
     /// Whether states are kept. False when at most one pass per order can run.
     enabled: bool,
@@ -411,24 +437,16 @@ impl StateStore {
         if !self.enabled {
             return self.transient.insert(StateFaces::new(compute()));
         }
-        let mut flags = vec![0u64; inside.len().div_ceil(64)];
-        for (i, &flag) in inside.iter().enumerate() {
-            flags[i / 64] |= u64::from(flag) << (i % 64);
-        }
-        let key = StateKey {
-            inside: flags,
-            bounds: current
-                .lower()
-                .iter()
-                .chain(current.upper())
-                .map(|value| value.to_bits())
-                .collect(),
-            target,
-        };
+        let key = StateKey::new(inside, current, target);
         if self.states.contains_key(&key) {
             return self.states.get_mut(&key).expect("state is stored");
         }
         let faces = StateFaces::new(compute());
+        self.keep_new(key, faces)
+    }
+
+    /// Keep the face data of a new state while the store stays below its byte limit, else hold it as transient.
+    fn keep_new(&mut self, key: StateKey, faces: StateFaces) -> &mut StateFaces {
         let size = std::mem::size_of::<(StateKey, StateFaces)>()
             + 8 * (key.inside.len() + key.bounds.len())
             + faces.moves.len()
@@ -440,6 +458,44 @@ impl StateStore {
         self.bytes += size;
         self.states.entry(key).or_insert(faces)
     }
+
+    /// Add the face data of one state that a worker thread found: a new state, or new face statistics.
+    ///
+    /// A kept state receives the statistics that it lacks. Its existing statistics stay, because the measure
+    /// returns the same value for the same face. A new state is kept under the byte limit.
+    fn merge(&mut self, key: StateKey, faces: StateFaces) {
+        match self.states.get_mut(&key) {
+            Some(kept) => {
+                for (kept, found) in kept.statistics.iter_mut().zip(&faces.statistics) {
+                    for (kept, found) in kept.iter_mut().zip(found) {
+                        if kept.is_none() {
+                            *kept = *found;
+                        }
+                    }
+                }
+            }
+            None => {
+                self.keep_new(key, faces);
+            }
+        }
+    }
+}
+
+/// Lock the state store that the anchored worker passes share. A panic in another worker cannot leave
+/// the store invalid, because each update completes under the lock, so a poisoned lock stays usable.
+fn lock_store(store: &Mutex<StateStore>) -> std::sync::MutexGuard<'_, StateStore> {
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The state store of one greedy pass.
+enum PassStore<'a> {
+    /// The store of the serial search, used by the calling thread.
+    Serial(&'a mut StateStore),
+    /// The store that the anchored passes of Full mode share across worker threads.
+    /// A pass copies a kept state out, works on the copy, and merges its findings back.
+    Shared(&'a Mutex<StateStore>),
 }
 
 /// Return the current box with one face moved to `bound`: the lower face when `lower_face` is true, else the upper face.
@@ -500,6 +556,7 @@ fn validate_inputs(
 /// Return the best complete candidate and truthful pass-cap and residual diagnostics.
 /// Full mode examines every order with no anchor and with each initially contained viable anchor.
 /// It does not enumerate every possible cut sequence or certify unsampled feasibility.
+/// The built-in measure can be shared by threads, so `options.workers` applies (see `trim_box_with_sync_measure`).
 pub fn trim_box(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -507,7 +564,7 @@ pub fn trim_box(
     candidate: &DesignBox,
     options: &TrimOptions,
 ) -> Result<TrimResult> {
-    trim_box_with_measure(
+    trim_box_with_sync_measure(
         samples,
         viable,
         orders,
@@ -516,6 +573,20 @@ pub fn trim_box(
         &default_box_measure,
     )
 }
+
+/// Smallest work of the anchored passes of one Full-mode trim, in pass-row-coordinate products
+/// (`anchored passes * rows * coordinates`), for which `TrimOptions::workers` starts threads.
+///
+/// One anchored pass visits at most one state per excluded row, and each new state passes twice over the
+/// inside rows. Below this size the anchored passes took about one millisecond or less in a release build, so
+/// starting and joining the threads would cost about as much as they save. The size changes no result.
+pub const PARALLEL_BOX_WORK: usize = 1 << 15;
+
+/// A box measure that threads may share: the `BoxMeasure` contract with a `Sync` bound.
+///
+/// Plain functions and closures over shared immutable data satisfy it. A measure that must run on the
+/// calling thread, such as a host callback, uses `BoxMeasure` and `trim_box_with_measure` instead.
+pub type SyncBoxMeasure<'a> = dyn Fn(&DesignBox, Option<f64>) -> Result<f64> + Sync + 'a;
 
 /// Apply greedy trimming with a custom finite nonnegative measure of box and viable fraction.
 /// Supply finite samples, aligned viable flags, exclusion orders, a matching box, and trim options.
@@ -533,6 +604,9 @@ pub fn trim_box(
 /// Reconstruct the starting membership from initial membership and each sample's first exit position.
 /// An anchor retained to the end reuses the whole pass. Both reuse paths count as completed logical passes.
 /// Replay storage is kept only when an anchor can run after the unanchored orders under the pass cap.
+///
+/// This measure need not be `Sync`, so every pass runs on the calling thread.
+/// `options.workers` above one is an input error here; `trim_box_with_sync_measure` accepts it.
 pub fn trim_box_with_measure(
     samples: ArrayView2<'_, f64>,
     viable: ArrayView1<'_, bool>,
@@ -541,7 +615,85 @@ pub fn trim_box_with_measure(
     options: &TrimOptions,
     measure: &BoxMeasure<'_>,
 ) -> Result<TrimResult> {
+    greedy_box_search(samples, viable, orders, candidate, options, measure, None)
+}
+
+/// Apply the greedy trimming of `trim_box_with_measure` with a measure that threads may share.
+///
+/// Inputs and outputs are those of `trim_box_with_measure`. With `TrimmingPasses::Full` and `options.workers`
+/// above one, the anchored passes run on scoped threads after the unanchored passes, one pass per work item.
+/// The selected box, its measure, `passes_completed`, `search_complete`, and the first error are the same as
+/// those of the serial search for every worker count. Single and Reduced modes always run serially: a single
+/// pass has no anchors, and the anchor skip of Reduced mode depends on the results of earlier anchor groups.
+///
+/// Theory: in Full mode an anchored pass reads only the input rows, the initial membership, and the finished
+/// unanchored pass of its order, so the anchored passes are independent. The results are folded in the serial
+/// pass order with the same `better` rule, so an exact tie keeps the first geometry, and a pass cap truncates
+/// the ordered pass list before the threads start. The passes share one state store behind a lock. Which
+/// states it holds when a pass looks one up depends on the thread schedule, so a state can be computed twice
+/// and the measure calls can differ from those of the serial search. For a measure that meets the contract,
+/// this changes the run time only, never a result.
+pub fn trim_box_with_sync_measure(
+    samples: ArrayView2<'_, f64>,
+    viable: ArrayView1<'_, bool>,
+    orders: &[Vec<usize>],
+    candidate: &DesignBox,
+    options: &TrimOptions,
+    measure: &SyncBoxMeasure<'_>,
+) -> Result<TrimResult> {
+    greedy_box_search(
+        samples,
+        viable,
+        orders,
+        candidate,
+        options,
+        measure,
+        Some(measure),
+    )
+}
+
+/// The rows, labels, and controls that every pass of one trim call reads.
+struct BoxPassInputs<'a> {
+    samples: ArrayView2<'a, f64>,
+    viable: ArrayView1<'a, bool>,
+    /// True for every row that some order requests to exclude.
+    requested: &'a [bool],
+    /// Membership of each row in the input box.
+    initial_inside: &'a [bool],
+    candidate: &'a DesignBox,
+    slack: f64,
+}
+
+/// One finished greedy pass: its box, its inside rows, and its ranking statistics.
+/// The replay data are filled only for a recorded unanchored pass; otherwise they are empty.
+struct BoxPass {
+    current: DesignBox,
+    inside: Vec<bool>,
+    statistics: (f64, usize, usize),
+    boxes_before: Vec<DesignBox>,
+    first_exit: Vec<usize>,
+}
+
+/// Run the order/anchor search of `trim_box_with_measure` and `trim_box_with_sync_measure`.
+///
+/// `shared` is the same measure in its `Sync` form, or `None` when the caller has only the plain form.
+/// Without it, more than one worker is an input error. With it, Full mode and more than one worker run the
+/// anchored passes on scoped threads (see `trim_box_with_sync_measure`).
+fn greedy_box_search(
+    samples: ArrayView2<'_, f64>,
+    viable: ArrayView1<'_, bool>,
+    orders: &[Vec<usize>],
+    candidate: &DesignBox,
+    options: &TrimOptions,
+    measure: &BoxMeasure<'_>,
+    shared: Option<&SyncBoxMeasure<'_>>,
+) -> Result<TrimResult> {
     options.validate()?;
+    if shared.is_none() && !options.workers.is_serial() {
+        return Err(DesignOptError::InvalidInput(
+            "box trimming with more than one worker needs a measure that threads can share (trim_box_with_sync_measure)".into(),
+        ));
+    }
     validate_inputs(samples, viable, orders, candidate)?;
     let initial_inside = candidate.contains(samples)?.to_vec();
     let mut requested = vec![false; samples.nrows()];
@@ -575,7 +727,23 @@ pub fn trim_box_with_measure(
     let mut best_stats = (f64::NEG_INFINITY, 0, usize::MAX);
     let mut passes_completed = 0;
     let mut search_complete = true;
-    'anchors: for anchor in anchors {
+    let inputs = BoxPassInputs {
+        samples,
+        viable,
+        requested: &requested,
+        initial_inside: &initial_inside,
+        candidate,
+        slack: options.slack,
+    };
+    // Full mode with several workers runs only the unanchored group in this loop. The anchored passes follow below.
+    let parallel =
+        shared.filter(|_| options.passes == TrimmingPasses::Full && !options.workers.is_serial());
+    let serial_anchors = if parallel.is_some() {
+        &anchors[..1]
+    } else {
+        &anchors[..]
+    };
+    'anchors: for &anchor in serial_anchors {
         if options.passes == TrimmingPasses::Reduced && anchor.is_some_and(|index| covered[index]) {
             continue;
         }
@@ -600,138 +768,32 @@ pub fn trim_box_with_measure(
                 }
                 continue;
             }
-            let (start, mut current, mut inside) = if let Some(index) = anchor {
-                let replay = &unanchored[column];
-                let start = replay.first_exit[index];
-                // Resume before the exit cut. Rows that leave at this position are still inside.
-                let inside = initial_inside
-                    .iter()
-                    .zip(&replay.first_exit)
-                    .map(|(initial, exit)| *initial && *exit >= start)
-                    .collect();
-                (start, replay.boxes_before[start].clone(), inside)
-            } else {
-                (0, candidate.clone(), initial_inside.clone())
-            };
             let record = anchor.is_none() && keep_replay;
-            let mut boxes_before = if record {
-                Vec::with_capacity(order.len())
-            } else {
-                Vec::new()
-            };
-            let mut first_exit = if record {
-                vec![order.len(); samples.nrows()]
-            } else {
-                Vec::new()
-            };
-            for (position, remove_index) in order.iter().enumerate().skip(start) {
-                if record {
-                    boxes_before.push(current.clone());
-                }
-                if !inside[*remove_index] {
-                    continue;
-                }
-                // The face data of a state do not depend on the anchor, so a repeated state reuses them.
-                let faces = states.faces(&inside, &current, *remove_index, || {
-                    let inside_rows: Vec<usize> =
-                        (0..samples.nrows()).filter(|&i| inside[i]).collect();
-                    face_moves(
-                        samples,
-                        viable,
-                        &requested,
-                        &inside_rows,
-                        *remove_index,
-                        options.slack,
-                    )
-                });
-                // The selected face, with its dimension, its side (true for the lower face), and its new bound.
-                let mut chosen: Option<(usize, bool, f64)> = None;
-                let mut chosen_stats = (f64::NEG_INFINITY, 0, usize::MAX);
-                // This order defines deterministic ties: dimension first, then lower face before upper face.
-                for dimension in 0..faces.moves.len() {
-                    for (side, lower_face) in [(0, true), (1, false)] {
-                        let face = &faces.moves[dimension][side];
-                        let new_bound = face.bound;
-                        if anchor.is_some_and(|i| {
-                            if lower_face {
-                                samples[[i, dimension]] < new_bound
-                            } else {
-                                samples[[i, dimension]] > new_bound
-                            }
-                        }) {
-                            continue;
-                        }
-                        // The other coordinates keep the bounds of the current valid box, so only the moved
-                        // coordinate can cross its opposite bound.
-                        if (lower_face && new_bound > current.upper()[dimension])
-                            || (!lower_face && current.lower()[dimension] > new_bound)
-                        {
-                            continue;
-                        }
-                        let trial_stats = match faces.statistics[dimension][side] {
-                            Some(value) => value,
-                            None => {
-                                let value = counted_statistics(
-                                    &moved_box(&current, dimension, lower_face, new_bound)?,
-                                    face.inside,
-                                    face.viable,
-                                    face.requested,
-                                    measure,
-                                )?;
-                                faces.statistics[dimension][side] = Some(value);
-                                value
-                            }
-                        };
-                        if better(trial_stats, chosen_stats) {
-                            chosen = Some((dimension, lower_face, new_bound));
-                            chosen_stats = trial_stats;
-                        }
-                    }
-                }
-                if let Some((dimension, lower_face, new_bound)) = chosen {
-                    let bounds = moved_box(&current, dimension, lower_face, new_bound)?;
-                    // Only the selected face needs its membership mask.
-                    let mask: Vec<bool> = inside
-                        .iter()
-                        .enumerate()
-                        .map(|(i, flag)| {
-                            *flag
-                                && if lower_face {
-                                    samples[[i, dimension]] >= new_bound
-                                } else {
-                                    samples[[i, dimension]] <= new_bound
-                                }
-                        })
-                        .collect();
-                    if record {
-                        for (index, was_inside) in inside.iter().enumerate() {
-                            if *was_inside && !mask[index] {
-                                first_exit[index] = position;
-                            }
-                        }
-                    }
-                    current = bounds;
-                    inside = mask;
-                }
-            }
-            let current_stats = statistics(&current, &inside, viable, &requested, measure)?;
+            let pass = greedy_box_pass(
+                &inputs,
+                order,
+                anchor.map(|index| (index, &unanchored[column])),
+                record,
+                PassStore::Serial(&mut states),
+                measure,
+            )?;
             if record {
                 unanchored.push(UnanchoredPass {
-                    inside: inside.clone(),
-                    statistics: current_stats,
-                    boxes_before,
-                    first_exit,
+                    inside: pass.inside.clone(),
+                    statistics: pass.statistics,
+                    boxes_before: pass.boxes_before,
+                    first_exit: pass.first_exit,
                 });
             }
             if group_best
                 .as_ref()
-                .is_none_or(|(_, old)| better(current_stats, *old))
+                .is_none_or(|(_, old)| better(pass.statistics, *old))
             {
-                group_best = Some((inside.clone(), current_stats));
+                group_best = Some((pass.inside.clone(), pass.statistics));
             }
-            if better(current_stats, best_stats) {
-                best_box = current;
-                best_stats = current_stats;
+            if better(pass.statistics, best_stats) {
+                best_box = pass.current;
+                best_stats = pass.statistics;
             }
         }
         if options.passes == TrimmingPasses::Reduced {
@@ -748,6 +810,51 @@ pub fn trim_box_with_measure(
             }
         }
     }
+    if let Some(measure) = parallel
+        && search_complete
+    {
+        // The anchored passes in serial order: anchor first, then order. A pass cap keeps the passes that the
+        // serial loop would start, so the count and the completion flag are those of the serial loop.
+        let mut passes: Vec<(usize, usize)> = anchor_candidates
+            .iter()
+            .flat_map(|&anchor| (0..orders.len()).map(move |column| (anchor, column)))
+            .collect();
+        if let Some(cap) = options.maximum_passes {
+            let allowed = cap.saturating_sub(passes_completed);
+            if passes.len() > allowed {
+                passes.truncate(allowed);
+                search_complete = false;
+            }
+        }
+        passes_completed += passes.len();
+        // A small search stays on the calling thread, because starting threads would cost more than its passes.
+        let work = passes.len().saturating_mul(samples.len());
+        let workers = if work >= PARALLEL_BOX_WORK {
+            options.workers
+        } else {
+            WorkerCount::ONE
+        };
+        // The passes share the states of the unanchored passes and the states that they find themselves.
+        let shared_states = Mutex::new(states);
+        // In Full mode an anchored pass reads only the inputs and the finished unanchored pass of its order,
+        // so the passes are independent. `try_map_ordered` returns the error of the first failing pass.
+        let outcomes = try_map_ordered(workers, &passes, |_, &(anchor, column)| {
+            anchored_box_pass(
+                &inputs,
+                &orders[column],
+                anchor,
+                &unanchored[column],
+                &shared_states,
+                measure,
+            )
+        })?;
+        for pass in outcomes.into_iter().flatten() {
+            if better(pass.statistics, best_stats) {
+                best_box = pass.current;
+                best_stats = pass.statistics;
+            }
+        }
+    }
     let residual = best_box
         .contains(samples)?
         .iter()
@@ -760,6 +867,194 @@ pub fn trim_box_with_measure(
         passes_completed,
         search_complete,
         residual_exclusions: residual,
+    })
+}
+
+/// Run one anchored pass of Full mode on a worker thread.
+///
+/// Inputs: the inputs of the trim call, the order, the anchor row, the finished unanchored pass of that order,
+/// the state store that the anchored passes share, and the measure.
+/// Output: the finished pass, or `None` when the unanchored pass keeps the anchor to the end.
+/// That anchored pass equals the unanchored pass, so it cannot replace it as the best pass.
+fn anchored_box_pass(
+    inputs: &BoxPassInputs<'_>,
+    order: &[usize],
+    anchor: usize,
+    replay: &UnanchoredPass,
+    states: &Mutex<StateStore>,
+    measure: &BoxMeasure<'_>,
+) -> Result<Option<BoxPass>> {
+    if replay.inside[anchor] {
+        return Ok(None);
+    }
+    greedy_box_pass(
+        inputs,
+        order,
+        Some((anchor, replay)),
+        false,
+        PassStore::Shared(states),
+        measure,
+    )
+    .map(Some)
+}
+
+/// Run one greedy pass over `order` and return its final box, its inside rows, and its statistics.
+///
+/// Inputs: the inputs of the trim call; the order of the rows to exclude; the optional anchor row with the
+/// finished unanchored pass of this order; `record`, which keeps the replay data of an unanchored pass;
+/// the state store of this pass; and the measure.
+/// An anchored pass resumes where its unanchored pass first removes the anchor, and it never moves a face past
+/// the anchor. At each step the pass visits one requested row that is still inside, tests the lower and the
+/// upper face of each dimension, and keeps the best face by `better`. Measure errors and box errors propagate.
+fn greedy_box_pass(
+    inputs: &BoxPassInputs<'_>,
+    order: &[usize],
+    anchor: Option<(usize, &UnanchoredPass)>,
+    record: bool,
+    mut store: PassStore<'_>,
+    measure: &BoxMeasure<'_>,
+) -> Result<BoxPass> {
+    let BoxPassInputs {
+        samples,
+        viable,
+        requested,
+        initial_inside,
+        candidate,
+        slack,
+    } = *inputs;
+    let (start, mut current, mut inside) = if let Some((index, replay)) = anchor {
+        let start = replay.first_exit[index];
+        // Resume before the exit cut. Rows that leave at this position are still inside.
+        let inside = initial_inside
+            .iter()
+            .zip(&replay.first_exit)
+            .map(|(initial, exit)| *initial && *exit >= start)
+            .collect();
+        (start, replay.boxes_before[start].clone(), inside)
+    } else {
+        (0, candidate.clone(), initial_inside.to_vec())
+    };
+    let anchor = anchor.map(|(index, _)| index);
+    let mut boxes_before = if record {
+        Vec::with_capacity(order.len())
+    } else {
+        Vec::new()
+    };
+    let mut first_exit = if record {
+        vec![order.len(); samples.nrows()]
+    } else {
+        Vec::new()
+    };
+    for (position, remove_index) in order.iter().enumerate().skip(start) {
+        if record {
+            boxes_before.push(current.clone());
+        }
+        if !inside[*remove_index] {
+            continue;
+        }
+        // The face data of a state do not depend on the anchor, so a repeated state reuses them.
+        let compute = || {
+            let inside_rows: Vec<usize> = (0..samples.nrows()).filter(|&i| inside[i]).collect();
+            face_moves(
+                samples,
+                viable,
+                requested,
+                &inside_rows,
+                *remove_index,
+                slack,
+            )
+        };
+        // A shared store is not held during the face work: the pass works on a copy and merges it afterwards.
+        let mut shared_copy: Option<(StateKey, StateFaces)> = None;
+        let faces = match &mut store {
+            PassStore::Serial(states) => states.faces(&inside, &current, *remove_index, compute),
+            PassStore::Shared(states) => {
+                let key = StateKey::new(&inside, &current, *remove_index);
+                let kept = lock_store(states).states.get(&key).cloned();
+                let faces = kept.unwrap_or_else(|| StateFaces::new(compute()));
+                &mut shared_copy.insert((key, faces)).1
+            }
+        };
+        // The selected face, with its dimension, its side (true for the lower face), and its new bound.
+        let mut chosen: Option<(usize, bool, f64)> = None;
+        let mut chosen_stats = (f64::NEG_INFINITY, 0, usize::MAX);
+        // This order defines deterministic ties: dimension first, then lower face before upper face.
+        for dimension in 0..faces.moves.len() {
+            for (side, lower_face) in [(0, true), (1, false)] {
+                let face = &faces.moves[dimension][side];
+                let new_bound = face.bound;
+                if anchor.is_some_and(|i| {
+                    if lower_face {
+                        samples[[i, dimension]] < new_bound
+                    } else {
+                        samples[[i, dimension]] > new_bound
+                    }
+                }) {
+                    continue;
+                }
+                // The other coordinates keep the bounds of the current valid box, so only the moved
+                // coordinate can cross its opposite bound.
+                if (lower_face && new_bound > current.upper()[dimension])
+                    || (!lower_face && current.lower()[dimension] > new_bound)
+                {
+                    continue;
+                }
+                let trial_stats = match faces.statistics[dimension][side] {
+                    Some(value) => value,
+                    None => {
+                        let value = counted_statistics(
+                            &moved_box(&current, dimension, lower_face, new_bound)?,
+                            face.inside,
+                            face.viable,
+                            face.requested,
+                            measure,
+                        )?;
+                        faces.statistics[dimension][side] = Some(value);
+                        value
+                    }
+                };
+                if better(trial_stats, chosen_stats) {
+                    chosen = Some((dimension, lower_face, new_bound));
+                    chosen_stats = trial_stats;
+                }
+            }
+        }
+        if let (PassStore::Shared(states), Some((key, faces))) = (&store, shared_copy) {
+            lock_store(states).merge(key, faces);
+        }
+        if let Some((dimension, lower_face, new_bound)) = chosen {
+            let bounds = moved_box(&current, dimension, lower_face, new_bound)?;
+            // Only the selected face needs its membership mask.
+            let mask: Vec<bool> = inside
+                .iter()
+                .enumerate()
+                .map(|(i, flag)| {
+                    *flag
+                        && if lower_face {
+                            samples[[i, dimension]] >= new_bound
+                        } else {
+                            samples[[i, dimension]] <= new_bound
+                        }
+                })
+                .collect();
+            if record {
+                for (index, was_inside) in inside.iter().enumerate() {
+                    if *was_inside && !mask[index] {
+                        first_exit[index] = position;
+                    }
+                }
+            }
+            current = bounds;
+            inside = mask;
+        }
+    }
+    let statistics = statistics(&current, &inside, viable, requested, measure)?;
+    Ok(BoxPass {
+        current,
+        inside,
+        statistics,
+        boxes_before,
+        first_exit,
     })
 }
 

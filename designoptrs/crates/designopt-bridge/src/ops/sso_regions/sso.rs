@@ -55,6 +55,10 @@ fn trim_options(dictionary: Option<&Value>) -> BridgeResult<TrimOptions> {
                     options.passes = TrimmingPasses::from_name(choice)
                         .ok_or_else(|| invalid_choice("passes", choice))?;
                 }
+                "workers" => {
+                    options.workers = designopt_core::parallel::WorkerCount::new(read(value)?)
+                        .ok_or_else(|| BridgeError::invalid("trimming workers must be positive"))?
+                }
                 _ => {
                     return Err(BridgeError::invalid(format!(
                         "unknown trimming option: {name}"

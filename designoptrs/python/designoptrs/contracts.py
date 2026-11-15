@@ -23,6 +23,7 @@ class TrimOptions(TypedDict, total=False):
     slack: float
     passes: Literal['full', 'single', 'reduced']
     maximum_passes: int | None
+    workers: int
 
 class DeficitScoringOptions(TypedDict, total=False):
     """Select separate native ranking policies without changing deficit-based labels."""
@@ -2367,6 +2368,7 @@ class PlanarTrimmingOptions(TypedDict, total=False):
     normalize_variables: bool
     tolerance: float | None
     maximum_candidates: int | None
+    workers: int
 
 class CornerTrimmingOptions(TypedDict, total=False):
     """Describe checked native fields for CornerTrimmingOptions."""
@@ -2400,6 +2402,7 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     geometry_work: GeometryWorkPolicy
     measure: MeasureOptions
     retain_diagnostics: bool
+    workers: int
 
 class ComponentSsoOptions(TypedDict, total=False):
     """Describe checked native fields for ComponentSsoOptions."""

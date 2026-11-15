@@ -8,7 +8,8 @@ import numpy as np
 from designoptrs import (
     BoxIteration, BoxOptimizationResult, DesignBox, DesignEvaluation,
     PointIteration, PointOptimizationResult, box_sso_defaults, limited_memory_bfgs,
-    measure_to_deficit, optimize_box, sample_box, score_deficits, trim_box,
+    measure_to_deficit, optimize_box, region_trimming_candidates, sample_box, score_deficits,
+    trim_box,
 )
 from designoptrs.contracts import FloatArray
 
@@ -155,6 +156,44 @@ class NativeWorkflowBehavior(unittest.TestCase):
         self.assertEqual(result["residual_exclusions"], 1)
         self.assertTrue(result["search_complete"])
         self.assertTrue(result["candidate_box"].contains([[0.0]])[0])
+
+    def test_trimming_workers_keep_the_serial_results(self) -> None:
+        """Three native workers give the box trim and the planar proposals of one worker.
+
+        Protects the `workers` options of `trim_box` and of planar proposals against changed results,
+        a zero count, and a Python measure callback that would have to run on a worker thread.
+        """
+        rows = np.arange(300)
+        samples = np.column_stack([((rows * (11 + 4 * j) + 3 * j) % 307) / 307.0 for j in range(3)])
+        viable = rows % 3 != 0
+        rejected = [int(row) for row in rows[:120] if not viable[row]]
+        orders = [rejected, rejected[::-1]]
+        bounds = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+        serial = trim_box(samples[:120], viable[:120], orders, bounds, options={"passes": "full"})
+        parallel = trim_box(samples[:120], viable[:120], orders, bounds,
+                            options={"passes": "full", "workers": 3})
+        np.testing.assert_array_equal(serial["candidate_box"].lower, parallel["candidate_box"].lower)
+        np.testing.assert_array_equal(serial["candidate_box"].upper, parallel["candidate_box"].upper)
+        for name in ("measure", "passes_completed", "search_complete", "residual_exclusions"):
+            self.assertEqual(serial[name], parallel[name])
+        keep = (rows != 0) & (rows % 7 != 0)
+        one = region_trimming_candidates(samples, 0, keep)
+        three = region_trimming_candidates(samples, 0, keep, options={"workers": 3})
+        self.assertEqual(len(one), len(three))
+        for first, second in zip(one, three, strict=True):
+            np.testing.assert_array_equal(first["removal"], second["removal"])
+            for field in ("anchor", "inward_normal", "normalization"):
+                np.testing.assert_array_equal(first["cut"]["planar"][field], second["cut"]["planar"][field])
+        with self.assertRaises(ValueError):
+            trim_box(samples[:120], viable[:120], orders, bounds, options={"workers": 0})
+
+        def evaluator(designs: FloatArray) -> DesignEvaluation:
+            """Return one satisfied performance requirement per design."""
+            return DesignEvaluation(np.full((designs.shape[0], 1), -1.0))
+
+        with self.assertRaises(ValueError):
+            optimize_box(evaluator, DesignBox([-0.25], [0.25]), DesignBox([-1.0], [1.0]),
+                         measure=lambda box, fraction: 1.0, options={"trimming": {"workers": 3}})
 
     def test_python_callback_exceptions_keep_the_original_exception(self) -> None:
         """All scalar, derivative, evaluator, measure, and progress failures retain identity."""

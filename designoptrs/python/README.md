@@ -180,6 +180,10 @@ Each item in `orders` is one sequence of zero-based sample row indices to exclud
 The result reports pass counts, search completeness, and remaining requested exclusions.
 Inclusive faces can retain an excluded sample coincident with viable evidence.
 These residual exclusions remain visible even when the configured search is complete.
+The trimming option `workers` (default 1) runs the anchored passes of `passes="full"` on that many native threads.
+The box, its measure, the pass count, and the completion flag are the same for every count.
+More than one worker needs the native measure: `optimize_box` with a `measure` callback raises `ValueError`,
+because a Python callback runs only on the calling thread. Results and defaults do not list `workers`.
 See [native box optimization](../crates/designopt-sso/README.md) for algorithm details and option domains.
 
 ## Point optimization

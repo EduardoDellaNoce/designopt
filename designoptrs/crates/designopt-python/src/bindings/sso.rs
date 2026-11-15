@@ -85,6 +85,13 @@ fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions>
                     options.passes = TrimmingPasses::from_name(&choice)
                         .ok_or_else(|| invalid_choice("passes", &choice))?;
                 }
+                "workers" => {
+                    let count: usize = super::scalars::checked_extract(&value)?;
+                    options.workers = designopt_core::parallel::WorkerCount::new(count)
+                        .ok_or_else(|| {
+                            PyValueError::new_err("trimming workers must be positive")
+                        })?;
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown trimming option: {name}"

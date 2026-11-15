@@ -15,7 +15,7 @@ use crate::{
 use designopt_core::DesignBox;
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
 use serde::Serialize;
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 /// Hull fit, membership, and growth choices. Fitting retains the native incremental hull algorithm.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -676,9 +676,9 @@ impl ConvexHullRegion {
         Ok(PreparedHullTrials {
             region: self,
             samples,
-            update: OnceCell::new(),
-            guard: OnceCell::new(),
-            single_fit: OnceCell::new(),
+            update: OnceLock::new(),
+            guard: OnceLock::new(),
+            single_fit: OnceLock::new(),
         })
     }
     /// Return whether the update `refit(samples, retained)` is rank-deficient.
@@ -773,16 +773,20 @@ fn prior_inside_rows_occur(
 /// depend only on the coordinates, so one sort serves every label vector. The latest label still wins at equal
 /// rows, because each trial selects its own labels at the stored positions. This saves, per trial after the
 /// first, the copy of the prior rows and an `O((P + S) log(P + S))` sort with two row views per comparison.
+///
+/// Each part is set once behind a `OnceLock`, so threads can share the value and run trials of one step at the
+/// same time (see `SharedHullTrials`). The first thread that needs a part prepares it, and the others wait for it.
+/// The parts depend only on the hull and the rows, so the preparing thread does not change any result.
 pub(crate) struct PreparedHullTrials<'a> {
     region: &'a ConvexHullRegion,
     samples: ArrayView2<'a, f64>,
     /// Parts of the full update, or None when `refit_prior` failed.
-    update: OnceCell<Option<PreparedUpdate>>,
+    update: OnceLock<Option<PreparedUpdate>>,
     /// Parts of the guarded shortcut, or None when the domain test failed.
-    guard: OnceCell<Option<PreparedGuard>>,
+    guard: OnceLock<Option<PreparedGuard>>,
     /// Parts of the single-fit shortcut, or None when `refit_prior` failed.
     /// They are prepared only when a guard fails, as `trial_membership` reaches these steps only then.
-    single_fit: OnceCell<Option<PreparedSingleFit>>,
+    single_fit: OnceLock<Option<PreparedSingleFit>>,
 }
 
 /// Label-independent parts of the full update `refit`.
@@ -886,6 +890,11 @@ impl PreparedHullTrials<'_> {
     /// Return the hull of these trials.
     pub(crate) fn region(&self) -> &ConvexHullRegion {
         self.region
+    }
+
+    /// Return the number of trial rows.
+    pub(crate) fn rows(&self) -> usize {
+        self.samples.nrows()
     }
 
     /// Return `ConvexHullRegion::refit(samples, retained, policy)` for the prepared rows.

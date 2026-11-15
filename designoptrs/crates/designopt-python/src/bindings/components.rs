@@ -176,6 +176,13 @@ pub(super) fn planar_options(
                 "normalize_variables" => options.normalize_variables = checked_extract(&value)?,
                 "tolerance" => options.tolerance = checked_extract(&value)?,
                 "maximum_candidates" => options.maximum_candidates = checked_extract(&value)?,
+                "workers" => {
+                    let count: usize = checked_extract(&value)?;
+                    options.workers = designopt_core::parallel::WorkerCount::new(count)
+                        .ok_or_else(|| {
+                            PyValueError::new_err("planar_options workers must be positive")
+                        })?;
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown planar_options option: {name}"
@@ -260,6 +267,13 @@ pub(super) fn trimming_options(
                 }
                 "measure" => options.measure = measure_options(Some(value.cast::<PyDict>()?))?,
                 "retain_diagnostics" => options.retain_diagnostics = checked_extract(&value)?,
+                "workers" => {
+                    let count: usize = checked_extract(&value)?;
+                    options.workers = designopt_core::parallel::WorkerCount::new(count)
+                        .ok_or_else(|| {
+                            PyValueError::new_err("trimming_options workers must be positive")
+                        })?;
+                }
                 _ => {
                     return Err(PyValueError::new_err(format!(
                         "unknown trimming_options option: {name}"
