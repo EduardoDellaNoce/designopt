@@ -469,6 +469,15 @@ No complete path infers geometry from sampled volume equality.
 `maximum_linear_programs` defaults to `None` and counts the complete requested convex comparison.
 A source vertex that is also an exact target vertex has distance zero and solves no program, so `linear_programs`
 can stay below `planned_linear_programs`.
+A source vertex inside a box or planar target also solves no program when it keeps a margin of `rho` inside every
+target bound and half-space: `a.s + rho * |a|_1 <= b` for each row `a.x <= b`. Here `rho` is the largest coordinate
+change that the decimal rounding made to the target vertices, measured exactly. The rounding moves the hull of the
+target vertices by at most `rho` in the maximum norm, so such a vertex lies in the rounded hull and its distance is
+exactly zero. A fitted hull target keeps every program, because its facets are rounded planes and not the exact
+half-spaces of its vertices. `maximum_linear_programs` still caps the planned count before any solve.
+Tradeoff: a skipped vertex reports zero where its program reported a value at solver-noise level, so `change` can be
+slightly smaller, and a comparison whose skipped program would have hit its pivot cap or lacked a certificate can now
+complete.
 A planar region keeps the exact vertices of its last comparison, keyed by its envelope and cuts. A clone with the same
 key reuses them, runs the work checks again, and adds the stored cell count to `geometry_cells`.
 A corner region keeps the canonical faces of its last comparison in the same way, keyed bit for bit by its domain,

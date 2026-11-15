@@ -71,29 +71,109 @@ fn reject_membership_tolerance(region: &Region) -> RegionResult<()> {
 }
 
 /// Round reconstructed vertices only after exact model-conversion qualification. Keep exact rational rounded coordinates.
-fn rounded_vertices(vertices: ConvexVertices, digits: u32) -> RegionResult<ConvexVertices> {
+///
+/// Inputs: exact vertices and the decimal precision `digits`. Output: the rounded vertices, sorted and unique, and
+/// their rounding radius `rho`. The radius is the largest coordinate change `|rounded - exact|` over every vertex and
+/// coordinate, measured in exact arithmetic and then raised to the next binary64 value. It is None when no binary64
+/// value bounds it. The measurement covers the binary64 projection and the decimal rounding arithmetic together,
+/// so `rho` needs no separate error analysis. `proven_interior` uses it.
+fn rounded_vertices(
+    vertices: ConvexVertices,
+    digits: u32,
+) -> RegionResult<(ConvexVertices, Option<BigRational>)> {
     let scale = 10.0_f64.powi(digits as i32);
-    let rows = vertices
-        .points
-        .rows()
-        .into_iter()
-        .map(|row| {
-            row.iter()
-                .map(|value| exact_float((value * scale).round_ties_even() / scale))
-                .collect()
-        })
-        .collect();
-    ConvexVertices::new(rows, vertices.points.ncols())
+    let mut largest_change = exact_float(0.0);
+    let mut rows = Vec::with_capacity(vertices.nrows());
+    for (row, exact) in vertices.points.rows().into_iter().zip(&vertices.nominal) {
+        let rounded: Vec<BigRational> = row
+            .iter()
+            .map(|value| exact_float((value * scale).round_ties_even() / scale))
+            .collect();
+        for (value, exact) in rounded.iter().zip(exact) {
+            let change = (value - exact).abs();
+            if change > largest_change {
+                largest_change = change;
+            }
+        }
+        rows.push(rounded);
+    }
+    let rounded = ConvexVertices::new(rows, vertices.points.ncols())?;
+    Ok((rounded, binary_upper_bound(&largest_change)))
+}
+
+/// Return the smallest binary64 value at or above a nonnegative exact value, as an exact rational.
+///
+/// The conversion rounds to nearest, so one step up suffices. A short binary64 radius keeps the rational numbers
+/// of the interior test short. Return None for a value outside the finite binary64 range.
+fn binary_upper_bound(value: &BigRational) -> Option<BigRational> {
+    let mut bound = value.to_f64().filter(|bound| bound.is_finite())?;
+    if exact_float(bound) < *value {
+        bound = bound.next_up();
+    }
+    (bound.is_finite() && exact_float(bound) >= *value).then(|| exact_float(bound))
+}
+
+/// Return the exact polytope of the points whose distance to the rounded vertices of `region` is proven zero.
+///
+/// Inputs: the target region, its exact polytope `P` (`ConvexPolytope::nominal`), and the rounding radius `rho` of
+/// its vertices from `rounded_vertices`. Output: the inner polytope `P_rho`, or None when no proof applies.
+///
+/// Behavior: `P_rho` holds the points `s` whose box `B(s, rho) = {x : |x - s|_inf <= rho}` lies in `P`.
+/// Each coordinate bound moves inward by `rho`, and each half-space `a.x <= b` becomes `a.x <= b - rho * |a|_1`.
+/// These are the exact conditions, because the largest value of `a.x` over the box is `a.s + rho * |a|_1`.
+/// A source vertex inside `P_rho` needs no distance program. All tests use exact rational arithmetic.
+///
+/// Theory (a Hausdorff margin): let `T` be the exact vertices of `P`, so `P = hull(T)`, and let `T_r` be the
+/// rounded vertices, with `|t_r - t|_inf <= rho` for each vertex `t`. Take `s` in `P_rho` and assume that `s` is not
+/// in `hull(T_r)`. A separating direction `c` then gives `c.s > max c.t_r`. Each `c.t_r >= c.t - rho * |c|_1`, so
+/// `c.s > h(c) - rho * |c|_1`, where `h(c) = max c.t` is the support function of `P`. The point
+/// `y = s + rho * sign(c)` lies in `B(s, rho)` and has `c.y = c.s + rho * |c|_1 > h(c)`, so `y` is outside `P`.
+/// This contradicts `B(s, rho)` in `P`. Hence `s` lies in `hull(T_r)`, and its distance is exactly zero.
+/// In short: the rounding moves the hull boundary by at most `rho` in the maximum norm, so a point that keeps
+/// a margin of `rho` from every face of `P` stays inside the hull of the rounded vertices.
+///
+/// Limits: the proof needs `P = hull(T)`. That holds for boxes, pending hulls, and planar regions, because their
+/// vertices are the exact vertices of their exact half-spaces. A fitted hull keeps its sample vertices, and its
+/// facets are rounded planes, so it returns None and every source vertex keeps its program. A target with a fixed
+/// coordinate has an empty `P_rho` when `rho > 0`, so no source vertex skips its program.
+fn proven_interior(
+    region: &Region,
+    polytope: &ConvexPolytope,
+    radius: Option<&BigRational>,
+) -> Option<ExactPolytope> {
+    if matches!(region, Region::ConvexHull(hull) if hull.is_fitted()) {
+        return None;
+    }
+    let radius = radius?;
+    let exact = &polytope.nominal;
+    Some(ExactPolytope {
+        lower: exact.lower.iter().map(|value| value + radius).collect(),
+        upper: exact.upper.iter().map(|value| value - radius).collect(),
+        normals: exact.normals.clone(),
+        offsets: exact
+            .normals
+            .iter()
+            .zip(&exact.offsets)
+            .map(|(normal, offset)| {
+                let length: BigRational = normal.iter().map(|value| value.abs()).sum();
+                offset - length * radius
+            })
+            .collect(),
+    })
 }
 
 /// Calculate directed L-infinity distance between rounded convex vertex descriptions using barycentric linear programs.
 /// Nonnegative weights sum to one. Reconstruct the selected point with rational arithmetic before reporting separation.
 /// This preserves small nonzero residuals that a tolerant linear-program objective can round to zero.
-/// A source vertex that equals an exact target vertex has distance exactly zero and gets no program.
+///
+/// Two exact tests give a source vertex distance exactly zero without a program. It can equal an exact target
+/// vertex. Or it can lie in `interior`, the proven interior of the target from `proven_interior`; None disables
+/// this test. A skipped vertex reports zero, where its program would report zero up to the rounding of its weights.
 /// `work.solves` counts the programs that ran.
 fn directed_vertex_distance(
     source: &ConvexVertices,
     target: &ConvexVertices,
+    interior: Option<&ExactPolytope>,
     policy: &GeometryWorkPolicy,
     work: &mut ComparisonWork,
 ) -> RegionResult<f64> {
@@ -148,6 +228,10 @@ fn directed_vertex_distance(
         // exactly zero and it needs no program. Both exact row lists are sorted, so a binary search finds it.
         // A program would report the same zero up to the rounding of its weights.
         if target.nominal.binary_search(&source.nominal[index]).is_ok() {
+            continue;
+        }
+        // A source vertex in the proven interior lies in the target hull too (see `proven_interior`).
+        if interior.is_some_and(|interior| exact_model_inside(interior, &source.nominal[index])) {
             continue;
         }
         for j in 0..dimension {
@@ -275,8 +359,9 @@ pub struct GeometryComparisonEvidence {
     /// Planned convex-distance solves, one per source vertex in each direction, including both directions when symmetric.
     /// `maximum_linear_programs` caps this planned count before any solve.
     pub planned_linear_programs: usize,
-    /// Actual solver calls, including an unsuccessful last call. A source vertex that is also an exact target vertex
-    /// has distance zero and needs no call, so this count can be below the planned count.
+    /// Actual solver calls, including an unsuccessful last call. A source vertex that is also an exact target vertex,
+    /// or that keeps the rounding margin inside every half-space of a box or planar target, has distance zero and
+    /// needs no call, so this count can be below the planned count.
     pub linear_programs: usize,
     /// Actual completed simplex pivots.
     pub linear_program_iterations: usize,
@@ -465,15 +550,19 @@ pub fn geometry_is_subset(
             if target.nrows() == 0 {
                 return Ok(false);
             }
-            let source = rounded_vertices(source, policy.precision_digits)?;
-            let target = rounded_vertices(target, policy.precision_digits)?;
+            let (source, _) = rounded_vertices(source, policy.precision_digits)?;
+            let (target, target_radius) = rounded_vertices(target, policy.precision_digits)?;
             work.planned = source.nrows();
             check_work(
                 work.planned,
                 policy.maximum_linear_programs,
                 "convex containment linear programs",
             )?;
-            Ok(directed_vertex_distance(&source, &target, policy, &mut work)? <= LP_TOLERANCE)
+            let interior = proven_interior(container, &second, target_radius.as_ref());
+            Ok(
+                directed_vertex_distance(&source, &target, interior.as_ref(), policy, &mut work)?
+                    <= LP_TOLERANCE,
+            )
         }
     }
 }
@@ -537,8 +626,8 @@ fn change_impl(
                     GeometryMetric::EmptySetConvention,
                 ));
             }
-            let source = rounded_vertices(source, policy.precision_digits)?;
-            let target = rounded_vertices(target, policy.precision_digits)?;
+            let (source, source_radius) = rounded_vertices(source, policy.precision_digits)?;
+            let (target, target_radius) = rounded_vertices(target, policy.precision_digits)?;
             work.planned = source.nrows().checked_add(target.nrows()).ok_or_else(|| {
                 unavailable(GeometryStatus::WorkLimit, "convex solve count overflowed")
             })?;
@@ -547,8 +636,12 @@ fn change_impl(
                 policy.maximum_linear_programs,
                 "symmetric convex linear programs",
             )?;
-            let forward = directed_vertex_distance(&source, &target, policy, work)?;
-            let reverse = directed_vertex_distance(&target, &source, policy, work)?;
+            let inside_current = proven_interior(current, &second, target_radius.as_ref());
+            let inside_prior = proven_interior(prior, &first, source_radius.as_ref());
+            let forward =
+                directed_vertex_distance(&source, &target, inside_current.as_ref(), policy, work)?;
+            let reverse =
+                directed_vertex_distance(&target, &source, inside_prior.as_ref(), policy, work)?;
             Ok((forward.max(reverse), GeometryMetric::ConvexHausdorff))
         }
     }

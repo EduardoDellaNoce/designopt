@@ -20,7 +20,7 @@
 //! and the original scalar norm. Public pairwise values do not change here.
 
 use super::{
-    DistanceMetric, DistanceWorkspace, PreparedDistanceMetric, domain_standardized_sum,
+    CosineRows, DistanceMetric, DistanceWorkspace, PreparedDistanceMetric, domain_standardized_sum,
     domain_unscaled_sum, pairwise_distances, pairwise_distances_stable, whole_input_norm_domain,
 };
 use crate::Result;
@@ -189,47 +189,126 @@ impl<'a> DecisionDistances<'a> {
 /// Repeated one-column decisions from every row of a fixed point group to one of its own rows.
 ///
 /// Greedy selection compares all rows with each newly chosen row. Construct this once for the group.
-/// Each `fill` then gives the same estimates, margin, and refinements as
+/// Each `fill` then gives the same estimates, margin, refinements, and errors as
 /// `DecisionDistances::new(points, chosen_row, metric)`, so selections and distances do not change.
-/// For ordinary norms, the whole-group range proof runs once, not once per chosen row.
-/// The proof for the group also covers each of its rows. The estimates are written into one reused buffer.
-/// Other metrics or inputs outside the proven range keep a new `DecisionDistances` for each chosen row.
+///
+/// Behavior: `new` checks the range of the whole group once and selects one kernel (see `ColumnKernel`).
+/// Each `fill` writes the estimates of one chosen row into one reused buffer. A metric or an input outside
+/// every proven range keeps a new `DecisionDistances` for each chosen row.
+///
+/// Theory: `DecisionDistances::new` checks the range of both point groups before it selects its kernel.
+/// Here the second group is one row of the first group, so the check of the first group decides every step.
+/// This removes the repeated range scans, the matrix allocation, and the padded four-lane matrix kernels
+/// from each step. Each kernel keeps the arithmetic order of its matrix kernel, so every estimate keeps its bits.
 pub(crate) struct ColumnDecisions<'a> {
     points: ArrayView2<'a, f64>,
     metric: &'a PreparedDistanceMetric,
-    standard_deviations: Option<Vec<f64>>,
-    domain_norm: bool,
+    kernel: ColumnKernel,
     values: Vec<f64>,
     chosen: usize,
     general: Option<DecisionDistances<'a>>,
 }
 
+/// The one-column kernel that `ColumnDecisions::new` selects once for its point group.
+enum ColumnKernel {
+    /// Euclidean, squared Euclidean, or standardized Euclidean in the whole-input norm domain.
+    /// Guarded estimates of `pairwise_distances`; competitive rows get the scalar distance.
+    Norm {
+        standard_deviations: Option<Vec<f64>>,
+    },
+    /// City-block (Manhattan) or Chebyshev in the bounded coordinate domain of the matrix kernels.
+    /// Exact scalar values, as in the exact matrix kernel. `largest` selects Chebyshev.
+    Absolute { largest: bool },
+    /// Cosine or correlation in the bounded coordinate domain, with no zero or constant row.
+    /// The rows are scaled and their norms computed once. Exact scalar values, as in the exact matrix kernel.
+    Angular { rows: CosineRows },
+    /// Mahalanobis in the bounded coordinate and factor domain. Guarded difference-first estimates.
+    /// `coefficients` holds the factor columns one after the other, and `starts` the first nonzero row of each.
+    Mahalanobis {
+        coefficients: Vec<f64>,
+        starts: Vec<usize>,
+    },
+    /// Any other metric or input: a new `DecisionDistances` for each chosen row.
+    General,
+}
+
 impl<'a> ColumnDecisions<'a> {
     /// Prepare decisions for finite rows that match the prepared metric width.
     /// The rows must already be validated as finite with this metric's dimension.
+    ///
+    /// The kernel conditions are those of `DecisionDistances::new` for the pair (group, one row of the group).
+    /// The ordinary norms need the whole-input norm domain. The other matrix kernels need a width in
+    /// `1..=1024` and bounded coordinates, and Mahalanobis also needs a bounded factor. An angular group with a
+    /// zero or constant row keeps the general path, which reports the error of its first failing pair.
     pub(crate) fn new(points: ArrayView2<'a, f64>, metric: &'a PreparedDistanceMetric) -> Self {
-        let domain_norm = metric.dimension > 0
+        let empty = points.slice_axis(Axis(0), Slice::from(0..0));
+        let shaped = metric.dimension > 0
             && points.ncols() == metric.dimension
-            && points.is_standard_layout()
-            && matches!(
-                metric.metric,
-                DistanceMetric::Euclidean
-                    | DistanceMetric::SquaredEuclidean
-                    | DistanceMetric::StandardizedEuclidean { .. }
-            )
-            && whole_input_norm_domain(
-                points,
-                points.slice_axis(Axis(0), Slice::from(0..0)),
-                metric,
-            );
+            && points.is_standard_layout();
+        let bounded = shaped
+            && metric.dimension <= 1024
+            && points.nrows() > 0
+            && super::matrices::bounded_coordinates(points, empty);
+        let kernel = match &metric.metric {
+            DistanceMetric::Euclidean
+            | DistanceMetric::SquaredEuclidean
+            | DistanceMetric::StandardizedEuclidean { .. }
+                if shaped && whole_input_norm_domain(points, empty, metric) =>
+            {
+                ColumnKernel::Norm {
+                    standard_deviations: metric
+                        .standard_deviations
+                        .as_ref()
+                        .map(|scales| scales.to_vec()),
+                }
+            }
+            DistanceMetric::Manhattan | DistanceMetric::Chebyshev if bounded => {
+                ColumnKernel::Absolute {
+                    largest: matches!(metric.metric, DistanceMetric::Chebyshev),
+                }
+            }
+            DistanceMetric::Cosine | DistanceMetric::Correlation if bounded => {
+                let rows =
+                    CosineRows::new(points, matches!(metric.metric, DistanceMetric::Correlation));
+                let undefined = (0..rows.norms.len()).any(|row| {
+                    rows.constant[row] || rows.zero_scale[row] || rows.norms[row] == 0.0
+                });
+                if undefined {
+                    ColumnKernel::General
+                } else {
+                    ColumnKernel::Angular { rows }
+                }
+            }
+            DistanceMetric::Mahalanobis { .. } if bounded => match &metric.transform {
+                Some(factor)
+                    if factor.is_standard_layout() && super::matrices::bounded_factor(factor) =>
+                {
+                    let width = metric.dimension;
+                    let coefficients: Vec<f64> = (0..width)
+                        .flat_map(|column| (0..width).map(move |row| factor[(row, column)]))
+                        .collect();
+                    let starts = coefficients
+                        .chunks_exact(width)
+                        .map(|column| {
+                            column
+                                .iter()
+                                .position(|value| *value != 0.0)
+                                .unwrap_or(width)
+                        })
+                        .collect();
+                    ColumnKernel::Mahalanobis {
+                        coefficients,
+                        starts,
+                    }
+                }
+                _ => ColumnKernel::General,
+            },
+            _ => ColumnKernel::General,
+        };
         Self {
             points,
             metric,
-            standard_deviations: metric
-                .standard_deviations
-                .as_ref()
-                .map(|scales| scales.to_vec()),
-            domain_norm,
+            kernel,
             values: Vec::new(),
             chosen: 0,
             general: None,
@@ -238,9 +317,12 @@ impl<'a> ColumnDecisions<'a> {
 
     /// Compute the decision estimates from every row to row `chosen`.
     /// Return the numerical error of the general matrix path when it fails.
+    ///
+    /// Each kernel computes one pair as one lane of its matrix kernel does: query coordinates first,
+    /// coordinates in order, and the same start values, so every estimate keeps its bits.
     pub(crate) fn fill(&mut self, chosen: usize) -> Result<()> {
         self.chosen = chosen;
-        if !self.domain_norm {
+        if matches!(self.kernel, ColumnKernel::General) {
             let selected = self
                 .points
                 .slice_axis_move(Axis(0), Slice::from(chosen..chosen + 1));
@@ -250,23 +332,83 @@ impl<'a> ColumnDecisions<'a> {
         let width = self.metric.dimension;
         let values = self.points.to_slice().expect("proven standard layout");
         let selected = &values[chosen * width..(chosen + 1) * width];
-        let squared = matches!(self.metric.metric, DistanceMetric::SquaredEuclidean);
         self.values.clear();
-        // The same per-pair arithmetic as the whole-input kernel of `pairwise_distances`.
-        for point in values.chunks_exact(width) {
-            self.values.push(match &self.standard_deviations {
-                Some(scales) => domain_standardized_sum(point, selected, scales).sqrt(),
-                None => {
-                    let sum = domain_unscaled_sum(point, selected);
-                    if squared { sum } else { sum.sqrt() }
+        match &self.kernel {
+            ColumnKernel::Norm {
+                standard_deviations,
+            } => {
+                let squared = matches!(self.metric.metric, DistanceMetric::SquaredEuclidean);
+                // The same per-pair arithmetic as the whole-input kernel of `pairwise_distances`.
+                for point in values.chunks_exact(width) {
+                    self.values.push(match standard_deviations {
+                        Some(scales) => domain_standardized_sum(point, selected, scales).sqrt(),
+                        None => {
+                            let sum = domain_unscaled_sum(point, selected);
+                            if squared { sum } else { sum.sqrt() }
+                        }
+                    });
                 }
-            });
+            }
+            ColumnKernel::Absolute { largest } => {
+                // The arithmetic of one lane of the exact tiled matrix kernel: reductions from zero.
+                for point in values.chunks_exact(width) {
+                    let pairs = point.iter().zip(selected);
+                    self.values.push(if *largest {
+                        pairs.fold(0.0_f64, |largest, (a, b)| {
+                            let difference = (a - b).abs();
+                            if difference > largest {
+                                difference
+                            } else {
+                                largest
+                            }
+                        })
+                    } else {
+                        pairs.fold(0.0_f64, |sum, (a, b)| sum + (a - b).abs())
+                    });
+                }
+            }
+            ColumnKernel::Angular { rows } => {
+                // The arithmetic of one lane of the exact angular matrix kernel, on the cached scaled rows.
+                let coordinates = rows
+                    .coordinates
+                    .as_slice()
+                    .expect("owned cosine row coordinates have standard layout");
+                let selected = &coordinates[chosen * width..(chosen + 1) * width];
+                let selected_norm = rows.norms[chosen];
+                for (point, norm) in coordinates.chunks_exact(width).zip(&rows.norms) {
+                    let mut product = 0.0_f64;
+                    for (a, b) in point.iter().zip(selected) {
+                        product += a * b;
+                    }
+                    let cosine = (product / norm) / selected_norm;
+                    self.values.push(1.0 - cosine.clamp(-1.0, 1.0));
+                }
+            }
+            ColumnKernel::Mahalanobis {
+                coefficients,
+                starts,
+            } => {
+                let mut differences = vec![0.0_f64; width];
+                let mut transformed = vec![0.0_f64; width];
+                for point in values.chunks_exact(width) {
+                    self.values.push(mahalanobis_estimate(
+                        point,
+                        selected,
+                        coefficients,
+                        starts,
+                        &mut differences,
+                        &mut transformed,
+                    ));
+                }
+            }
+            ColumnKernel::General => unreachable!("the general kernel returned above"),
         }
         Ok(())
     }
 
     /// Return an exact candidate distance from `row` to the chosen row when it can improve or tie `incumbent`.
     /// This is `DecisionDistances::competitive` for the matrix of the last `fill`.
+    /// Exact kernels return their value. Guarded kernels refine a competitive row with the scalar distance.
     #[inline]
     pub(crate) fn competitive(
         &self,
@@ -278,8 +420,13 @@ impl<'a> ColumnDecisions<'a> {
             return general.competitive(row, 0, incumbent, workspace);
         }
         let estimate = self.values[row];
+        let exact = matches!(
+            self.kernel,
+            ColumnKernel::Absolute { .. } | ColumnKernel::Angular { .. }
+        );
+        // The guard of both guarded kernels, as `DecisionDistances::new` sets it.
         let relative_guard = (1024.0 * f64::EPSILON) * (self.metric.dimension as f64 + 1.0);
-        if estimate == 0.0 {
+        if exact || estimate == 0.0 {
             return Ok(Some(estimate));
         }
         if estimate > incumbent && estimate - incumbent > relative_guard * estimate.max(incumbent) {
@@ -292,6 +439,58 @@ impl<'a> ColumnDecisions<'a> {
                 workspace,
             )
             .map(Some)
+    }
+}
+
+/// Return the guarded Mahalanobis estimate of one pair with the arithmetic of one lane of the matrix kernel.
+///
+/// Inputs: the query row, the chosen row, the factor columns one after the other, the first nonzero row of each
+/// column, and two buffers of the row width. Both rows and the factor lie in the bounded domains of the matrix
+/// kernels. Output: the norm of the difference-first transformed vector. Four partial sums of squares give it when
+/// every transformed magnitude is zero or lies in `[2^-450, 2^450]`. Otherwise the scalar-order hypot fold gives it.
+/// Its relative difference from the scalar distance stays below `1024 * EPS * (dimension + 1)`, where
+/// `EPS = 2^-52`, under the library assumptions of the matrix module. `ColumnDecisions::competitive` uses this guard.
+fn mahalanobis_estimate(
+    point: &[f64],
+    selected: &[f64],
+    coefficients: &[f64],
+    starts: &[usize],
+    differences: &mut [f64],
+    transformed: &mut [f64],
+) -> f64 {
+    const MINIMUM: f64 = f64::from_bits(573_u64 << 52);
+    const MAXIMUM: f64 = f64::from_bits(1473_u64 << 52);
+    let width = point.len();
+    for ((difference, a), b) in differences.iter_mut().zip(point).zip(selected) {
+        *difference = a - b;
+    }
+    let mut ordinary = true;
+    let mut partial = [0.0_f64; 4];
+    for (column, ((coefficient, start), coordinate)) in coefficients
+        .chunks_exact(width)
+        .zip(starts)
+        .zip(transformed.iter_mut())
+        .enumerate()
+    {
+        // The product and addition order of the matrix kernel for this column.
+        let mut sum = 0.0_f64;
+        for (coefficient, difference) in coefficient[*start..].iter().zip(&differences[*start..]) {
+            sum += coefficient * difference;
+        }
+        *coordinate = sum;
+        let magnitude = sum.abs();
+        if magnitude == 0.0 || (MINIMUM..=MAXIMUM).contains(&magnitude) {
+            partial[column & 3] += magnitude * magnitude;
+        } else {
+            ordinary = false;
+        }
+    }
+    if ordinary {
+        (((partial[0] + partial[1]) + partial[2]) + partial[3]).sqrt()
+    } else {
+        transformed
+            .iter()
+            .fold(0.0_f64, |norm, coordinate| norm.hypot(*coordinate))
     }
 }
 

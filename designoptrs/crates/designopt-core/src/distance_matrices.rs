@@ -149,7 +149,7 @@ pub(super) fn try_fast_distances(
 /// Input width is in `1..=1024`. Return true for zero coordinates or magnitudes in `[2^-256, 2^256]`.
 /// Distinct admitted binary64 coordinates differ by at least `2^-308` and at most `2^257`.
 /// Manhattan sums cannot exceed `2^267`. Chebyshev needs no sum. Subtractions retain the scalar coordinate order.
-fn bounded_coordinates(first: ArrayView2<'_, f64>, second: ArrayView2<'_, f64>) -> bool {
+pub(super) fn bounded_coordinates(first: ArrayView2<'_, f64>, second: ArrayView2<'_, f64>) -> bool {
     const MINIMUM: f64 = f64::from_bits(767_u64 << 52);
     const MAXIMUM: f64 = f64::from_bits(1279_u64 << 52);
     first.iter().chain(second.iter()).all(|value| {
@@ -163,7 +163,7 @@ fn bounded_coordinates(first: ArrayView2<'_, f64>, second: ArrayView2<'_, f64>) 
 /// Combined with bounded coordinates, every original nonzero difference product is at least `2^-436`.
 /// Each product is at most `2^385`; 1024-term transformed sums are at most `2^395` in magnitude.
 /// Products therefore cannot underflow or overflow in the original scalar algorithm. Its norm remains finite.
-fn bounded_factor(factor: &Array2<f64>) -> bool {
+pub(super) fn bounded_factor(factor: &Array2<f64>) -> bool {
     const MINIMUM: f64 = f64::from_bits(895_u64 << 52);
     const MAXIMUM: f64 = f64::from_bits(1151_u64 << 52);
     factor.iter().all(|value| {

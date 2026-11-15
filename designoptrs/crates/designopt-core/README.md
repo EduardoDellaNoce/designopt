@@ -481,7 +481,8 @@ The original row-major strict updates still select the winners. Block size does 
 Nearest-distance scans take query rows in blocks of at most one million pairs; only references beyond one million rows stream every pair.
 Farthest-first selection updates its nearest distances after every accepted point.
 Its bounded reference batch can store at most one million distance entries; larger batches retain streaming scans.
-For ordinary norms, its range proof covers the whole query set once instead of once per selected point.
+For ordinary norms, city-block, Chebyshev, cosine, correlation, and Mahalanobis distances, its range proof covers the
+whole query set once instead of once per selected point. Cosine and correlation rows are also scaled once.
 Extra estimate storage is bounded by the existing boundary block limit or that reference-batch limit.
 Distance paths retain their stable scalar matrix and original tie rules.
 Logical pair counts count compared point pairs. Internal rounding refinement does not count a pair twice.

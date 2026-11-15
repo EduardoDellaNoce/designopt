@@ -90,6 +90,39 @@ fn planar_distance_ignores_redundancy_and_detects_changed_slopes() {
     assert!(geometry_change(&original, &repeated, &policy).unwrap() < 1e-9);
 }
 
+/// Vertices that keep the rounding margin inside a box or planar target have distance zero and solve no program.
+///
+/// The box `[0.4, 0.6]^2` lies inside the planar region `x + y <= 1.8` of the unit square. Its four corners
+/// need no program in the forward direction. The five planar vertices lie outside the box, so they keep their
+/// programs. Protects against a regression that loses the interior proof (nine programs again) or that skips a
+/// vertex outside the target (a wrong change or containment).
+#[test]
+fn vertices_inside_a_planar_target_solve_no_distance_program() {
+    let policy = GeometryWorkPolicy::default();
+    let domain = DesignBox::new(array![0.0, 0.0], array![1.0, 1.0]).unwrap();
+    let inner = Region::BoundingBox(
+        BoundingBoxRegion::from_box(
+            domain.clone(),
+            DesignBox::new(array![0.4, 0.4], array![0.6, 0.6]).unwrap(),
+        )
+        .unwrap(),
+    );
+    let outer = Region::Planar(
+        PlanarRegion::new(
+            domain,
+            vec![PlanarCut::new(array![0.9, 0.9], array![-1.0, -1.0], array![1.0, 1.0]).unwrap()],
+        )
+        .unwrap(),
+    );
+    let evidence = geometry_change_evidence(&inner, &outer, &policy).unwrap();
+    assert!(evidence.complete);
+    assert!((evidence.change.unwrap() - 0.4).abs() < 1e-9);
+    assert_eq!(evidence.planned_linear_programs, 9);
+    assert_eq!(evidence.linear_programs, 5);
+    assert!(geometry_is_subset(&inner, &outer, &policy).unwrap());
+    assert!(!geometry_is_subset(&outer, &inner, &policy).unwrap());
+}
+
 /// Convex reconstruction includes fixed-coordinate geometry and retains the explicit empty-set convention.
 #[test]
 fn lower_dimensional_and_empty_convex_geometry_remain_distinct() {

@@ -581,19 +581,47 @@ fn exact_measure(
         to_value(&region.exact_measure(&policy).map_err(region_error)?)
     })
 }
+/// Run one comparison of the region `object` with the region handle `other`.
+///
+/// Inputs: the receiver object, the other region handle, the call context, and `run`, which receives the receiver
+/// region first. Output: the result of `run`, or the first argument error.
+///
+/// Behavior: when both objects are different native regions without a provider, `other` is borrowed, not copied.
+/// The comparison then calls no host code, so the nested borrow cannot see callback reentry. A planar or corner
+/// `other` also keeps the vertices or faces that the comparison stores, which a copy would drop.
+/// A dynamic region on either side keeps the copy of `other`: a provider callback can then use the `other`
+/// handle without a `Busy` error. One object passed on both sides keeps the copy too, because a second borrow
+/// of one object reports `Busy`. Both paths check `other` before the receiver, so the argument errors are the same.
+/// A native panic during a borrowed comparison poisons both objects (see `ObjectCell::with`).
+fn with_compared_regions<R>(
+    object: &ObjectRef,
+    other: &Value,
+    context: &CallContext,
+    run: impl FnOnce(&Region, &Region) -> BridgeResult<R>,
+) -> BridgeResult<R> {
+    let other_object = other.as_object()?;
+    let native =
+        |cell: &ObjectRef| cell.with::<Region, _>(|region| Ok(region.as_dynamic().is_none()));
+    if !ObjectRef::ptr_eq(object, other_object) && native(other_object)? && native(object)? {
+        return other_object
+            .with::<Region, _>(|other| with_region(object, context, |region| run(region, other)));
+    }
+    let other = region(other)?;
+    let _other_call = super::dynamic_regions::scoped(&other, context);
+    with_region(object, context, |region| run(region, &other))
+}
 /// Compare geometry under explicit work caps. Unavailable evidence never becomes a false zero change.
+/// The other region is borrowed when no provider takes part (see `with_compared_regions`).
 fn geometry_change(
     object: &ObjectRef,
     args: &Args,
     context: &mut CallContext,
 ) -> BridgeResult<Value> {
-    let other = region(args.required("other")?)?;
-    let _other_call = super::dynamic_regions::scoped(&other, context);
-    with_region(object, context, |region| {
+    with_compared_regions(object, args.required("other")?, context, |region, other| {
         to_value(
             &geometry_change_evidence(
                 region,
-                &other,
+                other,
                 &geometry_options(args.optional("geometry_work"))?,
             )
             .map_err(region_error)?,
@@ -601,19 +629,23 @@ fn geometry_change(
     })
 }
 /// Check complete native containment using the configured reconstruction and linear-program limits.
+/// The container is borrowed when no provider takes part (see `with_compared_regions`).
 fn is_subset(object: &ObjectRef, args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
-    let container = region(args.required("container")?)?;
-    let _container_call = super::dynamic_regions::scoped(&container, context);
-    with_region(object, context, |region| {
-        Ok(Value::Bool(
-            geometry_is_subset(
-                region,
-                &container,
-                &geometry_options(args.optional("geometry_work"))?,
-            )
-            .map_err(region_error)?,
-        ))
-    })
+    with_compared_regions(
+        object,
+        args.required("container")?,
+        context,
+        |region, container| {
+            Ok(Value::Bool(
+                geometry_is_subset(
+                    region,
+                    container,
+                    &geometry_options(args.optional("geometry_work"))?,
+                )
+                .map_err(region_error)?,
+            ))
+        },
+    )
 }
 /// Return fitted hull deficits before aggregate scoring. Other geometry has no facet-deficit contract.
 fn facet_deficits(
