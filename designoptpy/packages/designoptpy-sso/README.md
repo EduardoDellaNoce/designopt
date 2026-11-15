@@ -361,6 +361,11 @@ This set is an open orthant: one direction from the anchor on every axis.
 
 `classify` returns a membership mask and one ranking score per row. The mask decides membership. The score only ranks.
 
+`BoundingBoxRegion`, `ConvexHullRegion`, and `CornerRemovalRegion` also have `contains`, which returns the mask of `classify` without any score.
+The samplers, the Monte Carlo measure, and the evidence labels read the mask through `contains` for these three classes.
+Planar regions, subclasses, and custom regions keep `classify`, because a subclass can change it.
+The label path raises only the errors of the label arithmetic: a row far outside a box is labeled outside instead of raising the score-range error of `Box.classify`.
+
 Planar and corner scores:
 
 - Planar and corner scores take the largest cut deficit, then the maximum with a box score.
@@ -429,7 +434,8 @@ Corner pruning:
 - If the partition exceeds `redundancy_maximum_cells` representatives (default 100000), a local proof uses overlapping retained cuts.
   `redundancy_neighbor_count`, default 24, bounds that subset. Zero disables the local proof.
 - The proofs and the exact face search of the corner sampling box need only labels, so they compare coordinates (`x > a` or `x < a`) instead of forming directed differences.
-  They group the cuts by direction pattern and test each cut only on the rows that no earlier cut removed. The labels equal the scored labels of `classify` bit for bit.
+  They group the cuts by direction pattern and test the cuts only on the rows that no earlier cut removed. The labels equal the scored labels of `classify` bit for bit.
+  Small row sets test several cuts in one comparison; large row sets test one cut at a time.
   Membership work grows with rows times cuts, and both grow during consolidation, so skipping removed rows saves the most on grids where most rows lie in removed orthants.
 - Failure to prove coverage keeps the cut. A proof that removes a cut preserves the current region.
 - The proof classifies the representatives in fixed internal batches of 16384, which changes only time and memory.
