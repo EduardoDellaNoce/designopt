@@ -782,7 +782,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
-| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text) |
+| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text), `defer_constraint_witness` (`False`; `True` calls the constraints only once, at the returned vertex, see the note below the table) |
 | CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level) |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
@@ -799,6 +799,10 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 For Nelder-Mead and CMA-ES, the evaluation cap counts the objective rows plus the nonlinear constraint callback rows.
 The final check reuses the constraint rows observed with the accepted value of the returned design.
 That observation is its witness, `final_constraints`.
+`NelderMeadOptions(defer_constraint_witness=True)` requires a merit that gives every constraint term zero weight, as the default `EvaluationOptions` does.
+The vertices and trials then call only the objective, and one constraint call at the returned vertex gives the witness.
+The simplex path stays the same, a design costs one row, and the cap keeps the rows of the final call.
+The witness is then a new observation, so a noisy or stateful constraint callback can give another verdict.
 
 Typed result records hold the normalized result data of each method.
 
@@ -1534,9 +1538,11 @@ After a SciPy success of SLSQP, L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG
 The check is the one of the native constrained methods ([`StationarityOptions`](src/designoptpy/point/methods/constrained.py)):
 a linear program finds the steepest descent rate over the directions that keep the active linearized constraints and the active bounds.
 The success stays `CONVERGED` when that rate is at most `tolerance * max(1, ||pg_0||_inf)`; otherwise the status is `STALLED` with `success=False`.
-The check costs the residuals at the returned design, two objective gradients (at the start and at the returned design), and one constraint Jacobian.
+The check costs the residuals at the returned design, the objective gradient and one constraint Jacobian there, and one linear program.
+The scale `max(1, ||pg_0||_inf)` is at least one, so a rate within `tolerance` passes for every start gradient.
+Only a rate above `tolerance` needs a second objective gradient, at the start, to compute the scale; the verdict is the same as with the start gradient first.
 The residuals cost one constraint row per nonlinear callback, or none when the residual store of the adapter holds the returned design (see [Callback accounting and budgets](#callback-accounting-and-budgets)).
-The bound-aware finite differences evaluate two probe rows per coordinate for each of them; an analytic `gradient` replaces the objective probes.
+The bound-aware finite differences evaluate two probe rows per coordinate for each derivative; an analytic `gradient` replaces the objective probes.
 `StationarityOptions(verify=False)` turns it off: faster, but a stall can then pass as convergence.
 Nelder-Mead, COBYLA, and COBYQA stop on the size of their simplex or trust region, the analog of a mesh-size test, so their success stays `CONVERGED` without the check.
 SciPy differential evolution ends its generations by the population-spread test (the standard deviation of the population objectives is at most `atol + tol * |mean|`) or by the `maxiter` limit.

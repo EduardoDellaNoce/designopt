@@ -2064,7 +2064,12 @@ def test_slp_inner_pivot_limit_is_a_subproblem_failure() -> None:
 
 @pytest.mark.parametrize(
     "solver",
-    [sequential_quadratic_programming, method_of_moving_asymptotes, sequential_linear_programming],
+    [
+        sequential_quadratic_programming,
+        method_of_moving_asymptotes,
+        sequential_linear_programming,
+        partial(penalty_barrier, base_optimizer=quasi_newton),
+    ],
 )
 def test_constrained_local_objective_probes_call_no_constraint_callback(
     solver: Callable[..., OptimizationResult],
@@ -2076,7 +2081,8 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
     solver : Callable[..., OptimizationResult]
         Solver selected by the parameter table; every case must satisfy the stated
         result contract. Cases: ``sequential_quadratic_programming``,
-        ``method_of_moving_asymptotes``, ``sequential_linear_programming``.
+        ``method_of_moving_asymptotes``, ``sequential_linear_programming``,
+        ``partial(penalty_barrier, base_optimizer=quasi_newton)``.
 
     Returns
     -------
@@ -2091,9 +2097,12 @@ def test_constrained_local_objective_probes_call_no_constraint_callback(
     Jacobian removes constraint finite differences. Constraint rows then come only
     from iterates, merit trials, and final checks. Objective gradient probes add
     objective rows. An evaluator that also called the constraints at each objective
-    probe would make the constraint count at least the objective count.
+    probe would make the constraint count at least the objective count. The penalty
+    subproblems of ``penalty_barrier`` call both callbacks for every row, so there the
+    outer objective evaluations and the final gradient probes make the difference.
 
-    Regression: Prevent objective derivative probes from calling independent constraints.
+    Regression: Prevent objective derivative probes and outer objective evaluations from
+    calling independent constraints.
     """
     problem = OptimizationProblem(
         lambda points: (points[:, 0] - 1.0) ** 2,

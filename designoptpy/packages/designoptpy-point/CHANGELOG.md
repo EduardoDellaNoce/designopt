@@ -349,3 +349,42 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   kept identical iterates, while their LP counts fell by 38 to 47 percent (for example 58 to 32 with 12 variables) and their run time
   by about 20 percent. `counts.subproblems` is therefore smaller, and a failure of the unneeded LP no longer stops the run with `NUMERICAL_ERROR`.
   An injected `linear_solver` receives fewer programs.
+- `NelderMeadOptions` has the new option `defer_constraint_witness` (default `False`, the old behavior).
+  Before, every vertex and trial also ran the nonlinear constraint callbacks, although the default merit gives every constraint term zero weight
+  and the search reads only the residuals of the returned vertex. With `True`, the vertices and trials call only the objective, and one
+  constraint call at the returned vertex after the search gives its witness, `final_constraints`. `max_evaluations` keeps the rows of that call.
+  The option requires an `evaluation` policy with zero penalty constant, multipliers, and merit weights; other policies raise `ValueError`.
+  Measured on a four-variable quadratic with one inequality and one equality callback: 276 objective rows and 552 constraint rows
+  fell to 276 and 2, with the same design. Under a cap of 400 rows the default stopped with `MAX_EVALUATIONS` after 73 updates, and the
+  deferred run converged after 154 updates. Tradeoff: the witness is a new observation, not the batch of the accepted objective value,
+  so a noisy or stateful constraint callback can give another verdict, and a constraint callback error at a rejected trial no longer occurs.
+- `penalty_barrier` evaluates the original objective with an objective-only evaluator, as SLP, SQP, and MMA do.
+  Before, each evaluation of the original objective at the start and at each outer endpoint, and each objective probe of the final
+  stationarity check, also ran every nonlinear constraint callback and discarded the residuals, because the original merit gives the
+  constraints zero weight. The residuals that the method uses still come from its explicit constraint calls.
+  Result-signal change: `counts.constraints` and `counts.constraint_batches` decrease by one row per callback for the start and for each
+  outer iteration, and by the objective probes of the stationarity check. Designs, objectives, residuals, and statuses do not change.
+  With a quasi-Newton inner solver on a four-variable problem, the constraint rows fell from 1002 to 963; with the default
+  differential evolution and five outer iterations, from 20212 to 20206. Under an evaluation budget, fewer rows are spent, so a run
+  close to its limit can complete the stationarity check instead of reporting `MAX_EVALUATIONS`.
+- `ObjectiveEvaluator` has the new method `evaluate_deferred`. It makes the same callback calls and runs the same penalty and barrier
+  policies as `evaluate`, so their errors surface at once, and it returns the merits with a record builder that builds the
+  `ObjectiveEvaluation` of one row on request. The line searches of `steepest_descent`, `conjugate_gradient`, `quasi_newton`,
+  `modified_newton`, and `limited_memory_bfgs` use it, so with `retain_evaluations` they build the record of the accepted trial only.
+  Before, every trial built its record, and the search discarded the records of the rejected trials.
+  Values, counts, statuses, and retained records do not change. Measured on a ten-variable quadratic under machine load:
+  one retained trial 375 us -> 320 us (unconstrained) and 624 us -> 518 us (one constraint callback); the policies of the
+  decomposition still run on every trial, as decided.
+- The stationarity check of `scipy_minimize` estimates the objective gradient at the start only when it needs the scale.
+  Before, every check after a checked SciPy success first estimated the start gradient, whose only use is the scale
+  `max(1, ||pg_0||_inf)` of the threshold `tolerance * scale`. Now the check first tests the returned design with the scale 1.
+  The scale is at least 1, so a descent rate within `tolerance` passes for every start gradient.
+  Only an optimal linear program with a larger rate estimates the start gradient and compares the rate with the scaled threshold.
+  Without a budget, the verdict, the status, the message, and the reported threshold do not change for a deterministic objective.
+  Result-signal change: `counts.objective`, `counts.objective_batches`, and `counts.gradient` decrease by one gradient
+  (2 objective rows per free coordinate, or one analytic gradient call) for each passing check; the saving of
+  `FeasibleStartOptions(stationarity=StationarityOptions(verify=False))` falls by the same amount.
+  A validation error of the start gradient, for example a non-finite analytic gradient at the start, no longer occurs when the check passes.
+  Under an evaluation budget that admits the check at the returned design but not the start gradient, a passing check now gives
+  `CONVERGED` instead of `MAX_EVALUATIONS`. With SLSQP and one constraint callback, the objective rows fell from 54 to 46
+  (four variables) and from 205 to 185 (ten variables); trust-constr on ten variables, from 1141 to 1121.

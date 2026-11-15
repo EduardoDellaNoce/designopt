@@ -31,6 +31,12 @@ repeated design, so the verdict never comes from another observation with equal 
 A converged infeasible vertex reports INFEASIBLE. A penalty merit with an independent final verdict
 is a constraint treatment for derivative-free search; it gives no feasibility guarantee.
 
+The option ``NelderMeadOptions.defer_constraint_witness`` (default False) skips the constraint
+callbacks at the vertices and trials when the merit gives every constraint term zero weight. A
+design then costs one row. One constraint call at the returned vertex after the search gives
+its witness, and ``max_evaluations`` keeps ``callback_count`` rows for that call. The simplex
+path does not change, but the witness is then a new observation.
+
 A simplex has d+1 vertices for d free coordinates. The solver reflects its worst vertex through
 the centroid of the other vertices. It expands a good reflection, contracts an unsuccessful
 reflection, and shrinks after a failed contraction. The configurable coefficients default to
@@ -110,6 +116,21 @@ class NelderMeadOptions(ImmutableArrayRecord):
     updates later, so the trajectory and the operation history can differ. The convergence tests
     do not use the rank, so the statuses keep their meaning. No cheaper test makes the same
     decision, so the default keeps the test at every update.
+
+    defer_constraint_witness (default False) selects where the constraint witness of the returned
+    vertex comes from. The witness is the constraint values that qualify the vertex. With False,
+    every vertex and trial also runs the nonlinear constraint callbacks, and the witness is the
+    constraint batch of the accepted objective value. With True, the vertices and trials run only
+    the objective, and one constraint call at the returned vertex after the search gives the
+    witness. A design then costs one row, and ``callback_count`` rows of ``max_evaluations`` stay
+    reserved for the final call, so the same cap evaluates about ``1 + callback_count`` times as
+    many designs. The option requires an ``evaluation`` policy that gives every constraint term
+    zero weight (``penalty_constant=0``, zero multipliers and merit weights), because only then
+    the merit, and so the simplex path, does not read the residuals.
+    Tradeoffs: the witness is a new observation, not the batch of the accepted objective value,
+    so a noisy or stateful constraint callback can give another verdict. A constraint callback
+    error at a rejected trial no longer occurs. ``counts.constraints`` and the row-cap stop
+    change. The default keeps the witness of the accepted observation.
     """
 
     max_iterations: int = 500
@@ -124,6 +145,7 @@ class NelderMeadOptions(ImmutableArrayRecord):
     history_stride: int = 1
     history_limit: int | None = None
     rank_check_interval: int = 1
+    defer_constraint_witness: bool = False
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
 
@@ -146,7 +168,8 @@ class NelderMeadOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError, ValueError
-            A simplex control has an unsupported type or value.
+            A simplex control has an unsupported type or value, or ``defer_constraint_witness``
+            is True with an ``evaluation`` policy that gives a constraint term a nonzero weight.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -155,6 +178,8 @@ class NelderMeadOptions(ImmutableArrayRecord):
         if self.history_limit is not None:
             validate_integer(self.history_limit, "history_limit", minimum=1)
         validate_integer(self.rank_check_interval, "rank_check_interval", minimum=1)
+        if not isinstance(self.defer_constraint_witness, bool):
+            raise TypeError("defer_constraint_witness must be a bool.")
         for name in ("point_tolerance", "objective_tolerance"):
             if not np.isfinite(getattr(self, name)) or getattr(self, name) < 0.0:
                 raise ValueError(f"{name} must be finite and nonnegative.")
@@ -169,6 +194,24 @@ class NelderMeadOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must lie in (0, 1).")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        # A deferred witness is valid only when the merit does not read the residuals: no
+        # penalty or barrier term, and zero multipliers and merit weights.
+        if self.defer_constraint_witness and (
+            self.evaluation.penalty_constant > 0.0
+            or any(
+                np.any(np.asarray(getattr(self.evaluation, name)) != 0.0)
+                for name in (
+                    "inequality_lagrange",
+                    "equality_lagrange",
+                    "inequality_merit_weight",
+                    "equality_merit_weight",
+                )
+            )
+        ):
+            raise ValueError(
+                "defer_constraint_witness requires an evaluation policy that gives every "
+                "constraint term zero weight."
+            )
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable.")
         ImmutableArrayRecord.__post_init__(self)
@@ -216,7 +259,9 @@ def nelder_mead(
     default ``penalty_constant=0`` leaves the search unconstrained. Each retained vertex keeps
     the constraint values observed with its accepted objective value (its constraint witness).
     The accounting boundary classifies the returned vertex with that witness, not with another
-    observation of equal coordinates. ``max_evaluations`` caps the objective rows plus the
+    observation of equal coordinates. With ``options.defer_constraint_witness`` True, the
+    vertices and trials call only the objective, and one constraint call at the returned vertex
+    gives its witness. ``max_evaluations`` caps the objective rows plus the
     nonlinear constraint callback rows, the final feasibility check included. The solver therefore
     runs on a copy of ``problem`` whose ``evaluation_budget`` holds the smaller of
     ``max_evaluations`` and the problem budget
@@ -236,7 +281,9 @@ def nelder_mead(
     ConstrainedOptimizationResult
         Best evaluated design, exact evaluation counts, and simplex trace.
         ``final_constraints`` holds the constraint witness of the returned vertex, one row
-        (zero columns without constraints).
+        (zero columns without constraints). With a deferred witness whose final constraint call
+        the problem ``evaluation_budget`` denies, it is None, and the accounting boundary reports
+        MAX_EVALUATIONS with ``feasible=None``.
         An incomplete initialization returns its best evaluated vertex with
         MAX_EVALUATIONS and zero completed iterations. When ``max_evaluations``
         admits no complete design, or the problem ``evaluation_budget`` denies the
@@ -284,24 +331,35 @@ def _bounded_nelder_mead(
     free = np.flatnonzero(width > 0.0)
     dimension = len(free)
     initial_point = problem.initial_design[0].copy()
-    evaluator = ObjectiveEvaluator(problem, options.evaluation)
-    # One design sends one objective row and one row to each nonlinear constraint callback.
-    rows_per_design = 1 + (0 if problem.constraints is None else problem.constraints.callback_count)
+    callback_count = 0 if problem.constraints is None else problem.constraints.callback_count
+    if options.defer_constraint_witness:
+        # The options require zero weight for every constraint term, so the merit equals the
+        # scalarized objective and an evaluator without constraint sources gives the same
+        # values. A design then costs one objective row. The rows of the final constraint call
+        # at the returned vertex stay reserved.
+        evaluator = ObjectiveEvaluator(
+            replace(problem, constraints=None, linear_constraints=None), options.evaluation
+        )
+        rows_per_design, reserved_rows = 1, callback_count
+    else:
+        # One design sends one objective row and one row to each nonlinear constraint callback.
+        evaluator = ObjectiveEvaluator(problem, options.evaluation)
+        rows_per_design, reserved_rows = 1 + callback_count, 0
 
     def remaining_designs() -> int:
         """Return how many more designs fit in ``max_evaluations``.
 
-        No explicit inputs. It reads the enclosing evaluation counters, total row limit, and rows
-        required per design.
+        No explicit inputs. It reads the enclosing evaluation counters, total row limit, rows
+        required per design, and rows reserved for a deferred final constraint call.
 
         Returns
         -------
         int
-            ``floor((max_evaluations - used_rows) / rows_per_design)``, nonnegative, with the
-            objective and constraint rows used so far.
+            ``floor((max_evaluations - reserved_rows - used_rows) / rows_per_design)``, at least
+            zero, with the objective and constraint rows used so far.
         """
         used = evaluator.objective_evaluations + evaluator.constraint_evaluations
-        return (options.max_evaluations - used) // rows_per_design
+        return max(0, (options.max_evaluations - reserved_rows - used) // rows_per_design)
 
     normalized = (initial_point[free] - lower[free]) / width[free]
     simplex = np.tile(normalized, (dimension + 1, 1))
@@ -316,7 +374,9 @@ def _bounded_nelder_mead(
     physical[:, free] = lower[free] + simplex * width[free]
     initial_values: FloatArray | None = None
     # witnesses[i] holds the constraint values observed with the accepted value of vertex i.
-    # Every vertex update below moves the witness together with the vertex and its value.
+    # Every vertex update below moves the witness together with the vertex and its value. With
+    # a deferred witness the evaluator has no constraint source, so these records have zero
+    # columns, and the final call after the search gives the witness of the returned vertex.
     witnesses: list[ConstraintValues] = []
     unevaluated_message = "max_evaluations admits no complete design evaluation."
     if evaluated_count:
@@ -543,6 +603,16 @@ def _bounded_nelder_mead(
     best = int(np.argmin(values))
     point = initial_point.copy()
     point[free] = lower[free] + simplex[best] * width[free]
+    # The witness of the accepted observation of the returned vertex qualifies it.
+    final_constraints: ConstraintValues | None = witnesses[best]
+    if options.defer_constraint_witness:
+        # One constraint call at the returned vertex gives its witness. Its rows are reserved
+        # in max_evaluations. A problem budget below that cap can still deny the call; then no
+        # witness exists, and the accounting boundary reports the denied final check.
+        try:
+            final_constraints = problem.evaluate_constraints(point)
+        except EvaluationBudgetExceededError:
+            final_constraints = None
     return ConstrainedOptimizationResult(
         problem=problem,
         point=point,
@@ -558,6 +628,5 @@ def _bounded_nelder_mead(
         initial_point=initial_point,
         initial_objective_value=initial_value,
         history=tuple(history),
-        # The witness of the accepted observation of the returned vertex qualifies it.
-        final_constraints=witnesses[best],
+        final_constraints=final_constraints,
     )
