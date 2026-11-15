@@ -1487,10 +1487,13 @@ def scipy_compensation_optimizer(
     Physical deficits are supplied to SciPy with the ``-deficit >= 0`` sign convention.
     Signed-infinity deficits use finite solver residuals. A separate unweighted inequality rejects
     known model failures.
-    Unless ``noisy_repeats`` is True, the latest point's identical byte representation reuses its
-    evaluation.
-    Evaluating another point replaces this one-point cache. Objective and constraint queries can
-    therefore share model work.
+    Unless ``noisy_repeats`` is True, a point with the identical byte representation of an
+    earlier point of the same solve reuses its evaluation and score. This reuse (memoization)
+    assumes a deterministic ``evaluate_b_space``; pass ``noisy_repeats=True`` for a model that
+    can change between calls. The cache lives for one call, so it holds at most one evaluation
+    per distinct point of that solve. Objective and constraint queries therefore share model
+    work: SciPy forms the objective gradient and each constraint Jacobian in separate
+    finite-difference loops over the same points.
     :class:`CompensationEvaluator` separately retains exact-point evidence across multiple B designs
     for each fixed A design.
     Its owned evidence is also bypassed for noisy repeats.
@@ -1520,10 +1523,14 @@ def scipy_compensation_optimizer(
             performance-deficit score.
         """
         point = np.asarray(value, dtype=float)
-        key = point.tobytes()
-        if noisy_repeats or key not in cache:
+        if noisy_repeats:
             result = evaluate_b_space(point)
-            cache.clear()
+            return result, scoring.score(result)
+        # Keep every point of this solve: the finite-difference loops of the objective and of
+        # each constraint query the same points one loop after the other.
+        key = point.tobytes()
+        if key not in cache:
+            result = evaluate_b_space(point)
             cache[key] = result, scoring.score(result)
         return cache[key]
 

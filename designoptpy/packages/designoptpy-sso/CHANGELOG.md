@@ -246,3 +246,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   A grid key in a state option mapping now raises `TypeError`; pass the keyword instead.
   Tradeoff: a coarser step is faster (two components, three iterations: 3.1 s at the default, 0.32 s at 0.004),
   but it can miss narrow features and move a curved boundary by up to one grid step.
+- `scipy_compensation_optimizer` keeps the evaluation of every distinct point of one solve, not only of the latest point.
+  Before, the objective-gradient loop and each constraint-Jacobian loop of SLSQP evaluated the same finite-difference
+  points again. Now `evaluate_b_space` runs once per distinct point. The solver path and the result do not change for a
+  deterministic model. The reuse assumes a deterministic model; `noisy_repeats=True` still evaluates every query.
+  Result-signal change: a direct caller sees fewer `evaluate_b_space` calls (two B variables with one physical
+  requirement: 56 to 18 calls in one solve). `CompensationEvaluator` counts do not change, because it already reused
+  exact points of one A row.

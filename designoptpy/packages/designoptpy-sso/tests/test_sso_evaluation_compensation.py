@@ -2488,6 +2488,57 @@ def test_builtin_compensation_optimizer_uses_configured_score_and_neutral_constr
     assert result.score == pytest.approx(7, abs=1e-8)
 
 
+@pytest.mark.parametrize("noisy", [False, True])
+def test_builtin_compensation_optimizer_evaluates_each_point_of_a_solve_once(noisy: bool) -> None:
+    """Repeatable solves evaluate every distinct point once; noisy solves evaluate it again.
+
+    Parameters
+    ----------
+    noisy : bool
+        Value of ``noisy_repeats``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    SLSQP forms the objective gradient and the physical-constraint Jacobian in separate
+    finite-difference loops over the same points. A repeatable solve reuses each stored
+    evaluation, so no point reaches the model twice. A noisy solve evaluates the repeated
+    points again, so some point reaches the model more than once.
+
+    Regression: The repeatable solve evaluates finite-difference points again for each
+    constraint.
+    """
+    points: list[bytes] = []
+
+    def evaluation(b_design: np.ndarray) -> DesignEvaluation:
+        """Record the queried point and return a quadratic and one linear physical deficit.
+
+        Parameters
+        ----------
+        b_design : numpy.ndarray
+            Finite two-coordinate B-space design.
+
+        Returns
+        -------
+        DesignEvaluation
+            Performance deficit sum((B - 0.4)**2) - 0.001 and physical deficit B[0] - 0.9,
+            each as a (1, 1) matrix.
+        """
+        points.append(np.asarray(b_design, dtype=float).tobytes())
+        performance = float(np.sum((b_design - 0.4) ** 2)) - 0.001
+        return DesignEvaluation([[performance]], [[float(b_design[0]) - 0.9]])
+
+    result = scipy_compensation_optimizer(
+        evaluation, np.array([0.95, 0.95]), np.zeros(2), np.ones(2), noisy_repeats=noisy
+    )
+    np.testing.assert_allclose(result.design, [0.4, 0.4], atol=1e-3)
+    assert (len(set(points)) < len(points)) is noisy
+
+
 def test_scipy_compensation_returns_raw_rejection_evidence() -> None:
     """Finite solver callbacks cannot hide a rejected selected design in returned evidence.
 
