@@ -465,10 +465,12 @@ def finite_difference_gradient(
     """Approximate the gradient of a scalar function within its design domain.
 
     The function returns one derivative per design coordinate for a finite scalar objective.
-    It uses central three-point weights inside bounds and one-sided weights near an endpoint.
+    It uses central three-point weights inside bounds and one-sided weights near an endpoint,
+    or one-sided two-point weights with ``stencil="two-point"``.
     A fixed coordinate contributes zero because no independent movement is allowed.
     The function evaluates the objective once at ``point``, or not at all when ``value_at_point``
-    is supplied. Then it evaluates the objective twice for each coordinate that is not fixed.
+    is supplied. Then it evaluates the objective twice for each coordinate that is not fixed,
+    or once with the two-point stencil.
     By default each evaluation is one callback call with one design vector. With
     ``batched=True`` all these designs go to the callback in one call, as rows of one matrix;
     :func:`finite_difference_jacobian` describes this batch form.
@@ -571,9 +573,10 @@ def finite_difference_jacobian(
     """Approximate a Jacobian within the design domain, with outputs in rows.
 
     The function returns output derivatives in rows and design coordinate derivatives in columns.
-    It approximates each derivative with polynomial weights from bounded three-point probes.
-    It evaluates the callback once at ``point``, or not at all when ``value_at_point`` is
-    supplied. Then it evaluates the callback twice for each design coordinate that is not fixed.
+    It approximates each derivative with polynomial weights from bounded three-point probes, or
+    from two-point probes with ``stencil="two-point"``. It evaluates the callback once at
+    ``point``, or not at all when ``value_at_point`` is supplied. Then it evaluates the callback
+    twice for each design coordinate that is not fixed, or once with the two-point stencil.
     A one-sided stencil also has a probe at ``point``; it reuses that value instead of a second
     callback.
     Column i is ``sum(w * (f - f0)) / h_i`` with the nominal unit weights w.
