@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from designoptpy.core.arrays import FloatArray
+from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.core.geometry import Box
 
 from ..geometry_policy import GeometryUnavailableError
@@ -297,30 +297,55 @@ def normalized_halfspaces(
     )
 
 
-def cut_restricts_box(cut: PlanarCut, box: Box) -> bool:
-    """Return whether a cut can exclude a point from the closed box.
+def cuts_restrict_box(anchors: FloatArray, directions: FloatArray, box: Box) -> BoolArray:
+    """Return which cuts can exclude a point from the closed box.
 
-    Both partial exclusion and complete exclusion retain the cut. A cut proved
-    satisfied throughout the box is redundant and returns false.
+    Both partial exclusion and complete exclusion retain the cut. A cut proved satisfied
+    throughout the box is redundant and gets false.
 
     Parameters
     ----------
-    cut : PlanarCut
-        Physical half-space to test.
+    anchors, directions : FloatArray, shape (n_cuts, dimension)
+        Anchor and scaled inward direction of each physical half-space
+        ``x @ direction >= anchor @ direction``, in the box coordinate order.
     box : Box
-        Closed box in the cut's coordinate order.
+        Closed box in the same coordinate order.
 
     Returns
     -------
-    bool
-        Whether the cut excludes any box point.
+    BoolArray, shape (n_cuts,)
+        Whether each cut excludes any box point.
 
     Raises
     ------
     GeometryUnavailableError
         Bounded half-space arithmetic is outside the floating-point range.
+
+    Notes
+    -----
+    Each row repeats the arithmetic of :func:`normalized_halfspaces` for one cut with origin
+    ``box.lower`` and zero tolerance. With ``x = lower + width * u``, the cut reads
+    ``(width * w) @ u >= (anchor - lower) @ w`` on the unit box. A cut constant on the box
+    excludes every point when its threshold is positive and no point otherwise. Any other cut
+    excludes no point exactly when its smallest box projection, the sum of its negative
+    coefficients, reaches its threshold. The row sums use the same reduction as one-row sums,
+    so each answer is the one-cut answer.
     """
-    matrix, _, empty = normalized_halfspaces(
-        (cut,), box, box.lower, np.flatnonzero(box.lower < box.upper), 0.0, box
-    )
-    return empty or bool(matrix.shape[0])
+    active = np.flatnonzero(box.lower < box.upper)
+    widths = box.upper - box.lower
+    with np.errstate(over="ignore", invalid="ignore"):
+        coefficients = (widths * directions)[:, active]
+        thresholds = np.sum((anchors - box.lower) * directions, axis=1)
+        reference = np.sum(np.abs(widths * directions), axis=1)
+    if not (
+        np.all(np.isfinite(coefficients))
+        and np.all(np.isfinite(thresholds))
+        and np.all(np.isfinite(reference))
+    ):
+        raise GeometryUnavailableError(
+            "planar normalization is outside the floating-point range",
+            status="arithmetic-unavailable",
+        )
+    constant = ~np.any(coefficients, axis=1)
+    smallest = np.sum(np.minimum(coefficients, 0.0), axis=1)
+    return np.asarray(np.where(constant, thresholds > 0.0, smallest < thresholds), dtype=bool)

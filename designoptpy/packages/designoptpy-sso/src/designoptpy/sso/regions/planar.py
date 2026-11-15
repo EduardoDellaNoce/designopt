@@ -42,7 +42,7 @@ from designoptpy.core.validation import validate_integer
 
 from ..geometry_policy import GeometryUnavailableError
 from ._planar_geometry import (
-    cut_restricts_box,
+    cuts_restrict_box,
     face_limited_steps,
     normalized_halfspaces,
     planar_deficits,
@@ -1918,13 +1918,14 @@ class PlanarRegion(ImmutableArrayRecord):
             raise GeometryUnavailableError(
                 "planar growth coordinates are unavailable", status="arithmetic-unavailable"
             )
+        directions = (
+            np.vstack([cut.direction for cut in retained])
+            if retained
+            else np.empty((0, self.bounds.dimension))
+        )
         if self.growth_direction_type == "plane-direction":
             # The plane normal in unit-domain coordinates is direction * widths.
-            anchor_direction = unit_directions(
-                np.vstack([-(cut.direction * self.bounds.lengths) for cut in retained])
-                if retained
-                else np.empty((0, self.bounds.dimension))
-            )
+            anchor_direction = unit_directions(-(directions * self.bounds.lengths))
         elif self.normalize_growth_direction:
             anchor_direction = unit_directions(anchor_unit - center_unit)
         else:
@@ -1932,15 +1933,19 @@ class PlanarRegion(ImmutableArrayRecord):
         moved_anchor_unit = anchor_unit + growth_rate * anchor_direction
         clipped_anchor_unit = np.clip(moved_anchor_unit, 0.0, 1.0)
         clipped_anchor = np.any(moved_anchor_unit != clipped_anchor_unit, axis=1)
-        moved_anchors = self.bounds.interpolate(clipped_anchor_unit)
-        moved_cuts = tuple(
-            PlanarCut(anchor, cut.inward_normal, cut.normalization)
-            for anchor, cut in zip(moved_anchors, retained, strict=True)
+        moved_anchors = read_only_array(
+            self.bounds.interpolate(clipped_anchor_unit), dtype=np.float64
         )
-        keep_cut = [cut_restricts_box(cut, self.bounds) for cut in moved_cuts]
-        grown = tuple(cut for cut, keep in zip(moved_cuts, keep_cut, strict=True) if keep)
+        keep_cut = cuts_restrict_box(moved_anchors, directions, self.bounds)
+        # Only the anchor moves. Each moved cut keeps the checked normal, normalization, and
+        # direction of its source cut, and interpolation gives a finite anchor in the domain.
+        grown = tuple(
+            PlanarCut._from_checked(anchor, cut.inward_normal, cut.normalization, cut.direction)
+            for anchor, cut, keep in zip(moved_anchors, retained, keep_cut, strict=True)
+            if keep
+        )
         full_plane_growth = self.growth_direction_type == "plane-direction" and not np.any(
-            clipped_anchor[np.asarray(keep_cut, dtype=bool)]
+            clipped_anchor[keep_cut]
         )
         # By default the moved cuts start without witnesses. With move_witnesses_with_growth,
         # each witness moves by the displacement of its anchor; the next detailed check tests
