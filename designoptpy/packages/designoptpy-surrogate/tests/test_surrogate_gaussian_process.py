@@ -1360,6 +1360,42 @@ def test_gp_selection_preserves_output_order_and_uncertainty() -> None:
     assert_allclose(predict_measures(model, np.array([[0.5]]), []).mean, [[2.0, 2.5]], atol=1e-9)
 
 
+def test_gp_mean_only_prediction_returns_the_means_of_predict() -> None:
+    """The mean-only prediction returns the exact means of predict and no uncertainty.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    ``predict_mean`` evaluates the same mean expression on the same query blocks as ``predict``,
+    so the means agree bit for bit, also for a selected output. It skips the variance step, so
+    the uncertainty is unavailable (None), not zero.
+
+    Regression: Prevent the mean-only route from changing the means or from reporting a
+    deviation that it did not compute.
+    """
+    rng = np.random.default_rng(3)
+    designs = rng.uniform(-1.0, 1.0, size=(12, 2))
+    responses = np.column_stack(
+        (np.sin(3.0 * designs[:, 0]) + designs[:, 1], designs[:, 0] * designs[:, 1])
+    )
+    model = GaussianProcessSurrogate(kernel_candidates=None, basis_candidates=None).fit(
+        designs, responses
+    )
+    query = rng.uniform(-1.0, 1.0, size=(7, 2))
+    full = model.predict(query)
+    mean_only = model.predict_mean(query)
+    np.testing.assert_array_equal(mean_only.mean, full.mean)
+    assert mean_only.standard_deviation is None
+    assert mean_only.uncertainty_kind is None
+    np.testing.assert_array_equal(model.predict_mean(query, [1]).mean, full.mean[:, [1]])
+
+
 def test_gp_empty_selection_and_query_bypass_covariance() -> None:
     """Zero-row and zero-column predictions do not invoke the retained covariance kernel.
 

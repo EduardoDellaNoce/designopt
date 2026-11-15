@@ -1541,7 +1541,8 @@ class GaussianProcessSurrogate:
                     # Count the fit before it runs: a failed scoring fit also did the work.
                     fit_count += 1
                     candidate.fit(x[training], response[training])
-                    predicted[validation] = candidate.predict(x[validation]).mean
+                    # The score reads only the means, so the variance step is skipped.
+                    predicted[validation] = candidate.predict_mean(x[validation]).mean
             except (
                 FloatingPointError,
                 OverflowError,
@@ -2497,10 +2498,107 @@ class GaussianProcessSurrogate:
         rather than joint correlations.
         Cross-covariance relates query designs to training designs; the Cholesky factor
         enables triangular linear solves.
+        A caller that reads only the means can call :meth:`predict_mean`, which skips the
+        variance step and returns the same means.
         """
         kind = self.uncertainty_kind if uncertainty_kind is None else uncertainty_kind
         if kind not in {"response", "latent"}:
             raise ValueError("uncertainty_kind must be response or latent")
+        return self._posterior(design_samples, measure_index, kind)
+
+    def predict_mean(
+        self,
+        design_samples: FloatArray,
+        measure_index: MeasureSelection = None,
+    ) -> Prediction:
+        """Predict Gaussian process (GP) posterior means without standard deviations.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite query designs matching the fitted input width.
+        measure_index : int, sequence of int, or Boolean vector, optional
+            Output selection with the rules of :meth:`predict`.
+
+        Returns
+        -------
+        Prediction
+            Means of shape ``(n_samples, n_selected_measures)`` in response units, with
+            ``standard_deviation=None`` (uncertainty unavailable) and
+            ``uncertainty_kind=None``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries are not finite or have another width, or ``measure_index`` is
+            invalid. A posterior mean that overflows float64 raises the owned
+            :class:`Prediction` message ``"prediction mean is not finite: ..."``.
+        IndexError
+            If ``measure_index`` names an unavailable output.
+
+        Notes
+        -----
+        Behavior. The method returns the means of :meth:`predict` bit for bit, because it
+        evaluates the same mean expression on the same query blocks. It skips the variance
+        step: the Cholesky solve, the prior variance, and the square root.
+
+        Cost. For ``n`` training rows and ``q`` query rows, the mean of one output costs
+        about ``q * n * n_dimensions`` operations for the kernel and ``q * n`` for the
+        weighted sum. The skipped variance step costs about ``2 * q * n**2`` operations.
+        The saving therefore grows with the training-row count.
+
+        Limits. The method does not evaluate the prior diagonal of a callable kernel, so it
+        does not check the symmetry of that kernel on the query designs. The training
+        covariance check of the fit still applies.
+
+        Use. Pool samplers, validation, plots, and the family selection read only the
+        means and call this method when the model provides it. A
+        :class:`designoptpy.core.mapping.SurrogateMapping` accepts a callable model, so
+        ``SurrogateMapping(performance_model=model.predict_mean)`` also skips the variance.
+        Its metadata then holds a prediction without standard deviations.
+        """
+        return self._posterior(design_samples, measure_index, None)
+
+    def _posterior(
+        self,
+        design_samples: FloatArray,
+        measure_index: MeasureSelection,
+        uncertainty_kind: Literal["response", "latent"] | None,
+    ) -> Prediction:
+        """Evaluate the posterior means and, optionally, the standard deviations.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite query designs matching the fitted input width.
+        measure_index : int, sequence of int, Boolean vector, or None
+            Output selection with the rules of :meth:`predict`.
+        uncertainty_kind : {"response", "latent"} or None
+            Kind of the returned standard deviations. None skips the variance step and
+            returns no standard deviations.
+
+        Returns
+        -------
+        Prediction
+            Means and, unless ``uncertainty_kind`` is None, standard deviations of shape
+            ``(n_samples, n_selected_measures)``.
+
+        Raises
+        ------
+        RuntimeError
+            If the model has not been fitted.
+        ValueError
+            If the queries or ``measure_index`` are invalid, as in :meth:`predict`.
+        IndexError
+            If ``measure_index`` names an unavailable output.
+
+        Notes
+        -----
+        :meth:`predict` states the two posterior formulas. The block size does not depend
+        on ``uncertainty_kind``, so the means are the same with and without the variance.
+        """
         if (
             not self._output_fits
             or self.design_samples is None
@@ -2513,9 +2611,9 @@ class GaussianProcessSurrogate:
             raise ValueError("design dimension does not match the fitted model")
         selected = _measure_selection_indices(measure_index, len(self._output_fits))
         mean = np.empty((x.shape[0], selected.size), dtype=np.float64)
-        deviation = np.empty_like(mean)
+        deviation = None if uncertainty_kind is None else np.empty_like(mean)
         if x.shape[0] == 0 or selected.size == 0:
-            return Prediction(mean, deviation, kind)
+            return Prediction(mean, deviation, uncertainty_kind)
         train = (self.design_samples - self._x_mean) / self._x_scale
         query = (x - self._x_mean) / self._x_scale
         for column, output in enumerate(selected):
@@ -2540,17 +2638,20 @@ class GaussianProcessSurrogate:
                         _basis_matrix(query_block, fit.basis) @ fit.basis_coefficients
                         + cross_covariance @ fit.representer_weights
                     )
-                    solved = cho_solve(factor, cross_covariance.T, check_finite=False)
-                    variance = np.maximum(
-                        _prior_variance(query_block, fit)
-                        - np.einsum("ij,ji->i", cross_covariance, solved),
-                        0.0,
-                    )
-                if kind == "response":
-                    variance += fit.noise_standard_deviation**2
-                deviation[start:stop, column] = np.sqrt(variance)
-                del cross_covariance, solved
-        return Prediction(mean, deviation, kind)
+                if deviation is not None:
+                    with np.errstate(over="ignore", invalid="ignore"):
+                        solved = cho_solve(factor, cross_covariance.T, check_finite=False)
+                        variance = np.maximum(
+                            _prior_variance(query_block, fit)
+                            - np.einsum("ij,ji->i", cross_covariance, solved),
+                            0.0,
+                        )
+                    if uncertainty_kind == "response":
+                        variance += fit.noise_standard_deviation**2
+                    deviation[start:stop, column] = np.sqrt(variance)
+                    del solved
+                del cross_covariance
+        return Prediction(mean, deviation, uncertainty_kind)
 
     def predict_latent(self, design_samples: FloatArray) -> Prediction:
         """Predict posterior means with latent standard deviations for all outputs.

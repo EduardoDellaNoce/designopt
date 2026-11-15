@@ -560,6 +560,39 @@ def _acquisition_prediction(model: PredictionModel, designs: FloatArray) -> Pred
     return validate_prediction_batch(prediction, designs.shape[0])
 
 
+def _mean_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
+    """Predict designs for a caller that reads only the means.
+
+    Parameters
+    ----------
+    model : PredictionModel
+        Fitted predictor. A model that provides ``predict_mean(design_samples)`` returns
+        its means from it. Other models receive the ordinary ``predict`` call.
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Sample-major (one row per sample) query designs.
+
+    Returns
+    -------
+    Prediction
+        The model's prediction, unchanged. Its standard deviations are None after
+        ``predict_mean``. After ``predict`` they can be present; the caller ignores them.
+
+    Notes
+    -----
+    Behavior. The function only selects the method. It does not validate the result, so
+    each caller keeps its own row and width checks and their error messages.
+
+    Theory. Uncertainty costs work that a mean-only caller discards. For a Gaussian
+    process (GP), the variance step costs about ``2 * n_query * n_train**2`` operations per
+    output, and the mean costs about ``n_query * n_train * n_dimensions``. The built-in GP
+    provides ``predict_mean``, which skips the variance step and returns the same means.
+    The method name is the explicit capability, as for ``predict_latent``. A model that
+    provides both methods must return the same means from both.
+    """
+    predict_mean = getattr(model, "predict_mean", None)
+    return model.predict(designs) if predict_mean is None else predict_mean(designs)
+
+
 class TrainableModel(PredictionModel, Protocol):
     """Prediction capability with paired-data fitting.
 
