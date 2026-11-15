@@ -148,6 +148,10 @@ class CornerCut(ImmutableArrayRecord):
 #: bounds the temporary memory of one block; it changes only time and memory, not a label.
 _CLASSIFY_BLOCK_ENTRIES = 2**21
 
+#: Most row-cut-coordinate comparisons in one chunk of :func:`_corner_removed_rows`. The limit
+#: bounds the temporary Boolean array of one chunk; it changes only time and memory, not a label.
+_REMOVAL_BLOCK_ENTRIES = 2**12
+
 
 def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     """Remove duplicate or dominated corner orthants while preserving order.
@@ -166,98 +170,79 @@ def prune_corner_cuts(cuts: Sequence[CornerCut]) -> tuple[CornerCut, ...]:
     -----
     Cuts with equal directions remove open orthants. A smaller signed anchor removes every point
     removed by a larger signed anchor. The function keeps only the undominated anchors for
-    each direction.
+    each direction, and the first of equal anchors.
     The comparison is exact, so it uses no tolerance.
-    Cuts with other directions cannot dominate each other, so the function compares each cut
-    only with the retained cuts of its direction. It keeps them grouped by direction, so the
-    work grows with the cuts times the size of their group instead of the cuts squared.
+    Cuts with other directions cannot dominate each other, so the function groups the cuts by
+    direction and compares the signed anchors of each group pairwise in one array comparison.
+    The result equals that of testing each cut in input order against the cuts retained so far:
+    dominance is transitive, so a dominated cut always meets a retained cut that contains it,
+    and an equal anchor never removes the first one.
     """
 
-    # The retained cuts keep insertion order under integer keys. A dominated cut leaves, and the
-    # new cut joins at the end, as a list deletion and append would place them.
-    retained: dict[int, CornerCut] = {}
-    # Each direction pattern maps to the keys and the signed anchors of its retained cuts. Only
-    # cuts with equal directions can dominate each other, so a cut is compared with its group.
-    groups: dict[tuple[int, bytes], tuple[list[int], list[FloatArray]]] = {}
-    for key, cut in enumerate(cuts):
+    selected = tuple(cuts)
+    keep = np.ones(len(selected), dtype=bool)
+    # Only cuts with equal directions can dominate each other.
+    groups: dict[tuple[int, bytes], list[int]] = {}
+    for index, cut in enumerate(selected):
         direction = cut.corner_direction
-        members, anchors = groups.setdefault((direction.size, direction.tobytes()), ([], []))
-        threshold = cut.signed_anchor
-        if members:
-            signed = np.stack(anchors)
-            if np.any(np.all(signed <= threshold, axis=1)):
-                continue
-            weaker = np.all(threshold <= signed, axis=1)
-            for member in np.asarray(members)[weaker]:
-                del retained[int(member)]
-            members[:] = [member for member, drop in zip(members, weaker, strict=True) if not drop]
-            anchors[:] = [anchor for anchor, drop in zip(anchors, weaker, strict=True) if not drop]
-        retained[key] = cut
-        members.append(key)
-        anchors.append(threshold)
-    return tuple(retained.values())
+        groups.setdefault((direction.size, direction.tobytes()), []).append(index)
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        direction = selected[members[0]].corner_direction
+        anchors = np.stack([selected[index].anchor for index in members])
+        signed = np.where(direction, anchors, -anchors)
+        positions = np.arange(len(members))
+        dropped = np.zeros(len(members), dtype=bool)
+        # Chunks of containing cuts bound the cuts-by-cuts-by-coordinates comparison.
+        step = max(1, _CLASSIFY_BLOCK_ENTRIES // signed.size)
+        for start in range(0, len(members), step):
+            block = signed[start : start + step]
+            # contains[i, j]: cut i of the chunk removes every point that cut j removes.
+            contains = np.all(block[:, None, :] <= signed[None, :, :], axis=2)
+            # contained[i, j]: cut j removes every point that cut i of the chunk removes.
+            contained = np.all(signed[None, :, :] <= block[:, None, :], axis=2)
+            earlier = positions[start : start + step, None] < positions[None, :]
+            # Cut j leaves when another cut contains it strictly, or equally and comes first.
+            dropped |= np.any(contains & (~contained | earlier), axis=0)
+        keep[np.asarray(members)[dropped]] = False
+    return tuple(cut for cut, kept in zip(selected, keep, strict=True) if kept)
 
 
-def _classify_corner_geometry(
-    cuts: Sequence[CornerCut],
-    bounds: Box,
-    points: FloatArray,
-) -> BoolArray:
-    """Classify points against corner removals and design bounds.
-
-    Parameters
-    ----------
-    cuts : sequence of CornerCut
-        Open orthants to remove.
-    bounds : Box
-        Inclusive outer limits in the cut coordinate order.
-    points : FloatArray
-        Finite sample matrix with shape ``(n_samples, dimension)``.
-
-    Returns
-    -------
-    BoolArray
-        Aligned inside mask. A point is removed only when every directed difference is positive.
-
-    Notes
-    -----
-    Strict inequalities leave cut boundaries inside. This helper ignores definition evidence
-    so the redundancy proof examines the declared bounded geometry.
-    """
-
-    if not cuts:
-        return bounds.contains(points)
-    anchors = np.stack([cut.anchor for cut in cuts])
-    directions = np.stack([cut.corner_direction for cut in cuts])
-    return bounds.contains(points) & ~_corner_removed_rows(points, anchors, directions)
-
-
-def _corner_removal(cut: CornerCut, points: FloatArray) -> BoolArray:
-    """Return the rows of ``points`` inside the open orthant that ``cut`` removes.
-
-    A row is removed only when every directed difference from the anchor is positive.
-    A row on a face of the orthant (a zero difference) stays, because the orthant is open.
+def _corner_grid_removal(cut: CornerCut, axes: Sequence[FloatArray]) -> BoolArray:
+    """Return which points of a product grid lie inside the open orthant that ``cut`` removes.
 
     Parameters
     ----------
     cut : CornerCut
-        Anchor and Boolean direction of the removed orthant. True means the orthant extends
-        toward larger values of that coordinate.
-    points : FloatArray, shape (n_points, n_variables)
-        Rows to test.
+        Anchor and Boolean direction of the removed orthant.
+    axes : sequence of FloatArray
+        One coordinate vector per axis. The grid holds every combination of one value per axis.
 
     Returns
     -------
-    BoolArray, shape (n_points,)
-        True for a row strictly inside the removed orthant.
+    BoolArray, shape (len(axes[0]), ..., len(axes[-1]))
+        True for a grid point strictly inside the removed orthant. Flattening in C order gives
+        the grid points in the order of :func:`numpy.unravel_index`.
 
     Notes
     -----
-    The test compares coordinates (``x > a`` or ``x < a``) instead of forming the directed
-    differences. For finite values, a rounded difference ``x - a`` has the sign of the exact
-    difference, so the labels equal those of the differences bit for bit.
+    A grid point lies in the orthant exactly when each of its coordinates lies on the removed
+    side of the anchor coordinate. The function therefore compares each axis vector once with
+    the anchor (``axis > a`` or ``axis < a``) and combines the axis tests with a broadcast
+    logical AND. It forms no coordinate matrix. The test compares coordinates instead of
+    forming the directed differences. For finite values, a rounded difference ``x - a`` has the
+    sign of the exact difference, so the labels equal those of the differences bit for bit.
     """
-    return np.all(np.where(cut.corner_direction, points > cut.anchor, points < cut.anchor), axis=1)
+    removed = np.ones(tuple(axis.size for axis in axes), dtype=bool)
+    for dimension, (axis, anchor, toward_larger) in enumerate(
+        zip(axes, cut.anchor, cut.corner_direction, strict=True)
+    ):
+        side = axis > anchor if toward_larger else axis < anchor
+        view = [1] * len(axes)
+        view[dimension] = axis.size
+        removed &= side.reshape(view)
+    return removed
 
 
 def _corner_removed_rows(
@@ -287,25 +272,39 @@ def _corner_removed_rows(
     direction pattern. Inside a group, it flips the sign of each coordinate where the orthant
     extends toward smaller values, because ``x < a`` holds exactly when ``-x > -a``; a sign flip
     is exact. Every cut of the group then removes the rows with all oriented coordinates above
-    its oriented anchor. Each cut tests only the rows that no earlier cut removed. Membership work
-    grows with rows times cuts, and both grow during consolidation, so skipping removed rows
-    saves the most where many rows lie in removed orthants, such as the grid of a face search.
+    its oriented anchor.
+
+    The function tests the cuts of a group in chunks of several cuts in one comparison with
+    three axes (rows, cuts, coordinates). :data:`_REMOVAL_BLOCK_ENTRIES` bounds that comparison,
+    so a chunk of one cut is the rule for large row sets. Each chunk tests only the rows that no
+    earlier chunk removed, and the oriented rows are compacted only after a chunk removes a row.
+    A chunk does not skip the rows that one of its own cuts removes, so it can compare more pairs
+    than one cut at a time; the block bound limits that extra work. Membership work grows with
+    rows times cuts, and both grow during consolidation, so skipping removed rows saves the most
+    where many rows lie in removed orthants, such as the grid of a face search.
     """
     removed = np.zeros(points.shape[0], dtype=bool)
     if anchors.shape[0] == 0 or points.shape[0] == 0:
         return removed
     patterns, groups = np.unique(directions, axis=0, return_inverse=True)
     groups = groups.reshape(-1)
+    remaining = np.arange(points.shape[0])
     for group, pattern in enumerate(patterns):
         signs = np.where(pattern, 1.0, -1.0)
-        oriented_points = points * signs
-        remaining = np.flatnonzero(~removed)
-        for anchor in anchors[groups == group] * signs:
-            if remaining.size == 0:
-                return removed
-            hit = np.all(oriented_points[remaining] > anchor, axis=1)
+        oriented = points[remaining] * signs
+        oriented_anchors = anchors[groups == group] * signs
+        chunk = max(1, _REMOVAL_BLOCK_ENTRIES // oriented.size)
+        for start in range(0, oriented_anchors.shape[0], chunk):
+            block = oriented_anchors[start : start + chunk]
+            # A row is hit when it lies above every oriented coordinate of one cut of the block.
+            hit = np.any(np.all(oriented[:, None, :] > block[None, :, :], axis=2), axis=1)
+            if not np.any(hit):
+                continue
             removed[remaining[hit]] = True
             remaining = remaining[~hit]
+            if remaining.size == 0:
+                return removed
+            oriented = oriented[~hit]
     return removed
 
 
@@ -359,10 +358,10 @@ def _corner_partition_axes(
 
 
 _PROOF_BATCH_SIZE = 16384
-"""Number of partition representatives that the corner redundancy proof classifies together.
+"""Number of grid points that the sampling-box face search classifies together.
 
-The batch bounds the temporary coordinate storage of the proof. It changes only time and
-memory, not the retained cuts.
+The batch bounds the temporary coordinate storage of one slice test. It changes only time and
+memory, not the sampling box.
 """
 
 
@@ -421,14 +420,18 @@ def _exact_corner_measure(
         return None
     removed = np.zeros(volumes.shape, dtype=bool)
     for cut in cuts:
-        # On each axis the removed cells form one contiguous range, because the knots are sorted.
-        ranges = [
-            np.flatnonzero(axis[:-1] >= anchor if toward_larger else axis[1:] <= anchor)
+        # On each axis the removed cells form one contiguous range, because the knots are sorted:
+        # toward larger values, the cells whose lower knot is at or above the anchor; toward
+        # smaller values, the cells whose upper knot is at or below it.
+        ranges = tuple(
+            slice(int(np.searchsorted(axis[:-1], anchor, side="left")), None)
+            if toward_larger
+            else slice(0, int(np.searchsorted(axis[1:], anchor, side="right")))
             for axis, anchor, toward_larger in zip(
                 knots, cut.anchor, cut.corner_direction, strict=True
             )
-        ]
-        removed[np.ix_(*ranges)] = True
+        )
+        removed[ranges] = True
     try:
         total = fsum(volumes[~removed].tolist())
     except OverflowError:
@@ -476,11 +479,12 @@ def _detailed_corner_prune(
     -----
     Every representative lies in the bounds. A cut is redundant when each representative that
     it removes is also removed by another retained cut. The proof classifies every
-    representative against every cut once, in batches of :data:`_PROOF_BATCH_SIZE`
-    representatives, and counts the retained cuts that remove each representative. The cuts
-    are then tested in input order. A redundant cut leaves the retained set, so its removals
-    leave the counts. This is the same sequential decision as testing each cut against the
-    others separately. Memory holds one Boolean per representative and cut.
+    representative against every cut once, with the product-grid test of
+    :func:`_corner_grid_removal`, and counts the retained cuts that remove each
+    representative. The cuts are then tested in input order. A redundant cut leaves the
+    retained set, so its removals leave the counts. This is the same sequential decision as
+    testing each cut against the others separately. Memory holds one Boolean per
+    representative and cut.
     """
     maximum_cells = validate_integer(maximum_cells, "maximum_cells", minimum=1)
     selected = tuple(cuts)
@@ -494,15 +498,10 @@ def _detailed_corner_prune(
             return selected
     # removed[i, j] is true when cut j removes representative i.
     # Representative i is the grid point with flat index i in C order over ``axes``.
-    removed = np.empty((count, len(selected)), dtype=bool)
-    shape = tuple(axis.size for axis in axes)
-    for start in range(0, count, _PROOF_BATCH_SIZE):
-        rows = np.arange(start, min(start + _PROOF_BATCH_SIZE, count))
-        points = np.column_stack(
-            [axis[index] for axis, index in zip(axes, np.unravel_index(rows, shape), strict=True)]
-        )
-        for column, cut in enumerate(selected):
-            removed[rows, column] = _corner_removal(cut, points)
+    # Column-major storage keeps the column of each cut contiguous for its write and its test.
+    removed = np.empty((count, len(selected)), dtype=bool, order="F")
+    for column, cut in enumerate(selected):
+        removed[:, column] = _corner_grid_removal(cut, axes).reshape(-1)
     # Number of retained cuts that remove each representative.
     coverage = np.count_nonzero(removed, axis=1)
     keep = np.ones(len(selected), dtype=bool)
@@ -577,19 +576,17 @@ def _neighbor_corner_prune(
         if count > maximum_cells:
             continue
         shape = tuple(axis.size for axis in axes)
+        # The neighbor set is the same for every batch of this tested cut.
+        neighbor_rows = np.asarray([int(other[item]) for item in order if overlap[item] > 0])
+        neighbor_anchors = anchors[neighbor_rows].reshape(-1, bounds.dimension)
+        neighbor_directions = directions[neighbor_rows].reshape(-1, bounds.dimension)
         covered = True
         for start in range(0, count, 1024):
             rows = np.arange(start, min(start + 1024, count))
             points = np.column_stack(
                 [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
             )
-            removed = _corner_removed_rows(
-                points,
-                np.array([neighbor.anchor for neighbor in neighbors]).reshape(-1, bounds.dimension),
-                np.array([neighbor.corner_direction for neighbor in neighbors], dtype=bool).reshape(
-                    -1, bounds.dimension
-                ),
-            )
+            removed = _corner_removed_rows(points, neighbor_anchors, neighbor_directions)
             if not np.all(removed):
                 covered = False
                 break
@@ -597,7 +594,9 @@ def _neighbor_corner_prune(
     return tuple(cut for cut, retained in zip(selected, keep, strict=True) if retained)
 
 
-def _corner_sampling_box(envelope: Box, cuts: Sequence[CornerCut], maximum_points: int) -> Box:
+def _corner_sampling_box(
+    envelope: Box, cuts: Sequence[CornerCut], maximum_points: int
+) -> tuple[Box, bool]:
     """Find the coordinate bounds of a box with open corner orthants removed.
 
     Parameters
@@ -611,9 +610,11 @@ def _corner_sampling_box(envelope: Box, cuts: Sequence[CornerCut], maximum_point
 
     Returns
     -------
-    Box
-        Smallest containing box when every slice test completes. Otherwise a larger containing
-        box. An empty region returns the input box because it has no unique smallest box.
+    tuple of Box and bool
+        The box and whether every slice test completed. A complete search gives the smallest
+        containing box. A capped slice test gives a larger containing box and ``False``. An
+        empty region returns the input box, because it has no unique smallest box; its
+        emptiness proof is complete.
 
     Notes
     -----
@@ -625,12 +626,15 @@ def _corner_sampling_box(envelope: Box, cuts: Sequence[CornerCut], maximum_point
     in bounded batches and stops at the first member. A stopped test leaves the face at its
     untested coordinate and cannot exclude a member. This face search changes sampling
     efficiency without changing membership.
+    A complete search that starts from its own result returns the same box: the first candidate
+    of every face is that face, and its slice holds a member.
     """
     if not cuts:
-        return envelope
+        return envelope, True
     lower, upper = envelope.lower.copy(), envelope.upper.copy()
     anchors = np.vstack([cut.anchor for cut in cuts])
     directions = np.vstack([cut.corner_direction for cut in cuts])
+    complete = True
     for coordinate in range(envelope.dimension):
         for is_lower in (True, False):
             knots = anchors[directions[:, coordinate] != is_lower, coordinate]
@@ -648,16 +652,18 @@ def _corner_sampling_box(envelope: Box, cuts: Sequence[CornerCut], maximum_point
                         knots[(knots >= lower[coordinate]) & (knots < upper[coordinate])],
                     ]
                 )[::-1]
-            face = _first_corner_member_slice(
+            found = _first_corner_member_slice(
                 lower, upper, coordinate, candidates, anchors, directions, maximum_points
             )
-            if face is None:
-                return envelope
+            if found is None:
+                return envelope, True
+            face, proven = found
+            complete &= proven
             if is_lower:
                 lower[coordinate] = face
             else:
                 upper[coordinate] = face
-    return Box(lower, upper)
+    return Box(lower, upper), complete
 
 
 def _first_corner_member_slice(
@@ -668,7 +674,7 @@ def _first_corner_member_slice(
     anchors: FloatArray,
     directions: BoolArray,
     maximum_points: int,
-) -> float | None:
+) -> tuple[float, bool] | None:
     """Return the first nonempty or untested slice coordinate, or None for empty slices.
 
     Parameters
@@ -686,9 +692,9 @@ def _first_corner_member_slice(
 
     Returns
     -------
-    float or None
-        The first slice with a member, or the coordinate where its cap stops the proof.
-        None means every candidate slice is empty.
+    tuple of float and bool, or None
+        The first slice with a member and ``True``, or the coordinate where its cap stops the
+        proof and ``False``. None means every candidate slice is empty.
     """
     other = np.delete(np.arange(lower.size), coordinate)
     for value in candidates:
@@ -698,7 +704,7 @@ def _first_corner_member_slice(
             value < anchors[:, coordinate],
         )
         if not np.any(active):
-            return float(value)
+            return float(value), True
         if other.size == 0:
             continue
         active_anchors = anchors[active][:, other]
@@ -716,7 +722,7 @@ def _first_corner_member_slice(
             )
         count = prod(axis.size for axis in axes)
         if count > maximum_points:
-            return float(value)
+            return float(value), False
         shape = tuple(axis.size for axis in axes)
         for start in range(0, count, _PROOF_BATCH_SIZE):
             rows = np.arange(start, min(start + _PROOF_BATCH_SIZE, count))
@@ -724,7 +730,7 @@ def _first_corner_member_slice(
                 [axis[item] for axis, item in zip(axes, np.unravel_index(rows, shape), strict=True)]
             )
             if not np.all(_corner_removed_rows(points, active_anchors, active_directions)):
-                return float(value)
+                return float(value), True
     return None
 
 
@@ -866,7 +872,8 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         the rows in blocks of at most ``2**21`` row-cut-coordinate entries, which bounds the
         temporary memory. Both compute the same deficits: for each coordinate, they form the
         directed differences of the block rows and all cuts and keep their running minimum.
-        Both retain a sample-by-cut deficit matrix.
+        The default score keeps only the largest deficit of each row; the variant score keeps
+        the sample-by-cut deficit matrix.
     compute_variant_score : bool
         If false (the default), the score is the largest cut deficit. If true, the score is the
         negative geometric mean of inside margins or the Euclidean norm of positive
@@ -914,6 +921,12 @@ class CornerRemovalRegion(ImmutableArrayRecord):
 
     _measure_cache: float | None = field(default=None, init=False, repr=False, compare=False)
     _sampling_box_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # Whether the face search of the cached sampling box completed every slice test.
+    _sampling_box_complete: bool = field(default=False, init=False, repr=False, compare=False)
+    # Orientation signs and oriented anchors of the cuts, filled at the first classification.
+    _cut_matrix_cache: tuple[FloatArray, FloatArray] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
     # Inside counts of the Monte Carlo estimates, keyed by sample count and seed.
     _estimate_cache: dict[tuple[int, int], int] = field(
         default_factory=dict,
@@ -1014,13 +1027,11 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             inside row, so it has no envelope.
         """
         if self._sampling_box_cache is None:
-            object.__setattr__(
-                self,
-                "_sampling_box_cache",
-                _corner_sampling_box(
-                    self.membership_box, self.cuts, self.sampling_box_maximum_points
-                ),
+            box, complete = _corner_sampling_box(
+                self.membership_box, self.cuts, self.sampling_box_maximum_points
             )
+            object.__setattr__(self, "_sampling_box_cache", box)
+            object.__setattr__(self, "_sampling_box_complete", complete)
         assert self._sampling_box_cache is not None
         return self._sampling_box_cache
 
@@ -1227,45 +1238,138 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         bounding_box = self.membership_box if include_bounding_box else self.bounds
         if not self.cuts:
             return RegionClassification(*bounding_box.classify(points))
-        anchors = np.stack([cut.anchor for cut in self.cuts])
-        directions = np.stack([cut.corner_direction for cut in self.cuts])
-        # One block holds every row with use_3d_operations; otherwise a block holds at most
-        # _CLASSIFY_BLOCK_ENTRIES differences, so the temporary memory stays bounded. Both
-        # give the same values.
-        block_rows = (
-            max(points.shape[0], 1)
-            if self.use_3d_operations
-            else max(1, _CLASSIFY_BLOCK_ENTRIES // directions.size)
-        )
-        deficits = np.empty((points.shape[0], len(self.cuts)))
-        for start in range(0, points.shape[0], block_rows):
-            rows = points[start : start + block_rows]
-            # The deficit is the smallest directed difference over the coordinates. A running
-            # minimum over the coordinates gives the same values as a minimum over a
-            # rows-by-cuts-by-coordinates array, without that array.
-            block = deficits[start : start + rows.shape[0]]
-            for coordinate in range(anchors.shape[1]):
-                directed = np.where(
-                    directions[None, :, coordinate],
-                    rows[:, coordinate, None] - anchors[None, :, coordinate],
-                    anchors[None, :, coordinate] - rows[:, coordinate, None],
-                )
-                if coordinate == 0:
-                    block[...] = directed
-                else:
-                    np.minimum(block, directed, out=block)
-        # A cut removes a row when every directed difference is positive, that is, when their
-        # smallest value is positive.
-        removed = np.any(deficits > 0, axis=1)
         if self.compute_variant_score:
-            inside, score = deficit_to_label_score(deficits)
+            inside, score = deficit_to_label_score(self._cut_deficits(points, full=True))
         else:
-            score = np.max(deficits, axis=1)
-            inside = ~removed
+            # A cut removes a row when every directed difference is positive, that is, when
+            # their smallest value, the deficit, is positive.
+            score = self._cut_deficits(points, full=False)
+            inside = ~(score > 0)
         bounds_inside, bounds_score = bounding_box.classify(points)
         inside &= bounds_inside
         score = np.maximum(score, bounds_score)
         return RegionClassification(inside, score)
+
+    def contains(self, samples: ArrayLike, include_bounding_box: bool = True) -> BoolArray:
+        """Return the membership labels of :meth:`classify`, without the scores.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite values with samples on the first axis and one column per coordinate.
+        include_bounding_box : bool
+            If true, the default membership, also restrict membership to the envelope
+            (:attr:`membership_box`); if false, apply only outer bounds and cuts.
+
+        Returns
+        -------
+        BoolArray, shape (n_samples,)
+            True for a member row. The labels equal ``classify(samples,
+            include_bounding_box).is_inside`` for every row.
+
+        Raises
+        ------
+        ValueError
+            The samples are not a finite matrix with one column per coordinate, or the region
+            has a definition but no envelope (see :attr:`membership_box`).
+
+        Notes
+        -----
+        The labels come from the same cut deficits as :meth:`classify` and from the inclusive
+        box test of :meth:`~designoptpy.core.geometry.Box.contains`. The method computes no
+        score: no variant score, no box violation score, and no score combination. It tests
+        the cuts only on the rows inside the box. The label path therefore raises only the
+        errors of the label arithmetic. :meth:`~designoptpy.core.geometry.Box.classify` raises
+        an error when the normalized violation of a row far outside the box is not finite;
+        this method labels that row outside instead.
+        """
+        points = _points(samples, self.bounds.dimension)
+        include_bounding_box = _strict_logical(include_bounding_box, "include_bounding_box")
+        bounding_box = self.membership_box if include_bounding_box else self.bounds
+        inside = bounding_box.contains(points)
+        if self.cuts and np.any(inside):
+            inside[inside] = ~(self._cut_deficits(points[inside], full=False) > 0)
+        return inside
+
+    def _cut_deficits(self, points: FloatArray, *, full: bool) -> FloatArray:
+        """Return the cut deficits of validated rows: the full matrix, or each row maximum.
+
+        Parameters
+        ----------
+        points : FloatArray, shape (n_samples, dimension)
+            Finite rows in region coordinates. The region has at least one cut.
+        full : bool
+            True returns the sample-by-cut deficit matrix, which the variant score needs.
+            False returns only the largest deficit of each row and keeps one block of rows.
+
+        Returns
+        -------
+        FloatArray
+            Shape ``(n_samples, n_cuts)`` when ``full``, else ``(n_samples,)``. A positive
+            deficit means that the cut removes the row.
+
+        Notes
+        -----
+        The deficit of a row and a cut is the smallest directed coordinate difference: ``x - a``
+        where the orthant extends toward larger values and ``a - x`` where it extends toward
+        smaller values. With the orientation sign ``s`` of +1 or -1, the difference is
+        ``s * x - s * a``. A sign flip is exact, and ``(-x) - (-a)`` rounds the same exact value
+        as ``a - x``, also for the sign of zero, so the deficits are the same bits as the
+        difference form. The loop keeps a running minimum over the coordinates, so it forms no
+        rows-by-cuts-by-coordinates array. One block holds every row with
+        ``use_3d_operations``; otherwise a block holds at most ``2**21`` row-cut-coordinate
+        entries, so the temporary memory stays bounded. Both give the same values.
+        """
+        signs, oriented_anchors = self._cut_matrices()
+        count, cuts = points.shape[0], oriented_anchors.shape[0]
+        block_rows = (
+            max(count, 1)
+            if self.use_3d_operations
+            else max(1, _CLASSIFY_BLOCK_ENTRIES // oriented_anchors.size)
+        )
+        block_rows = min(block_rows, max(count, 1))
+        result = np.empty((count, cuts)) if full else np.empty(count)
+        row_block = np.empty((block_rows, cuts))
+        scratch = np.empty((block_rows, cuts))
+        for start in range(0, count, block_rows):
+            rows = points[start : start + block_rows]
+            block = result[start : start + rows.shape[0]] if full else row_block[: rows.shape[0]]
+            directed = scratch[: rows.shape[0]]
+            for coordinate in range(oriented_anchors.shape[1]):
+                target = block if coordinate == 0 else directed
+                np.multiply(rows[:, coordinate, None], signs[None, :, coordinate], out=target)
+                target -= oriented_anchors[None, :, coordinate]
+                if coordinate > 0:
+                    np.minimum(block, directed, out=block)
+            if not full:
+                result[start : start + rows.shape[0]] = np.max(block, axis=1)
+        return result
+
+    def _cut_matrices(self) -> tuple[FloatArray, FloatArray]:
+        """Return the orientation signs and the oriented anchors of the cuts, cached.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple of FloatArray
+            Read-only matrices with shape ``(n_cuts, dimension)``: the sign +1 where an orthant
+            extends toward larger values and -1 elsewhere, and each anchor times its signs.
+
+        Notes
+        -----
+        The region is immutable, so both matrices are constant for the object. Every new region,
+        also from :func:`dataclasses.replace`, starts without them.
+        """
+        if self._cut_matrix_cache is None:
+            directions = np.stack([cut.corner_direction for cut in self.cuts])
+            signs = np.where(directions, 1.0, -1.0)
+            oriented = np.stack([cut.anchor for cut in self.cuts]) * signs
+            signs.setflags(write=False)
+            oriented.setflags(write=False)
+            object.__setattr__(self, "_cut_matrix_cache", (signs, oriented))
+        assert self._cut_matrix_cache is not None
+        return self._cut_matrix_cache
 
     def generated(
         self,
@@ -1399,6 +1503,10 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         inside-evidence spans of this region, the region that the update starts from, as growth
         does. It runs after the redundancy pruning and before the single labeling pass.
         Without inside evidence, such as for a pending region, no anchor moves.
+        The result receives its sampling box from a face search that starts from the sampling
+        box of this region. An update without new cuts and with zero ``detach_tolerance`` keeps
+        the membership, so it reuses that box when its face search completed every slice test;
+        a new search would return the same box.
         """
         combined = self.cuts + tuple(cuts)
         new_points = (
@@ -1450,11 +1558,15 @@ class CornerRemovalRegion(ImmutableArrayRecord):
             shape_definition=self.shape_definition,
         )
         start = self.membership_box if self.detach_tolerance > 0 else self.sampling_box
-        object.__setattr__(
-            result,
-            "_sampling_box_cache",
-            _corner_sampling_box(start, combined, self.sampling_box_maximum_points),
-        )
+        if len(cuts) == 0 and self.detach_tolerance == 0 and self._sampling_box_complete:
+            # Without new cuts and anchor alignment the region keeps its membership: dominance
+            # pruning removes only contained orthants, and the envelope stays. A search from a
+            # complete box returns that box, so the search is not repeated.
+            box, complete = start, True
+        else:
+            box, complete = _corner_sampling_box(start, combined, self.sampling_box_maximum_points)
+        object.__setattr__(result, "_sampling_box_cache", box)
+        object.__setattr__(result, "_sampling_box_complete", complete)
         return result
 
     def initialize_from_box(self, initial_box: Box) -> CornerRemovalRegion:
