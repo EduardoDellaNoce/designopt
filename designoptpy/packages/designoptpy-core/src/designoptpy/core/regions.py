@@ -748,7 +748,10 @@ def region_limit_line_search(
     direction = as_samples(directions)
     if direction.shape != initial.shape or initial.shape[1] != design_space.dimension:
         raise ValueError("initial points, directions, and design space dimensions must match")
-    if not np.all(design_space.classify(initial)[0]):
+    # Membership needs no violation score. For an outside point, classify still runs first,
+    # so a point whose unit coordinate leaves the float64 range keeps its own error.
+    if not np.all(design_space.contains(initial)):
+        design_space.classify(initial)
         raise ValueError("initial points must lie inside the design space")
     if max_iterations < 1:
         raise ValueError("max_iterations must be positive")
