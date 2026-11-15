@@ -580,14 +580,19 @@ class DeficitScoringPolicy(ImmutableArrayRecord):
         ------
         ValueError
             If deficits, weights, or supplied function results are invalid.
+
+        Notes
+        -----
+        The constructor already checked the scorers and the weights, and the record is
+        frozen, so the method calls the scoring arithmetic without checking them again.
         """
-        return deficit_to_label_score(
+        return _label_score(
             measure_deficit,
             self.deficit_weight,
-            score_good=self.score_good,
-            score_bad=self.score_bad,
-            score_good_options=self.score_good_options,
-            score_bad_options=self.score_bad_options,
+            self.score_good,
+            self.score_bad,
+            self.score_good_options,
+            self.score_bad_options,
         )
 
 
@@ -1195,6 +1200,87 @@ def deficit_to_label_score(
     _validate_scoring_configuration(score_good, score_good_options, "score_good")
     _validate_scoring_configuration(score_bad, score_bad_options, "score_bad")
     _validate_positive_weights(deficit_weight, "deficit_weight")
+    return _label_score(
+        measure_deficit,
+        deficit_weight,
+        score_good,
+        score_bad,
+        score_good_options,
+        score_bad_options,
+    )
+
+
+def deficit_labels(measure_deficit: ArrayLike) -> BoolArray:
+    """Return the satisfaction label of each deficit row, without a score.
+
+    A row is satisfied when every deficit is at or below zero. A row without requirements is
+    satisfied. These are the labels of :func:`deficit_to_label_score`; the function only
+    omits the score, so no weight or scorer takes part, and no scorer is called.
+
+    Parameters
+    ----------
+    measure_deficit : array_like, shape (n_samples, n_requirements)
+        Real signed deficits without NaN. Negative infinity marks an inactive requirement and
+        positive infinity a rejection; both have the labels of their sign.
+
+    Returns
+    -------
+    BoolArray, shape (n_samples,)
+        True where every deficit of the row is at or below zero.
+
+    Raises
+    ------
+    ValueError
+        If the deficits are not a real two-dimensional matrix or contain NaN.
+
+    Notes
+    -----
+    A caller that needs only labels saves the scoring arithmetic: the norm of the violating
+    rows and the weighted geometric mean, with logarithms and exponentials, of the satisfying
+    rows.
+    """
+    deficits = as_samples(measure_deficit, name="measure_deficit", finite=False)
+    if np.any(np.isnan(deficits)):
+        raise ValueError("deficits must not contain NaN")
+    return np.asarray(np.all(deficits <= 0.0, axis=1), dtype=np.bool_)
+
+
+def _label_score(
+    measure_deficit: ArrayLike,
+    deficit_weight: ArrayLike,
+    score_good: ScoreFunction | str | None,
+    score_bad: ScoreFunction | str | None,
+    score_good_options: ScoreOptions,
+    score_bad_options: ScoreOptions,
+) -> tuple[BoolArray, FloatArray]:
+    """Compute the labels and scores of :func:`deficit_to_label_score` for checked settings.
+
+    The caller has checked the scorers and the weights: :func:`deficit_to_label_score`
+    checks them on every call, and :class:`DeficitScoringPolicy` checks them once at
+    construction. The worker still checks the deficits and the weight width.
+
+    Parameters
+    ----------
+    measure_deficit : array_like, shape (n_samples, n_requirements)
+        Real signed deficits without NaN.
+    deficit_weight : array_like
+        Checked positive finite scalar or one weight per requirement.
+    score_good, score_bad : callable, str or None
+        Checked scorers of the good and the bad rows.
+    score_good_options, score_bad_options : sequence, mapping or None
+        Checked extra scorer arguments.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Labels and scores, as :func:`deficit_to_label_score` returns them.
+
+    Raises
+    ------
+    ValueError
+        If the deficits contain NaN, the weight width does not match, or a score is not
+        finite.
+    """
     deficits = as_samples(measure_deficit, name="measure_deficit", finite=False).copy()
     if np.any(np.isnan(deficits)):
         raise ValueError("deficits must not contain NaN")
@@ -1203,19 +1289,20 @@ def deficit_to_label_score(
     label = np.asarray(worst <= 0.0, dtype=np.bool_)
     weights = expand_row(deficit_weight, deficits.shape[1], name="deficit_weight")
     deficits[deficits == -np.inf] = np.nan
-    violated = np.where(np.isnan(deficits), 0.0, np.maximum(deficits, 0.0))
     score = np.empty(deficits.shape[0], dtype=np.float64)
     score[rejected] = np.inf
 
     bad = ~label & ~rejected
     if np.any(bad):
+        # The violations of the bad rows: zero at inactive or satisfied requirements.
+        violated = np.where(np.isnan(deficits[bad]), 0.0, np.maximum(deficits[bad], 0.0))
         if score_bad is None or score_bad == "euclidean-norm":
             # The Euclidean norm uses hypot reductions.
             with np.errstate(over="ignore"):
-                score[bad] = np.hypot.reduce(violated[bad] * weights, axis=1)
+                score[bad] = np.hypot.reduce(violated * weights, axis=1)
         elif callable(score_bad):
             score[bad] = _validate_custom_score(
-                _invoke_score(score_bad, violated[bad], weights, score_bad_options),
+                _invoke_score(score_bad, violated, weights, score_bad_options),
                 int(np.sum(bad)),
             )
         else:

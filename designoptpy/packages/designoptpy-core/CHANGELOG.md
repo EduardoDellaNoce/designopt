@@ -68,3 +68,10 @@ The [README](README.md) states each contract, its theory, and its limits.
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- Add `deficit_labels`, the label-only counterpart of `deficit_to_label_score`. A row is satisfied when every deficit
+  is at or below zero; NaN raises `ValueError`. It takes no weights or scorers and computes no score.
+- `DeficitScoringPolicy.score` no longer checks its scorers and weights again on each call, because the frozen policy
+  checked them at construction. `deficit_to_label_score` still checks them on every call. Both compute the
+  violations only for the violating rows. Labels, scores, and errors are unchanged. Measured: one-row
+  `DeficitScoringPolicy.score` 88 us -> 70 us; 2,000 rows x 6 requirements 601 us -> 510 us.
