@@ -344,6 +344,10 @@ trimming pass in ascending score order, no leanness, the advanced shape construc
 from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update. The single pass and the
 cadence 20 do less work than the library defaults and can return other regions.
 Validation draws every row inside the returned region. Missing measure remains unavailable.
+The runs are independent: each run builds its own model, and each method and validation starts its own generator from
+the run seed. The study runs them on one thread. To use several processors, start one process per division count, each
+with its own output folder (for example `--divisions 1 --output out-1` and `--divisions 2 --output out-2`). Each process
+gives the same runs and figures as the whole study, except the tendency figure, which needs all division counts in one process.
 With fixed iteration counts, a termination reason describes only the last consolidation batch.
 `consolidation-complete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.
@@ -372,6 +376,9 @@ starts. The cost summary compares each family with the independent designs.
 A call with only the folder runs the full study (`UavStudyOptions::default()`), a long run.
 `--fast-first-run` runs every step with small budgets; its regions are much smaller, so fewer products share a design.
 Other options replace single settings, and `--output DIRECTORY` writes SVG figures. The qualification only builds this binary.
+Each product of step 2 and each GA run of step 6 draws from its own random stream, so `--threads N` (default 1) can run the
+products of steps 2 and 7 and the GA runs of step 6 on N threads with the same results. With more than one thread, the
+progress lines of a product or run print together when it ends, in their usual order.
 With the DesignOptPy quadrotor catalogue (`designoptpy/examples/application_examples/data/quadrotor_catalogues`), the native repair qualifies all five stored starts. The solver usually stops with `no_feasible_step` or `stalled`. The independent check, not the solver status, qualifies each seed.
 See [engineering_applications.md](engineering_applications.md) for units, interfaces, and remaining data-dependent qualification.
 

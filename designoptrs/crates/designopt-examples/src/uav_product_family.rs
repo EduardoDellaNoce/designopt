@@ -40,12 +40,19 @@
 //! inside a space can still fail a requirement; step 7 checks every start exactly.
 //! Step 4 evaluates each A-space sample with a bounded propeller search, so it costs far more than
 //! step 2, and a rejected A-space sample can be a search miss.
+//!
+//! Random streams and threads. Each product of step 2 and each GA run of step 6 draws from its own
+//! ChaCha8 stream of the study seed (`product_stream`, `metaheuristic_stream`). Steps 3 to 5 and
+//! the seed and A-space searches of step 4 share the study stream (`study_stream`). Independent
+//! streams make the units independent, so `UavStudyOptions::workers` can run the products of
+//! steps 2 and 7 and the GA runs of step 6 on several threads with the same results as one thread.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use designopt_applications::{
@@ -53,6 +60,7 @@ use designopt_applications::{
     QuadrotorModel, QuadrotorOptions, battery_cost, esc_cost, frame_cost, motor_cost,
     propeller_cost,
 };
+use designopt_core::parallel::{WorkerCount, item_stream};
 use designopt_core::{
     DesignBox, DesignEvaluation, DesignEvaluator, DesignOptError, DistanceMetric, Result,
     sample_latin_hypercube,
@@ -71,7 +79,7 @@ use designopt_regions::{
 };
 use designopt_sso::components::{
     ComponentIterationRecord, ComponentLayout, ComponentOptimizationResult, ComponentSsoCallbacks,
-    ComponentSsoOptions, initialize_component_regions_with_factories,
+    ComponentSsoOptions, ComponentTerminationReason, initialize_component_regions_with_factories,
     optimize_components_with_callbacks,
 };
 use designopt_sso::evaluation::{
@@ -97,10 +105,37 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use rand::{Rng, RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+use crate::progress_blocks::map_with_progress;
 use crate::uav_seed_search::{
     SeedRepairOptions, UavProblem, UavSeedEvaluator, UavSeedSearchOptions, UavSeedSearchResult,
     UavSeedStarts, UavStartSampler, uav_seed_search, uav_variant_evaluator,
 };
+
+/// Stream number of the study stream of steps 3 to 5. Step 2 uses the numbers below it.
+const STUDY_STREAM: u64 = 1 << 32;
+/// Stream number of the first GA run of step 6. The study stream uses the number below this block.
+const METAHEURISTIC_STREAMS: u64 = 2 << 32;
+
+/// Return the random stream of one product of step 2: stream number `product` of `random_seed`.
+///
+/// ChaCha8 generators with one seed and different stream numbers give unrelated sequences.
+/// The stream numbers of the study never repeat: products use `0..2^32`, the study stream uses
+/// `2^32`, and the GA runs use `2^33` and up.
+pub fn product_stream(random_seed: u64, product: usize) -> ChaCha8Rng {
+    item_stream(random_seed, product as u64)
+}
+
+/// Return the study stream of steps 3 to 5 and of the seed and A-space searches of step 4:
+/// stream number `2^32`.
+pub fn study_stream(random_seed: u64) -> ChaCha8Rng {
+    item_stream(random_seed, STUDY_STREAM)
+}
+
+/// Return the random stream of one GA run of step 6: stream number `2^33 + run`.
+/// `run` counts the runs of the step in component order, then run order.
+pub fn metaheuristic_stream(random_seed: u64, run: usize) -> ChaCha8Rng {
+    item_stream(random_seed, METAHEURISTIC_STREAMS + run as u64)
+}
 
 /// Settings of the product-family study. `Default` gives the full study.
 ///
@@ -108,8 +143,16 @@ use crate::uav_seed_search::{
 /// costs. `fast_first_run` states such a budget for a first look.
 #[derive(Debug, Clone)]
 pub struct UavStudyOptions {
-    /// Seed of the private ChaCha8 random stream. Every randomized step draws from this one stream. Default 4.
+    /// Seed of the private ChaCha8 random streams. Default 4.
+    /// Each product of step 2 and each GA run of step 6 draws from its own stream of this seed, and
+    /// steps 3 to 5 share one more stream (see `product_stream`, `metaheuristic_stream`, `study_stream`).
     pub random_seed: u64,
+    /// Threads of the parallel steps: the products of steps 2 and 7 and the GA runs of step 6.
+    /// Default one worker: the serial loop on the calling thread, which prints each progress line as it occurs.
+    /// Results do not depend on the worker count, because each unit uses only its own inputs and
+    /// random stream. With more workers, the progress block of a unit prints when that unit and every
+    /// earlier unit have ended, and a measured time includes the wait for a processor.
+    pub workers: WorkerCount,
     /// Run the solution-compensation study of step 4. Default false.
     pub use_compensation: bool,
     /// Run the commonality heuristic of step 5. Default true.
@@ -175,10 +218,11 @@ impl Default for UavStudyOptions {
     /// growth rate 0.01, target 0.8, padding 1000 to 10000, cadence 5, no shape rows, seed repairs
     /// that reuse repeated designs, family searches without an allowance, 3000 evaluations per
     /// commonality check, 100000 rows per independent search, tolerance 0, back-off 1e-4, and five
-    /// GA runs of 5 assignments and 20 generations.
+    /// GA runs of 5 assignments and 20 generations, all on one worker.
     fn default() -> Self {
         Self {
             random_seed: 4,
+            workers: WorkerCount::ONE,
             use_compensation: false,
             run_commonality_heuristic: true,
             run_metaheuristic: true,
@@ -325,6 +369,48 @@ impl UavStudyOptions {
         self.planar_region_options()
             .validate()
             .map_err(|error| DesignOptError::InvalidInput(error.to_string()))
+    }
+}
+
+/// The study settings that one unit of a parallel step reads (a product of steps 2 and 7, or a GA run
+/// of step 6), copied from `UavStudyOptions` on the calling thread.
+///
+/// `UavStudyOptions` holds the seed-repair solver settings. Their type can hold a shared evaluation
+/// ledger, so it cannot be shared between threads. The units need none of those settings, so they
+/// read this copy. Each field has the meaning of its `UavStudyOptions` source.
+#[derive(Debug, Clone)]
+struct UnitSettings {
+    random_seed: u64,
+    box_sso: BoxSsoOptions,
+    component_sso: ComponentSsoOptions,
+    planar: PlanarRegionOptions,
+    family_maximum_evaluations: Option<usize>,
+    individual_maximum_evaluations: Option<usize>,
+    constraint_tolerance: f64,
+    constraint_backoff: f64,
+    number_metaheuristic_runs: usize,
+    metaheuristic_population_size: usize,
+    metaheuristic_generations: usize,
+    retain_history: bool,
+}
+
+impl UnitSettings {
+    /// Copy the unit settings of `options`.
+    fn new(options: &UavStudyOptions) -> Self {
+        Self {
+            random_seed: options.random_seed,
+            box_sso: options.box_sso_options(),
+            component_sso: options.component_sso_options(),
+            planar: options.planar_region_options(),
+            family_maximum_evaluations: options.family_maximum_evaluations,
+            individual_maximum_evaluations: options.individual_maximum_evaluations,
+            constraint_tolerance: options.constraint_tolerance,
+            constraint_backoff: options.constraint_backoff,
+            number_metaheuristic_runs: options.number_metaheuristic_runs,
+            metaheuristic_population_size: options.metaheuristic_population_size,
+            metaheuristic_generations: options.metaheuristic_generations,
+            retain_history: options.retain_history,
+        }
     }
 }
 
@@ -579,11 +665,13 @@ pub fn box_solution_space(
 /// Each component region is planar: it is cut by planes inside its own coordinates. `layout` gives
 /// the coordinates of each component in `domain`; step 2 uses `quadrotor_layout`, and step 4 uses
 /// the A-space and B-space layouts. The regions start at the seed with zero volume.
+/// `sso` and `planar` are the component SSO and planar region settings
+/// (`UavStudyOptions::component_sso_options` and `planar_region_options`).
 /// `report_every` iterations, the progress callback receives one line. Return the complete
 /// component SSO result.
 ///
-/// The regions come from a factory, so the planar settings of `options` apply. With fixed
-/// iteration counts, this start behaves as a numeric seed: no geometry comparison decides a stop.
+/// The regions come from a factory, so the planar settings apply. With fixed iteration counts,
+/// this start behaves as a numeric seed: no geometry comparison decides a stop.
 #[allow(
     clippy::too_many_arguments,
     reason = "The evaluator, seed, domain, layout, settings, stream, and progress are independent inputs."
@@ -593,15 +681,14 @@ pub fn component_solution_space(
     seed: ArrayView1<'_, f64>,
     domain: &DesignBox,
     layout: &ComponentLayout,
-    options: &UavStudyOptions,
+    sso: &ComponentSsoOptions,
+    planar: &PlanarRegionOptions,
     rng: &mut impl Rng,
     report_every: usize,
     progress: &mut dyn FnMut(&str),
 ) -> Result<ComponentOptimizationResult> {
-    let sso = options.component_sso_options();
     let initial = DesignBox::new(seed.to_owned(), seed.to_owned())?;
     sso.validate_numeric_seed(&initial)?;
-    let planar = options.planar_region_options();
     let mut factory = |bounds: &DesignBox| -> RegionResult<Region> {
         Ok(Region::Planar(
             PlanarRegion::new(bounds.clone(), Vec::new())?.with_options(planar.clone())?,
@@ -633,7 +720,7 @@ pub fn component_solution_space(
         &regions,
         domain,
         layout,
-        &sso,
+        sso,
         rng,
         &mut ComponentSsoCallbacks {
             progress: Some(&mut observe),
@@ -655,6 +742,225 @@ pub fn product_design_evaluator<'a>(
             Ok(evaluator.evaluate(designs)?.evaluation)
         },
     )
+}
+
+/// Box space and component space of one product (step 2).
+///
+/// The component space keeps its planar regions and its printed signals. A complete component SSO
+/// result holds `Region` values, which cannot move between threads, so the parallel step returns
+/// this form; `SolutionSpaceStep::regions` wraps the planar regions again.
+#[derive(Debug, Clone)]
+pub struct ProductSolutionSpaces {
+    /// Complete box SSO result. Its `candidate_box` is the box space of the product.
+    pub box_search: BoxOptimizationResult,
+    /// Wall-clock time of the box search, in seconds.
+    pub box_seconds: f64,
+    /// Planar region of each component, in component order, in that component's coordinates.
+    pub component_regions: Vec<PlanarRegion>,
+    /// Stop reason of the component search. It describes sampled evidence only.
+    pub component_termination: ComponentTerminationReason,
+    /// Whether a useful accepted evaluated row remains inside every component region.
+    pub component_useful_evidence: bool,
+    /// Product of the final component measures, or None when a measure is unavailable.
+    pub component_measure: Option<f64>,
+    /// Model rows of the component search.
+    pub component_rows: usize,
+    /// Wall-clock time of the component search, in seconds.
+    pub component_seconds: f64,
+}
+
+/// Solution spaces of step 2, one entry per product in product order.
+#[derive(Debug, Clone)]
+pub struct SolutionSpaceStep {
+    /// Box space and component space of each product.
+    pub products: Vec<ProductSolutionSpaces>,
+    /// Wall-clock time of the step, in seconds.
+    pub elapsed_seconds: f64,
+}
+
+impl SolutionSpaceStep {
+    /// Return the box space of each product, in product order.
+    pub fn boxes(&self) -> Vec<DesignBox> {
+        self.products
+            .iter()
+            .map(|product| product.box_search.candidate_box.clone())
+            .collect()
+    }
+
+    /// Return the component regions of each product as `regions[product][component]`.
+    pub fn regions(&self) -> Vec<Vec<Region>> {
+        self.products
+            .iter()
+            .map(|product| {
+                product
+                    .component_regions
+                    .iter()
+                    .cloned()
+                    .map(Region::Planar)
+                    .collect()
+            })
+            .collect()
+    }
+}
+
+/// Grow a box space and a component space around the seed of each product (step 2).
+///
+/// `seeds` holds one qualified seed per product (step 1). For each product, the box search runs
+/// first and the component search second, with one evaluator and the product stream
+/// (`product_stream`). The progress callback receives the start and the result line
+/// of each search and, every `report_every` iterations, one iteration line.
+///
+/// The products share only read-only data, and each draws from its own stream, so the results do
+/// not depend on `options.workers`. With more than one worker, the products run on scoped threads,
+/// and the progress block of a product prints when that product and every earlier one have ended.
+/// The first failed product stops the step with its error.
+pub fn solution_spaces(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    seeds: ArrayView2<'_, f64>,
+    options: &UavStudyOptions,
+    report_every: usize,
+    progress: &mut dyn FnMut(&str),
+) -> Result<SolutionSpaceStep> {
+    let started = Instant::now();
+    let settings = UnitSettings::new(options);
+    // The products share only read-only inputs, and each draws from its own stream.
+    let products = map_with_progress(
+        options.workers,
+        problem.variant_names.len(),
+        |variant, progress| {
+            product_solution_spaces(
+                problem,
+                catalogues,
+                seeds.row(variant),
+                variant,
+                &settings,
+                report_every,
+                progress,
+            )
+        },
+        progress,
+    )?;
+    Ok(SolutionSpaceStep {
+        products,
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
+/// Grow the box space and then the component space of one product from its seed (one item of step 2).
+fn product_solution_spaces(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    seed: ArrayView1<'_, f64>,
+    variant: usize,
+    settings: &UnitSettings,
+    report_every: usize,
+    progress: &mut dyn FnMut(&str),
+) -> Result<ProductSolutionSpaces> {
+    let name = &problem.variant_names[variant];
+    let mut rng = product_stream(settings.random_seed, variant);
+    let mut evaluator = product_design_evaluator(problem, variant, catalogues)?;
+    let timer = Instant::now();
+    progress(&format!("Step 2, {name}: box search"));
+    let box_search = box_solution_space(
+        &mut evaluator,
+        seed,
+        &problem.design_space,
+        &settings.box_sso,
+        &mut rng,
+        report_every,
+        progress,
+    )?;
+    let box_seconds = timer.elapsed().as_secs_f64();
+    progress(&format!(
+        "Step 2, {name}: box search {:?}; useful evidence {}; measure {:.4e}; model rows {}; {box_seconds:.1} s",
+        box_search.termination_reason,
+        box_search.has_useful_retained_evidence,
+        box_search.final_measure,
+        box_search.evaluated_rows,
+    ));
+    let timer = Instant::now();
+    progress(&format!("Step 2, {name}: component search"));
+    let component = component_solution_space(
+        &mut evaluator,
+        seed,
+        &problem.design_space,
+        &quadrotor_layout()?,
+        &settings.component_sso,
+        &settings.planar,
+        &mut rng,
+        report_every,
+        progress,
+    )?;
+    let component_seconds = timer.elapsed().as_secs_f64();
+    progress(&format!(
+        "Step 2, {name}: component search {:?}; useful evidence {}; measure {}; model rows {}; {component_seconds:.1} s",
+        component.termination_reason,
+        component.has_useful_retained_evidence,
+        component
+            .final_measure
+            .map_or("unavailable".to_string(), |value| format!("{value:.4e}")),
+        component.evaluated_rows,
+    ));
+    let component_regions = component
+        .candidate_regions
+        .into_iter()
+        .map(|region| match region {
+            Region::Planar(planar) => Ok(planar),
+            _ => Err(DesignOptError::Evaluation(
+                "the step 2 component search returned a region that is not planar".into(),
+            )),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(ProductSolutionSpaces {
+        box_search,
+        box_seconds,
+        component_regions,
+        component_termination: component.termination_reason,
+        component_useful_evidence: component.has_useful_retained_evidence,
+        component_measure: component.final_measure,
+        component_rows: component.evaluated_rows,
+        component_seconds,
+    })
+}
+
+/// Planar copies of the component regions of every product, for the units of a parallel step.
+///
+/// A `Region` cannot cross threads, because its dynamic variant holds reference-counted data.
+/// A `PlanarRegion` can move to another thread, but its caches allow no shared use. A mutex makes
+/// the copies shareable: a unit locks them only to clone the regions it reads, then works on its
+/// own clones. A clone keeps the caches of its source, so it behaves as the source does.
+struct PlanarCopies(Mutex<Vec<Vec<PlanarRegion>>>);
+
+impl PlanarCopies {
+    /// Copy `regions[product][component]`. Return an evaluation error when a region is not planar.
+    fn new(regions: &[Vec<Region>]) -> Result<Self> {
+        let copies = regions
+            .iter()
+            .map(|product| {
+                product
+                    .iter()
+                    .map(|region| match region {
+                        Region::Planar(planar) => Ok(planar.clone()),
+                        _ => Err(DesignOptError::Evaluation(
+                            "the parallel study steps need planar component regions".into(),
+                        )),
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Self(Mutex::new(copies)))
+    }
+
+    /// Return new clones of the region of component `index` of every product, in product order.
+    fn component(&self, index: usize) -> Vec<Region> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|product| Region::Planar(product[index].clone()))
+            .collect()
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1296,7 +1602,8 @@ impl CompensationStudy {
 ///    propeller start. Without one, a full-design recovery minimizes the change of the shared
 ///    coordinates. The step keeps the recovery only when it is also valid with the shared coordinates
 ///    restored. Component SSO then grows the propeller (B-space) region from that start, each time
-///    from a fresh stream with the study seed, so every product sees the same random sequence.
+///    from a new generator `ChaCha8Rng::seed_from_u64(random_seed)`, so every product sees the same
+///    random sequence. The seed searches of parts 1 and 3 and the A-space searches draw from `rng`.
 /// 4. The family search runs on the propeller regions.
 ///
 /// `seeds` holds the qualified seed of each product (step 1). An error names the product when a
@@ -1412,7 +1719,8 @@ pub fn compensation_study(
             a_initial.view(),
             &a_domain,
             &layout,
-            options,
+            &options.component_sso_options(),
+            &options.planar_region_options(),
             rng,
             report_every,
             progress,
@@ -1543,7 +1851,8 @@ pub fn compensation_study(
             start.view(),
             &b_domain,
             &b_layout,
-            options,
+            &options.component_sso_options(),
+            &options.planar_region_options(),
             &mut ChaCha8Rng::seed_from_u64(options.random_seed),
             report_every,
             progress,
@@ -1986,91 +2295,57 @@ pub fn run_statistics(runs: &[MetaheuristicRun], exhaustive_cost: Option<f64>) -
 /// prove no global optimum. The commonality checks of the GA use the study constraint tolerance
 /// and the family allowance; the checks of step 3 use the library tolerance and the commonality
 /// allowance. The two searches can therefore judge one pattern differently.
+/// `regions[product][k]` holds the planar region of each product for component `k`; another
+/// region kind returns an evaluation error.
 /// `exhaustive_costs` holds the cheapest finite cost of step 3 per component, or None.
+///
+/// Run `k` of the step (component order, then run order) draws from its own stream
+/// (`metaheuristic_stream(random_seed, k)`) and reads its own clones of the regions, so the runs
+/// are independent and the results do not depend on `options.workers`. With more than one worker,
+/// the runs execute on scoped threads, and the line of a run prints when that run and every earlier
+/// run have ended. A run time then includes the wait for a processor, so it no longer measures the
+/// run alone; compare run times only within one worker count.
 pub fn metaheuristic_study(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
     regions: &[Vec<Region>],
     exhaustive_costs: &[Option<f64>],
     options: &UavStudyOptions,
-    rng: &mut impl Rng,
     progress: &mut dyn FnMut(&str),
 ) -> Result<Vec<ComponentMetaheuristic>> {
+    let components = QuadrotorComponent::all();
+    let runs_per_component = options.number_metaheuristic_runs;
+    let settings = UnitSettings::new(options);
+    let copies = PlanarCopies::new(regions)?;
+    // The runs share only read-only inputs, and each has its own stream and region clones.
+    let mut runs = map_with_progress(
+        options.workers,
+        components.len() * runs_per_component,
+        |unit, progress| {
+            let component = components[unit / runs_per_component];
+            metaheuristic_run(
+                problem,
+                catalogues,
+                &copies.component(component.output_column()),
+                component,
+                unit,
+                &settings,
+                progress,
+            )
+        },
+        progress,
+    )?
+    .into_iter();
     let mut study = Vec::new();
-    for component in QuadrotorComponent::all() {
-        let index = component.output_column();
-        let hull = catalogues.hull(component);
-        let domain = project_box(&problem.design_space, &component_columns(component))?;
-        let references: Vec<&dyn CandidateRegion> = regions
-            .iter()
-            .map(|product| &product[index] as &dyn CandidateRegion)
-            .collect();
-        let family_options = FamilyOptimizationOptions {
-            assignment_search: FamilyAssignmentSearch::Genetic(AssignmentGeneticOptions {
-                population_size: options.metaheuristic_population_size,
-                generations: options.metaheuristic_generations,
-                elite_count: usize::from(options.metaheuristic_population_size > 1),
-                ..Default::default()
-            }),
-            continuous: ContinuousSearchOptions {
-                maximum_evaluations: options.family_maximum_evaluations,
-                ..FamilyOptimizationOptions::default().continuous
-            },
-            common_design: commonality_options(
-                hull_rows(hull, &domain),
-                options.family_maximum_evaluations,
-                options.constraint_tolerance,
-            ),
-            feasibility_tolerance: options.constraint_tolerance,
-            retain_candidates: options.retain_history,
-            ..Default::default()
-        };
-        let mut runs = Vec::new();
-        for run in 0..options.number_metaheuristic_runs {
-            progress(&format!(
-                "  metaheuristic {component:?}, run {} of {}",
-                run + 1,
-                options.number_metaheuristic_runs
-            ));
-            let started = Instant::now();
-            let mut constraint = |design: ArrayView1<'_, f64>| hull_deficit(hull, design);
-            let mut cost_search = AssignmentCostSearch::new(options.constraint_backoff);
-            let result = optimize_product_family_with_execution(
-                FamilyGeometry::Components {
-                    regions: &references,
-                },
-                None,
-                &family_options,
-                rng,
-                |design, assignment| assignment_cost(problem, component, design, assignment),
-                Some(&mut constraint),
-                None,
-                &mut FamilyExecution {
-                    optimizer: Some(&mut cost_search),
-                    ..Default::default()
-                },
-            )?;
-            let best = result
-                .best
-                .as_ref()
-                .filter(|candidate| candidate.cost.is_some_and(f64::is_finite));
-            runs.push(MetaheuristicRun {
-                assignment: best.map(|candidate| candidate.assignment.clone()),
-                design: best.and_then(|candidate| candidate.design.clone()),
-                cost: best.and_then(|candidate| candidate.cost),
-                finite_cost_assignments: result
-                    .assignment_results
-                    .iter()
-                    .filter(|entry| {
-                        entry.status == SearchOutcome::Feasible
-                            && entry.cost.is_some_and(f64::is_finite)
-                    })
-                    .count(),
-                elapsed_seconds: started.elapsed().as_secs_f64(),
-                result,
-            });
-        }
-        let statistics = run_statistics(&runs, exhaustive_costs.get(index).copied().flatten());
+    for component in components {
+        let runs: Vec<MetaheuristicRun> = runs.by_ref().take(runs_per_component).collect();
+        let statistics = run_statistics(
+            &runs,
+            exhaustive_costs
+                .get(component.output_column())
+                .copied()
+                .flatten(),
+        );
         study.push(ComponentMetaheuristic {
             best_run: statistics.ranked_runs[0],
             runs,
@@ -2078,6 +2353,88 @@ pub fn metaheuristic_study(
         });
     }
     Ok(study)
+}
+
+/// Run one GA family search of one component (one unit of step 6).
+///
+/// `regions` holds the region of `component` of every product. `unit` is the position of the run
+/// in the step; it selects the random stream and gives the run number of the progress line.
+fn metaheuristic_run(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    regions: &[Region],
+    component: QuadrotorComponent,
+    unit: usize,
+    options: &UnitSettings,
+    progress: &mut dyn FnMut(&str),
+) -> Result<MetaheuristicRun> {
+    progress(&format!(
+        "  metaheuristic {component:?}, run {} of {}",
+        unit % options.number_metaheuristic_runs + 1,
+        options.number_metaheuristic_runs
+    ));
+    let started = Instant::now();
+    let hull = catalogues.hull(component);
+    let domain = project_box(&problem.design_space, &component_columns(component))?;
+    let references: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let family_options = FamilyOptimizationOptions {
+        assignment_search: FamilyAssignmentSearch::Genetic(AssignmentGeneticOptions {
+            population_size: options.metaheuristic_population_size,
+            generations: options.metaheuristic_generations,
+            elite_count: usize::from(options.metaheuristic_population_size > 1),
+            ..Default::default()
+        }),
+        continuous: ContinuousSearchOptions {
+            maximum_evaluations: options.family_maximum_evaluations,
+            ..FamilyOptimizationOptions::default().continuous
+        },
+        common_design: commonality_options(
+            hull_rows(hull, &domain),
+            options.family_maximum_evaluations,
+            options.constraint_tolerance,
+        ),
+        feasibility_tolerance: options.constraint_tolerance,
+        retain_candidates: options.retain_history,
+        ..Default::default()
+    };
+    let mut constraint = |design: ArrayView1<'_, f64>| hull_deficit(hull, design);
+    let mut cost_search = AssignmentCostSearch::new(options.constraint_backoff);
+    let result = optimize_product_family_with_execution(
+        FamilyGeometry::Components {
+            regions: &references,
+        },
+        None,
+        &family_options,
+        &mut metaheuristic_stream(options.random_seed, unit),
+        |design, assignment| assignment_cost(problem, component, design, assignment),
+        Some(&mut constraint),
+        None,
+        &mut FamilyExecution {
+            optimizer: Some(&mut cost_search),
+            ..Default::default()
+        },
+    )?;
+    let best = result
+        .best
+        .as_ref()
+        .filter(|candidate| candidate.cost.is_some_and(f64::is_finite));
+    Ok(MetaheuristicRun {
+        assignment: best.map(|candidate| candidate.assignment.clone()),
+        design: best.and_then(|candidate| candidate.design.clone()),
+        cost: best.and_then(|candidate| candidate.cost),
+        finite_cost_assignments: result
+            .assignment_results
+            .iter()
+            .filter(|entry| {
+                entry.status == SearchOutcome::Feasible && entry.cost.is_some_and(f64::is_finite)
+            })
+            .count(),
+        elapsed_seconds: started.elapsed().as_secs_f64(),
+        result,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2215,6 +2572,11 @@ type LastResponse = Option<(Array1<f64>, f64, Vec<f64>)>;
 ///
 /// An independent design therefore never costs more than any valid start. A seed that is not
 /// valid returns an evaluation error that names the product. Each search is local and bounded.
+///
+/// The products share only read-only inputs, and the searches draw no random number, so the
+/// results do not depend on `options.workers`. With more than one worker, the products run on
+/// scoped threads, and the line of a product prints when that product and every earlier one have
+/// ended. The component totals add the products in product order, as the serial loop does.
 pub fn independent_designs(
     problem: &UavProblem,
     catalogues: &QuadrotorCatalogues,
@@ -2224,172 +2586,29 @@ pub fn independent_designs(
 ) -> Result<IndependentDesigns> {
     let started = Instant::now();
     let products = problem.variant_names.len();
-    let dimension = problem.design_space.dimension();
-    let mut designs = Array2::zeros((products, dimension));
+    let settings = UnitSettings::new(options);
+    // The products share only read-only inputs; each builds its own model.
+    let results = map_with_progress(
+        options.workers,
+        products,
+        |variant, progress| {
+            independent_product(problem, catalogues, starts, &settings, variant, progress)
+        },
+        progress,
+    )?;
+    let mut designs = Array2::zeros((products, problem.design_space.dimension()));
     let mut total_cost = Array1::zeros(products);
     let mut kept_start = Vec::new();
     let mut all_starts = Vec::new();
     let mut component_total_cost = [0.0; 5];
-    for (variant, product_name) in problem.variant_names.iter().enumerate() {
-        let product_started = Instant::now();
-        let fleet = FleetConfig::new(
-            problem.payloads[variant],
-            problem.number_units[variant],
-            problem.economies_of_scale_factor,
-        )?
-        .with_battery_voltage(problem.battery_voltage())?;
-        // One score-reusing model per product: a poll candidate changes one coordinate, so four
-        // of the five component blocks repeat and keep their hull scores.
-        let model = RefCell::new(QuadrotorModel::new(
-            *fleet.system(),
-            catalogues,
-            QuadrotorOptions::default(),
-        ));
-        let response = |design: ArrayView1<'_, f64>| {
-            independent_response(problem, variant, &fleet, &model, design)
-        };
-        let inside = |design: &Array1<f64>| {
-            design.iter().enumerate().all(|(column, value)| {
-                value.is_finite()
-                    && *value >= problem.design_space.lower()[column]
-                    && *value <= problem.design_space.upper()[column]
-            })
-        };
-        let mut records: Vec<IndependentStart> = Vec::new();
-        for (index, (name, start_designs)) in starts.iter().enumerate() {
-            let mut record = IndependentStart {
-                name: name.clone(),
-                design: start_designs.get(variant).cloned().flatten(),
-                status: StartStatus::Unavailable,
-                start_residual: None,
-                start_cost: None,
-                result: None,
-                cost: None,
-                candidate_valid: None,
-                candidate_accepted: false,
-                search: None,
-                elapsed_seconds: 0.0,
-            };
-            if let Some(design) = record.design.clone() {
-                if let Some(earlier) = records
-                    .iter()
-                    .position(|other| other.design.as_ref() == Some(&design))
-                {
-                    record.status = StartStatus::Duplicate(earlier);
-                } else if !inside(&design) {
-                    record.status = StartStatus::Invalid;
-                } else {
-                    let (start_cost, residual, _) = response(design.view())?;
-                    let valid =
-                        residual.iter().all(|value| *value <= 0.0) && start_cost.is_finite();
-                    record.start_residual = Some(Array1::from_vec(residual));
-                    if !valid {
-                        record.status = StartStatus::Invalid;
-                    } else {
-                        record.start_cost = Some(start_cost);
-                        let search_started = Instant::now();
-                        let width = record.start_residual.as_ref().map_or(0, Array1::len);
-                        let last: RefCell<LastResponse> = RefCell::new(None);
-                        let evaluate = |point: ArrayView1<'_, f64>| -> Result<(f64, Vec<f64>)> {
-                            if let Some((design, cost, values)) = &*last.borrow()
-                                && design.view() == point
-                            {
-                                return Ok((*cost, values.clone()));
-                            }
-                            let (cost, values, _) = response(point)?;
-                            *last.borrow_mut() = Some((point.to_owned(), cost, values.clone()));
-                            Ok((cost, values))
-                        };
-                        let mut objective = |point: ArrayView1<'_, f64>| Ok(evaluate(point)?.0);
-                        let mut residuals = |point: ArrayView1<'_, f64>| {
-                            ConstraintResiduals::new(
-                                Array1::from_vec(evaluate(point)?.1),
-                                Array1::zeros(0),
-                            )
-                        };
-                        let mut constraints = NonlinearConstraints::new(
-                            &mut residuals,
-                            ConstraintTolerances::uniform(width, 0, options.constraint_tolerance)?,
-                        )?;
-                        let search = pattern_search_with_constraints(
-                            &mut objective,
-                            design.view(),
-                            &problem.design_space,
-                            &mut constraints,
-                            &ConstrainedPatternSearchOptions {
-                                skip_ruled_out_constraints: false,
-                                search: PatternSearchOptions {
-                                    max_iterations: 100 * dimension,
-                                    max_evaluations: options.individual_maximum_evaluations,
-                                    retain_history: false,
-                                    ..Default::default()
-                                },
-                            },
-                            None,
-                        )?;
-                        // Exact qualification of the solver result, independent of its status.
-                        let candidate = search.point.clone();
-                        let mut kept = (design.clone(), start_cost);
-                        let mut candidate_valid = false;
-                        if inside(&candidate) {
-                            let (candidate_cost, values, _) = response(candidate.view())?;
-                            candidate_valid = values.iter().all(|value| *value <= 0.0)
-                                && candidate_cost.is_finite();
-                            if candidate_valid && candidate_cost <= start_cost {
-                                kept = (candidate, candidate_cost);
-                                record.candidate_accepted = true;
-                            }
-                        }
-                        record.candidate_valid = Some(candidate_valid);
-                        record.result = Some(kept.0);
-                        record.cost = Some(kept.1);
-                        record.search = Some(search);
-                        record.status = StartStatus::Searched;
-                        record.elapsed_seconds = search_started.elapsed().as_secs_f64();
-                    }
-                }
-            }
-            if index == 0 && record.status != StartStatus::Searched {
-                return Err(DesignOptError::Evaluation(format!(
-                    "the seed of product {product_name} must be a valid design with a finite cost"
-                )));
-            }
-            records.push(record);
-        }
-        // The seed was searched, so at least one cost exists. A strict comparison keeps the earlier start.
-        let mut best = 0;
-        for (index, record) in records.iter().enumerate().skip(1) {
-            if record.status == StartStatus::Searched
-                && record.cost.unwrap_or(f64::INFINITY)
-                    < records[best].cost.unwrap_or(f64::INFINITY)
-            {
-                best = index;
-            }
-        }
-        let kept = records[best]
-            .result
-            .clone()
-            .expect("a searched start keeps a design");
-        let (cost, _, component_costs) = response(kept.view())?;
-        for (component, value) in component_costs.iter().enumerate() {
+    for (variant, result) in results.into_iter().enumerate() {
+        for (component, value) in result.component_costs.iter().enumerate() {
             component_total_cost[component] += value;
         }
-        designs.row_mut(variant).assign(&kept);
-        total_cost[variant] = cost;
-        progress(&format!(
-            "  independent design of {product_name}: {} of {} starts searched; kept the {} start, cost {:.10e} (seed alone: {:.10e}); {:.1} s",
-            records
-                .iter()
-                .filter(|record| record.status == StartStatus::Searched)
-                .count(),
-            records.len(),
-            records[best].name,
-            cost,
-            records[0].cost.unwrap_or(f64::NAN),
-            product_started.elapsed().as_secs_f64()
-        ));
-        kept_start.push(best);
-        all_starts.push(records);
+        designs.row_mut(variant).assign(&result.design);
+        total_cost[variant] = result.cost;
+        kept_start.push(result.kept_start);
+        all_starts.push(result.starts);
     }
     for value in &mut component_total_cost {
         *value += problem.complexity_cost * products as f64;
@@ -2401,6 +2620,191 @@ pub fn independent_designs(
         starts: all_starts,
         component_total_cost,
         elapsed_seconds: started.elapsed().as_secs_f64(),
+    })
+}
+
+/// Independent design of one product (one unit of step 7).
+struct IndependentProduct {
+    /// Kept design.
+    design: Array1<f64>,
+    /// Total production cost of the kept design.
+    cost: f64,
+    /// Cost of each component of the kept design.
+    component_costs: [f64; 5],
+    /// Index of the start that gave the kept design.
+    kept_start: usize,
+    /// Evidence of every start, in start order.
+    starts: Vec<IndependentStart>,
+}
+
+/// Search the independent design of one product from every start (one unit of step 7).
+/// Inputs, steps, and errors follow `independent_designs`; `progress` receives the product line.
+fn independent_product(
+    problem: &UavProblem,
+    catalogues: &QuadrotorCatalogues,
+    starts: &[(String, Vec<Option<Array1<f64>>>)],
+    options: &UnitSettings,
+    variant: usize,
+    progress: &mut dyn FnMut(&str),
+) -> Result<IndependentProduct> {
+    let product_name = &problem.variant_names[variant];
+    let dimension = problem.design_space.dimension();
+    let product_started = Instant::now();
+    let fleet = FleetConfig::new(
+        problem.payloads[variant],
+        problem.number_units[variant],
+        problem.economies_of_scale_factor,
+    )?
+    .with_battery_voltage(problem.battery_voltage())?;
+    // One score-reusing model per product: a poll candidate changes one coordinate, so four
+    // of the five component blocks repeat and keep their hull scores.
+    let model = RefCell::new(QuadrotorModel::new(
+        *fleet.system(),
+        catalogues,
+        QuadrotorOptions::default(),
+    ));
+    let response = |design: ArrayView1<'_, f64>| {
+        independent_response(problem, variant, &fleet, &model, design)
+    };
+    let inside = |design: &Array1<f64>| {
+        design.iter().enumerate().all(|(column, value)| {
+            value.is_finite()
+                && *value >= problem.design_space.lower()[column]
+                && *value <= problem.design_space.upper()[column]
+        })
+    };
+    let mut records: Vec<IndependentStart> = Vec::new();
+    for (index, (name, start_designs)) in starts.iter().enumerate() {
+        let mut record = IndependentStart {
+            name: name.clone(),
+            design: start_designs.get(variant).cloned().flatten(),
+            status: StartStatus::Unavailable,
+            start_residual: None,
+            start_cost: None,
+            result: None,
+            cost: None,
+            candidate_valid: None,
+            candidate_accepted: false,
+            search: None,
+            elapsed_seconds: 0.0,
+        };
+        if let Some(design) = record.design.clone() {
+            if let Some(earlier) = records
+                .iter()
+                .position(|other| other.design.as_ref() == Some(&design))
+            {
+                record.status = StartStatus::Duplicate(earlier);
+            } else if !inside(&design) {
+                record.status = StartStatus::Invalid;
+            } else {
+                let (start_cost, residual, _) = response(design.view())?;
+                let valid = residual.iter().all(|value| *value <= 0.0) && start_cost.is_finite();
+                record.start_residual = Some(Array1::from_vec(residual));
+                if !valid {
+                    record.status = StartStatus::Invalid;
+                } else {
+                    record.start_cost = Some(start_cost);
+                    let search_started = Instant::now();
+                    let width = record.start_residual.as_ref().map_or(0, Array1::len);
+                    let last: RefCell<LastResponse> = RefCell::new(None);
+                    let evaluate = |point: ArrayView1<'_, f64>| -> Result<(f64, Vec<f64>)> {
+                        if let Some((design, cost, values)) = &*last.borrow()
+                            && design.view() == point
+                        {
+                            return Ok((*cost, values.clone()));
+                        }
+                        let (cost, values, _) = response(point)?;
+                        *last.borrow_mut() = Some((point.to_owned(), cost, values.clone()));
+                        Ok((cost, values))
+                    };
+                    let mut objective = |point: ArrayView1<'_, f64>| Ok(evaluate(point)?.0);
+                    let mut residuals = |point: ArrayView1<'_, f64>| {
+                        ConstraintResiduals::new(
+                            Array1::from_vec(evaluate(point)?.1),
+                            Array1::zeros(0),
+                        )
+                    };
+                    let mut constraints = NonlinearConstraints::new(
+                        &mut residuals,
+                        ConstraintTolerances::uniform(width, 0, options.constraint_tolerance)?,
+                    )?;
+                    let search = pattern_search_with_constraints(
+                        &mut objective,
+                        design.view(),
+                        &problem.design_space,
+                        &mut constraints,
+                        &ConstrainedPatternSearchOptions {
+                            skip_ruled_out_constraints: false,
+                            search: PatternSearchOptions {
+                                max_iterations: 100 * dimension,
+                                max_evaluations: options.individual_maximum_evaluations,
+                                retain_history: false,
+                                ..Default::default()
+                            },
+                        },
+                        None,
+                    )?;
+                    // Exact qualification of the solver result, independent of its status.
+                    let candidate = search.point.clone();
+                    let mut kept = (design.clone(), start_cost);
+                    let mut candidate_valid = false;
+                    if inside(&candidate) {
+                        let (candidate_cost, values, _) = response(candidate.view())?;
+                        candidate_valid =
+                            values.iter().all(|value| *value <= 0.0) && candidate_cost.is_finite();
+                        if candidate_valid && candidate_cost <= start_cost {
+                            kept = (candidate, candidate_cost);
+                            record.candidate_accepted = true;
+                        }
+                    }
+                    record.candidate_valid = Some(candidate_valid);
+                    record.result = Some(kept.0);
+                    record.cost = Some(kept.1);
+                    record.search = Some(search);
+                    record.status = StartStatus::Searched;
+                    record.elapsed_seconds = search_started.elapsed().as_secs_f64();
+                }
+            }
+        }
+        if index == 0 && record.status != StartStatus::Searched {
+            return Err(DesignOptError::Evaluation(format!(
+                "the seed of product {product_name} must be a valid design with a finite cost"
+            )));
+        }
+        records.push(record);
+    }
+    // The seed was searched, so at least one cost exists. A strict comparison keeps the earlier start.
+    let mut best = 0;
+    for (index, record) in records.iter().enumerate().skip(1) {
+        if record.status == StartStatus::Searched
+            && record.cost.unwrap_or(f64::INFINITY) < records[best].cost.unwrap_or(f64::INFINITY)
+        {
+            best = index;
+        }
+    }
+    let kept = records[best]
+        .result
+        .clone()
+        .expect("a searched start keeps a design");
+    let (cost, _, component_costs) = response(kept.view())?;
+    progress(&format!(
+        "  independent design of {product_name}: {} of {} starts searched; kept the {} start, cost {:.10e} (seed alone: {:.10e}); {:.1} s",
+        records
+            .iter()
+            .filter(|record| record.status == StartStatus::Searched)
+            .count(),
+        records.len(),
+        records[best].name,
+        cost,
+        records[0].cost.unwrap_or(f64::NAN),
+        product_started.elapsed().as_secs_f64()
+    ));
+    Ok(IndependentProduct {
+        design: kept,
+        cost,
+        component_costs,
+        kept_start: best,
+        starts: records,
     })
 }
 

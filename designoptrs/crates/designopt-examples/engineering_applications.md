@@ -192,9 +192,11 @@ functions of the `uav_product_family` module, and the binary calls them in order
 
 1. Seeds (`qualify_seeds`). Each stored start is checked and repaired only when it fails. A product without a qualified
    seed stops the study with an error before any search runs.
-2. Solution spaces (`box_solution_space`, `component_solution_space`). Box SSO and component SSO grow a region around
-   each seed. Both use the Omega2 requirement space, fixed iteration counts, adaptive growth, leanness after every trim,
-   and one trimming pass per score order. The component regions are planar, and padding rows enter their trimming.
+2. Solution spaces (`solution_spaces`, which calls `box_solution_space` and `component_solution_space`). Box SSO and
+   component SSO grow a region around each seed. Both use the Omega2 requirement space, fixed iteration counts, adaptive
+   growth, leanness after every trim, and one trimming pass per score order. The component regions are planar, and
+   padding rows enter their trimming. Each product draws from its own random stream, first in the box search, then in
+   the component search.
 3. Product-family design (`box_family_design`, `component_family_design`). Inside the box spaces, interval intersections
    decide each group. Inside the component spaces, `validate_component_commonality` decides each commonality pattern with
    the retained samples, a local score search, and the linear-program test with the hull facet rows (`hull_rows`).
@@ -207,11 +209,13 @@ functions of the `uav_product_family` module, and the binary calls them in order
    `compensation_maximum_evaluations`, 3000 rows) evaluates each sample. The shared family is searched, the cheapest
    shared design of each product is fixed, and a propeller seed search (or a full-design recovery that keeps the shared
    coordinates, allowance `recovery_maximum_evaluations`, 1000) gives the start of a propeller region. Each propeller
-   search starts from a fresh stream with the study seed. A recovery that only works with changed shared coordinates
-   stops the study with an error, because such a change would need a new family search.
+   search starts a new generator `ChaCha8Rng::seed_from_u64(random_seed)`, so every product sees the same random
+   numbers. A recovery that only works with changed shared coordinates stops the study with an error, because such a
+   change would need a new family search.
 5. Commonality heuristic (`commonality_heuristic`). A clique cover estimates the smallest number of designs per component.
 6. Metaheuristic (`metaheuristic_study`). A genetic algorithm repeats the family search of each component, and the study
-   ranks the runs, counts the best-cost hits, and compares them with the exhaustive cost of step 3.
+   ranks the runs, counts the best-cost hits, and compares them with the exhaustive cost of step 3. Each run draws from
+   its own random stream.
 7. Independent designs (`independent_designs`). Constrained pattern search minimizes the production cost of each product
    alone, from the seed, the stored start, and the product designs of the box, component, and metaheuristic families.
    Each search keeps its start unless its result is valid and no more expensive, so the reference never costs more
@@ -225,8 +229,21 @@ total unavailable, because a number would claim a cost that no search found.
 `UavStudyOptions::default()` is the full study: 300 exploration and 300 consolidation iterations with 300 samples, initial
 growth rate 0.01, target accepted fraction 0.8, 1000 to 10000 padding rows, redundancy cadence 5, no shape rows, cost
 searches without an allowance, 3000 evaluations per commonality check, 100000 callback rows per independent search,
-constraint tolerance 0, refinement back-off 1e-4, random seed 4, and five GA runs with 5 assignments and 20 generations.
+constraint tolerance 0, refinement back-off 1e-4, random seed 4, five GA runs with 5 assignments and 20 generations,
+and one worker thread.
 `UavStudyOptions::fast_first_run()` (`--fast-first-run`) uses 15 iterations per phase with 100 samples and smaller allowances.
+
+Random streams and threads. Every random stream of the study is a ChaCha8 stream of the seed `random_seed` with its own
+stream number. Product `p` of step 2 uses stream `p` (`UavStudyOptions::product_stream`). GA run `k` of step 6, counted
+in component order and then run order, uses stream `2^33 + k` (`metaheuristic_stream`). Steps 3 to 5 and the seed and
+A-space searches of step 4 share stream `2^32` (`study_stream`); each propeller search of step 4 starts a new generator
+of stream 0. Generators with one seed and different stream numbers
+give unrelated sequences. A product or a GA run therefore uses the same random numbers whatever ran before it, and it
+depends only on its own inputs. `UavStudyOptions::workers` (`--threads N`, default 1) runs the products of steps 2 and 7
+and the GA runs of step 6 on up to N scoped threads with the same results as one thread. With one thread, each progress
+line prints as it occurs. With more threads, the lines of one product or GA run print together when it and every earlier
+one have ended, so the lines keep their order and text. A printed time then includes the wait for a processor, so it
+no longer measures one product or run alone. Steps 1, 3, 4, and 5 run on one thread.
 
 Why the box budget matters. Each box search starts from the zero-volume box at the seed. With the generic box defaults
 (initial growth rate 0.1, 100 samples, 40 iterations), the first grown racer box held almost no valid design. Each such
@@ -256,9 +273,13 @@ pattern differently. In step 4, the propeller searches use the native SQP with t
 full-design recovery uses constrained pattern search alone, without a refinement phase. Equal settings therefore do not
 imply equal regions, costs, or work counts.
 
-Run time. The component searches of step 2 take most of the run time: in one full default run (release build), they
-took about 99 percent of it, and the whole run took about 210 times as long as `--fast-first-run`. Component trimming
-and leanness take almost all of the component search time, and the cost of one iteration stays steady over the run.
+Run time. The component searches of step 2 take most of the run time: in one full default run (release build, measured
+while all products still shared one random stream), they took about 99 percent of it, and the whole run took about 210
+times as long as `--fast-first-run`. Component trimming and leanness take almost all of the component search time, and
+the cost of one iteration stays steady over the run. `--threads N` runs the five products of step 2 at the same time,
+so the slowest product bounds the step and more than five threads give step 2 no further gain. In the fast first run
+(release build, DesignOptPy catalogue, a shared computer with 12 logical processors), the median of three runs was
+22.6 s with one thread and 8.1 s with four threads, with equal printed results.
 Step 4 (`--compensation`) adds a propeller search for every A-space sample; in the fast first run it took about twice
 as long as all other steps together, and its full-budget cost was not measured. `--max-iterations` gives an
 intermediate budget; fewer iterations give smaller regions and other costs. Every search is local and bounded, and the

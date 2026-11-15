@@ -26,6 +26,12 @@
 //! Options after the folder replace single settings (see `print_usage`). `--fast-first-run` applies
 //! first, so other options change its budgets. `--output DIRECTORY` writes SVG figures; without
 //! it, the example writes no file.
+//!
+//! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
+//! Each product and each GA run draws from its own random stream, so the results are the same with
+//! any N. With one thread (the default), each progress line prints as it occurs. With more threads,
+//! the lines of one product or run print together when it ends, in product and run order, and the
+//! printed times include the wait for a processor.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -36,13 +42,13 @@ use std::time::Instant;
 use designopt_applications::QuadrotorConfig;
 use designopt_applications::{QuadrotorComponent, load_quadrotor_catalogues, quadrotor_uav_model};
 use designopt_core::DesignBox;
+use designopt_core::parallel::WorkerCount;
 use designopt_examples::LessonOptions;
 use designopt_examples::uav_product_family::{
     ComponentFamilySearch, ComponentMetaheuristic, UavStudyOptions, box_family_design,
-    box_solution_space, cheapest_assignment, commonality_heuristic, compensation_study,
-    component_columns, component_family_design, component_solution_space, cost_summary,
-    family_member_designs, independent_designs, metaheuristic_study, product_design_evaluator,
-    quadrotor_layout, qualify_seeds,
+    cheapest_assignment, commonality_heuristic, compensation_study, component_columns,
+    component_family_design, cost_summary, family_member_designs, independent_designs,
+    metaheuristic_study, qualify_seeds, solution_spaces, study_stream,
 };
 use designopt_examples::uav_seed_search::uav_problem;
 use designopt_plotting::{BoxOverlay, PlotOptions, scatter_svg_colored_with_boxes};
@@ -76,7 +82,8 @@ fn print_usage() {
     println!(
         "Usage: application_uav_product_family CATALOGUE_FOLDER [options]
   --fast-first-run               small budgets for a first run of every step (applied first)
-  --random-seed N                seed of the private random stream (4)
+  --random-seed N                seed of the private random streams (4)
+  --threads N                    threads of the products of steps 2 and 7 and the GA runs of step 6 (1)
   --max-iterations N             iterations of each SSO phase (300)
   --samples N                    designs sampled in each SSO iteration (300)
   --growth-rate X                initial SSO growth rate (0.01)
@@ -146,6 +153,10 @@ fn arguments() -> Result<Arguments, Error> {
         match flag.as_str() {
             "--fast-first-run" => {}
             "--random-seed" => options.random_seed = parse(&flag, rest.next())?,
+            "--threads" => {
+                options.workers = WorkerCount::new(parse(&flag, rest.next())?)
+                    .ok_or("--threads must be at least 1")?;
+            }
             "--max-iterations" => options.maximum_iterations = parse(&flag, rest.next())?,
             "--samples" => options.number_samples = parse(&flag, rest.next())?,
             "--growth-rate" => options.growth_rate = parse(&flag, rest.next())?,
@@ -534,8 +545,9 @@ fn main() -> Result<(), Error> {
                 .fold(f64::NEG_INFINITY, f64::max)
         );
     }
-    // One private stream serves every randomized step, in step order.
-    let mut rng = ChaCha8Rng::seed_from_u64(options.random_seed);
+    // Each product of step 2 and each GA run of step 6 draws from its own stream.
+    // Steps 3 to 5 and step 4 share the study stream.
+    let mut rng = study_stream(options.random_seed);
     let mut progress = |line: &str| println!("{line}");
 
     // Step 1: one qualified seed per product, before any search.
@@ -559,57 +571,18 @@ fn main() -> Result<(), Error> {
         seeds.elapsed_seconds
     );
 
-    // Step 2: a box space and a component space around each seed.
-    let box_options = options.box_sso_options();
-    let mut boxes = Vec::new();
-    let mut regions = Vec::new();
-    for (variant, name) in problem.variant_names.iter().enumerate() {
-        let seed = seeds.seeds.row(variant);
-        let mut evaluator = product_design_evaluator(&problem, variant, catalogues)?;
-        let timer = Instant::now();
-        println!("Step 2, {name}: box search");
-        let result = box_solution_space(
-            &mut evaluator,
-            seed,
-            &problem.design_space,
-            &box_options,
-            &mut rng,
-            arguments.report_every,
-            &mut progress,
-        )?;
-        println!(
-            "Step 2, {name}: box search {:?}; useful evidence {}; measure {:.4e}; model rows {}; {:.1} s",
-            result.termination_reason,
-            result.has_useful_retained_evidence,
-            result.final_measure,
-            result.evaluated_rows,
-            timer.elapsed().as_secs_f64()
-        );
-        boxes.push(result.candidate_box);
-        let timer = Instant::now();
-        println!("Step 2, {name}: component search");
-        let result = component_solution_space(
-            &mut evaluator,
-            seed,
-            &problem.design_space,
-            &quadrotor_layout()?,
-            options,
-            &mut rng,
-            arguments.report_every,
-            &mut progress,
-        )?;
-        println!(
-            "Step 2, {name}: component search {:?}; useful evidence {}; measure {}; model rows {}; {:.1} s",
-            result.termination_reason,
-            result.has_useful_retained_evidence,
-            result
-                .final_measure
-                .map_or("unavailable".to_string(), |value| format!("{value:.4e}")),
-            result.evaluated_rows,
-            timer.elapsed().as_secs_f64()
-        );
-        regions.push(result.candidate_regions);
-    }
+    // Step 2: a box space and a component space around each seed, one product stream each.
+    // With --threads N, the products run on N threads and each product prints its lines when it ends.
+    let spaces = solution_spaces(
+        &problem,
+        catalogues,
+        seeds.seeds.view(),
+        options,
+        arguments.report_every,
+        &mut progress,
+    )?;
+    let boxes = spaces.boxes();
+    let regions = spaces.regions();
 
     // Step 3: assignments inside the box spaces and inside the component spaces.
     let timer = Instant::now();
@@ -721,7 +694,6 @@ fn main() -> Result<(), Error> {
             &regions,
             &exhaustive_costs,
             options,
-            &mut rng,
             &mut progress,
         )?;
         println!(

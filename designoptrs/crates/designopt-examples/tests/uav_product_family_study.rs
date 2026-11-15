@@ -1,14 +1,18 @@
 //! Protect the study budget of the UAV product-family example, the fixed shared family of the
-//! compensation step, and the unavailable family total.
+//! compensation step, the unavailable family total, and the equal results of the parallel steps.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_applications::{CatalogueHull, QuadrotorCatalogues, QuadrotorComponent};
+use designopt_core::parallel::WorkerCount;
 use designopt_examples::uav_product_family::{
-    UavStudyOptions, compensation_study, component_columns, cost_summary, qualify_seeds,
+    IndependentStart, UavStudyOptions, compensation_study, component_columns, cost_summary,
+    independent_designs, metaheuristic_study, qualify_seeds, solution_spaces,
 };
-use designopt_examples::uav_seed_search::{UavSeedEvaluator, uav_problem, uav_variant_evaluator};
+use designopt_examples::uav_seed_search::{
+    UavProblem, UavSeedEvaluator, uav_problem, uav_variant_evaluator,
+};
 use designopt_sso::TrimmingPasses;
 use ndarray::{Array1, Array2, Axis, concatenate};
 use rand::SeedableRng;
@@ -105,15 +109,9 @@ fn box_hull(lower: &Array1<f64>, upper: &Array1<f64>) -> CatalogueHull {
     CatalogueHull::from_facets(points, normals).unwrap()
 }
 
-/// With the shared family fixed, each propeller start of the compensation step gives a valid design.
-///
-/// The catalogues are the boxes of the design bounds, so every in-bound design is physically feasible
-/// and the performance requirements decide validity. The budgets are tiny.
-/// Regression: a propeller start that changes the shared components, or one that fails a requirement,
-/// would make the compensation family invalid for its products.
-#[test]
-fn compensation_propeller_starts_keep_the_shared_family_valid() {
-    let problem = uav_problem().unwrap();
+/// Return catalogues whose hulls are the boxes of the design bounds of each component.
+/// Every in-bound design is then physically feasible, and the performance requirements decide validity.
+fn bound_box_catalogues(problem: &UavProblem) -> QuadrotorCatalogues {
     let hulls: Vec<CatalogueHull> = QuadrotorComponent::all()
         .iter()
         .map(|component| {
@@ -125,14 +123,26 @@ fn compensation_propeller_starts_keep_the_shared_family_valid() {
         })
         .collect();
     let mut hulls = hulls.into_iter();
-    let catalogues = QuadrotorCatalogues::new(
+    QuadrotorCatalogues::new(
         hulls.next().unwrap(),
         hulls.next().unwrap(),
         hulls.next().unwrap(),
         hulls.next().unwrap(),
         hulls.next().unwrap(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// With the shared family fixed, each propeller start of the compensation step gives a valid design.
+///
+/// The catalogues are the boxes of the design bounds, so every in-bound design is physically feasible
+/// and the performance requirements decide validity. The budgets are tiny.
+/// Regression: a propeller start that changes the shared components, or one that fails a requirement,
+/// would make the compensation family invalid for its products.
+#[test]
+fn compensation_propeller_starts_keep_the_shared_family_valid() {
+    let problem = uav_problem().unwrap();
+    let catalogues = bound_box_catalogues(&problem);
     let options = UavStudyOptions {
         use_compensation: true,
         maximum_iterations: 1,
@@ -179,5 +189,195 @@ fn compensation_propeller_starts_keep_the_shared_family_valid() {
                 .chain(evaluation.physical_feasibility_deficit().iter())
                 .all(|deficit| *deficit <= 0.0)
         );
+    }
+}
+
+/// Remove the trailing time of a progress line, such as `; 0.1 s` or `, 0.0 s`.
+fn without_time(line: &str) -> &str {
+    match line.strip_suffix(" s") {
+        Some(rest) => rest.rfind([',', ';']).map_or(line, |end| &line[..end]),
+        None => line,
+    }
+}
+
+/// Steps 2, 6, and 7 give the same results and progress lines with one and with three workers.
+///
+/// Each product and each GA run draws from its own stream and reads only its own inputs, and the
+/// outputs and progress blocks are collected in product and run order. The budgets are tiny.
+/// Regression: a unit that shares a random stream or a region cache with another unit, or outputs
+/// and progress lines that follow the thread schedule, would make the study depend on the thread count.
+#[test]
+fn parallel_study_steps_match_the_serial_steps() {
+    let problem = uav_problem().unwrap();
+    let catalogues = bound_box_catalogues(&problem);
+    let serial = UavStudyOptions {
+        maximum_iterations: 2,
+        number_samples: 6,
+        minimum_padding: 0,
+        maximum_padding: 10,
+        family_maximum_evaluations: Some(60),
+        commonality_maximum_evaluations: 50,
+        individual_maximum_evaluations: Some(200),
+        number_metaheuristic_runs: 2,
+        metaheuristic_population_size: 2,
+        metaheuristic_generations: 1,
+        ..Default::default()
+    };
+    let parallel = UavStudyOptions {
+        workers: WorkerCount::new(3).unwrap(),
+        ..serial.clone()
+    };
+    let seeds = qualify_seeds(&problem, &catalogues, &serial.seed_repair).unwrap();
+    let run = |options: &UavStudyOptions| {
+        let mut lines = Vec::new();
+        let mut progress = |line: &str| lines.push(without_time(line).to_string());
+        let spaces = solution_spaces(
+            &problem,
+            &catalogues,
+            seeds.seeds.view(),
+            options,
+            1,
+            &mut progress,
+        )
+        .unwrap();
+        let study = metaheuristic_study(
+            &problem,
+            &catalogues,
+            &spaces.regions(),
+            &[None; 5],
+            options,
+            &mut progress,
+        )
+        .unwrap();
+        let rows = |designs: &Array2<f64>| -> Vec<Option<Array1<f64>>> {
+            designs
+                .rows()
+                .into_iter()
+                .map(|row| Some(row.to_owned()))
+                .collect()
+        };
+        let starts = [
+            ("seed".to_string(), rows(&seeds.seeds)),
+            ("stored".to_string(), rows(&problem.initial_designs)),
+        ];
+        let independent =
+            independent_designs(&problem, &catalogues, &starts, options, &mut progress).unwrap();
+        (lines, spaces, study, independent)
+    };
+    let (serial_lines, serial_spaces, serial_study, serial_independent) = run(&serial);
+    let (parallel_lines, parallel_spaces, parallel_study, parallel_independent) = run(&parallel);
+
+    assert_eq!(serial_lines, parallel_lines);
+    for (one, three) in serial_spaces.products.iter().zip(&parallel_spaces.products) {
+        let (box_one, box_three) = (&one.box_search, &three.box_search);
+        assert_eq!(box_one.candidate_box, box_three.candidate_box);
+        assert_eq!(
+            (
+                box_one.n_iterations,
+                box_one.evaluated_rows,
+                box_one.evaluation_batches
+            ),
+            (
+                box_three.n_iterations,
+                box_three.evaluated_rows,
+                box_three.evaluation_batches
+            )
+        );
+        assert_eq!(
+            format!("{:?}", box_one.termination_reasons),
+            format!("{:?}", box_three.termination_reasons)
+        );
+        assert_eq!(
+            box_one.final_measure.to_bits(),
+            box_three.final_measure.to_bits()
+        );
+        assert_eq!(
+            format!("{:?}", one.component_termination),
+            format!("{:?}", three.component_termination)
+        );
+        assert_eq!(
+            (
+                one.component_useful_evidence,
+                one.component_measure,
+                one.component_rows
+            ),
+            (
+                three.component_useful_evidence,
+                three.component_measure,
+                three.component_rows
+            )
+        );
+        for (region_one, region_three) in one.component_regions.iter().zip(&three.component_regions)
+        {
+            assert_eq!(
+                format!("{:?}", region_one.cuts()),
+                format!("{:?}", region_three.cuts())
+            );
+        }
+    }
+    for (one, three) in serial_study.iter().zip(&parallel_study) {
+        assert_eq!(one.best_run, three.best_run);
+        assert_eq!(one.statistics.ranked_runs, three.statistics.ranked_runs);
+        assert_eq!(
+            one.statistics.best_cost_hits,
+            three.statistics.best_cost_hits
+        );
+        for (run_one, run_three) in one.runs.iter().zip(&three.runs) {
+            assert_eq!(run_one.assignment, run_three.assignment);
+            assert_eq!(run_one.design, run_three.design);
+            assert_eq!(run_one.cost, run_three.cost);
+            assert_eq!(
+                run_one.finite_cost_assignments,
+                run_three.finite_cost_assignments
+            );
+            let (result_one, result_three) = (&run_one.result, &run_three.result);
+            assert_eq!(
+                result_one.processed_assignments,
+                result_three.processed_assignments
+            );
+            assert_eq!(
+                format!("{:?}", result_one.assignment_results),
+                format!("{:?}", result_three.assignment_results)
+            );
+            let mut diagnostics_one = result_one.diagnostics.clone();
+            let mut diagnostics_three = result_three.diagnostics.clone();
+            diagnostics_one.elapsed_seconds = 0.0;
+            diagnostics_three.elapsed_seconds = 0.0;
+            assert_eq!(
+                format!("{diagnostics_one:?}"),
+                format!("{diagnostics_three:?}")
+            );
+        }
+    }
+    assert_eq!(serial_independent.designs, parallel_independent.designs);
+    assert_eq!(
+        serial_independent.total_cost,
+        parallel_independent.total_cost
+    );
+    assert_eq!(
+        serial_independent.kept_start,
+        parallel_independent.kept_start
+    );
+    assert_eq!(
+        serial_independent.component_total_cost,
+        parallel_independent.component_total_cost
+    );
+    for (one, three) in serial_independent
+        .starts
+        .iter()
+        .flatten()
+        .zip(parallel_independent.starts.iter().flatten())
+    {
+        assert_eq!(
+            (one.status, &one.result, one.cost),
+            (three.status, &three.result, three.cost)
+        );
+        let counts = |start: &IndependentStart| {
+            start
+                .search
+                .as_ref()
+                .map(|search| (search.n_iterations, format!("{:?}", search.counts)))
+        };
+        assert_eq!(counts(one), counts(three));
     }
 }
