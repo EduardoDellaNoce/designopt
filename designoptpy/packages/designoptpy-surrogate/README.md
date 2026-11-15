@@ -266,6 +266,8 @@ Updates in learning loops:
   One start can stop in a poor local optimum. Each further start adds one optimization.
 - For a native kernel, the optimizer receives the analytic gradient of the negative log marginal likelihood.
   A callable kernel uses finite differences.
+  Each likelihood evaluation computes the scaled squared distance `r**2` of the training designs once.
+  The covariance and the length-scale and shape gradient share it.
 - A gradient-free method (Nelder-Mead, Powell, COBYLA, COBYQA) receives no gradient, but the fit still computes it by default and rejects a setting whose gradient is not finite.
   `skip_unused_gradient=True` skips it: a Nelder-Mead fit of 200 rows then ran 3.8 times faster.
   Tradeoff: the rejection then does not occur, so in extreme settings the search path and the convergence result can change.
@@ -890,5 +892,6 @@ The built-in GP kernels also accept far finite queries.
 When scaled squared distances overflow, the kernels subtract coordinates first and add squared distances in logarithmic space.
 Matérn kernels use their zero-covariance limit when the exponential decay underflows.
 Rational-quadratic covariance adds its terms in logarithmic space, which keeps small increments for large shape values.
+Its likelihood gradient reads the same logarithmic distances, so the gradient stays finite where `r**2` overflows.
 A far query therefore returns the prior trend and the prior deviation instead of an overflow error.
 A kernel matrix that is not finite raises `ValueError`.

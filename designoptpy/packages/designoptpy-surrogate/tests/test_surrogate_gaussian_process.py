@@ -1033,6 +1033,44 @@ def test_native_kernel_optimizer_gets_the_likelihood_gradient(kernel: str) -> No
     assert checked == [5 if kernel == "rational_quadratic" else 4]
 
 
+def test_rational_quadratic_shape_fit_survives_overflowing_scaled_distances() -> None:
+    """The shape of a rational-quadratic fit has a finite gradient where ``r**2`` overflows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With the length scale ``1e-307``, the scaled distance ``r**2`` of distinct designs overflows,
+    so the covariance uses ``log(r**2)``. The heavy tail ``(1 + u)**(-alpha)`` with
+    ``u = r**2 / (2 alpha)`` then still gives correlations near 0.24 for ``alpha = 1e-3``, and the
+    shape derivative ``alpha K (u / (1 + u) - log(1 + u))`` is finite. The gradient reads the same
+    logarithmic distances, so the shape fit converges.
+
+    Regression: Prevent an overflowing ``r**2`` in the rational-quadratic gradient from rejecting
+    every shape setting as nonfinite.
+    """
+    model = GaussianProcessSurrogate(
+        kernel="rational_quadratic",
+        basis="constant",
+        kernel_candidates=None,
+        basis_candidates=None,
+        standardize=False,
+        length_scale=1e-307,
+        rational_quadratic_alpha=1e-3,
+        optimize_hyperparameters=("shape",),
+        fit_failure_action="error",
+    ).fit(np.array([[0.0], [1.0], [3.0], [4.0]]), np.array([[0.0], [1.0], [0.5], [2.0]]))
+    alpha = model.fitted_rational_quadratic_alpha
+    assert alpha is not None and alpha[0] is not None
+    assert np.isfinite(alpha[0]) and alpha[0] > 0.0
+    assert model.used_fallback == (False,)
+
+
 def test_gradient_free_fit_without_the_unused_gradient_keeps_ordinary_fits() -> None:
     """Skipping the unused gradient of a gradient-free method keeps an ordinary fit unchanged.
 

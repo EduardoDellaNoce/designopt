@@ -324,14 +324,13 @@ def _design_standardization(designs: FloatArray) -> tuple[FloatArray, FloatArray
     return np.where(near_constant, 0.0, mean), np.where(near_constant, 1.0, spread)
 
 
-def _correlation_matrix(
+def _scaled_squared_distances(
     left: FloatArray,
     right: FloatArray,
     length_scale: FloatArray,
     kernel: GaussianKernelName,
-    rational_quadratic_alpha: float,
-) -> FloatArray:
-    """Evaluate a native kernel correlation between two sample sets.
+) -> tuple[FloatArray, bool]:
+    """Evaluate the scaled squared distances of a native kernel between two sample sets.
 
     Parameters
     ----------
@@ -342,6 +341,63 @@ def _correlation_matrix(
     length_scale : ndarray of shape (n_dimensions,)
         Positive finite correlation scales, one per coordinate.
     kernel : str
+        Native kernel name. It selects how overflowing distances are stored.
+
+    Returns
+    -------
+    distances : ndarray of shape (n_left, n_right)
+        New matrix of ``r**2 = sum(((x - x') / length_scale)**2)``, or of ``log(r**2)``
+        when ``logarithmic`` is True. An entry is ``inf`` where ``r**2`` overflows.
+    logarithmic : bool
+        True only for the rational-quadratic kernel when a direct distance is not finite.
+
+    Notes
+    -----
+    Behavior. The function divides both sample sets by the length scales and calls
+    ``cdist(..., metric="sqeuclidean")``. When a scaled coordinate or a distance
+    overflows, it computes every distance again in logarithmic space with
+    :func:`_log_scaled_squared_distances`, which subtracts the coordinates before it
+    scales them. The rational-quadratic kernel keeps these logarithms, because its heavy
+    tail gives a nonzero correlation also where ``r**2`` overflows. The other kernels take
+    the exponential again. An overflowing distance then becomes ``inf``, and its
+    correlation is 0.
+
+    Theory. Every native correlation depends on the designs only through ``r**2``, and so
+    does the length-scale gradient of the likelihood (:func:`_native_kernel_log_gradient`).
+    One call can therefore serve both the covariance and its gradient.
+    """
+    with np.errstate(over="ignore", invalid="ignore"):
+        scaled_left = left / length_scale
+        scaled_right = right / length_scale
+        distances: FloatArray = cdist(scaled_left, scaled_right, metric="sqeuclidean")
+    if np.all(np.isfinite(distances)):
+        return distances, False
+    # Subtract coordinates before scaling when scaled operands overflow.
+    _log_scaled_squared_distances(left, right, length_scale, out=distances)
+    if kernel == "rational_quadratic":
+        # Logarithmic distances preserve rational-quadratic heavy tails.
+        return distances, True
+    with np.errstate(over="ignore"):
+        np.exp(distances, out=distances)
+    return distances, False
+
+
+def _correlation_from_distances(
+    distances: FloatArray,
+    logarithmic: bool,
+    kernel: GaussianKernelName,
+    rational_quadratic_alpha: float,
+) -> FloatArray:
+    """Turn scaled squared distances into a native kernel correlation, in place.
+
+    Parameters
+    ----------
+    distances : ndarray of shape (n_left, n_right)
+        Owned writable result of :func:`_scaled_squared_distances`. The function replaces
+        its values.
+    logarithmic : bool
+        True when ``distances`` holds ``log(r**2)`` instead of ``r**2``.
+    kernel : str
         Native kernel name.
     rational_quadratic_alpha : float
         Positive finite shape of the rational-quadratic kernel. Other kernels ignore it.
@@ -349,7 +405,8 @@ def _correlation_matrix(
     Returns
     -------
     ndarray of shape (n_left, n_right)
-        New correlation matrix with values in ``[0, 1]``. Coincident designs give 1.
+        The ``distances`` array, now holding correlations in ``[0, 1]``. Coincident designs
+        give 1.
 
     Raises
     ------
@@ -358,7 +415,7 @@ def _correlation_matrix(
 
     Notes
     -----
-    Let ``r**2 = sum(((x - x') / length_scale)**2)``. The correlations are:
+    With ``r**2 = sum(((x - x') / length_scale)**2)``, the correlations are:
 
     - squared exponential: ``exp(-r**2 / 2)``;
     - exponential: ``exp(-r)``;
@@ -373,18 +430,8 @@ def _correlation_matrix(
     when the positive shape value is large.
     Stable addition of exponentials in logarithmic space is called log-sum-exp.
     """
-    with np.errstate(over="ignore", invalid="ignore"):
-        scaled_left = left / length_scale
-        scaled_right = right / length_scale
-        matrix: FloatArray = cdist(scaled_left, scaled_right, metric="sqeuclidean")
-    logarithmic_distance = not np.all(np.isfinite(matrix))
-    if logarithmic_distance:
-        # Subtract coordinates before scaling when scaled operands overflow.
-        # Logarithmic distances also preserve rational-quadratic heavy tails.
-        _log_scaled_squared_distances(left, right, length_scale, out=matrix)
-        if kernel != "rational_quadratic":
-            with np.errstate(over="ignore"):
-                np.exp(matrix, out=matrix)
+    # The correlation replaces the distances in the same array.
+    matrix = distances
     if kernel == "squared_exponential":
         matrix *= -0.5
         np.exp(matrix, out=matrix)
@@ -413,7 +460,7 @@ def _correlation_matrix(
     elif kernel == "rational_quadratic":
         # log(1 + d_squared / (2 * alpha)) retains small increments.
         # Log-space addition also avoids overflowing the division by alpha.
-        if not logarithmic_distance:
+        if not logarithmic:
             with np.errstate(divide="ignore"):
                 np.log(matrix, out=matrix)
         matrix -= np.log(2.0) + np.log(rational_quadratic_alpha)
@@ -503,6 +550,7 @@ def _covariance_matrix(
     length_scale: FloatArray,
     rational_quadratic_alpha: float | None,
     signal_standard_deviation: float | None,
+    distances: tuple[FloatArray, bool] | None = None,
 ) -> FloatArray:
     """Evaluate and validate the Gaussian process (GP) covariance between sample sets.
 
@@ -522,6 +570,11 @@ def _covariance_matrix(
     signal_standard_deviation : float or None
         Signal standard deviation of a native kernel, in response units. A callable
         kernel ignores it.
+    distances : tuple of (ndarray, bool) or None, default=None
+        Result of ``_scaled_squared_distances(left, right, length_scale, kernel)`` for a
+        native kernel, which the caller shares with the likelihood gradient. The function
+        copies the matrix, so the caller's distances stay unchanged. None computes them
+        here, with the same bits. Pass None for a callable kernel.
 
     Returns
     -------
@@ -550,7 +603,11 @@ def _covariance_matrix(
         matrix = _real_numeric_array(kernel(left, right, length_scale), "kernel").copy()
     else:
         alpha = 1.0 if rational_quadratic_alpha is None else rational_quadratic_alpha
-        matrix = _correlation_matrix(left, right, length_scale, kernel, alpha)
+        if distances is None:
+            squared, logarithmic = _scaled_squared_distances(left, right, length_scale, kernel)
+        else:
+            squared, logarithmic = distances[0].copy(), distances[1]
+        matrix = _correlation_from_distances(squared, logarithmic, kernel, alpha)
         assert signal_standard_deviation is not None
         matrix *= signal_standard_deviation**2
     if matrix.shape != (left.shape[0], right.shape[0]) or np.any(~np.isfinite(matrix)):
@@ -739,6 +796,7 @@ def _native_kernel_log_gradient(
     prior_covariance: FloatArray,
     weight_matrix: FloatArray,
     differences: FloatArray | None = None,
+    distances: tuple[FloatArray, bool] | None = None,
 ) -> tuple[FloatArray, float | None]:
     """Contract the length-scale and shape derivatives of a native covariance with a weight matrix.
 
@@ -761,6 +819,11 @@ def _native_kernel_log_gradient(
     differences : ndarray of shape (n_dimensions, n_samples, n_samples) or None, default=None
         Raw coordinate differences ``x_j - x'_j`` of ``designs``, as the caller's cache.
         None forms them again for each coordinate. Both give the same bits.
+    distances : tuple of (ndarray, bool) or None, default=None
+        Result of ``_scaled_squared_distances(designs, designs, length_scale, kernel)``,
+        which the caller shares with the covariance of ``prior_covariance``. The function
+        only reads it. None computes it here when the kernel reads ``r``, with the same
+        bits. The squared-exponential kernel does not read it.
 
     Returns
     -------
@@ -791,18 +854,24 @@ def _native_kernel_log_gradient(
     Far apart, ``g(r) * D_j`` tends to 0 for every native kernel.
     An entry whose factor underflows to 0 therefore contributes 0, also when ``D_j``
     overflows.
-    The rational-quadratic terms use ``log(u)``, as :func:`_correlation_matrix` does,
-    so a large ``u`` does not overflow.
+    The rational-quadratic terms use ``log(u)``, as :func:`_correlation_from_distances`
+    does, so a large ``u`` does not overflow. Where the direct distances overflow,
+    ``distances`` holds ``log(r**2)``, which these terms use directly.
     The sum of an elementwise product, ``sum(W * T)``, is the Frobenius inner product.
     ``numpy.vdot`` evaluates it without a temporary matrix.
 
-    Cost. The function forms each coordinate matrix ``D_j`` once for the contraction, and
-    once more for ``r**2`` when the kernel reads ``r`` or ``r**2``. The squared-exponential
-    factor ``g = R`` is the correlation itself, so that kernel skips the ``r**2`` pass.
-    One shared buffer holds the current ``D_j``. A caller that fits one design set many
-    times can pass the raw ``differences`` once; the subtraction then does not repeat.
-    The division by the length scale always comes before the square, so a large or small
-    raw difference cannot overflow or underflow before scaling.
+    Cost. The factor ``g(r)`` reads ``r**2`` from ``distances``, the scaled squared
+    distances of the covariance, so the function does not form ``r**2`` again. This is
+    the shared distance step. The squared-exponential factor ``g = R`` is the correlation
+    itself, so that kernel reads no distance. The function forms each coordinate matrix
+    ``D_j`` once for the contraction. One buffer holds the current ``D_j``. A caller that
+    fits one design set many times can pass the raw ``differences`` once; the subtraction
+    then does not repeat. The division by the length scale comes before the square, so a
+    large or small raw difference cannot overflow or underflow before scaling.
+
+    Rounding. ``distances`` sums ``(x_j / l_j - x'_j / l_j)**2``, the form of ``cdist``,
+    while ``D_j`` uses ``((x_j - x'_j) / l_j)**2``. The two agree to rounding, so
+    ``r**2`` and the sum of the ``D_j`` can differ in the last bits.
     """
     n_samples = designs.shape[0]
     buffer = np.empty((n_samples, n_samples))
@@ -835,10 +904,10 @@ def _native_kernel_log_gradient(
         # g = R: the factor is the prior covariance; it is only read below.
         factor = prior_covariance
     else:
-        squared_distance = np.zeros((n_samples, n_samples))
-        with np.errstate(over="ignore"):
-            for coordinate, scale in enumerate(length_scale):
-                squared_distance += scaled_squared_difference(coordinate, scale)
+        # The shared distance step: r**2 (or its logarithm) of the covariance.
+        if distances is None:
+            distances = _scaled_squared_distances(designs, designs, length_scale, kernel)
+        squared_distance, logarithmic = distances
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             if kernel == "exponential":
                 distance = np.sqrt(squared_distance)
@@ -854,7 +923,8 @@ def _native_kernel_log_gradient(
                 factor[decay == 0.0] = 0.0
             elif kernel == "rational_quadratic":
                 assert rational_quadratic_alpha is not None
-                log_u = np.log(squared_distance) - (np.log(2.0) + np.log(rational_quadratic_alpha))
+                log_squared_distance = squared_distance if logarithmic else np.log(squared_distance)
+                log_u = log_squared_distance - (np.log(2.0) + np.log(rational_quadratic_alpha))
                 log_one_plus_u = np.logaddexp(log_u, 0.0)
                 factor = prior_covariance * np.exp(-log_one_plus_u)
             else:
@@ -2299,6 +2369,12 @@ class GaussianProcessSurrogate:
             - those of :func:`_native_kernel_log_gradient` for the length scales and the
               shape.
 
+            Every native correlation and its length-scale derivative depend on the designs
+            through the scaled squared distance ``r**2``. For a kernel whose gradient reads
+            it (every native kernel except the squared exponential), the function computes
+            ``r**2`` once with :func:`_scaled_squared_distances` and passes it to both the
+            covariance and the gradient.
+
             The optimizer asks for the value and the gradient of one vector in separate
             calls, so the function keeps and reuses the last result. For a native kernel it
             also keeps the profile fit of the lowest finite value that it returned, so the
@@ -2314,7 +2390,18 @@ class GaussianProcessSurrogate:
             if settings is None:
                 return last_evaluation
             length, alpha, signal, noise = settings
-            prior = _covariance_matrix(xs, xs, kernel, length, alpha, signal)
+            # A native kernel other than the squared exponential reads r**2 also in its
+            # length-scale and shape gradient, so the covariance and the gradient share
+            # one scaled squared distance.
+            distances: tuple[FloatArray, bool] | None = None
+            if (
+                not callable(kernel)
+                and kernel != "squared_exponential"
+                and computes_gradient
+                and (optimize_length or optimize_shape)
+            ):
+                distances = _scaled_squared_distances(xs, xs, length, kernel)
+            prior = _covariance_matrix(xs, xs, kernel, length, alpha, signal, distances)
             covariance = prior.copy()
             covariance.flat[:: n_samples + 1] += noise**2
             try:
@@ -2333,7 +2420,15 @@ class GaussianProcessSurrogate:
                 parts: list[FloatArray] = []
                 if optimize_length or optimize_shape:
                     length_gradient, shape_gradient = _native_kernel_log_gradient(
-                        xs, kernel, length, alpha, signal**2, prior, weight_matrix, differences
+                        xs,
+                        kernel,
+                        length,
+                        alpha,
+                        signal**2,
+                        prior,
+                        weight_matrix,
+                        differences,
+                        distances,
                     )
                     if optimize_length:
                         parts.append(length_gradient)

@@ -225,3 +225,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `fit_failures`, and `fit_failure_kinds` can change for a fit near an evaluation limit. Reason: the model calls of
   one output fit fall from 24 to 2 (50 rows, 3 variables) and from 54 to 2 (500 rows, 8 variables); a 2-output fit takes
   2.3 ms instead of 3.4 ms and 3.5 ms instead of 7.5 ms.
+- Result-signal change: each likelihood evaluation of a `GaussianProcessSurrogate` fit computes the scaled squared
+  distance `r**2` of the training designs once, and the covariance and the length-scale and shape gradient share it.
+  This applies to the native kernels whose gradient reads `r` (exponential, Matern 3/2, Matern 5/2, rational
+  quadratic). Before, the gradient summed `((x_j - x'_j) / l_j)**2` over the coordinates again. The covariance keeps
+  its bits. The gradients change in the last bits (at most 4.7e-15 relative in the measurement), because `cdist` sums
+  `(x_j / l_j - x'_j / l_j)**2`. The optimizer path can therefore change: fitted length scales, the log marginal
+  likelihood, and, in marginal cases, the convergence result and `used_fallback` can differ. In one measured 120-row
+  Matern 5/2 fit with near-flat length scales, the log marginal likelihood ended at 278.634 instead of 278.776. The
+  squared-exponential kernel, the default, reads no distance in its gradient and keeps its bits. Where `r**2`
+  overflows (scaled coordinates beyond the float64 range, for example a length scale of 1e-307), the
+  rational-quadratic gradient now uses the logarithmic distances of the covariance. Its shape gradient is then
+  finite and exact; before, it was `-inf`, so every such setting was rejected and the fit failed or used the
+  fallback. Reason: the covariance-plus-gradient step of 150 rows in 6 variables takes 2.1 ms instead of 2.6 ms
+  (exponential), 2.4 ms instead of 3.1 ms (Matern 3/2), 2.5 ms instead of 2.8 ms (Matern 5/2), and 5.2 ms instead
+  of 5.5 ms (rational quadratic). A whole default family-selection fit of 40 rows changed within the timing noise.
