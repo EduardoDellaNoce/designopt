@@ -980,6 +980,49 @@ def test_jacobian_with_supplied_value_never_calls_the_callback_at_the_point() ->
     assert_allclose(jacobian, [[0.0, 0.0], [1.0, 3.0]], atol=1e-6)
 
 
+def test_jacobian_of_a_callback_with_one_reused_output_buffer_is_correct() -> None:
+    """A callback that writes every output into one array gives the Jacobian [[2, 3]].
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The callback returns the same array object at every call, with ``2 x0 + 3 x1`` written in
+    place. The central differences of this linear function are exact up to rounding. The base
+    value comes from the callback or from ``value_at_point``; both forms must keep each probe
+    value before the next call overwrites the array.
+
+    Regression: Prevent the probe sweep from keeping views of a reused callback output, which
+    made every probe show the last value and gave a zero Jacobian.
+    """
+    buffer = np.empty(1)
+
+    def linear(x: FloatArray) -> FloatArray:
+        """Write ``2 x0 + 3 x1`` into the shared buffer and return the buffer.
+
+        Parameters
+        ----------
+        x : FloatArray
+            Finite real design vector, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            The shared buffer, shape (1,), holding the value of this call.
+        """
+        buffer[0] = 2.0 * x[0] + 3.0 * x[1]
+        return buffer
+
+    for value_at_point in (None, [0.0]):
+        jacobian = finite_difference_jacobian(linear, [0.0, 0.0], value_at_point=value_at_point)
+        assert_allclose(jacobian, [[2.0, 3.0]], rtol=1e-9)
+
+
 def test_jacobian_rejects_changed_width_and_nonfinite_outputs() -> None:
     """Numerical probes require the same output width and finite values.
 

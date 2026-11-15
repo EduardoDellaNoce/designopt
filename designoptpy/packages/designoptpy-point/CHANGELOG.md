@@ -139,6 +139,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   In a 20-variable gradient through `ObjectiveEvaluator`, one sweep took 1.0 ms instead of 5.2 ms.
   Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
   A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
+- `finite_difference_jacobian` copies the base value and each probe output before its next callback call.
+  Before, a callback that wrote every output into one reused array overwrote the earlier probe values, and the Jacobian came out zero.
+  Callbacks that return a new array for each call give the same derivatives as before.
 - New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
   Before, the check always used the default steps with one probe per call. The default keeps that behavior.
 - New option `two_probe_mixed_derivatives` (default False) in `LocalOptions` (modified Newton), `TrustRegionOptions`, and `DerivativePolicy` (SQP),

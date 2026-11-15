@@ -610,7 +610,8 @@ def finite_difference_jacobian(
         Scalar- or vector-valued callback to differentiate or evaluate, called with one design
         vector. With ``batched=True``, a callback that maps design rows, shape
         ``(n_rows, n_variables)``, to one output row per design, shape ``(n_rows, n_outputs)``,
-        or shape ``(n_rows,)`` for one output.
+        or shape ``(n_rows,)`` for one output. The function copies each output before its next
+        call, so the callback can return one reused output array.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -692,8 +693,10 @@ def finite_difference_jacobian(
                 )
 
     # Step 2: evaluate the base value and the probes, one call per design or one call for all.
+    # Step 3 reads the values after all calls. A callback can return one reused output buffer,
+    # so each kept value is a copy taken before the next call.
     if batched:
-        known = None if value_at_point is None else _finite_vector(value_at_point)
+        known = None if value_at_point is None else _finite_vector(value_at_point).copy()
         rows = [design for _, _, design in probes]
         if known is None:
             rows.insert(0, evaluation_point)
@@ -707,8 +710,10 @@ def finite_difference_jacobian(
     else:
         initial = _finite_vector(
             function(evaluation_point) if value_at_point is None else value_at_point
-        )
-        values = [_finite_vector(function(design), initial.size) for _, _, design in probes]
+        ).copy()
+        values = [
+            _finite_vector(function(design), initial.size).copy() for _, _, design in probes
+        ]
 
     # Step 3: form sum(w * (f - f0)) per column, then divide by h after the summation, so no
     # product of steps is formed. Overflow gives a derivative that is not finite; the check
