@@ -13,7 +13,7 @@ totals. Each test passes its own small budgets and writes only into temporary fo
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -23,23 +23,33 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
-from designoptpy.sso.family import AssignmentScheme, CommonDesignOptions, find_common_design
-from designoptpy.sso.regions import BoundingBoxRegion
+from designoptpy.sso.family import (
+    AssignmentScheme,
+    CommonDesignOptions,
+    CommonDesignResult,
+    find_common_design,
+)
+from designoptpy.sso.regions import BoundingBoxRegion, RegionQuery
+from examples.application_examples import uav_product_family
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
     component_physical_feasibility,
 )
 from examples.application_examples.uav_product_family import (
+    COMPONENT_NAMES,
     FAST_FIRST_RUN,
     METAHEURISTIC_STREAM,
     SOLUTION_SPACE_STREAM,
     UavFamilyOptions,
     UavFamilyResult,
     assignment_cost,
+    candidate_regions,
     component_hull_rows,
     grow_solution_spaces,
+    hull_constraint,
     hybrid_family_optimizer,
     memoized_common_design,
+    metaheuristic_study,
     run,
     unit_stream,
 )
@@ -363,6 +373,93 @@ def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
         assert finder(regions) == find_common_design(regions, options)
     assert finder((high, higher)).feasible
     assert not finder((low, high)).feasible
+
+
+def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
+    tiny_study: UavFamilyResult, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Shared commonality answers keep the step 6 runs and avoid repeated searches.
+
+    Parameters
+    ----------
+    tiny_study : UavFamilyResult
+        Shared result of the tiny study; it supplies the regions and the exhaustive family.
+    monkeypatch : pytest.MonkeyPatch
+        Counts the searches of the shared finder and restores the module afterwards.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    Two genetic runs per component run once without and once with
+    ``share_metaheuristic_answers``. The commonality search is deterministic. The shared
+    finder carries the hull constraint of the family runs itself, so it must give every run
+    the same selected assignment, cost, and design, the same assignment answers, and the same
+    common-design answers. A finder without the hull constraint accepts other common designs
+    and fails these checks. Each selected group design must lie inside the component hull.
+    The counted finder calls stay the same, and the searches that the shared finder actually
+    runs are fewer, because the second run reuses the answers of the first.
+
+    Regression: a shared step 6 finder that changes a run, or that repeats every search.
+    """
+    spaces = tiny_study.solution_spaces
+    family = tiny_study.component_family
+    assert spaces is not None and family is not None
+    regions = [
+        tuple(candidate_regions(space.component)[index] for space in spaces)
+        for index in range(len(COMPONENT_NAMES))
+    ]
+    searches = 0
+
+    def counting_search(
+        members: Sequence[RegionQuery], options: CommonDesignOptions
+    ) -> CommonDesignResult:
+        """Count one search of the shared finder and return its result."""
+        nonlocal searches
+        searches += 1
+        return find_common_design(members, options)
+
+    monkeypatch.setattr(uav_product_family, "find_common_design", counting_search)
+    independent = metaheuristic_study(
+        tiny_study.problem,
+        regions,
+        family,
+        replace(_TINY_STUDY, number_metaheuristic_runs=2),
+        _TINY_STUDY.random_seed,
+    )
+    searches = 0
+    shared = metaheuristic_study(
+        tiny_study.problem,
+        regions,
+        family,
+        replace(_TINY_STUDY, number_metaheuristic_runs=2, share_metaheuristic_answers=True),
+        _TINY_STUDY.random_seed,
+    )
+    requested = 0
+    for alone, joint in zip(independent, shared, strict=True):
+        hull = hull_constraint(alone.name)
+        width = len(QUADROTOR_COMPONENTS[alone.name].indices)
+        for first, second in zip(alone.runs, joint.runs, strict=True):
+            assert second.candidate.assignment == first.candidate.assignment
+            assert second.candidate.optimization.cost == first.candidate.optimization.cost
+            design = first.candidate.optimization.design
+            assert design is not None
+            np.testing.assert_array_equal(second.candidate.optimization.design, design)
+            assert [(item.assignment, item.cost) for item in second.assignment_results] == [
+                (item.assignment, item.cost) for item in first.assignment_results
+            ]
+            assert [(item.members, item.result) for item in second.subset_results] == [
+                (item.members, item.result) for item in first.subset_results
+            ]
+            for block in design.reshape(-1, width):
+                assert hull(block)[0] <= _TINY_STUDY.constraint_tolerance
+            first_count = first.diagnostics.common_design_evaluations
+            assert second.diagnostics.common_design_evaluations == first_count
+            requested += first_count
+    assert 0 < searches < requested
 
 
 def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
