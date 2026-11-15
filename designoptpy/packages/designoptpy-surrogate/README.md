@@ -183,9 +183,13 @@ Latent and response uncertainty:
   `predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)`, so the other outputs need no
   covariance work. Each GP output has its own fit, so the selected column has the same values as in the full prediction.
   A model without the method predicts every output, and the route keeps the requested column.
-- The samplers that read only the predicted mean of one output call `predict_selected` when the model provides it.
+- The routes that read only the predicted mean of one output pass its index: they call
+  `predict_mean(design_samples, measure_index)` when the model provides it, then `predict_selected`, then `predict`.
+  A negative or unavailable index raises `IndexError` on every route.
 - A subclass of `GaussianProcessSurrogate` that overrides `predict` without the `uncertainty_kind` and `measure_index`
   keywords must also override `predict_latent`, `predict_latent_selected`, and `predict_selected`.
+- A subclass that overrides `predict` but not `predict_mean` gets `predict_mean` from its own `predict` (all outputs)
+  or `predict_selected` (a selection). The mean-only routes then use the overridden means, without the saving.
 
 Mean-only prediction:
 
@@ -195,6 +199,8 @@ Mean-only prediction:
 - Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
   These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
   the region checks of `train_top_down`, the plots, and the family selection of the GP.
+  The routes that read one output pass `measure_index`, so the GP computes only that output.
+  The `AcquisitionModel` wrapper of `train_top_down` forwards the method and the selection.
 - `SurrogateMapping` accepts a callable model. Pass `performance_model=model.predict_mean` for the same saving.
   The mapping metadata then holds predictions without standard deviations.
 
@@ -397,9 +403,10 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
   They do not depend on the trial, so each fold is prepared once and the trials vary only `C` and `s`.
 - `search_workers` (default 1) sets the number of threads that fit the trials. The selected pair and score do not change,
   because all random draws occur before the trials and the first maximum by trial index wins.
-  A value above 1 requires an integer `random_state` in `two_class_options`, so that no fit draws its seed from a
-  shared random state in schedule order. libsvm releases the interpreter lock: one search on 600 rows took 1.4 s with
-  4 workers instead of 4.7 s, and on 40 rows the threads gave no gain.
+  When a search runs, a value above 1 requires an integer `random_state` in `two_class_options`, so that no fit draws
+  its seed from a shared random state in schedule order. A fit without a search ignores the option.
+  libsvm releases the interpreter lock: one search on 600 rows took 1.4 s with 4 workers instead of 4.7 s,
+  and on 40 rows the threads gave no gain.
 - The adapter records `box_constraint`, `kernel_scale`, and `search_score`.
 - `rng=None` uses the fixed seed 0 (`designoptpy.surrogate.classification.SVM_HYPERPARAMETER_SEED`), so default fits repeat.
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.

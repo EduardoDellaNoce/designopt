@@ -720,18 +720,19 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     Raises
     ------
     ValueError
-        If the prediction is not one finite row per design or has no column ``index``.
+        If the prediction is not one finite row per design, or a selected-output
+        capability does not return exactly one column.
     IndexError
-        If a model with ``predict_selected`` has no output ``index``. The samplers check
-        ``index`` against the training responses first, so a consistent model does not
-        raise it.
+        If the model has no output ``index``. The samplers check ``index`` against the
+        training responses first, so a consistent model does not raise it.
 
     Notes
     -----
-    A model that provides ``predict_mean(designs)`` skips its uncertainty step. Otherwise a
-    model that provides ``predict_selected(designs, index)`` computes only the requested
-    output, as in ``predict_measures``. Other models predict every output, and the function
-    keeps the requested column. Each capability must give the same means as ``predict``.
+    A model that provides ``predict_mean(designs, index)`` skips its uncertainty step and
+    the other outputs. Otherwise a model that provides ``predict_selected(designs, index)``
+    computes only the requested output, as in ``predict_measures``. Other models predict
+    every output, and the function keeps the requested column. Each capability must give
+    the same means as ``predict``.
     """
     return _selected_mean(model, designs, index)
 
@@ -1850,7 +1851,7 @@ def _single_measure_prediction(
 
 
 def _is_builtin_gaussian_process(model: RetainedPredictionModel) -> bool:
-    """Return True for the built-in GP, directly or inside the trainer acquisition wrapper.
+    """Return True for a built-in GP with deterministic predictions, also when wrapped.
 
     Parameters
     ----------
@@ -1861,21 +1862,27 @@ def _is_builtin_gaussian_process(model: RetainedPredictionModel) -> bool:
     -------
     bool
         True when ``model`` is exactly a :class:`GaussianProcessSurrogate`, or exactly the
-        ``AcquisitionModel`` wrapper of ``train_top_down`` around one. Subclasses are
-        excluded, because they can override the prediction methods.
+        ``AcquisitionModel`` wrapper of ``train_top_down`` around one, and every fitted
+        output uses a native kernel and a native basis. Subclasses are excluded, because
+        they can override the prediction methods. Callable kernels and bases are
+        excluded, because they are caller functions: equal designs do not guarantee equal
+        values or an unchanged state of such a function.
 
     Notes
     -----
-    The built-in GP is deterministic, and its latent and response means are the same
-    values: the uncertainty kind changes only the variance. A sampler may therefore read
-    the mean of a constraint from the stored latent prediction of the objective at the
-    same design. The function imports the wrapper class at call time, because the
-    ``top_down`` module imports this module.
+    A built-in GP with native families is deterministic, and its latent and response
+    means are the same values: the uncertainty kind changes only the variance. A sampler
+    may therefore read the mean of a constraint from the stored latent prediction of the
+    objective at the same design. The function imports the wrapper class at call time,
+    because the ``top_down`` module imports this module.
     """
     from designoptpy.surrogate.top_down import AcquisitionModel
 
     inner = model.model if type(model) is AcquisitionModel else model
-    return type(inner) is GaussianProcessSurrogate
+    if type(inner) is not GaussianProcessSurrogate:
+        return False
+    # The fitted families, not the configured ones: a recovery fit can use other families.
+    return all(not callable(fit.kernel) and not callable(fit.basis) for fit in inner._output_fits)
 
 
 def _optimized_trial_designs(
@@ -2283,14 +2290,15 @@ def sample_exploration_optimal_acquisition(
     bounded candidate can exist before convergence.
     Accepting it does not certify acquisition optimality or predicted-region membership.
 
-    For the built-in GP (also inside the ``train_top_down`` acquisition wrapper), the
-    objective, the constraint, and the region check share one prediction per design:
-    a small memo keyed by the exact design bits keeps the latest predictions of one
-    optimizer iteration. The GP is deterministic and its latent and response means are
-    equal, so the shared mean is the value that a separate prediction would give. In a
-    measured case with 3 design variables, the memo removed 441 of 788 model calls. Other
-    models keep separate predictions, because their two means or repeated calls can
-    differ. ``predictor_rows`` still counts every objective query.
+    For the built-in GP with native kernels and bases (also inside the ``train_top_down``
+    acquisition wrapper), the objective, the constraint, and the region check share one
+    prediction per design: a small memo keyed by the exact design bits keeps the latest
+    predictions of one optimizer iteration. This GP is deterministic and its latent and
+    response means are equal, so the shared mean is the value that a separate prediction
+    would give. In a measured case with 3 design variables, the memo removed 441 of 788
+    model calls. Other models, and a GP with a callable kernel or basis, keep separate
+    predictions, because their two means or repeated calls can differ. ``predictor_rows``
+    still counts every objective query.
 
     These one-sided requests explore rejected response regions outside an acceptable interval.
     Learning these regions helps the surrogate distinguish acceptable and rejected designs.

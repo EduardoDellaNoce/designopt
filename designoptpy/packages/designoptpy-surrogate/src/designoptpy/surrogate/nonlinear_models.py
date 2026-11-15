@@ -246,7 +246,7 @@ class NonlinearSurrogate:
         index: int,
         measure_count: int,
         linear_design: FloatArray,
-        design_spread: float,
+        design_spread: float | None,
     ) -> tuple[FloatArray, FloatArray | None]:
         """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
 
@@ -260,8 +260,9 @@ class NonlinearSurrogate:
             Number of outputs.
         linear_design : ndarray of shape (n_samples, 1 + n_dimensions)
             Intercept column followed by the accepted finite training designs.
-        design_spread : float
-            Largest population standard deviation of a design column.
+        design_spread : float or None
+            Largest population standard deviation of a design column. None when
+            ``initial_parameters`` is explicit, because only the inferred seed reads it.
 
         Returns
         -------
@@ -287,6 +288,7 @@ class NonlinearSurrogate:
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
                 raise ValueError("custom nonlinear models require initial_parameters")
+            assert design_spread is not None
             linear = np.linalg.lstsq(linear_design, y, rcond=None)[0]
             scale = float(np.std(y)) / (design_spread**2 + np.finfo(float).eps)
             dimension = linear_design.shape[1] - 1
@@ -360,7 +362,11 @@ class NonlinearSurrogate:
         failure_kinds: list[FitFailureKind | None] = []
         # The seed and the fallback of every output use the same linear design.
         linear_design = np.column_stack((np.ones(x.shape[0]), x))
-        design_spread = float(np.max(np.std(x, axis=0)))
+        # Only the inferred seed reads the design spread. Explicit parameters skip it, so a
+        # design matrix without columns (a constant model) stays valid for them.
+        design_spread = (
+            None if self.initial_parameters is not None else float(np.max(np.std(x, axis=0)))
+        )
         for index in range(y.shape[1]):
             failure_kind: FitFailureKind | None
             initial, seed_linear = self._initial_for_measure(

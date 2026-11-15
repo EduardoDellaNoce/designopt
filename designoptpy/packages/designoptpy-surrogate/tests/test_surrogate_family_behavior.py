@@ -995,6 +995,32 @@ def test_custom_nonlinear_model_requires_initial_parameters_at_construction() ->
         NonlinearSurrogate(model_function=lambda parameters, designs: parameters[0] * designs[:, 0])
 
 
+def test_constant_nonlinear_model_with_explicit_parameters_fits_designs_without_columns() -> None:
+    """A constant custom model with explicit parameters fits a design matrix of shape (3, 0).
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The model returns its single parameter for every design, so it needs no design column.
+    The least-squares fit of the constant responses 2 gives the parameter 2.
+
+    Regression: The fit computed the design spread of the inferred seed also for explicit
+    initial parameters, and the spread of zero columns raised ``ValueError``.
+    """
+    model = NonlinearSurrogate(
+        model_function=lambda parameters, designs: np.full(designs.shape[0], parameters[0]),
+        initial_parameters=np.array([0.0]),
+    ).fit(np.empty((3, 0)), np.array([2.0, 2.0, 2.0]))
+    assert model.used_fallback == (False,)
+    assert_allclose(model.predict(np.empty((1, 0))).mean, [[2.0]], atol=1e-9)
+
+
 @pytest.mark.parametrize(
     "option,token",
     [
@@ -1647,6 +1673,65 @@ def test_cascade_analytic_gradient_matches_finite_differences(
     assert len(errors) == 1
     # Forward differences with step 1.5e-8 leave a relative error near 1e-7.
     assert errors[0] < 1e-5
+
+
+def test_cascade_without_penalty_accepts_a_weight_whose_square_overflows() -> None:
+    """With zero L2 regularization, a weight of 1e200 gives the finite data loss.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The training objective formed the squared-weight penalty also at zero
+    regularization. The square of 1e200 overflows, ``0 * inf`` is NaN, and the fit failed.
+
+    Two zero designs and zero responses make every prediction and residual zero. The
+    parameter vector of one hidden unit holds only the hidden input weight 1e200, so the
+    data loss is 0 and every gradient entry is finite.
+    """
+    evaluations: list[tuple[float, np.ndarray]] = []
+
+    def large_weight_optimizer(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        initial: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Return a parameter vector whose first entry, the hidden input weight, is 1e200.
+
+        Parameters
+        ----------
+        objective : Callable[[np.ndarray], tuple[float, np.ndarray]]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        initial : np.ndarray
+            Real optimizer start vector; only its shape is used.
+        **options : object
+            Keyword settings of the fit; ignored.
+
+        Returns
+        -------
+        OptimizeResult
+            ``OptimizeResult(x=parameters, fun=loss, success=True)`` at the large weight.
+        """
+        del options
+        parameters = np.zeros_like(initial)
+        parameters[0] = 1e200
+        loss, gradient = objective(parameters)
+        evaluations.append((loss, gradient))
+        return OptimizeResult(x=parameters, fun=loss, success=True)
+
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(1,), optimizer=large_weight_optimizer).fit(
+        np.zeros((2, 1)), np.zeros(2)
+    )
+    assert len(evaluations) == 1
+    loss, gradient = evaluations[0]
+    assert loss == 0.0
+    assert np.all(np.isfinite(gradient))
+    assert model.fit_failures == (None,)
 
 
 def test_cascade_standardization_retains_affine_variation_in_tiny_coordinate_units() -> None:

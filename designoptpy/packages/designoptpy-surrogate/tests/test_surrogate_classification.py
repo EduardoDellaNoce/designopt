@@ -322,6 +322,47 @@ def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
         train_svm_classifier(designs, labels, search_workers=2)
 
 
+@pytest.mark.parametrize(
+    "labels,trials",
+    [([False, False, True, True], None), ([False, False, False, True], 2)],
+    ids=["search-off", "minority-too-small"],
+)
+def test_svm_search_workers_have_no_effect_without_a_search(
+    labels: list[bool], trials: int | None
+) -> None:
+    """Two workers without a random_state give the serial fixed fit when no search runs.
+
+    Parameters
+    ----------
+    labels : list[bool]
+        Case value: balanced labels, or labels whose smaller class has one row.
+    trials : int | None
+        Case value: ``None`` switches the search off; ``2`` requests a search that the
+        one-row minority class prevents.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The integer-seed requirement of thread workers also rejected fits that run
+    no search, although the option has no effect there.
+    """
+    designs = np.linspace(0.0, 1.0, 4)[:, None]
+    serial = train_svm_classifier(designs, labels, hyperparameter_trials=trials)
+    threaded = train_svm_classifier(designs, labels, hyperparameter_trials=trials, search_workers=2)
+    assert threaded.search_score is None
+    assert (threaded.box_constraint, threaded.kernel_scale) == (
+        serial.box_constraint,
+        serial.kernel_scale,
+    )
+    np.testing.assert_array_equal(
+        threaded.decision_function(designs), serial.decision_function(designs)
+    )
+
+
 def test_periodic_search_trainer_reuses_the_searched_pair_between_searches() -> None:
     """With interval 2, the first and third two-class fits search; the second reuses.
 
@@ -443,6 +484,94 @@ def test_fitted_svm_returns_no_labels_for_an_empty_query() -> None:
     """
     classifier = train_svm_classifier([[0.0], [1.0]], [False, True])
     assert classifier.predict(np.empty((0, 1))).labels.shape == (0,)
+
+
+@dataclass
+class ScriptedEstimator:
+    """Return fixed decision scores and fixed estimator labels for any query."""
+
+    scores: FloatArray
+    labels: FloatArray
+
+    def decision_function(self, samples: FloatArray) -> FloatArray:
+        """Return the fixed scores.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Standardized query designs; ignored.
+
+        Returns
+        -------
+        FloatArray
+            ``scores``.
+        """
+        return self.scores
+
+    def predict(self, samples: FloatArray) -> FloatArray:
+        """Return the fixed labels.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Standardized query designs; ignored.
+
+        Returns
+        -------
+        FloatArray
+            ``labels``.
+        """
+        return self.labels
+
+
+def test_two_class_svm_reports_misaligned_scores_with_the_alignment_message() -> None:
+    """Two scores for one query raise the label-alignment error from both query methods.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The score-only refactor checked the score count before the labels, so
+    ``predict`` reported ``"classification_batch must match query rows"`` instead of its
+    earlier alignment message.
+
+    The estimator gives one valid label per query, so the label and score counts differ.
+    """
+    estimator = ScriptedEstimator(np.ones(2), np.ones(1))
+    classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
+    for query_method in (classifier.predict, classifier.decision_function):
+        with pytest.raises(ValueError, match="labels and distances must be finite and aligned"):
+            query_method(np.array([[0.5]]))
+
+
+def test_svm_decision_function_does_not_read_the_estimator_labels() -> None:
+    """Invalid estimator labels make ``predict`` fail but leave the scores available.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: ``decision_function`` again called the estimator ``predict`` and validated
+    labels that a score does not use, or ``predict`` stopped validating them.
+
+    The estimator returns the label 7, which is not binary, and the finite score 0.25.
+    """
+    estimator = ScriptedEstimator(np.array([0.25]), np.array([7.0]))
+    classifier = SklearnSvmClassifier(estimator, np.array([[0.0], [1.0]]), np.array([False, True]))
+    query = np.array([[0.5]])
+    assert_array_equal(classifier.decision_function(query), [0.25])
+    with pytest.raises(ValueError, match="labels must contain boolean"):
+        classifier.predict(query)
 
 
 @pytest.mark.parametrize("labels", [[0, np.nan, 1], [-1, 1, 1], [0, 2, 1]])

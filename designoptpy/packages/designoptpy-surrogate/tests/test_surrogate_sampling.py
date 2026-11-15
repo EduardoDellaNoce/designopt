@@ -1879,6 +1879,104 @@ def test_exploration_region_check_keeps_the_response_mean_of_a_custom_model() ->
     assert_array_equal(selection.is_in_requested_region, [True])
 
 
+def test_exploration_constraint_predicts_again_for_a_callable_gp_basis() -> None:
+    """A GP with a callable basis gets a new constraint prediction at an objective design.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The constrained exploration sampler reused the stored objective
+    prediction for every exact built-in GP, so a callable basis whose value changed between
+    the two calls gave a stale constraint value.
+
+    The basis returns ``1 + offset``. The fit has unit responses and offset 0, so the
+    trend coefficient is 1. The optimizer evaluates the objective at ``x = 0.5``, sets the
+    offset to 3, and evaluates the constraint at the same design. The residual is the
+    deficit to the region ``[0, 2]`` in units of its width. A new prediction has the mean 4
+    and the residual ``+1``. The stored prediction has the mean 1 and the residual ``-0.5``.
+    """
+    state = {"offset": 0.0}
+
+    def shifting_basis(designs: FloatArray) -> FloatArray:
+        """Return one constant basis column with the value ``1 + offset``.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Returns
+        -------
+        FloatArray
+            Column of shape ``(n_samples, 1)`` filled with ``1 + offset``.
+        """
+        return np.full((designs.shape[0], 1), 1.0 + state["offset"])
+
+    x = np.linspace(0.0, 1.0, 5)[:, None]
+    model = GaussianProcessSurrogate(
+        basis=shifting_basis,
+        length_scale=0.5,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=0.1,
+        optimize_hyperparameters=False,
+        kernel_candidates=None,
+        basis_candidates=None,
+    ).fit(x, np.ones((5, 1)))
+    residuals: list[float] = []
+
+    def change_the_basis_between_calls(
+        objective: Callable[[FloatArray], FloatArray],
+        box: Box,
+        start: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        rng: np.random.Generator,
+    ) -> tuple[FloatArray, float]:
+        """Evaluate the objective, change the basis value, then evaluate the constraint.
+
+        Parameters
+        ----------
+        objective : Callable[[FloatArray], FloatArray]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        box : Box
+            Finite closed design bounds with matching lower and upper coordinate widths.
+        start : FloatArray
+            Finite real coordinate vector for one optimizer start.
+        constraint : Callable[[FloatArray], FloatArray] | None
+            Optional per-row constraint callback; a nonpositive residual denotes satisfaction.
+        rng : np.random.Generator
+            Caller-owned NumPy random generator; deterministic fixtures leave it unused.
+
+        Returns
+        -------
+        tuple[FloatArray, float]
+            The unchanged start and its objective value with the original basis.
+        """
+        del box, rng
+        assert constraint is not None
+        design = np.array([[0.5]])
+        objective(design)
+        state["offset"] = 3.0
+        residuals.append(float(constraint(design)[0]))
+        state["offset"] = 0.0
+        return start.copy(), float(objective(start[None, :])[0])
+
+    sample_exploration_optimal_acquisition(
+        model,
+        UNIT_BOX,
+        0,
+        0.0,
+        2.0,
+        sampling_function=lambda box, count, rng: np.array([[0.5]]),
+        batch_trial_size=1,
+        optimizer=change_the_basis_between_calls,
+    )
+    assert_allclose(residuals, [1.0], rtol=1e-9)
+
+
 def test_novelty_filter_removes_repeats_inside_one_batch() -> None:
     """Without repeats allowed, a batch keeps the first occurrence of each new row, in order.
 

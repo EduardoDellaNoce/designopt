@@ -632,21 +632,25 @@ def _mean_prediction(model: PredictionModel, designs: FloatArray) -> Prediction:
     Parameters
     ----------
     model : PredictionModel
-        Fitted predictor. A model that provides ``predict_mean(design_samples)`` returns
-        its means from it. Other models receive the ordinary ``predict`` call.
+        Fitted predictor. A model that provides
+        ``predict_mean(design_samples, measure_index=None)`` returns its means from it; this
+        function calls it without a selection. Other models receive the ordinary
+        ``predict`` call.
     designs : ndarray of shape (n_samples, n_dimensions)
         Sample-major (one row per sample) query designs.
 
     Returns
     -------
     Prediction
-        The model's prediction, unchanged. Its standard deviations are None after
-        ``predict_mean``. After ``predict`` they can be present; the caller ignores them.
+        The model's prediction of every output, unchanged. Its standard deviations are
+        None after the built-in ``predict_mean``. After ``predict`` they can be present; the
+        caller ignores them.
 
     Notes
     -----
     Behavior. The function only selects the method. It does not validate the result, so
-    each caller keeps its own row and width checks and their error messages.
+    each caller keeps its own row and width checks and their error messages. A caller
+    that reads one output uses :func:`_selected_mean` instead.
 
     Theory. Uncertainty costs work that a mean-only caller discards. For a Gaussian
     process (GP), the variance step costs about ``2 * n_query * n_train**2`` operations per
@@ -665,13 +669,14 @@ def _selected_mean(model: PredictionModel, designs: FloatArray, measure_index: i
     Parameters
     ----------
     model : PredictionModel
-        Fitted predictor. The function uses its fastest mean-only capability: first
-        ``predict_mean(design_samples)``, then ``predict_selected(design_samples, index)``,
-        then the ordinary ``predict`` call.
+        Fitted predictor. The function uses its fastest selected-mean capability and
+        passes the selection to it: first ``predict_mean(design_samples, measure_index)``,
+        then ``predict_selected(design_samples, measure_index)``. A model without either
+        receives the ordinary ``predict`` call, and the function keeps the requested column.
     designs : ndarray of shape (n_samples, n_dimensions)
         Sample-major (one row per sample) query designs.
     measure_index : int
-        Zero-based output column.
+        Nonnegative zero-based output column.
 
     Returns
     -------
@@ -681,32 +686,37 @@ def _selected_mean(model: PredictionModel, designs: FloatArray, measure_index: i
     Raises
     ------
     ValueError
-        If the model does not return one finite row per design, or the prediction has no
-        column ``measure_index``.
+        If the model does not return one finite row per design, or a selected-output
+        capability does not return exactly one column.
     IndexError
-        If a model with ``predict_selected`` has no output ``measure_index``.
+        If ``measure_index`` is negative or names an output that the model does not have.
 
     Notes
     -----
-    Behavior. All three paths give the same means: a model that provides a capability must
-    return the same means as ``predict``.
+    Behavior. A model with one of the two capabilities computes only the requested
+    output. The other outputs are not predicted and not validated, so they cannot raise.
+    All three paths give the same means: a model that provides a capability must return
+    the same means as ``predict``. Every path raises ``IndexError`` for a negative index,
+    as :func:`select_prediction` does. Plain NumPy indexing would instead select an
+    output from the end.
 
-    Theory. ``predict_mean`` comes first, because the uncertainty step of a Gaussian process
-    costs about ``n_train`` times more than its mean step, while the mean of an extra output
-    costs only one more matrix-vector product. ``predict_selected`` still skips the other
-    outputs of a model without ``predict_mean``.
+    Theory. ``predict_mean`` comes first, because it also skips the uncertainty step. For
+    a Gaussian process (GP), that step costs about ``n_train`` times more than the mean
+    step. ``predict_selected`` still skips the other outputs of a model without
+    ``predict_mean``.
     """
-    if getattr(model, "predict_mean", None) is None:
-        predict_selected = getattr(model, "predict_selected", None)
-        if predict_selected is not None:
-            selected = validate_prediction_batch(
-                predict_selected(designs, measure_index), designs.shape[0], 1
-            )
-            return selected.mean[:, 0]
-    prediction = validate_prediction_batch(_mean_prediction(model, designs), designs.shape[0]).mean
-    if measure_index >= prediction.shape[1]:
-        raise ValueError("model prediction does not contain the requested measure")
-    return prediction[:, measure_index]
+    if measure_index < 0:
+        raise IndexError("measure_index contains an unavailable output column")
+    predict_mean = getattr(model, "predict_mean", None)
+    predict_selected = getattr(model, "predict_selected", None)
+    if predict_mean is not None:
+        selected = predict_mean(designs, measure_index)
+    elif predict_selected is not None:
+        selected = predict_selected(designs, measure_index)
+    else:
+        prediction = validate_prediction_batch(model.predict(designs), designs.shape[0])
+        selected = select_prediction(prediction, measure_index)
+    return validate_prediction_batch(selected, designs.shape[0], 1).mean[:, 0]
 
 
 class TrainableModel(PredictionModel, Protocol):

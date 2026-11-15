@@ -11,7 +11,7 @@ Each test closes the figures it creates and leaves caller figures open.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Never
 
@@ -34,6 +34,7 @@ from designoptpy.surrogate import (
     CandidateMode,
     CandidateRequest,
     CandidateSelection,
+    GaussianProcessSurrogate,
     LinearSurrogate,
     PolynomialSurrogate,
     Prediction,
@@ -50,13 +51,14 @@ from designoptpy.surrogate.classifier_plotting import (
     plot_classifier_training_data_2d,
     plot_classifier_training_data_3d,
 )
+from designoptpy.surrogate.model_protocols import MeasureSelection
 from designoptpy.surrogate.plotting import (
     plot_cross_validation_predictions,
     plot_data_scatter_full,
     plot_surrogate_sections,
     plot_top_down_iteration_progress,
 )
-from designoptpy.surrogate.top_down import TopDownIteration
+from designoptpy.surrogate.top_down import AcquisitionModel, TopDownIteration
 
 
 def assert_surface_projects_to_polygon(
@@ -727,6 +729,160 @@ def test_isosurface_points_set_only_the_three_dimensional_grid() -> None:
     assert model.rows == [27, 216]
     with pytest.raises(ValueError, match="isosurface_points"):
         plot_surrogate_boundary(axes, model, 1.5, isosurface_points=1)
+
+
+class FirstOutputOnlyModel:
+    """Predict output 0 as the first coordinate; a prediction of every output fails."""
+
+    design_samples = np.array([[0.0], [1.0]])
+    measures = np.array([[0.0, 0.0], [1.0, 1.0]])
+
+    def predict(self, design_samples: FloatArray) -> Never:
+        """Fail as a model whose output 1 cannot be predicted.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+
+        Raises
+        ------
+        ValueError
+            Always, because output 1 is unavailable.
+        """
+        raise ValueError("output 1 is unavailable")
+
+    def predict_selected(
+        self, design_samples: FloatArray, measure_index: MeasureSelection
+    ) -> Prediction:
+        """Return the first coordinate as the prediction of output 0.
+
+        Parameters
+        ----------
+        design_samples : FloatArray
+            Design coordinates with one row per sample and one column per coordinate.
+        measure_index : MeasureSelection
+            Zero-based output selection; only output 0 is available.
+
+        Returns
+        -------
+        Prediction
+            One mean column: the first coordinate of each design.
+        """
+        assert measure_index == 0
+        return Prediction(np.asarray(design_samples, dtype=float)[:, :1].copy())
+
+
+def overflowing_second_output_gp() -> GaussianProcessSurrogate:
+    """Fit a two-output GP whose second mean overflows float64 far from the data.
+
+    No inputs.
+
+    Returns
+    -------
+    GaussianProcessSurrogate
+        Fitted model with fixed covariance settings and a linear trend. Output 0 has the
+        mean ``x``. Output 1 has the mean ``1e150 * x``, which overflows near ``x = 1e160``,
+        so a prediction of output 1 there raises ``"prediction mean is not finite"``.
+    """
+    x = np.linspace(0.0, 1.0, 6)[:, None]
+    return GaussianProcessSurrogate(
+        basis="linear",
+        length_scale=0.5,
+        signal_standard_deviation=1.0,
+        noise_standard_deviation=0.1,
+        optimize_hyperparameters=False,
+        kernel_candidates=None,
+        basis_candidates=None,
+    ).fit(x, np.column_stack((x[:, 0], 1e150 * x[:, 0])))
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "acquisition-wrapper"])
+@pytest.mark.parametrize(
+    "make_model",
+    [overflowing_second_output_gp, FirstOutputOnlyModel],
+    ids=["predict-mean", "predict-selected"],
+)
+def test_boundary_plot_predicts_only_the_plotted_output(
+    make_model: Callable[[], GaussianProcessSurrogate | FirstOutputOnlyModel], wrapped: bool
+) -> None:
+    """The boundary of output 0 is drawn although output 1 cannot be predicted.
+
+    Parameters
+    ----------
+    make_model : Callable[[], GaussianProcessSurrogate | FirstOutputOnlyModel]
+        Case value: a GP that provides ``predict_mean``, or a model that provides only
+        ``predict_selected``.
+    wrapped : bool
+        Case value: plot the model directly, or through the ``AcquisitionModel`` wrapper of
+        ``train_top_down``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The mean-only route of one output predicted every output, directly or
+    through the wrapper, so an output that the plot does not read raised its error.
+
+    Output 0 is the first coordinate, so the level ``5e159`` crosses at ``x = 5e159``.
+    """
+    model = make_model()
+    plotted = AcquisitionModel(model) if wrapped else model
+    artists = plot_surrogate_boundary(
+        Figure().subplots(),
+        plotted,
+        5e159,
+        domain_bounds=np.array([[0.0], [1e160]]),
+        interpolation_points=5,
+    )
+    crossings = np.concatenate([artist.get_xdata() for artist in artists])
+    assert_allclose(crossings, [5e159], rtol=1e-9)
+
+
+@pytest.mark.parametrize("measure_index", [-1, 2])
+@pytest.mark.parametrize("mean_capability", [True, False], ids=["predict-mean", "predict"])
+def test_boundary_plot_rejects_negative_and_unavailable_output_indices(
+    measure_index: int, mean_capability: bool
+) -> None:
+    """A negative or unavailable output index of a two-output model raises IndexError.
+
+    Parameters
+    ----------
+    measure_index : int
+        Case value: ``-1`` (negative) or ``2`` (one past the last output).
+    mean_capability : bool
+        Case value: a GP, which provides ``predict_mean``, or a polynomial model, which
+        provides only ``predict``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The mean-only route selected an output from the end for a negative index,
+    or raised ValueError instead of IndexError for an unavailable index.
+    """
+    x = np.linspace(0.0, 1.0, 6)[:, None]
+    y = np.column_stack((x[:, 0], x[:, 0] ** 2))
+    model = (
+        GaussianProcessSurrogate(
+            length_scale=0.5,
+            optimize_hyperparameters=False,
+            kernel_candidates=None,
+            basis_candidates=None,
+        ).fit(x, y)
+        if mean_capability
+        else PolynomialSurrogate(2).fit(x, y)
+    )
+    with pytest.raises(IndexError, match="unavailable output"):
+        plot_surrogate_boundary(
+            Figure().subplots(), model, 0.5, measure_index=measure_index, interpolation_points=5
+        )
 
 
 def test_more_than_three_free_dimensions_are_rejected() -> None:

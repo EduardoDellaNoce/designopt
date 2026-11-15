@@ -309,6 +309,29 @@ def test_top_down_orchestrates_injected_limit_and_exploration_strategies() -> No
             """
             return select_prediction(self.predict(designs), measure_index)
 
+        def predict_selected(
+            self, designs: FloatArray, measure_index: MeasureSelection
+        ) -> Prediction:
+            """Give the mean-only region checks the selected formula-based responses.
+
+            The overridden ``predict`` has no ``measure_index`` keyword, so this subclass
+            also overrides ``predict_selected``. The inherited ``predict_mean`` then reads
+            the same overridden responses.
+
+            Parameters
+            ----------
+            designs : FloatArray
+                Design coordinates with one row per sample and one column per coordinate.
+            measure_index : MeasureSelection
+                Zero-based output selection with the rules of ``select_prediction``.
+
+            Returns
+            -------
+            Prediction
+                The selected columns of :meth:`predict`.
+            """
+            return select_prediction(self.predict(designs), measure_index)
+
     result: TopDownActiveLearningResult = train_top_down(
         lambda: RegionalSurrogate(length_scale=0.4, optimize_hyperparameters=False),
         lambda designs: designs**2,
