@@ -190,6 +190,10 @@ class ScalarizationOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
+# The scalarization functions share this default record. It is immutable, so sharing is safe.
+_DEFAULT_SCALARIZATION = ScalarizationOptions()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
@@ -450,7 +454,7 @@ def objective_base_terms(
         Outward infinite limits produce zero violations, rather than omitted terms.
     """
 
-    options = ScalarizationOptions() if options is None else options
+    options = _DEFAULT_SCALARIZATION if options is None else options
     base = as_float_array(values, name="values")
     if base.ndim == 1:
         base = base.reshape(-1, 1)
@@ -460,12 +464,17 @@ def objective_base_terms(
         raise ValueError("objective must contain at least one column.")
     objective_count = base.shape[1]
     weights = _vector_option(options.weights, objective_count, 1.0)
-    normalization = _normalization_factors(options, objective_count)
-    if np.any(normalization <= 0.0) or not np.all(np.isfinite(normalization)):
-        raise ValueError("normalization factors must be positive finite values.")
+    supplied = (
+        None
+        if options.normalization is None
+        else _vector_option(options.normalization, objective_count, 1.0)
+    )
     nominal = _vector_option(options.nominal, objective_count, np.nan)
     lower = _vector_option(options.lower, objective_count, np.nan)
     upper = _vector_option(options.upper, objective_count, np.nan)
+    normalization = _normalization_factors(nominal, lower, upper) if supplied is None else supplied
+    if np.any(normalization <= 0.0) or not np.all(np.isfinite(normalization)):
+        raise ValueError("normalization factors must be positive finite values.")
     paired = np.isfinite(lower) & np.isfinite(upper)
     if np.any(lower[paired] > upper[paired]):
         raise ValueError("lower targets must not exceed upper targets.")
@@ -478,12 +487,12 @@ def objective_base_terms(
     return raw, nominal_term, lower_term, upper_term
 
 
-def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
-    """Build safe per-objective divisors from configured normalization values.
+def _normalization_factors(nominal: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
+    """Derive safe per-objective divisors from the target widths and magnitudes.
 
-    The function uses supplied normalization divisors, or derives divisors from target widths and
-    magnitudes. It replaces unusable derived divisors with 1 so normalization does not divide by
-    zero or a NaN or infinite value.
+    :func:`objective_base_terms` calls this function when no normalization divisors are
+    supplied. The function replaces unusable derived divisors with 1 so normalization does not
+    divide by zero or a NaN or infinite value.
 
     A derived divisor is the first finite nonzero value of ``upper - lower``, ``abs(upper)``,
     ``abs(lower)``, and ``abs(nominal)``, in that order. A missing target is NaN and therefore
@@ -491,23 +500,16 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 
     Parameters
     ----------
-    options : ScalarizationOptions
-        Supplied divisors and the nominal, lower, and upper targets.
-    size : int
-        Number of objective columns.
+    nominal, lower, upper : FloatArray
+        Expanded nominal, lower, and upper targets, one per objective column, shape
+        (n_objectives,). NaN marks a missing target.
 
     Returns
     -------
     FloatArray
-        One divisor per objective column, shape (size,). Derived divisors are finite and
-        nonzero. The caller checks that supplied divisors are positive and finite.
+        One finite nonzero divisor per objective column, shape (n_objectives,).
     """
-    if options.normalization is not None:
-        return _vector_option(options.normalization, size, 1.0)
-    nominal = _vector_option(options.nominal, size, np.nan)
-    lower = _vector_option(options.lower, size, np.nan)
-    upper = _vector_option(options.upper, size, np.nan)
-    result = np.full(size, np.nan, dtype=np.float64)
+    result = np.full(nominal.size, np.nan, dtype=np.float64)
     for candidate in (upper - lower, np.abs(upper), np.abs(lower), np.abs(nominal)):
         unsuitable = ~np.isfinite(result) | (result == 0.0)
         result[unsuitable] = candidate[unsuitable]
@@ -546,7 +548,7 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
     ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.sum(terms, axis=1)
 
@@ -582,7 +584,7 @@ def scalarize_quadratic(
     squaring. See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.sum(terms**2, axis=1)
 
@@ -617,7 +619,7 @@ def scalarize_worst_case(
     for limit selection, derived divisors, and inactive markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.max(terms, axis=1)
 
@@ -902,7 +904,13 @@ class ObjectiveEvaluator:
         if base.shape[1] == 1:
             unconstrained = base[:, 0].copy()
         elif self.options.scalarizer is None:
-            unconstrained = scalarize_linear(base)
+            # Default ScalarizationOptions select the unit-weight raw term of every column, so
+            # scalarize_linear(base) is the row sum. The sum runs over a C-ordered array, as in
+            # scalarize_linear, so the rounding is the same. A penalized infinite value stays an
+            # error there and here.
+            if not np.all(np.isfinite(base)):
+                raise ValueError("values must be a finite sample-major objective matrix.")
+            unconstrained = np.sum(np.ascontiguousarray(base), axis=1)
         else:
             unconstrained = as_float_array(
                 self.options.scalarizer(base), name="scalarizer"
