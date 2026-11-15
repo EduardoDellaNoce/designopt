@@ -108,3 +108,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Reason: on 2,000 rows with 12 variables, a fit made 102 least-squares fits and takes 11 with projection screening
   (29 -> 17 ms). Tradeoff: screened p-values differ by rounding, so a near tie can select another term and change
   `selected_terms_` and `steps_`. The refit default now forms each weighted term column once; its results are bit-identical.
+- `GaussianProcessSurrogate` accepts `model_selection_workers` (default 1): the number of threads that fit the candidate
+  pairs of the kernel and basis selection. The folds of a pair stay in order, and the calling thread scores the pairs in
+  kernel-then-basis order, so results, fit counts, and errors equal the serial run. Callable kernels or bases, a custom
+  optimizer, and a Generator `rng` with `optimizer_starts > 1` keep the serial path. Reason: a 400-row, 4-variable fit
+  took 43.7 s serially and 22.9 s with 4 threads; a 150-row fit 10.5 s and 7.5 s. A 40-row fit is slower on threads
+  (4.0 s and 5.4 s), because interpreter-bound Python code dominates small fits. The outputs and the optimizer starts
+  still run in sequence.

@@ -16,6 +16,7 @@ A failed replacement fit must leave the earlier fitted predictions usable.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Never, cast
@@ -1135,6 +1136,90 @@ def test_default_selection_scores_twenty_family_pairs_per_output() -> None:
     # them in kernel-then-basis order with a roundoff-level score wins.
     assert model.selected_basis[0] in {"linear", "quadratic"}
     assert_allclose(model.predict(np.array([[0.25]])).mean[:, 0], [1.5], atol=1e-6)
+
+
+def test_gp_selection_threads_reproduce_the_serial_selection() -> None:
+    """Family scoring on threads gives the scores, counts, and fit of the serial run.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Every scoring fit of an integer seed builds its own generator, and the calling thread
+    scores the pairs in kernel-then-basis order. The threads therefore change only when a pair
+    runs, not its result. Fixed covariance settings keep the 100 scoring fits per output cheap.
+
+    Regression: Prevent the thread pool from changing scores, their order, the selected
+    families, the fit counts, or the predictions.
+    """
+    x = np.linspace(-1.0, 1.0, 10)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0], np.sin(3.0 * x[:, 0])))
+    options: dict[str, object] = {
+        "optimize_hyperparameters": False,
+        "signal_standard_deviation": 1.0,
+        "noise_standard_deviation": 1e-3,
+    }
+    serial = GaussianProcessSurrogate(**options).fit(x, y)  # type: ignore[arg-type]
+    threaded = GaussianProcessSurrogate(model_selection_workers=3, **options).fit(x, y)  # type: ignore[arg-type]
+    assert threaded.model_selection_scores == serial.model_selection_scores
+    assert threaded.model_selection_fit_count == serial.model_selection_fit_count
+    assert threaded.selected_kernel == serial.selected_kernel
+    assert threaded.selected_basis == serial.selected_basis
+    query = np.array([[-0.3], [0.45]])
+    np.testing.assert_array_equal(threaded.predict(query).mean, serial.predict(query).mean)
+
+
+def test_gp_selection_threads_keep_caller_kernels_on_the_calling_thread() -> None:
+    """A callable kernel runs on the calling thread also with several selection workers.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    A caller function need not be thread-safe, and its call order is visible to the caller. The
+    selection therefore stays serial when a candidate kernel is callable.
+
+    Regression: Prevent the selection thread pool from calling caller code on another thread.
+    """
+    threads: set[int] = set()
+
+    def covariance(left: np.ndarray, right: np.ndarray, length: np.ndarray) -> np.ndarray:
+        """Record the calling thread and return a squared-exponential covariance.
+
+        Parameters
+        ----------
+        left : np.ndarray
+            Finite left designs.
+        right : np.ndarray
+            Finite right designs with the width of ``left``.
+        length : np.ndarray
+            Positive length scales, one per coordinate.
+
+        Returns
+        -------
+        np.ndarray
+            ``exp(-0.5 * sum(((left - right) / length)**2))`` for every pair.
+        """
+        threads.add(threading.get_ident())
+        return np.exp(-0.5 * np.sum(((left[:, None, :] - right[None, :, :]) / length) ** 2, 2))
+
+    fixed_gp(
+        kernel_candidates=(covariance, "matern52"),
+        basis_candidates=("constant", "linear"),
+        model_selection_folds=2,
+        model_selection_workers=4,
+    ).fit(np.linspace(-1.0, 1.0, 8)[:, None], np.sin(np.linspace(-1.0, 1.0, 8)))
+    assert threads == {threading.get_ident()}
 
 
 def test_gp_update_without_selection_refits_the_kept_families() -> None:

@@ -212,6 +212,16 @@ Pass `kernel_candidates=None` and `basis_candidates=None` to fit only `kernel` a
 Cross-validation compares bases with different coefficient counts fairly. The marginal likelihood of a larger basis can only grow.
 The section [Fitting metadata and model selection](#fitting-metadata-and-model-selection) states the partition and loss.
 
+Threads for the selection:
+
+- `model_selection_workers=k` (default 1) fits up to `k` candidate pairs at once on a thread pool.
+  The folds of a pair stay in order, and the calling thread scores the pairs in kernel-then-basis order,
+  so the scores, the selected families, the fit counts, and the raised errors equal those of the serial run.
+- The pool runs only for native kernels and bases with the SciPy optimizer, and not for a `numpy.random.Generator` with `optimizer_starts > 1`.
+  Caller functions therefore keep their call order on the calling thread.
+- Measured: a 400-row fit ran about 1.9 times faster with 4 threads and a 150-row fit 1.4 times; a 40-row fit ran slower.
+  The fits also use BLAS threads, so `k` times that count can exceed the processor cores.
+
 Updates in learning loops:
 
 - By default, `update` repeats both stages on the combined rows, so it costs as much as `fit`.
