@@ -1646,6 +1646,11 @@ def scipy_compensation_optimizer(
     return CompensationOptimizationStep(design, final_evaluation, score, optimized)
 
 
+# Largest batch for which the A-space path keeps the full distance matrix: 2,048 rows hold
+# 2,048**2 * 8 bytes = 32 MiB. A larger batch computes one distance row per path step.
+_PATH_DISTANCE_MATRIX_ROWS = 2_048
+
+
 def _minimum_distance_path(
     samples: FloatArray,
     *,
@@ -1659,6 +1664,9 @@ def _minimum_distance_path(
 
     The greedy path repeatedly visits the nearest remaining point.
     Its quadratic work grows with the square of the number of points per tested start.
+    For a named metric and at most 2,048 rows, the function computes the distance matrix once
+    and every tested start reads its rows. A callable metric, or a larger batch, computes one
+    distance row per path step.
 
     Parameters
     ----------
@@ -1722,8 +1730,14 @@ def _minimum_distance_path(
         # Divide by the observed interval widths. Constant coordinates stay zero.
         points = Box(np.min(points, axis=0), np.max(points, axis=0)).unit_coordinates(points)
     metric_options = dict(distance_options or {})
+    # A named SciPy metric computes each pair by itself, so one matrix holds the same values
+    # as the row queries. Every tested start then reads its rows. A callable metric keeps the
+    # row queries, because it can depend on its call sequence.
+    distance_matrix: FloatArray | None = None
     if isinstance(metric, str) and number_samples > 1:
         metric, metric_options = prepare_distance_metric(points, metric, metric_options)
+        if number_samples <= _PATH_DISTANCE_MATRIX_ROWS:
+            distance_matrix = cdist(points, points, metric=metric, **metric_options)
     best_order: list[int] | None = None
     best_distances: list[float] | None = None
     shortest_maximum = np.inf
@@ -1734,12 +1748,11 @@ def _minimum_distance_path(
         distances = [0.0]
         while np.any(remaining):
             current = order[-1]
-            current_distances = cdist(
-                points[current : current + 1],
-                points,
-                metric=metric,
-                **metric_options,
-            )[0]
+            current_distances = (
+                cdist(points[current : current + 1], points, metric=metric, **metric_options)[0]
+                if distance_matrix is None
+                else distance_matrix[current].copy()
+            )
             current_distances[~remaining] = np.inf
             candidate = int(np.argmin(current_distances))
             distances.append(float(current_distances[candidate]))
