@@ -771,8 +771,11 @@ class CascadeForwardSurrogate:
 
         Notes
         -----
-        With ``warm_start=True``, the refit starts from the fitted weights when their
-        shapes match the topology of the combined data; see the class Notes.
+        By default, the refit calls :meth:`fit` on the combined rows, so a subclass
+        override of :meth:`fit` also applies to every update. With ``warm_start=True``,
+        the refit starts from the fitted weights when their shapes match the topology of
+        the combined data; see the class Notes. That warm-started refit does not call
+        :meth:`fit`. Without compatible fitted weights, the refit calls :meth:`fit`.
         """
         x, y = _appended_training_matrices(
             design_samples, measures, self.design_samples, self.measures
@@ -791,6 +794,8 @@ class CascadeForwardSurrogate:
                     for part in (weights.reshape(-1), bias)
                 ]
                 start = np.concatenate((*parts, self.output_weights.reshape(-1), self.output_bias))
+        if start is None:
+            return self.fit(x, y)
         return self._fit_from(x, y, start)
 
     def predict(self, design_samples: FloatArray) -> Prediction:
