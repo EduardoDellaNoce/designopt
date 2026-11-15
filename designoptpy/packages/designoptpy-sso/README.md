@@ -1260,6 +1260,10 @@ Solver choice and ranking:
 - `cancellation` is checked before each scoring step (the batch of retained rows, and every row that the solver or the verification scores).
   A stopped search keeps a verified retained witness or reports a search miss, never an infeasibility proof.
 - `evaluations` reports scored rows as a diagnostic, and `evidence` records the checks of the score-search start and proposal.
+- With `CommonDesignOptions.reuse_observations=True` (default), one search scores each distinct row once.
+  The solver requests the objective and the inequalities at the same points, and the result steps score the returned design again.
+  `evaluations` then counts the rows that were actually scored. The membership check of the verification still classifies again.
+  The reuse assumes deterministic regions and a deterministic `score_function`; set `False` for a model that can change between calls.
 - Product-family results keep a read-only snapshot of the `SearchDiagnostics` counters. Assigning to or deleting a field raises `dataclasses.FrozenInstanceError`.
 
 Feasibility tolerance:
@@ -1278,6 +1282,7 @@ Passing the common-design search:
   - A function with the `CommonDesignFinder` signature replaces the search. The workflow still verifies every witness that it claims.
 - The component optimizers define `constraint_function`, `constraint_options`, `use_variant_score`, and `feasibility_tolerance` for the whole family problem.
   Their built-in common-design search inherits these values.
+  It reuses observations only when both the family `reuse_observations` and its own option allow it.
 - Options that set the constraint fields or `use_variant_score=False` therefore raise `ValueError`.
   Options whose `feasibility_tolerance` differs from both the default `1e-6` and the family `feasibility_tolerance` raise `ValueError` too. The default counts as unset.
 - One family run decides feasibility with one tolerance: the witness search supplies the starts, gates metaheuristic assignments, and reports subset results as feasible.

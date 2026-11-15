@@ -1428,6 +1428,51 @@ def test_feasible_intermediate_solver_evaluation_is_not_returned() -> None:
     assert result.evidence.candidate.rejection_reason == "nonlinear-inequality"
 
 
+def test_score_reuse_keeps_the_witness_and_counts_only_scored_rows() -> None:
+    """One search scores each distinct row once; the witness and its score do not change.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default score reuse of ``find_common_design`` from changing a
+    witness, and prevents ``evaluations`` from counting rows that were not scored again.
+
+    The two analytical intervals ``[0.2, 0.6]`` and ``[0.4, 0.9]`` share ``[0.4, 0.6]``. The
+    SLSQP score search requests the objective and the inequality at the same points, and the
+    result step scores the returned design again, so reuse scores fewer rows.
+    """
+    regions = [
+        AnalyticalRegion(
+            Box([0.0], [1.0]),
+            score_function=lambda x, low, high: np.maximum(low - x[:, 0], x[:, 0] - high),
+            score_parameters=bounds,
+        )
+        for bounds in ((0.2, 0.6), (0.4, 0.9))
+    ]
+    reused, fresh = (
+        find_common_design(
+            regions,
+            CommonDesignOptions(
+                check_existing_samples=False,
+                initial_design=np.array([0.1]),
+                reuse_observations=reuse,
+            ),
+        )
+        for reuse in (True, False)
+    )
+    assert reused.feasible and fresh.feasible
+    assert reused.reason == fresh.reason
+    assert np.array_equal(reused.design, fresh.design)
+    assert reused.score == fresh.score
+    assert 0 < reused.evaluations < fresh.evaluations
+
+
 def test_common_design_cancellation_stops_before_scoring_known_rows() -> None:
     """Cancellation returns an unresolved result even when known rows are supplied.
 

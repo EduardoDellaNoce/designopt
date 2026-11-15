@@ -272,7 +272,8 @@ def optimize_component_product_family_exhaustive(
         changes one block and repeats the others. The reuse assumes deterministic regions and
         callbacks whose values depend on the design alone. Results are then identical, and
         only the callback calls drop. Set False for a model that can change between calls, or
-        for a callback that must see every request.
+        for a callback that must see every request. False also switches off the reuse of the
+        built-in witness search (``CommonDesignOptions.reuse_observations``).
     reuse_search_misses : bool, default=False
         Whether a repeated query of a group whose witness search missed returns the stored
         miss of this call without a new search. The default search is deterministic, so it
@@ -577,7 +578,9 @@ class _ComponentFamilyProblem:
     ) -> _ComponentFamilyProblem:
         """Give the built-in witness search the family constraints, score, and tolerance.
 
-        A caller-supplied finder is used as given. Options that set their own constraint function,
+        A caller-supplied finder is used as given. The built-in search reuses observations only
+        when both ``reuse_observations`` and its own option allow it. Options that set their own
+        constraint function,
         constraint options, or ``use_variant_score=False`` raise ValueError, because the family
         operation defines these for the witness search and for final verification alike. Options
         whose ``feasibility_tolerance`` differs from both the default ``1e-6`` and the family
@@ -633,6 +636,7 @@ class _ComponentFamilyProblem:
             If ``common_design`` has an unsupported form or a region is invalid.
         """
         tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
+        reuse = _validate_reuse_observations(reuse_observations)
         if common_design is None or isinstance(common_design, CommonDesignOptions):
             settings = CommonDesignOptions() if common_design is None else common_design
             if (
@@ -655,6 +659,7 @@ class _ComponentFamilyProblem:
                 constraint_function=constraint_function,
                 constraint_options=constraint_options,
                 feasibility_tolerance=tolerance,
+                reuse_observations=settings.reuse_observations and reuse,
             )
         search = _SubsetSearch.start(
             regions, common_design, reuse_search_misses=reuse_search_misses
@@ -671,7 +676,7 @@ class _ComponentFamilyProblem:
             use_variant_score,
             tolerance,
             regions[0].bounds.dimension,
-            _validate_reuse_observations(reuse_observations),
+            reuse,
         )
 
     def optimize(

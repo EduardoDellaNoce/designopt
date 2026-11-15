@@ -641,6 +641,13 @@ class CommonDesignOptions(ImmutableArrayRecord):
         every design whose physical residuals are at most ``feasibility_tolerance`` satisfies
         ``A @ x <= b``. Component hull facets are an example. The linear program uses them;
         the witness check still calls ``constraint_function``. Default ``None``.
+    reuse_observations : bool, default=True
+        Whether one search scores each distinct design row once (exact observation reuse). The
+        solver requests the objective and the inequalities at the same points, and the result
+        steps score the returned design again; these requests then reuse the stored scores.
+        ``evaluations`` counts the rows that were actually scored. The membership check of the
+        verification still classifies again. The reuse assumes deterministic regions and a
+        deterministic ``score_function``. Set False for a model that can change between calls.
 
     Raises
     ------
@@ -675,6 +682,7 @@ class CommonDesignOptions(ImmutableArrayRecord):
     cancellation: Callable[[], bool] | None = None
     check_with_linear_program: bool = True
     physical_linear_inequalities: tuple[FloatArray, FloatArray] | None = None
+    reuse_observations: bool = True
 
     def __post_init__(self) -> None:
         """Validate the search controls and store read-only copies of option data.
@@ -707,6 +715,8 @@ class CommonDesignOptions(ImmutableArrayRecord):
                 raise ValueError("initial_design must be a finite vector or None")
         if not isinstance(self.check_with_linear_program, bool):
             raise TypeError("check_with_linear_program must be a boolean")
+        if not isinstance(self.reuse_observations, bool):
+            raise TypeError("reuse_observations must be a boolean")
         if self.physical_linear_inequalities is not None:
             matrix = as_float_array(self.physical_linear_inequalities[0], name="A")
             vector = as_float_array(self.physical_linear_inequalities[1], name="b").reshape(-1)
@@ -773,7 +783,8 @@ def find_common_design(
     -------
     CommonDesignResult
         Witness or diagnostic proposal, membership-signed score, bounds, outcome, reason, and
-        the evidence of the score search. ``evaluations`` counts scored design rows.
+        the evidence of the score search. ``evaluations`` counts scored design rows; with
+        ``reuse_observations``, a row whose stored scores are reused counts once.
         Reasons: ``"no-regions"``, ``"disjoint-bounds"``, ``"existing-design"`` (a known
         design or retained sample), ``"score-search-disabled"``, ``"score-search-proposal"``
         (the verified solver proposal), ``"score-search-start"`` (the verified start),
@@ -879,11 +890,20 @@ def _find_common_design(
     guidance_function = settings.membership_residual_function
     guidance_kwargs = dict(settings.membership_residual_options or {})
     evaluations = 0
+    # The membership boxes are read once per search: a cut region without sampling bounds
+    # computes its box from all of its definition rows at every read.
+    declared_boxes = tuple(region.membership_box for region in selected)
+    # Scores of single rows by the bits of the row, kept for this search (reuse_observations).
+    row_scores: dict[bytes, tuple[FloatArray, FloatArray]] = {}
 
     def scored_rows(
         matrix: FloatArray, *, check_cancellation: bool = True
     ) -> tuple[FloatArray, FloatArray]:
         """Classify design rows once and return their signed and region scores.
+
+        With ``reuse_observations``, a single row that this search scored before returns its
+        stored scores. It then counts no evaluation, and the cancellation check still runs
+        first, so the cancellation timing does not change.
 
         Parameters
         ----------
@@ -908,15 +928,25 @@ def _find_common_design(
         nonlocal evaluations
         if check_cancellation and cancellation is not None and cancellation():
             raise _CommonDesignStopError("cancelled")
+        key = None
+        if settings.reuse_observations and matrix.shape[0] == 1:
+            key = np.ascontiguousarray(matrix, dtype=np.float64).tobytes()
+            if key in row_scores:
+                return row_scores[key]
         evaluations += matrix.shape[0]
-        inside, region_scores = _memberships_and_scores(selected, matrix)
+        inside, region_scores = _memberships_and_scores(selected, matrix, declared_boxes)
         if settings.score_function is None:
             values = _aggregate_region_scores(region_scores, settings.use_variant_score)
-            return _membership_signed(values, inside), region_scores
-        values = as_float_array(settings.score_function(matrix), name="score_function").reshape(-1)
-        if values.size != matrix.shape[0] or np.any(np.isnan(values)):
-            raise ValueError("score_function must return one score per design without NaN")
-        return _outside_signed(values, inside), region_scores
+            signed = _membership_signed(values, inside)
+        else:
+            values = as_float_array(settings.score_function(matrix), name="score_function")
+            values = values.reshape(-1)
+            if values.size != matrix.shape[0] or np.any(np.isnan(values)):
+                raise ValueError("score_function must return one score per design without NaN")
+            signed = _outside_signed(values, inside)
+        if key is not None:
+            row_scores[key] = (signed, region_scores)
+        return signed, region_scores
 
     def physical(design: FloatArray) -> FloatArray:
         """Return the raw physical inequality residuals of one design (empty without them).
@@ -995,9 +1025,11 @@ def _find_common_design(
         -------
         bool
             True only when every selected region accepts the candidate through its
-            membership contract. The check applies no additional optimization tolerance.
+            membership contract. The check applies no additional optimization tolerance. It
+            classifies at every call and reuses no stored score, so the verification of a
+            point stays independent of the solver requests.
         """
-        return bool(_memberships_and_scores(selected, design[None, :])[0][0])
+        return bool(_memberships_and_scores(selected, design[None, :], declared_boxes)[0][0])
 
     def linear_program_step(miss: CommonDesignResult) -> CommonDesignResult:
         """Decide a search miss with the linear-program intersection test (step 5).
@@ -1527,6 +1559,11 @@ class _SubsetSearch:
         configured physical inequalities within the feasibility tolerance. A caller-supplied
         finder is checked with the default cumulative score and no constraints.
 
+        One classification of the witness gives both the membership test and the region scores
+        of the default cumulative score. The built-in search computed the common bounds of the
+        result itself, so they are reused. The bounds of a caller-supplied finder are not
+        evidence, so they are computed again.
+
         Parameters
         ----------
         selected : list[RegionQuery]
@@ -1544,7 +1581,13 @@ class _SubsetSearch:
         ValueError
             If the witness fails a check.
         """
-        bounds = common_bounds(selected)
+        bounds = (
+            (result.lower_bounds, result.upper_bounds)
+            if self.finder is None
+            and result.lower_bounds is not None
+            and result.upper_bounds is not None
+            else common_bounds(selected)
+        )
         settings = self.options
         design = result.design
         if (
@@ -1554,11 +1597,10 @@ class _SubsetSearch:
             or not np.all(np.isfinite(design))
             or np.any(design < bounds[0])
             or np.any(design > bounds[1])
-            or not all(
-                _region_classification(region, design[None, :], region.membership_box)[0][0]
-                for region in selected
-            )
         ):
+            raise ValueError("common_design finder returned an invalid feasible witness")
+        inside, region_scores = _memberships_and_scores(selected, design[None, :])
+        if not inside[0]:
             raise ValueError("common_design finder returned an invalid feasible witness")
         if settings is not None and settings.constraint_function is not None:
             residual = _inequality_values(
@@ -1569,11 +1611,10 @@ class _SubsetSearch:
                 raise ValueError("common_design finder witness violates constraint_function")
         score = settings.score_function if settings is not None else None
         if score is None:
+            use_variant_score = True if settings is None else settings.use_variant_score
             actual_score = float(
-                component_cumulative_score(
-                    design[None, :],
-                    selected,
-                    use_variant_score=True if settings is None else settings.use_variant_score,
+                _membership_signed(
+                    _aggregate_region_scores(region_scores, use_variant_score), inside
                 )[0]
             )
         else:

@@ -256,3 +256,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The miss still prunes nothing and stays out of `subset_results`. It counts in `cache_hits`, so `common_design_evaluations`
   and `design_point_evaluations` fall. Tradeoff: a stochastic score optimizer or caller finder loses its retries and can find fewer
   witnesses, so the default stays off.
+- Add `CommonDesignOptions.reuse_observations: bool = True`.
+  Before, the score search of `find_common_design` classified a design for the objective and again for the inequality at the same
+  solver point, and the result steps scored the returned design once more.
+  Now one search scores each distinct row once and reuses the stored scores. The membership check of the verification still classifies again.
+  Witnesses, scores, reasons, and outcomes are identical for deterministic regions and score functions.
+  Result-signal change: `CommonDesignResult.evaluations` and `SearchDiagnostics.design_point_evaluations` count only the rows that
+  were actually scored, so they fall, and a custom `score_function` runs fewer times.
+  The component optimizers pass their `reuse_observations=False` on to the built-in search.
+  Set `reuse_observations=False` for a model that can change between calls.
+- The witness check of a subset search classifies the witness once for the membership test and the default score, and reuses the
+  common bounds that the built-in search computed. The bounds of a caller-supplied finder are computed again as before.
+  When a claimed witness both lies outside a member region and makes another region raise an error, that error now comes first.
