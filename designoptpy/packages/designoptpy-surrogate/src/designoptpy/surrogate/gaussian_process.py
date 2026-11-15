@@ -908,7 +908,8 @@ class GaussianProcessSurrogate:
     is about 100 times less work, but it does not compare families.
 
     Memory and run-time cost. A fit with ``n`` training rows and ``m`` outputs stores one
-    dense ``n``-by-``n`` Cholesky factor per output, about ``8 * m * n**2`` bytes. Every
+    dense ``n``-by-``n`` Cholesky factor per output, about ``8 * m * n**2`` bytes, and one
+    copy of the standardized training designs, which every prediction reuses. Every
     factorization takes on the order of ``n**3`` operations, and every likelihood
     evaluation repeats it. The fit is always exact: no sparse or iterative approximation
     applies at any row count. The library does not limit ``n``; choose the training size
@@ -1319,6 +1320,9 @@ class GaussianProcessSurrogate:
     )
     _x_mean: FloatArray | None = field(default=None, init=False, repr=False)
     _x_scale: FloatArray | None = field(default=None, init=False, repr=False)
+    # Standardized training designs, (design_samples - _x_mean) / _x_scale, kept from the fit
+    # so that every prediction reuses them.
+    _x_standardized: FloatArray | None = field(default=None, init=False, repr=False)
     _output_fits: tuple[_GaussianOutputFit, ...] = field(default=(), init=False, repr=False)
     # Updates since the last family selection; family_selection_interval reads it.
     _updates_since_selection: int = field(default=0, init=False, repr=False)
@@ -1517,7 +1521,7 @@ class GaussianProcessSurrogate:
             No return value.
         """
 
-        for name in ("design_samples", "measures", "_x_mean", "_x_scale"):
+        for name in ("design_samples", "measures", "_x_mean", "_x_scale", "_x_standardized"):
             value = getattr(self, name)
             if value is not None:
                 object.__setattr__(self, name, read_only_array(value, dtype=np.float64))
@@ -2721,6 +2725,7 @@ class GaussianProcessSurrogate:
         self.hyperparameters_at_bounds = tuple(fit.at_bounds for fit in output_fits)
         self.design_samples = x
         self.measures = y
+        self._x_standardized = xs
         self._freeze_fitted_arrays()
 
     def update(self, design_samples: FloatArray, measures: FloatArray) -> Self:
@@ -2946,6 +2951,7 @@ class GaussianProcessSurrogate:
             or self.design_samples is None
             or self._x_mean is None
             or self._x_scale is None
+            or self._x_standardized is None
         ):
             raise RuntimeError("the surrogate has not been fitted")
         x = _matrix(design_samples, "design_samples")
@@ -2956,7 +2962,7 @@ class GaussianProcessSurrogate:
         deviation = None if uncertainty_kind is None else np.empty_like(mean)
         if x.shape[0] == 0 or selected.size == 0:
             return Prediction(mean, deviation, uncertainty_kind)
-        train = (self.design_samples - self._x_mean) / self._x_scale
+        train = self._x_standardized
         query = (x - self._x_mean) / self._x_scale
         for column, output in enumerate(selected):
             fit = self._output_fits[output]
