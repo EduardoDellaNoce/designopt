@@ -843,6 +843,10 @@ Work limits and unavailable comparisons:
   - `maximum_cells`, default 100000, caps corner partition points and the box corners of a box-to-convex comparison.
   - `maximum_combinations`, default 1000000, caps planar intersection candidates. `PlanarRegion.convex_hull` and `convex_hull_evidence` have the same default `maximum_candidates`.
   - `maximum_linear_programs` limits convex comparisons. It defaults to `None`, which preserves the full comparison.
+    It counts one planned program per vertex of each compared description.
+- A convex comparison solves no program for a vertex that both descriptions share, because its distance is exactly zero.
+  Two equal descriptions, for example a region compared with itself, therefore change by exactly zero without a program.
+  The budget test runs first and counts these vertices, so the `work-limit` status does not depend on the skip.
 - Stored fitted-hull vertices require no enumeration under these caps.
 - Custom component regions supply the `GeometryComparable` methods `geometry_change(other, *, policy)` and `is_geometry_subset_of(other, *, policy)`.
 - An explicit positive configured membership tolerance on fitted hulls or cut planar regions makes nominal-boundary comparison unavailable. Its status is `membership-tolerance`.

@@ -31,6 +31,7 @@ from designoptpy.sso.regions import (
     geometry_is_subset,
 )
 from designoptpy.sso.regions.geometry import (
+    GeometryEvidence,
     GeometryUnavailableError,
     _corner_faces,
     geometry_change_evidence,
@@ -606,6 +607,43 @@ def test_fitted_hull_comparison_enforces_optional_solve_limit() -> None:
         geometry_is_subset(
             inner, outer, policy=GeometryWorkPolicy(maximum_linear_programs=1), maximum_cells=8
         )
+
+
+def test_equal_hull_descriptions_compare_as_exact_zero_within_the_solve_limit() -> None:
+    """Two equal hull descriptions give exactly zero change and keep the solve-limit status.
+
+    No call-time inputs.
+
+    No parameters.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the equal-set shortcut from hiding a work limit or returning a
+    solver-noise value instead of the exact zero distance.
+
+    The two triangles are separate objects with the same vertices. The symmetric comparison
+    plans one program per vertex of each side, six in total, so a budget of five binds.
+    """
+    domain = Box([0.0, 0.0], [1.0, 1.0])
+    vertices = [[0.2, 0.2], [0.8, 0.2], [0.5, 0.9]]
+    first = ConvexHullRegion.fit(domain, vertices, [True, True, True])
+    second = ConvexHullRegion.fit(domain, vertices, [True, True, True])
+    assert geometry_change(first, second) == 0.0
+    assert geometry_change(first, first) == 0.0
+    limited = geometry_change_evidence(
+        first, second, policy=GeometryWorkPolicy(maximum_linear_programs=5)
+    )
+    assert limited.status == "work-limit"
+    assert limited.change is None
+    allowed = geometry_change_evidence(
+        first, second, policy=GeometryWorkPolicy(maximum_linear_programs=6)
+    )
+    assert allowed == GeometryEvidence(0.0, True, "complete")
 
 
 def test_qhull_failure_on_flat_hull_vertices_reports_unavailable_arithmetic() -> None:

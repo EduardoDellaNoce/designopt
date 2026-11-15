@@ -508,3 +508,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
   and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
   keeps the compressed archive.
+- `geometry_change` returns exactly zero for two equal convex vertex descriptions, after the `maximum_linear_programs` test,
+  and solves no linear program. Before, it solved one program per vertex in both directions and returned the largest
+  optimum, which is zero only up to the solver tolerance. Both `geometry_change` and `geometry_is_subset` also skip the
+  program of a source vertex that equals a target vertex, because its distance is exactly zero. The budget still counts
+  every planned vertex, so work-limit statuses do not change. The final geometry evidence of a component run compares
+  each returned region with itself and now takes this path. Measured: a hull with 54 vertices in 3 coordinates compared
+  with itself, 314 ms to 1.9 ms; compared with a hull that shares most of its vertices, 343 ms to 19 ms, with the same value.
+  Result-signal change: the change of equal descriptions is exactly 0.0 instead of a solver-noise value, and a solver
+  failure on a skipped program can no longer make the comparison report `arithmetic-unavailable`.
