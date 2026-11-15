@@ -1105,15 +1105,18 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     """Assign successive integer Pareto-front ranks to objective rows.
 
     The function uses finite validated objective rows and a nonnegative strict-improvement
-    tolerance. It sorts rows lexicographically, comparing the first objective before later
-    objectives. Exact weak dominance places every dominator before the row it dominates.
-    At the first differing objective, the dominator has a smaller value.
-    A strict-improvement tolerance removes edges without changing this acyclic order.
-    A row gets rank zero if no earlier row dominates it. Otherwise, it gets one
-    plus the highest dominating predecessor rank.
-    This longest-path rule matches successive removal of nondominated fronts.
-    The function compares each earlier and later pair once, using quadratic work and linear
-    input-sized storage. It does not store a quadratic dominance graph.
+    tolerance. Rank zero holds the rows that no row dominates. Rank ``k`` holds the rows that
+    are nondominated once the ranks below ``k`` are removed. This rule is successive removal of
+    nondominated fronts (nondominated sorting).
+
+    The function first counts the dominators of every row. The rows with no dominator form
+    the first front. After each front, it subtracts from every unranked row the number of its
+    dominators in that front; the unranked rows whose count reaches zero form the next front.
+    Exact weak dominance makes the relation acyclic, so each step finds a front until every
+    row has a rank. The work is ``O(n**2 * m)`` comparisons for ``n`` rows and ``m``
+    objectives, in array passes per objective column and one Python step per front. The
+    pairwise comparisons run in blocks, so the storage stays bounded; the full quadratic
+    dominance graph is never stored.
 
     Parameters
     ----------
@@ -1130,23 +1133,23 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     Raises
     ------
     FloatingPointError
-        Ranking fails to identify a removable rank-zero front for nonempty input.
+        Ranking fails to identify a removable front while rows remain unranked.
     """
-    ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    order = np.lexsort(objectives.T[::-1])
-    ordered = objectives[order]
-    ordered_ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    for position, candidate in enumerate(ordered):
-        previous = ordered[:position]
-        weakly_better = np.all(previous <= candidate, axis=1)
-        with np.errstate(over="ignore"):
-            strictly_better = np.any(previous < candidate - tolerance, axis=1)
-        dominators = weakly_better & strictly_better
-        ordered_ranks[position] = (
-            1 + int(np.max(ordered_ranks[:position][dominators])) if np.any(dominators) else 0
-        )
-    ranks[order] = ordered_ranks
-    if ranks.size and not np.any(ranks == 0):
+    ranks = np.full(objectives.shape[0], -1, dtype=np.int64)
+    # An overflow of ``value - tolerance`` to -inf correctly makes no strict improvement.
+    with np.errstate(over="ignore"):
+        dominators = _dominator_counts(objectives, objectives, tolerance)
+        front = np.flatnonzero(dominators == 0)
+        rank = 0
+        while front.size:
+            ranks[front] = rank
+            unranked = np.flatnonzero(ranks < 0)
+            dominators[unranked] -= _dominator_counts(
+                objectives[front], objectives[unranked], tolerance
+            )
+            front = unranked[dominators[unranked] == 0]
+            rank += 1
+    if np.any(ranks < 0):
         raise FloatingPointError("Pareto ranking failed to produce a removable front.")
     return ranks
 
