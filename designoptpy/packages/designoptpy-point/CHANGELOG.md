@@ -325,3 +325,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   fell to 276 and 2, with the same design. Under a cap of 400 rows the default stopped with `MAX_EVALUATIONS` after 73 updates, and the
   deferred run converged after 154 updates. Tradeoff: the witness is a new observation, not the batch of the accepted objective value,
   so a noisy or stateful constraint callback can give another verdict, and a constraint callback error at a rejected trial no longer occurs.
+- `penalty_barrier` evaluates the original objective with an objective-only evaluator, as SLP, SQP, and MMA do.
+  Before, each evaluation of the original objective at the start and at each outer endpoint, and each objective probe of the final
+  stationarity check, also ran every nonlinear constraint callback and discarded the residuals, because the original merit gives the
+  constraints zero weight. The residuals that the method uses still come from its explicit constraint calls.
+  Result-signal change: `counts.constraints` and `counts.constraint_batches` decrease by one row per callback for the start and for each
+  outer iteration, and by the objective probes of the stationarity check. Designs, objectives, residuals, and statuses do not change.
+  With a quasi-Newton inner solver on a four-variable problem, the constraint rows fell from 1002 to 963; with the default
+  differential evolution and five outer iterations, from 20212 to 20206. Under an evaluation budget, fewer rows are spent, so a run
+  close to its limit can complete the stationarity check instead of reporting `MAX_EVALUATIONS`.

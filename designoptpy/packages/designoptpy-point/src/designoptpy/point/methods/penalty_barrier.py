@@ -133,6 +133,7 @@ from designoptpy.point.methods.constrained import (
     StationarityOptions,
     _BudgetDenialRecorder,
     _constrained_result,
+    _objective_evaluator,
     _required_constraints,
 )
 from designoptpy.point.methods.differential_evolution import (
@@ -565,7 +566,9 @@ def penalty_barrier(
             "finite-objective solvers are incompatible"
         )
     constraints = _required_constraints(problem)
-    original_evaluator = ObjectiveEvaluator(problem)
+    # The original objective has no constraint term, so its evaluator calls no constraint
+    # callback. The loop below evaluates the residuals explicitly where it uses them.
+    original_evaluator = _objective_evaluator(problem)
     # The base optimizer decides which bounds it accepts; this outer loop needs none.
     initial = _single_initial_point(problem)
     try:
