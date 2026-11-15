@@ -708,9 +708,10 @@ def _validate_batch_cases(cases: object) -> tuple[BatchCase, ...]:
         if not isinstance(case, BatchCase):
             raise TypeError(f"cases[{index}] must be a BatchCase instance")
     identifiers = [case.id for case in processed]
-    if len(set(identifiers)) != len(identifiers):
+    known = set(identifiers)
+    if len(known) != len(identifiers):
         raise ValueError("cases must have unique ids")
-    if any(case.reference_id and case.reference_id not in identifiers for case in processed):
+    if any(case.reference_id and case.reference_id not in known for case in processed):
         raise ValueError("case reference_id must identify an existing case")
     return processed
 
@@ -2053,11 +2054,25 @@ def _apply_case_limits(
             CaseLimitsWarning,
             stacklevel=3,
         )
+    # Group the cases that execute equal options: compare each case with the first case of
+    # each group. Only two cases of one group can execute equal settings from different
+    # declared options.
+    groups: list[list[int]] = []
+    for index, record in enumerate(executed):
+        group = next((group for group in groups if executed[group[0]] == record), None)
+        if group is None:
+            groups.append([index])
+        else:
+            group.append(index)
     equal_pairs = [
         f"{case_ids[first]} and {case_ids[second]}"
-        for first in range(len(effective))
-        for second in range(first + 1, len(effective))
-        if effective[first] != effective[second] and executed[first] == executed[second]
+        for first, second in sorted(
+            (first, second)
+            for group in groups
+            for position, first in enumerate(group)
+            for second in group[position + 1 :]
+            if effective[first] != effective[second]
+        )
     ]
     if equal_pairs:
         warnings.warn(
