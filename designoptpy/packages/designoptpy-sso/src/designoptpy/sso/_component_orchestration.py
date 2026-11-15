@@ -142,6 +142,15 @@ def _adjust_padding(
     return adjusted
 
 
+_LABEL_FIELDS = (
+    "score",
+    "is_good_performance",
+    "is_physically_feasible",
+    "is_acceptable",
+    "is_useful",
+)
+
+
 def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabels:
     """Concatenate two aligned label batches along their sample axis.
 
@@ -156,17 +165,46 @@ def _concatenate_labels(first: DesignLabels, second: DesignLabels) -> DesignLabe
         Labels with ``n_first + n_second`` rows.
     """
     return DesignLabels(
-        *(
-            np.concatenate((getattr(first, name), getattr(second, name)))
-            for name in (
-                "score",
-                "is_good_performance",
-                "is_physically_feasible",
-                "is_acceptable",
-                "is_useful",
-            )
-        )
+        *(np.concatenate((getattr(first, name), getattr(second, name))) for name in _LABEL_FIELDS)
     )
+
+
+def _reused_rows(
+    samples: FloatArray,
+    labels: DesignLabels,
+    batch_samples: FloatArray,
+    batch_labels: DesignLabels,
+    maximum: int | None,
+) -> tuple[FloatArray, DesignLabels]:
+    """Return the rows that one consolidation iteration considers: reused rows, then its batch.
+
+    The reused rows are ordered from old to new, because each iteration appends its batch. A
+    cap keeps only the newest ``maximum`` reused rows before the batch is appended.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_reused, n_variables)
+        Earlier evaluated rows that consolidation reuses, oldest first.
+    labels : DesignLabels
+        Labels of ``samples``.
+    batch_samples : FloatArray, shape (n_batch, n_variables)
+        Evaluated rows of this iteration.
+    batch_labels : DesignLabels
+        Labels of ``batch_samples``.
+    maximum : int or None
+        Nonnegative cap on the reused rows (``ComponentSsoOptions.maximum_reused_samples``), or
+        ``None`` for no cap.
+
+    Returns
+    -------
+    tuple[FloatArray, DesignLabels]
+        The kept reused rows followed by the batch rows, with their labels.
+    """
+    if maximum is not None and samples.shape[0] > maximum:
+        start = samples.shape[0] - maximum
+        samples = samples[start:]
+        labels = DesignLabels(*(getattr(labels, name)[start:] for name in _LABEL_FIELDS))
+    return np.vstack((samples, batch_samples)), _concatenate_labels(labels, batch_labels)
 
 
 def _unavailable_trim(regions: Sequence[CandidateRegion], status: str) -> ComponentTrimResult:
@@ -207,13 +245,16 @@ def _trim_with_options(
     layout: ComponentLayout,
     options: ComponentSsoOptions,
     rng: np.random.Generator,
+    *,
+    measure_regions: bool = True,
 ) -> tuple[ComponentTrimResult, float]:
     """Invoke the configured or default component trimmer with one fixed call.
 
     Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
-    diagnostics retention choice from ``options``. A caller-supplied trimmer must return
-    regions contained in the input regions. The function then recomputes the exclusion and
-    viable counts of its result from the samples, so its diagnostics cannot overstate a trim.
+    diagnostics retention choice from ``options``, and ``measure_regions``. A caller-supplied
+    trimmer must return regions contained in the input regions. The function then recomputes
+    the exclusion and viable counts of its result from the samples, so its diagnostics cannot
+    overstate a trim.
 
     Parameters
     ----------
@@ -233,11 +274,16 @@ def _trim_with_options(
         Order, trimmer, strategies, pass cap, and geometry work policy.
     rng : numpy.random.Generator
         Generator of a random removal order.
+    measure_regions : bool, default=True
+        Whether the trimmer measures its regions (see
+        ``ComponentTrimmingControls.measure_regions``). Only the built-in trimmer may skip
+        them; a custom trimmer always measures.
 
     Returns
     -------
     result : ComponentTrimResult
-        Trimmed regions, component measures, and cut diagnostics.
+        Trimmed regions, component measures, and cut diagnostics. The measures are NaN when
+        ``measure_regions`` is false.
     order_seconds : float
         Wall-clock seconds spent computing the removal order, reported
         separately so callers can record the trimming-order stage.
@@ -274,17 +320,16 @@ def _trim_with_options(
         controls=ComponentTrimmingControls(
             maximum_passes=options.maximum_trimming_passes,
             retain_diagnostics=options.save_trimming_diagnostics,
+            measure_regions=measure_regions or options.trimmer is not None,
         ),
     )
     _validate_trimming_work(result, options.maximum_trimming_passes)
     if not isinstance(result, ComponentTrimResult) or len(result.regions) != len(regions):
         raise ValueError("trimmer must return a ComponentTrimResult with one region per component")
     values = np.asarray(result.component_measure)
-    if (
-        values.shape != (len(regions),)
-        or np.iscomplexobj(values)
-        or np.any(~np.isfinite(values))
-        or np.any(values < 0)
+    measured = measure_regions or options.trimmer is not None
+    if values.shape != (len(regions),) or (
+        measured and (np.iscomplexobj(values) or np.any(~np.isfinite(values)) or np.any(values < 0))
     ):
         raise ValueError("trimmer component_measure must contain finite nonnegative real values")
     for proposed, prior, indices in zip(result.regions, regions, layout.indices, strict=True):
@@ -547,7 +592,8 @@ def _prepare_component_trim(
     rng : numpy.random.Generator
         Generator of the shape sampler.
     previous_samples : FloatArray
-        Evaluated samples of the previous iteration.
+        Earlier evaluated rows that consolidation reuses, oldest first (see
+        ``ComponentSsoOptions.reuse_previous_samples`` and ``maximum_reused_samples``).
     previous_labels : DesignLabels | None
         Labels of ``previous_samples``, or ``None`` without a previous iteration.
     shape_sampler : callable
@@ -576,8 +622,9 @@ def _prepare_component_trim(
         and options.reuse_previous_samples
         and previous_labels is not None
     ):
-        considered_samples = np.vstack((previous_samples, samples))
-        considered_labels = _concatenate_labels(previous_labels, labels)
+        considered_samples, considered_labels = _reused_rows(
+            previous_samples, previous_labels, samples, labels, options.maximum_reused_samples
+        )
     shape_samples = np.empty((0, samples.shape[1]), dtype=float)
     shape_seconds = 0.0
     use_shapes = (
@@ -691,7 +738,8 @@ def _apply_component_leanness(
     layout : ComponentLayout
         Mapping from components to full-design coordinate columns.
     options : ComponentSsoOptions
-        Supplies ``leanness_orderer`` and the diagnostics retention choice.
+        Supplies ``leanness_orderer``, the diagnostics retention choice,
+        ``defer_leanness_updates``, and ``fast_leanness_diagnostics``.
     rng : numpy.random.Generator
         Generator passed to the removal orderer.
     work : _TrimWork
@@ -730,6 +778,8 @@ def _apply_component_leanness(
             regions,
             collect_diagnostics=options.save_trimming_diagnostics,
             work=work,
+            defer_updates=options.defer_leanness_updates,
+            fast_diagnostics=options.fast_leanness_diagnostics,
         )
         measure_start = perf_counter()
         measures = _component_measures(lean_regions)
@@ -1002,6 +1052,13 @@ def optimize_components(
         candidate_controls=SamplingControls(
             maximum_evaluations=config.maximum_sampler_evaluations, maximum_padding=0
         ),
+    )
+    # Iteration leanness replaces the measures of every available trim result, so the built-in
+    # trimmer skips them. A retained trimming history keeps the measured trim, as before.
+    trim_measures_regions = not (
+        config.trimmer is None
+        and config.apply_leanness is LeannessPolicy.ALWAYS
+        and not config.save_trimming_diagnostics
     )
 
     for phase, maximum in (
@@ -1288,6 +1345,7 @@ def optimize_components(
                         component_layout,
                         config,
                         generator,
+                        measure_regions=trim_measures_regions,
                     )
                 except GeometryUnavailableError as error:
                     # A trimmed region could not be measured. Keep the last accepted
@@ -1325,8 +1383,23 @@ def optimize_components(
                         )
                     )
                     leanness_time = max(perf_counter() - start - measure_time, 0.0)
+                    if lean_measure is None and not trim_measures_regions:
+                        # The trim skipped its measures, and the leaner regions have none. The
+                        # iteration falls back to the trimmed regions and measures them now.
+                        start = perf_counter()
+                        try:
+                            lean_measure = _component_measures(trim.regions)
+                        except GeometryUnavailableError as error:
+                            # A trimmed region has no measure either. Keep the last accepted
+                            # regions, as for a trim whose region cannot be measured.
+                            trim = _unavailable_trim(regions, error.status)
+                            trim_kept_regions = True
+                            lean_work = None
+                            after_regions, after_measure = trim.regions, trim.component_measure
+                        measure_time += perf_counter() - start
                     if lean_measure is not None:
                         after_measure = lean_measure
+                if lean_work is not None:
                     trimming_diagnostics += lean_diagnostics
                     trim = replace(
                         trim,
@@ -1368,8 +1441,13 @@ def optimize_components(
                 considered_samples = samples
                 considered_labels = labels
                 if config.reuse_previous_samples and previous_labels is not None:
-                    considered_samples = np.vstack((previous_samples, samples))
-                    considered_labels = _concatenate_labels(previous_labels, labels)
+                    considered_samples, considered_labels = _reused_rows(
+                        previous_samples,
+                        previous_labels,
+                        samples,
+                        labels,
+                        config.maximum_reused_samples,
+                    )
                 reused_count = considered_samples.shape[0] - samples.shape[0]
                 considered_padding = np.zeros(considered_samples.shape[0], dtype=bool)
                 last_trimming_data = (

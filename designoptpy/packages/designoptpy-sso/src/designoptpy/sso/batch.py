@@ -1083,6 +1083,7 @@ _UNLIMITED_WHEN_INFINITE = frozenset(
         "maximum_consolidation_evaluations",
         "maximum_trimming_passes",
         "maximum_sampler_evaluations",
+        "maximum_reused_samples",
     }
 )
 

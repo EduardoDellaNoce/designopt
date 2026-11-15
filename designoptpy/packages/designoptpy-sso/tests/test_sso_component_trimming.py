@@ -143,6 +143,137 @@ def test_anchored_replay_preserves_complete_pass_choices(pass_cap: int | None) -
         assert actual.excluded_inside == expected.excluded_inside
 
 
+@pytest.mark.parametrize("passes", [TrimmingPasses.SINGLE, TrimmingPasses.FULL])
+def test_builtin_cut_ranking_selects_the_cuts_of_the_ranking_loop(passes: TrimmingPasses) -> None:
+    """The built-in cut ranking of exact masks selects the cuts that a wrapped ranking selects.
+
+    Parameters
+    ----------
+    passes : TrimmingPasses
+        SINGLE runs unanchored passes only. FULL adds one anchored pass per viable row.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The 50 seeded rows take grid values in two 2-D planar components, so many proposals remove
+    the same numbers of rows and their rankings tie. With the built-in ``preserve_viable_cut_cost``,
+    the search selects each offer from the count matrix of all proposals. A wrapper of the same
+    function makes the search rank every proposal in a loop. Both must keep the first tied
+    proposal and treat the anchor the same way, so every pass ends with the same cuts and
+    counts, and the selected cut history is equal. A pass chooser that delegates to the
+    built-in rule records each pass. With SINGLE passes the work counters are equal too. FULL
+    passes of the built-in ranking also resume anchored passes from the unanchored ones, so
+    they count less work.
+
+    Regression: A count-matrix selection that breaks a tie or an anchor relaxation in another
+    way than the ranking loop.
+    """
+    rows = np.random.default_rng(0).choice(np.linspace(0.05, 0.95, 5), (50, 4))
+    # The viable set is not a product of component sets, so some passes must give up viable
+    # rows, and the anchored passes of FULL end in other states than the unanchored ones.
+    viable = (np.sum((rows - 0.5) ** 2, axis=1) <= 0.3) & ~((rows[:, 0] > 0.6) & (rows[:, 2] > 0.6))
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    bounds = Box(np.zeros(2), np.ones(2))
+    regions = (PlanarRegion(bounds), PlanarRegion(bounds))
+    layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+
+    def cut_bits(cut: object) -> bytes | None:
+        """Return the exact bits of a planar cut, or None for no cut.
+
+        Parameters
+        ----------
+        cut : object
+            Planar cut or None.
+
+        Returns
+        -------
+        bytes or None
+            Anchor bytes followed by inward-normal bytes.
+        """
+        if cut is None:
+            return None
+        assert isinstance(cut, PlanarCut)
+        return cut.anchor.tobytes() + cut.inward_normal.tobytes()
+
+    def recorded_trim(
+        cut_cost: Callable[[CutDiagnostics], tuple[float, ...]],
+    ) -> tuple[ComponentTrimResult, list[tuple[object, ...]]]:
+        """Trim the grid rows and record the outcome of every pass.
+
+        Parameters
+        ----------
+        cut_cost : callable
+            Cut ranking of the search.
+
+        Returns
+        -------
+        tuple[ComponentTrimResult, list[tuple[object, ...]]]
+            Search result, and the cuts and final counts of each pass in chooser-call order.
+        """
+        passes_seen: list[tuple[object, ...]] = []
+
+        def recording_choice(
+            incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult
+        ) -> bool:
+            """Record the candidate pass and apply the built-in pass chooser.
+
+            Parameters
+            ----------
+            incumbent : ComponentTrimResult or None
+                Best pass so far.
+            candidate : ComponentTrimResult
+                Pass just completed.
+
+            Returns
+            -------
+            bool
+                The decision of :func:`choose_component_trim_result`.
+            """
+            passes_seen.append(
+                (
+                    tuple(cut_bits(cut) for cut in candidate.cuts),
+                    candidate.final_viable_inside,
+                    candidate.residual_exclusions,
+                    candidate.final_nonexcluded_inside,
+                )
+            )
+            return choose_component_trim_result(incumbent, candidate)
+
+        result = trim_components(
+            rows,
+            viable,
+            order,
+            regions,
+            layout,
+            cut_cost=cut_cost,
+            optimal_choice=recording_choice,
+            passes=passes,
+        )
+        return result, passes_seen
+
+    selected, selected_passes = recorded_trim(preserve_viable_cut_cost)
+    looped, looped_passes = recorded_trim(lambda diagnostic: preserve_viable_cut_cost(diagnostic))
+    assert len(selected_passes) > 2
+    assert selected_passes == looped_passes
+    assert [cut_bits(cut) for cut in selected.cuts] == [cut_bits(cut) for cut in looped.cuts]
+    assert [
+        (item.component_index, cut_bits(item.cut), item.viable_inside, item.excluded_removed)
+        for item in selected.diagnostics
+    ] == [
+        (item.component_index, cut_bits(item.cut), item.viable_inside, item.excluded_removed)
+        for item in looped.diagnostics
+    ]
+    assert selected.residual_exclusions == looped.residual_exclusions
+    if passes is TrimmingPasses.SINGLE:
+        assert selected.candidates_proposed == looped.candidates_proposed
+        assert selected.candidates_completed == looped.candidates_completed
+
+
 def _inside(
     regions: tuple[CandidateRegion, ...], layout: ComponentLayout, points: FloatArray
 ) -> BoolArray:
@@ -712,6 +843,98 @@ def test_component_trim_result_survives_pickle_round_trip() -> None:
     assert restored.passes_completed == 1
     assert restored.search_complete is False
     assert restored.residual_exclusions == 2
+
+
+def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> None:
+    """The returned cut history holds finite measures and survives a pickle round trip.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components trim 40 seeded rows in FULL mode, so the search runs several
+    passes. A retained cut record measures its cut on first read during the search. The
+    search must read the history of the selected pass before it returns, so every returned
+    record holds values and a pickle round trip keeps them.
+
+    Regression: A returned cut record that still holds a measuring function, which a pickle
+    round trip cannot store.
+    """
+    rng = np.random.default_rng(4)
+    samples = rng.uniform(0.0, 1.0, (40, 2))
+    viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    result = trim_components(samples, viable, order, regions, layout, passes=TrimmingPasses.FULL)
+    assert result.passes_completed is not None and result.passes_completed > 2
+    assert result.diagnostics
+    for diagnostic in result.diagnostics:
+        assert not callable(diagnostic.measures)
+        assert not callable(diagnostic.viable_volume_source)
+        assert np.all(np.isfinite(diagnostic.measures))
+    restored = pickle.loads(pickle.dumps(result))
+    assert [item.measures for item in restored.diagnostics] == [
+        item.measures for item in result.diagnostics
+    ]
+    assert [item.viable_volume for item in restored.diagnostics] == [
+        item.viable_volume for item in result.diagnostics
+    ]
+
+
+def test_trim_without_region_measures_returns_the_same_trim_with_nan_measures() -> None:
+    """A trim that skips its region measures returns the same trim and states no measure.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components trim 40 seeded rows. ``measure_regions=False`` only skips the
+    measures of the returned regions, so the cuts, the counts, and the memberships are those of
+    the measured trim, and every component measure is NaN.
+
+    Regression: A trim without measures that changes its regions, or that reports a measure it
+    did not compute.
+    """
+    rng = np.random.default_rng(4)
+    samples = rng.uniform(0.0, 1.0, (40, 2))
+    viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    measured = trim_components(samples, viable, order, regions, layout)
+    unmeasured = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        controls=ComponentTrimmingControls(measure_regions=False),
+    )
+    assert np.all(np.isnan(unmeasured.component_measure))
+    assert np.all(np.isfinite(measured.component_measure))
+    np.testing.assert_array_equal(
+        _inside(unmeasured.regions, layout, samples), _inside(measured.regions, layout, samples)
+    )
+    assert unmeasured.residual_exclusions == measured.residual_exclusions
+    assert unmeasured.final_viable_inside == measured.final_viable_inside
+    for first, second in zip(unmeasured.regions, measured.regions, strict=True):
+        assert isinstance(first, PlanarRegion) and isinstance(second, PlanarRegion)
+        assert [cut.anchor.tobytes() for cut in first.cuts] == [
+            cut.anchor.tobytes() for cut in second.cuts
+        ]
 
 
 def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:

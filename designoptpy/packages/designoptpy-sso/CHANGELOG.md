@@ -307,3 +307,51 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Merged rows and labels do not change. In a hull example with 1540 evidence rows and 77 inside rows, one trial
   membership fell from 14 ms to 5 ms.
   Result-signal change: a facet-projection error on an earlier row labeled outside no longer occurs.
+
+- `trim_components` with `retain_diagnostics=True` measures only the cut history of the selected pass.
+  Before, every selected cut of every pass built its temporary region and measured it at once, and the
+  history of a discarded pass was then dropped. Now a retained record measures its cut on first read,
+  and the search reads the selected history before it returns. The returned history holds the same values.
+  A custom pass chooser receives pass records whose diagnostics measure on first read.
+  An invalid measure of a custom region in a discarded pass no longer raises `ValueError`.
+  A planar trim of two 2-D components with 400 rows and four passes took 0.5 s instead of 2.7 s.
+- Add `ComponentSsoOptions.maximum_reused_samples` (default `None`, no cap) and its batch key.
+  With `reuse_previous_samples=True`, the reused rows accumulate over the consolidation iterations,
+  so the trim cost of an iteration grows with its index. A cap `k` keeps only the newest `k` reused rows
+  before each batch is appended. `Inf` in a batch table means no cap.
+  Tradeoff: fewer reused rows give each cut and each leanness and witness check less evidence, so the regions,
+  the record counts, and the final status can change. The default keeps every reused row, as before.
+  The documentation of `reuse_previous_samples` now states that the reused rows accumulate.
+  A planar run (100 samples, 3+8 iterations) took 5.5 s with a cap of 100 instead of 13.9 s without a cap.
+- Add `ComponentSsoOptions.defer_leanness_updates` (default `False`) and its batch key.
+  By default, leanness applies the safe cuts of each removed row in one full region update per row and component.
+  With the option, a region with exact proposal masks (planar, and corner without anchor detachment) collects its cuts
+  and gets one update per pass, as trimming does. The masks decide the same cuts, so every evaluated row keeps its membership.
+  Tradeoff: the redundancy count advances once per pass, so the detailed redundancy proof runs less often and regions keep
+  more redundant cuts. The stored cuts, the evidence, and the Monte Carlo measures can differ, and so can later iterations.
+  An unavailable update keeps the component unchanged for the whole pass, without the fallback to the first safe cut.
+  In a planar run with 300 samples (4+3 iterations), leanness took 3.0 s instead of 10.8 s and the run 13.0 s instead of 16.6 s,
+  but the final regions kept 484 and 466 cuts instead of 131 and 358. A run with 100 samples showed no gain.
+- Add `ComponentSsoOptions.fast_leanness_diagnostics` (default `False`) and its batch key.
+  With `save_trimming_diagnostics=True`, leanness builds one full region per retained cut of a planar region,
+  and at a redundancy-cadence opportunity each of these copies repeats the detailed redundancy proof.
+  With the option, these copies are trial copies that skip the proof, as the trial copies of trimming do.
+  The search keeps the same regions when every proof completes. Tradeoff: a stored diagnostic measure can differ slightly,
+  because a copy can keep a redundant cut, and the unavailable-geometry evidence of a copy, which can make the search
+  incomplete, can differ in rare floating-point cases. Corner regions keep their detailed pruning for trial copies.
+  Planar leanness with diagnostics on 400 rows took 4.3 s instead of 6.0 s.
+- Add `ComponentTrimmingControls.measure_regions` (default `True`). With `False`, `trim_components` returns NaN
+  in `component_measure` instead of measuring its regions. A custom component trimmer always receives `True`.
+- Component SSO no longer measures the trimmed regions when iteration leanness replaces their measures: with the built-in
+  trimmer, `apply_leanness=always`, and `save_trimming_diagnostics=False`, the trim skips its measures, and the iteration
+  measures the trimmed regions only when the leaner regions have no measure. The trimmed regions are planar or corner
+  regions with ten Monte Carlo samples per trimming row, padding rows included, so this removes the largest measure of the
+  iteration. The component capability check now only looks up `measure` and no longer computes it; it still reads
+  `sampling_box`, so the stored linear-program optima and the Monte Carlo draws stay the same. Default settings give the same
+  regions, measures, and statuses. In a planar run (300 samples, 1000 padding rows, 4+3 iterations), 14 of 36 Monte Carlo
+  estimates of planar regions were removed.
+  Result-signal change: when a trimmed region has no measure, for example a fitted hull whose volume underflows, but the
+  leaner regions have measures, the iteration now accepts the leaner regions. Before, it kept the last accepted regions
+  and reported an incomplete trim. When the leaner regions have no measure either, the iteration still keeps the last
+  accepted regions and reports the incomplete trim.
+  A custom region whose `measure` property raises `AttributeError` now passes the capability check and raises when it is measured.

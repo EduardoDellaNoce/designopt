@@ -1917,7 +1917,18 @@ class ComponentSsoOptions(CommonSsoOptions):
         The mode combines component shape coordinates in shared rows. It fills missing local
         coordinates from the proposal box. Changed evidence can change trimmed geometry.
     reuse_previous_samples : bool
-        Whether retained samples from the prior iteration are reused.
+        Whether consolidation trims with earlier evaluated rows as well as its own batch. The
+        reused rows are the last accepted exploration batch and every earlier accepted
+        consolidation batch, so they accumulate. They are evaluated once; reuse adds no model
+        evaluation.
+    maximum_reused_samples : int or None, default=None
+        Nonnegative cap on the reused rows of one consolidation iteration. Before it appends
+        its batch, consolidation keeps only the newest ``maximum_reused_samples`` reused rows.
+        ``None`` keeps them all. The cap bounds the trimming rows, so the trim cost of an
+        iteration stops growing with the iteration index. Fewer reused rows give each cut and
+        each leanness and witness check less evidence, so the regions, the record counts, and
+        the final status can change: this trades solution quality for speed. The iteration
+        records keep every evaluated row; ``number_reused_samples`` counts the kept reused rows.
     save_padding_samples : bool
         Whether generated padding samples are retained in iteration records.
     save_sampling_box_before_trim : bool
@@ -1973,6 +1984,27 @@ class ComponentSsoOptions(CommonSsoOptions):
         leanness cut. Memory grows with the number of applied cuts and the
         size of their geometry. Small work/completion counters remain available
         when history is omitted.
+    defer_leanness_updates : bool, default=False
+        If true, leanness applies the cuts of a region with exact proposal masks (planar
+        regions, and corner regions without anchor detachment) in one update per component
+        and pass, not in one update per removed row. The masks decide the same cuts, and every
+        evaluated row keeps its membership. Region updates then fall from one per removed row
+        and component to one per component, which saves most of the leanness time when many
+        rows are not useful. Tradeoff: the redundancy count advances once per pass, so the
+        detailed redundancy proof runs less often and a region can keep redundant cuts longer.
+        The stored cuts, the evidence rows, and the Monte Carlo sample count of the measure
+        can differ, so the measures and later iterations can differ. An unavailable update
+        keeps the component unchanged for the whole pass; it has no fallback to the first safe
+        cut. Other regions keep one update per row.
+    fast_leanness_diagnostics : bool, default=False
+        With ``save_trimming_diagnostics``, leanness builds the region of each retained cut of
+        a planar region as a trial copy without the detailed redundancy proof, as trimming
+        does for its trial copies. The regions of the search stay the same when every proof
+        completes. Tradeoff: a stored diagnostic measure can differ slightly, because the copy
+        can keep a redundant cut. A diagnostic copy whose update is unavailable makes the
+        search incomplete, and the copy geometry differs, so ``trimming_search_complete`` can
+        differ in rare floating-point cases. Corner regions keep their detailed pruning, so the
+        option does not apply to them.
     """
 
     minimum_padding: Schedule | None = None
@@ -1987,6 +2019,7 @@ class ComponentSsoOptions(CommonSsoOptions):
     shape_type_exploration: ShapeType = ShapeType.ADVANCED
     shape_type_consolidation: ShapeType = ShapeType.SIMPLE
     reuse_previous_samples: bool = False
+    maximum_reused_samples: int | None = None
     save_padding_samples: bool = False
     save_sampling_box_before_trim: bool = False
     save_sampling_box_after_trim: bool = False
@@ -2006,6 +2039,8 @@ class ComponentSsoOptions(CommonSsoOptions):
     ) = None
     geometry_work: GeometryWorkPolicy = field(default_factory=GeometryWorkPolicy)
     save_trimming_diagnostics: bool = False
+    defer_leanness_updates: bool = False
+    fast_leanness_diagnostics: bool = False
 
     def __post_init__(self) -> None:
         """Validate constructor fields, normalize their values, and copy changeable data.
@@ -2062,6 +2097,12 @@ class ComponentSsoOptions(CommonSsoOptions):
             or self.maximum_sampler_evaluations <= 0
         ):
             raise ValueError("maximum_sampler_evaluations must be a positive integer or None")
+        if self.maximum_reused_samples is not None and (
+            isinstance(self.maximum_reused_samples, bool)
+            or not isinstance(self.maximum_reused_samples, int)
+            or self.maximum_reused_samples < 0
+        ):
+            raise ValueError("maximum_reused_samples must be a nonnegative integer or None")
         for name in (
             "use_padding",
             "use_shape_samples_exploration",
@@ -2075,6 +2116,8 @@ class ComponentSsoOptions(CommonSsoOptions):
             "save_sampling_box_after_trim",
             "save_candidate_regions_before_trim",
             "save_candidate_regions_after_trim",
+            "defer_leanness_updates",
+            "fast_leanness_diagnostics",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be bool")

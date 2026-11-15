@@ -688,12 +688,20 @@ Consolidation and leanness:
 - Purity skips ordinary trimming, not leanness. With `LeannessPolicy.ALWAYS`, a pure consolidation batch still runs iteration leanness.
 - Its rows remain evidence for final leanness and the retained-evidence check.
   With `reuse_previous_samples=True`, a component run also reuses them, together with the earlier reused rows.
+  The reused rows therefore accumulate, and the trim cost of a consolidation iteration grows with its index.
+  `maximum_reused_samples` keeps only the newest reused rows before each batch is appended (default `None`, no cap).
+  A cap gives each cut less evidence, so the regions, the record counts, and the final status can change.
 - Each pure batch therefore costs one leanness pass, and the region can shrink earlier in consolidation.
 - Useful shape rows support intermediate construction.
 - Leanness means removing geometry unsupported by kept evaluated samples.
   Final and per-iteration leanness remove this geometry while preserving jointly viable evaluated rows.
 - Leanness first tests individual safe cuts, then their combined update. If the combination is unsafe, it can keep only the first safe cut.
 - For a region with exact proposal masks, the masks decide the individual cuts, so leanness builds no trial region for them.
+- By default, leanness updates a region once per removed row. `defer_leanness_updates=True` (default `False`) updates a region with exact proposal masks once per pass with all its cuts.
+  Every evaluated row keeps its membership, and leanness needs far fewer region updates.
+  The redundancy proof then runs less often, so regions can keep more redundant cuts, and their measures and later iterations can differ.
+- With `save_trimming_diagnostics=True`, leanness builds one region per retained cut to measure it. `fast_leanness_diagnostics=True` (default `False`) builds these regions of planar components as trial copies without the detailed redundancy proof.
+  The search keeps the same regions, but a stored diagnostic measure can differ slightly.
   It builds the combined update, and the update of the first safe cut only when it falls back to that cut.
   A region without exact masks gets one full trial update per proposal.
   Both ways give the same regions: an exact mask is the membership of the applied cut (see above).
@@ -1072,7 +1080,7 @@ Each strategy kind has one fixed call. The orchestrator passes its caps in a fro
 | --- | --- | --- | --- |
 | `candidate_sampler` | `sampler(regions, layout, number_samples, rng, *, controls)` returns `SamplingResult` | `SamplingControls`: `maximum_evaluations`, `maximum_padding` | `maximum_sampler_evaluations`; `maximum_padding`, or 0 when `use_padding=False` |
 | `shape_sampler` | `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` returns `SamplingResult` without padding rows | `ShapeSamplingControls`: `candidate_sampler`, `candidate_controls` | `candidate_sampler`; `maximum_sampler_evaluations` with no padding |
-| component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `retain_diagnostics` | `maximum_trimming_passes`, `save_trimming_diagnostics` |
+| component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `retain_diagnostics`, `measure_regions` | `maximum_trimming_passes`, `save_trimming_diagnostics` |
 | box `trimmer` | `trimmer(samples, is_viable, order, candidate_box, *, measure, slack, passes, controls)` | `BoxTrimmingControls`: `maximum_passes` | `maximum_trimming_passes` |
 
 A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lambda`, and a custom strategy receive the same record.
@@ -1165,7 +1173,7 @@ The batch runner then applies these cell rules:
 - `[]` sets an optional field to `None` and replaces the fixed value. `maximum_iterations` `[]` selects the automatic allocation, and `exploration_samples` `[]` removes the phase schedule. `[]` fails for a field that has no `None` setting.
 - A finite whole number becomes an integer, so `40` sets an iteration limit.
 - A matrix with one row or one column is a vector, so `[100 200]` sets the schedule `(100, 200)`. A one-row cell, such as `{2,4}`, is a flat vector too, so it sets the schedule `(2, 4)`.
-- `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, and `maximum_sampler_evaluations`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
+- `Inf` means no limit only for `maximum_function_evaluations`, `maximum_exploration_evaluations`, `maximum_consolidation_evaluations`, `maximum_trimming_passes`, `maximum_sampler_evaluations`, and `maximum_reused_samples`. `Inf` fails for every other option. `-Inf` and `NaN` fail for every option.
 - Enumerated text is exact: `requirement_space` is `Omega0` to `Omega3`; `apply_leanness` is `always`, `end-only`, or `never`; `trimming_passes` is `single`, `reduced`, or `full`; `trimming_order` is `score-ascending`, `score-descending`, `score-ascending-then-descending`, or `random`; the shape types are `advanced` or `simple`; `growth_adaptation` is `linear`, `volume`, or `volume-conservative`. `growth_adaptation` `[]` selects the default volume policy (`None`).
 - A Boolean is `true` or `false` in any ASCII letter case. A number is not a Boolean.
 - Each `save_*` column is one Boolean retention flag, such as `save_design_score`.

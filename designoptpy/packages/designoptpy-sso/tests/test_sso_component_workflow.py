@@ -1169,6 +1169,113 @@ def test_rank_deficient_hull_trials_are_counted_and_do_not_end_the_run_unavailab
     assert SsoTerminationReason.GEOMETRY_UNAVAILABLE not in result.termination_reasons
 
 
+@pytest.mark.parametrize("option", ["defer_leanness_updates", "fast_leanness_diagnostics"])
+def test_leanness_speed_options_keep_the_membership_of_every_evaluated_row(option: str) -> None:
+    """A leanness speed option keeps the evaluated-row membership of the default leanness.
+
+    Parameters
+    ----------
+    option : str
+        Boolean option of ``ComponentSsoOptions`` that the second run turns on.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components search a 4-D ellipsoid below the plane ``x0 + x2 = 0.2``, which is
+    a physical feasibility requirement. Leanness therefore removes the physically infeasible
+    rows. With ``defer_leanness_updates``, a planar region applies its leanness cuts once per
+    pass. With ``fast_leanness_diagnostics``, the retained leanness cuts are measured on trial
+    copies. In both cases the masks decide the same cuts, so each evaluated row has the same
+    membership in the returned regions. All runs retain the cut history. The run has one
+    iteration: a later iteration can differ, because the stored regions can differ. A run
+    without leanness keeps more rows, which shows that leanness cut.
+
+    Regression: A leanness speed option that changes which evaluated rows a region keeps.
+    """
+    scales = np.array([0.9, 0.8, 0.7, 0.6])
+
+    def ellipsoid_below_plane(designs: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return the ellipsoid performance measure and the plane feasibility measure.
+
+        Parameters
+        ----------
+        designs : FloatArray, shape (n_samples, 4)
+            Full design rows.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            Column of ``sum((x / scales)**2)``, good at or below 1, and column of
+            ``x0 + x2 - 0.2``, physically feasible at or below 0.
+        """
+        performance = np.sum((designs / scales) ** 2, axis=1, keepdims=True)
+        feasibility = designs[:, [0]] + designs[:, [2]] - 0.2
+        return performance, feasibility
+
+    layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+
+    def kept_rows(apply_leanness: LeannessPolicy, enabled: bool) -> BoolArray:
+        """Run a seeded search and classify its evaluated rows with the returned regions.
+
+        Parameters
+        ----------
+        apply_leanness : LeannessPolicy
+            Leanness policy of the run.
+        enabled : bool
+            Value of the tested option.
+
+        Returns
+        -------
+        BoolArray
+            Membership of every evaluated row in the returned product.
+        """
+        options = ComponentSsoOptions(
+            number_samples=60,
+            maximum_exploration_iterations=1,
+            maximum_consolidation_iterations=0,
+            growth_rate=0.1,
+            apply_leanness=apply_leanness,
+            save_evaluated_samples=True,
+            save_trimming_diagnostics=True,
+            **{option: enabled},
+        )
+        result = optimize_components(
+            MappingEvaluator(
+                ellipsoid_below_plane,
+                performance_upper=np.array([1.0]),
+                physical_upper=np.array([0.0]),
+            ),
+            Box(np.full(4, -0.2), np.full(4, 0.2)),
+            Box(np.full(4, -1.0), np.full(4, 1.0)),
+            layout,
+            options=options,
+            rng=3,
+        )
+        rows = np.vstack(
+            [
+                record.evaluated_samples
+                for record in result.iterations
+                if record.evaluated_samples is not None
+            ]
+        )
+        return np.logical_and.reduce(
+            [
+                region.classify(rows[:, indices]).is_inside
+                for region, indices in zip(result.candidate_regions, layout.indices, strict=True)
+            ]
+        )
+
+    default = kept_rows(LeannessPolicy.ALWAYS, enabled=False)
+    faster = kept_rows(LeannessPolicy.ALWAYS, enabled=True)
+    without_leanness = kept_rows(LeannessPolicy.NEVER, enabled=False)
+    np.testing.assert_array_equal(faster, default)
+    assert np.count_nonzero(without_leanness) > np.count_nonzero(default)
+
+
 def test_previous_evaluations_are_reused_without_reevaluation() -> None:
     """Combine prior labels for trimming while evaluating only new rows.
 
@@ -1215,6 +1322,55 @@ def test_previous_evaluations_are_reused_without_reevaluation() -> None:
         np.testing.assert_array_equal(viable, points[:, 0] <= 0.5)
         assert np.count_nonzero(viable) * 2 == len(points)
     assert [item.number_evaluated_samples for item in result.iterations] == [2, 2]
+
+
+@pytest.mark.parametrize(("maximum", "reused"), [(None, [0, 2, 4, 6]), (3, [0, 2, 3, 3])])
+def test_reused_sample_cap_keeps_only_the_newest_reused_rows(
+    maximum: int | None, reused: list[int]
+) -> None:
+    """Consolidation trims with at most the capped number of reused rows.
+
+    Parameters
+    ----------
+    maximum : int or None
+        ``maximum_reused_samples`` of the run; ``None`` sets no cap.
+    reused : list[int]
+        Expected reused rows of each iteration record.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Each iteration evaluates two rows, and no consolidation batch is pure, so every
+    consolidation batch trims. The reused rows accumulate: 2, 4, then 6 rows. A cap of three
+    keeps the newest three reused rows before each batch is appended. Every iteration still
+    evaluates only its own two rows.
+
+    Regression: A reuse cap that the trimming rows ignore, or that changes the evaluated rows.
+    """
+    evaluator = CountingThresholdEvaluator()
+    trimmer = RecordingComponentTrimmer()
+    options = ComponentSsoOptions(
+        maximum_exploration_iterations=1,
+        maximum_consolidation_iterations=3,
+        number_samples=2,
+        candidate_sampler=FixedComponentSampler(),
+        trimmer=trimmer,
+        reuse_previous_samples=True,
+        maximum_reused_samples=maximum,
+        use_shape_samples_exploration=False,
+        use_shape_samples_consolidation=False,
+        apply_leanness=LeannessPolicy.NEVER,
+    )
+    result = optimize_components(
+        evaluator, _UNIT_SQUARE, _UNIT_SQUARE, _TWO_COMPONENTS, options=options
+    )
+    assert [item.number_reused_samples for item in result.iterations] == reused
+    assert [points.shape[0] for points, _ in trimmer.calls] == [2 + count for count in reused]
+    assert [item.number_evaluated_samples for item in result.iterations] == [2, 2, 2, 2]
 
 
 def test_padding_is_bounded_supplemented_and_passed_to_trimming() -> None:
