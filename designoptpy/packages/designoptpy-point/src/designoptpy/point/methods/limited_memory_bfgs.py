@@ -131,6 +131,13 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller.
+    batch_derivative_probes : bool
+        False (default) evaluates each finite-difference probe of the gradient in its own
+        objective call. True sends all probe designs of one sweep to the objective in
+        one call, with the same derivative for an objective that treats its rows independently.
+        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a whole sweep is admitted
+        or denied by an evaluation budget, the batch counts fall, and an objective that accepts
+        only one design per call fails.
     curvature_tolerance : float
         The solver stores a pair only if ``s.T y > tolerance * ||s|| * ||y||``. The value lies in
         ``[0, 1)``, because the ratio is the cosine of the angle between s and y.
@@ -159,6 +166,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     gradient_tolerance: float = 1e-6
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     typical_x: float | FloatArray = 1.0
+    batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-10
     sufficient_decrease_fraction: float = 1e-4
     step_contraction_factor: float = 0.5
@@ -188,7 +196,8 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If integer controls, evaluation settings, or stop_callback have incompatible types.
+            If integer controls, evaluation settings, a boolean switch, or stop_callback have
+            incompatible types.
         ValueError
             If counts, tolerances, derivative steps, or search factors violate their limits.
         """
@@ -209,6 +218,8 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        if not isinstance(self.batch_derivative_probes, bool):
+            raise TypeError("batch_derivative_probes must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -331,6 +342,7 @@ def limited_memory_bfgs(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -439,6 +451,9 @@ def limited_memory_bfgs(
                         problem.bounds,
                         value_at_point=next_value,
                         typical_x=options.typical_x,
+                        objective_rows=evaluator.values
+                        if options.batch_derivative_probes
+                        else None,
                     )
                     gradient_count += 1
                 except EvaluationBudgetExceededError as error:

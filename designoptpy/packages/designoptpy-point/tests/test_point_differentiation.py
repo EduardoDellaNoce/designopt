@@ -699,6 +699,64 @@ def test_gradient_and_hessian_share_one_hessian_stencil() -> None:
     assert_allclose(hessian, [[2.0, 3.0], [3.0, 4.0]], atol=1e-6)
 
 
+def test_batched_probes_give_the_scalar_derivatives_in_one_call() -> None:
+    """The batch form evaluates the same probe rows in one call and gives the same derivatives.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The cubic model treats its rows independently. The point lies at the upper bound of
+    coordinate 1, so that coordinate uses a one-sided stencil, and coordinate 2 is fixed. The
+    weights and the summation order are the same in both forms, so the gradient, the Jacobian,
+    and the Hessian agree bit for bit. The batch form sends all rows that the scalar form sends
+    one by one, in one call.
+
+    Regression: Prevent batched finite-difference probes from changing the derivative or
+    from splitting the sweep into several calls.
+    """
+    calls: list[int] = []
+
+    def rows(points: FloatArray) -> FloatArray:
+        """Count one call and its rows, and evaluate two cubic outputs per design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 3), or one design vector, shape (3,).
+
+        Returns
+        -------
+        FloatArray
+            Outputs ``(x0**3 + x0 * x1, x1**2 * x2 - x0)``, shape (n_rows, 2).
+        """
+        x = np.atleast_2d(points)
+        calls.append(x.shape[0])
+        return np.column_stack((x[:, 0] ** 3 + x[:, 0] * x[:, 1], x[:, 1] ** 2 * x[:, 2] - x[:, 0]))
+
+    bounds = Bounds([-2.0, -2.0, 0.5], [2.0, 1.0, 0.5])
+    point = np.array([0.3, 1.0, 0.5])
+    derivatives = (
+        (finite_difference_gradient, lambda x: float(rows(x)[0, 0]), lambda x: rows(x)[:, 0]),
+        (finite_difference_jacobian, lambda x: rows(x)[0], rows),
+        (finite_difference_hessian, lambda x: float(rows(x)[0, 0]), lambda x: rows(x)[:, 0]),
+    )
+    for derivative, one_design, all_designs in derivatives:
+        calls.clear()
+        scalar_form = derivative(one_design, point, bounds=bounds)
+        scalar_rows = list(calls)
+        calls.clear()
+        batch_form = derivative(all_designs, point, bounds=bounds, batched=True)
+        assert np.array_equal(scalar_form, batch_form)
+        assert calls == [sum(scalar_rows)]
+        assert set(scalar_rows) == {1}
+
+
 def test_derivative_beyond_float64_range_raises_value_error_naming_its_entry() -> None:
     """The exact derivative 2e308 exceeds the float64 maximum, about 1.8e308.
 

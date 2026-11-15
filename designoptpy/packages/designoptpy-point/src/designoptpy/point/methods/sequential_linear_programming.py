@@ -521,6 +521,9 @@ def sequential_linear_programming(
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
+                objective_rows=evaluator.values
+                if options.derivative_policy.batch_derivative_probes
+                else None,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:

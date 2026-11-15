@@ -308,6 +308,17 @@ class LocalOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. It sets the finite-difference
         step scale where ``|x_i|`` is smaller, for example near zero.
+    batch_derivative_probes : bool
+        False (default) evaluates each finite-difference probe of the gradient and of the
+        modified-Newton Hessian in its own objective call, with one design row. True sends all
+        probe designs of one sweep to the objective in one call. The derivative is the same for
+        an objective that treats its rows independently, and the run makes one objective call
+        per sweep instead of up to two per free coordinate (gradient) or about ``2 * n**2``
+        (Hessian). Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run
+        near its row limit stops before it spends the remaining rows (the status stays
+        ``MAX_EVALUATIONS``), the batch counts fall, and an objective whose batch arithmetic
+        differs at rounding level gives other last bits. An objective that accepts only one
+        design per call fails.
     curvature_tolerance : float
         Finite nonnegative curvature threshold used by quasi-Newton updates;
         default ``1e-12``.
@@ -335,6 +346,7 @@ class LocalOptions(ImmutableArrayRecord):
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     typical_x: float | FloatArray = 1.0
+    batch_derivative_probes: bool = False
     curvature_tolerance: float = 1e-12
     retain_evaluations: bool = True
     retain_line_search: bool = True
@@ -378,7 +390,12 @@ class LocalOptions(ImmutableArrayRecord):
             raise TypeError("line_search must be GoldenSectionOptions.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        for name in ("retain_evaluations", "retain_line_search", "retain_derivatives"):
+        for name in (
+            "retain_evaluations",
+            "retain_line_search",
+            "retain_derivatives",
+            "batch_derivative_probes",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
         if not isinstance(self.normalize_direction, bool):

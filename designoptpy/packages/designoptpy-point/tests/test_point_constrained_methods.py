@@ -3055,3 +3055,44 @@ def test_default_penalty_inner_search_repeats_and_advances_one_generator() -> No
     assert first.initial_rng_state == second.initial_rng_state
     states = [record.inner_result.initial_rng_state for record in first.history]
     assert states[0] != states[1]
+
+
+def test_batched_derivative_probes_keep_the_sqp_run_with_fewer_callback_calls() -> None:
+    """SQP with batched derivative probes reaches the same design with the same rows.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The minimum of (x0 - 1)**2 + (x1 - 2)**2 subject to x0**2 + x1**2 <= 2 lies on the
+    circle. The objective and the constraint treat their rows independently, so the batch
+    form gives the same gradients, Jacobians, Hessians, and final stationarity check. The
+    run, the design, and the row counts are then identical. Each derivative sweep is one call
+    instead of one call per probe, so both batch counts fall.
+
+    Regression: Prevent the batch switch of the derivative policy from changing an SQP run
+    or from leaving a derivative sweep with one probe per call.
+    """
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 1.0) ** 2 + (x[:, 1] - 2.0) ** 2,
+        [[0.2, 0.3]],
+        Bounds([-3.0, -3.0], [3.0, 3.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1] ** 2 + x[:, 1:] ** 2 - 2.0),
+    )
+    one_probe = sequential_quadratic_programming(problem)
+    batched = sequential_quadratic_programming(
+        problem,
+        options=SqpOptions(derivative_policy=DerivativePolicy(batch_derivative_probes=True)),
+    )
+    assert one_probe.success and batched.success
+    assert_array_equal(batched.point, one_probe.point)
+    assert batched.n_iterations == one_probe.n_iterations
+    assert batched.counts.objective == one_probe.counts.objective
+    assert batched.counts.constraints == one_probe.counts.constraints
+    assert batched.counts.objective_batches < one_probe.counts.objective_batches
+    assert batched.counts.constraint_batches < one_probe.counts.constraint_batches

@@ -1066,3 +1066,64 @@ def test_least_squares_options_reject_invalid_numerical_controls(
     """
     with pytest.raises((TypeError, ValueError), match=token):
         options_type(**parameters)
+
+
+@pytest.mark.parametrize(
+    ("solver", "options_type"),
+    [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)],
+)
+def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
+    solver: LeastSquaresSolver, options_type: type[LeastSquaresOptions]
+) -> None:
+    """A batched finite-difference Jacobian keeps the fit and sends each sweep in one call.
+
+    Parameters
+    ----------
+    solver : LeastSquaresSolver
+        Residual solver of the case.
+    options_type : type[LeastSquaresOptions]
+        Options record of that solver.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The exponential residuals vanish at x = (log(2), log(3)). The residual model treats its
+    rows independently, so the batch form gives the same Jacobians and the same run. The row
+    count stays the same, and each Jacobian sweep of four probes becomes one call.
+
+    Regression: Prevent the batch switch from changing a residual fit or from leaving the
+    Jacobian sweep with one probe per call.
+    """
+    observed_rows: list[int] = []
+
+    def residual(points: FloatArray) -> FloatArray:
+        """Record the rows of each call and evaluate two exponential residuals.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            Residuals ``exp(x) - (2, 3)``, shape (n_rows, 2).
+        """
+        observed_rows.append(points.shape[0])
+        return np.exp(points) - np.array([2.0, 3.0])
+
+    problem = LeastSquaresProblem(residual, np.array([0.2, 0.4]))
+    one_probe = solver(problem, options=options_type())
+    one_probe_calls = len(observed_rows)
+    observed_rows.clear()
+    batched = solver(problem, options=options_type(batch_derivative_probes=True))
+    assert one_probe.success and batched.success
+    assert_allclose(batched.point, np.log([2.0, 3.0]), atol=1e-8)
+    assert np.array_equal(batched.point, one_probe.point)
+    assert batched.counts.objective == one_probe.counts.objective == sum(observed_rows)
+    assert batched.counts.objective_batches == len(observed_rows) < one_probe_calls
+    assert 4 in observed_rows

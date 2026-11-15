@@ -304,6 +304,7 @@ def _gradient(
     *,
     value_at_point: float | None = None,
     typical_x: float | FloatArray = 1.0,
+    objective_rows: Callable[[FloatArray], FloatArray] | None = None,
 ) -> FloatArray:
     """Evaluate and validate a caller-supplied or finite-difference gradient.
 
@@ -335,6 +336,12 @@ def _gradient(
     typical_x : float | FloatArray
         Positive typical coordinate magnitude of the finite-difference step scale
         ``max(|x_i|, typical_x_i)``; default ``1.0``.
+    objective_rows : Callable[[FloatArray], FloatArray] | None
+        Batch form of ``objective``: design rows, shape ``(n_rows, n_variables)``, to one value
+        per row, for example ``ObjectiveEvaluator.values``. When supplied, the finite
+        differences evaluate all probe designs in one call (the ``batch_derivative_probes``
+        option of the solvers). None (default) evaluates one probe per ``objective`` call. A
+        ``gradient_function`` replaces both.
 
     Returns
     -------
@@ -350,12 +357,13 @@ def _gradient(
 
     value = (
         finite_difference_gradient(
-            objective,
+            objective if objective_rows is None else objective_rows,
             point,
             relative_step=relative_step,
             typical_x=typical_x,
             bounds=bounds,
             value_at_point=value_at_point,
+            batched=objective_rows is not None,
         )
         if gradient_function is None
         else gradient_function(objective, point.copy())

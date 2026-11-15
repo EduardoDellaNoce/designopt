@@ -299,6 +299,7 @@ def conjugate_gradient(
                 problem.bounds,
                 value_at_point=current_value,
                 typical_x=options.typical_x,
+                objective_rows=evaluator.values if options.batch_derivative_probes else None,
             )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.

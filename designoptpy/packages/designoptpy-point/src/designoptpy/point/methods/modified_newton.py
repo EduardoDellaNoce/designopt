@@ -332,12 +332,13 @@ def modified_newton(
             hessian: FloatArray | None = None
             if shared_stencil:
                 gradient, hessian = finite_difference_gradient_and_hessian(
-                    evaluator.scalar,
+                    evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                     current,
                     relative_step=options.hessian_step,
                     typical_x=options.typical_x,
                     bounds=problem.bounds,
                     value_at_point=current_value,
+                    batched=options.batch_derivative_probes,
                 )
                 hessian_evaluations += 1
             else:
@@ -349,6 +350,7 @@ def modified_newton(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
                 )
             gradient_evaluations += 1
             # Converge at first-order stationarity: a small projected gradient.
@@ -375,12 +377,13 @@ def modified_newton(
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(
-                        evaluator.scalar,
+                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                         current,
                         relative_step=options.hessian_step,
                         typical_x=options.typical_x,
                         bounds=problem.bounds,
                         value_at_point=current_value,
+                        batched=options.batch_derivative_probes,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),

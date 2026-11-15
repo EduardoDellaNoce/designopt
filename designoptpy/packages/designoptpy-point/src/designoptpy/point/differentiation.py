@@ -51,26 +51,44 @@ A three-point second difference has truncation error ``O(h**2)`` and rounding er
 ``O(eps / h**2)``. The two errors balance near ``h = eps**(1/4)``, about ``1.2e-4``.
 """
 
+
+def _stencil_table(
+    offsets: list[float], first: list[float], second: list[float]
+) -> tuple[FloatArray, FloatArray, FloatArray, FloatArray]:
+    """Return one read-only nominal stencil: offsets, both weight sets, and offset tolerances.
+
+    The tolerance of offset o is ``max(1e-6 * |o|, 32 * spacing(max |o|))`` in units of h. It
+    depends only on the nominal offsets, so the table stores it once.
+
+    Parameters
+    ----------
+    offsets : list[float]
+        Nominal probe offsets in units of h, in ascending order.
+    first, second : list[float]
+        Nominal first- and second-derivative weights, one per offset.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray, FloatArray, FloatArray]
+        Read-only arrays: the offsets, the first weights, the second weights, and the largest
+        accepted rounding shift of each offset.
+    """
+    nominal = np.array(offsets)
+    tolerance = np.maximum(1e-6 * np.abs(nominal), 32.0 * np.spacing(np.max(np.abs(nominal))))
+    table = (nominal, np.array(first), np.array(second), tolerance)
+    for array in table:
+        array.setflags(write=False)
+    return table
+
+
 # Nominal three-point stencils: offsets in units of h, and unit weights. The first-derivative
 # weights w satisfy sum(w) = 0, sum(w * o) = 1, and sum(w * o**2) = 0; the second-derivative
 # weights v satisfy sum(v) = 0, sum(v * o) = 0, and sum(v * o**2) = 2. These moment equations
 # make the weights exact for every quadratic polynomial. A derivative is sum(w * (f - f0)) / h or
 # sum(v * (f - f0)) / h / h, where f0 is the value at the point.
-_CENTRAL_STENCIL = (
-    np.array([-1.0, 0.0, 1.0]),
-    np.array([-0.5, 0.0, 0.5]),
-    np.array([1.0, -2.0, 1.0]),
-)
-_FORWARD_STENCIL = (
-    np.array([0.0, 1.0, 2.0]),
-    np.array([-1.5, 2.0, -0.5]),
-    np.array([1.0, -2.0, 1.0]),
-)
-_BACKWARD_STENCIL = (
-    np.array([-2.0, -1.0, 0.0]),
-    np.array([0.5, -2.0, 1.5]),
-    np.array([1.0, -2.0, 1.0]),
-)
+_CENTRAL_STENCIL = _stencil_table([-1.0, 0.0, 1.0], [-0.5, 0.0, 0.5], [1.0, -2.0, 1.0])
+_FORWARD_STENCIL = _stencil_table([0.0, 1.0, 2.0], [-1.5, 2.0, -0.5], [1.0, -2.0, 1.0])
+_BACKWARD_STENCIL = _stencil_table([-2.0, -1.0, 0.0], [0.5, -2.0, 1.5], [1.0, -2.0, 1.0])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -93,9 +111,23 @@ class DerivativePolicy:
         precision, about ``2.2e-16``.
     hessian_relative_step : float, optional
         Positive finite relative step, defaulting to ``1e-4`` (:data:`DEFAULT_HESSIAN_STEP`).
+    batch_derivative_probes : bool, optional
+        False (default) evaluates each finite-difference probe in its own callback call, with
+        one design row. True sends all probe designs of one derivative sweep to the callback in
+        one call: the objective gradient, the constraint Jacobian, the SQP Hessian, and the
+        final stationarity check each make one call per sweep and callback instead of up to two
+        calls per free coordinate (about ``2 * n**2`` for a Hessian). The derivative is the same
+        for a callback that treats its rows independently. Tradeoffs: an evaluation budget
+        admits or denies a whole sweep, so a run near its row limit stops before it spends the
+        remaining rows (the status stays ``MAX_EVALUATIONS``), the batch counts fall, and a
+        callback whose batch arithmetic differs at rounding level gives other last bits. A
+        callback that accepts only one design per call fails.
+        :func:`finite_difference_jacobian` describes the batch form.
 
     Raises
     ------
+    TypeError
+        If ``batch_derivative_probes`` is not a boolean.
     ValueError
         If a step is Boolean, nonreal, NaN, infinite, nonpositive, or nonscalar.
 
@@ -122,9 +154,10 @@ class DerivativePolicy:
     gradient_relative_step: float = DEFAULT_GRADIENT_STEP
     jacobian_relative_step: float = DEFAULT_GRADIENT_STEP
     hessian_relative_step: float = DEFAULT_HESSIAN_STEP
+    batch_derivative_probes: bool = False
 
     def __post_init__(self) -> None:
-        """Validate all three relative steps before calling a supplied numerical function.
+        """Validate the three relative steps and the probe-batch switch.
 
         The method has no explicit inputs. It reads the initialized fields documented on
         :class:`DerivativePolicy`.
@@ -144,6 +177,8 @@ class DerivativePolicy:
             if not np.isfinite(array) or array <= 0.0:
                 raise ValueError(f"{name} must be a positive finite real scalar")
             object.__setattr__(self, name, float(array))
+        if not isinstance(self.batch_derivative_probes, bool):
+            raise TypeError("batch_derivative_probes must be a boolean.")
 
 
 def _coordinate_controls(
@@ -233,9 +268,11 @@ def _stencil(
         Probe offsets from ``point[index]``, shape (3,), after float64 rounding of the probes.
         A fixed coordinate returns one zero offset, shape (1,).
     first_weights : FloatArray
-        Nominal unit weights w: ``sum(w * (f - f0)) / h`` is the first derivative.
+        Nominal unit weights w: ``sum(w * (f - f0)) / h`` is the first derivative. The array is
+        read-only, because it is the module table.
     second_weights : FloatArray
-        Nominal unit weights v: ``sum(v * (f - f0)) / h / h`` is the second derivative.
+        Nominal unit weights v: ``sum(v * (f - f0)) / h / h`` is the second derivative. The array
+        is read-only.
     step : float
         The step h, positive; zero for a fixed coordinate.
 
@@ -254,16 +291,18 @@ def _stencil(
         return np.zeros(1), np.zeros(1), np.zeros(1), 0.0
     # Central probes need h on both sides; else half the span keeps one-sided probes in the box.
     if lower <= -step and upper >= step:
-        nominal, first, second = _CENTRAL_STENCIL
+        nominal, first, second, tolerance = _CENTRAL_STENCIL
     elif upper >= -lower:
         step = min(step, upper / 2.0)
-        nominal, first, second = _FORWARD_STENCIL
+        nominal, first, second, tolerance = _FORWARD_STENCIL
     else:
         step = min(step, -lower / 2.0)
-        nominal, first, second = _BACKWARD_STENCIL
+        nominal, first, second, tolerance = _BACKWARD_STENCIL
     probes = point[index] + nominal * step
-    # Local domain check: a box narrower than the stencil cannot hold three distinct probes.
-    if not np.all(np.isfinite(probes)) or np.unique(probes).size != 3:
+    # Local domain check: a box narrower than the stencil cannot hold three distinct probes. The
+    # nominal offsets ascend and h is positive, so the rounded probes never decrease; they are
+    # distinct exactly when they increase strictly. A NaN probe fails the comparison too.
+    if not np.all(np.isfinite(probes)) or not np.all(probes[1:] > probes[:-1]):
         raise ValueError(
             f"relative_step={relative_step:.3g} cannot place three distinct finite probes for "
             f"design variable {index} at {float(point[index]):.17g} inside its bounds. A box or "
@@ -272,7 +311,6 @@ def _stencil(
         )
     # Local domain check: the nominal weights apply only at the nominal probe offsets.
     represented = (probes - point[index]) / step
-    tolerance = np.maximum(1e-6 * np.abs(nominal), 32.0 * np.spacing(np.max(np.abs(nominal))))
     if not np.all(np.isfinite(represented)) or np.any(np.abs(represented - nominal) > tolerance):
         raise ValueError(
             f"relative_step={relative_step:.3g} gives step h={step:.3g} for design variable "
@@ -280,17 +318,86 @@ def _stencil(
             "more than a relative 1e-6, so the nominal weights do not apply. Choose a larger "
             "representable step or rescale the coordinate."
         )
-    return probes - point[index], first.copy(), second.copy(), float(step)
+    return probes - point[index], first, second, float(step)
+
+
+def _probe_design(
+    point: FloatArray, moves: tuple[tuple[int, float], ...], bounds: Bounds | None
+) -> FloatArray:
+    """Return a copy of ``point`` with each listed coordinate moved by its offset.
+
+    Clipping of each moved coordinate removes a last-bit rounding of ``x_i + offset`` past a
+    bound. The other coordinates are inside the bounds already, so this gives the same design as
+    a clip of the whole vector at a constant cost per probe.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector inside ``bounds``, shape (n_variables,).
+    moves : tuple[tuple[int, float], ...]
+        Pairs (coordinate, offset) of the probe; a Hessian mixed probe moves two coordinates.
+    bounds : Bounds | None
+        Design bounds, or None for no clipping.
+
+    Returns
+    -------
+    FloatArray
+        Probe design, shape (n_variables,).
+    """
+    design = point.copy()
+    for index, offset in moves:
+        value = design[index] + offset
+        if bounds is not None:
+            value = min(max(value, bounds.lower[index]), bounds.upper[index])
+        design[index] = value
+    return design
+
+
+def _batch_values(
+    function: Callable[[FloatArray], ArrayLike], rows: FloatArray, width: int | None
+) -> FloatArray:
+    """Evaluate all design rows in one callback call and validate one output row per design.
+
+    Parameters
+    ----------
+    function : Callable[[FloatArray], ArrayLike]
+        Batch callback: design rows of shape (n_rows, n_variables) to an array of shape
+        (n_rows, n_outputs), or of shape (n_rows,) for one output per row.
+    rows : FloatArray
+        Design rows, shape (n_rows, n_variables), with at least one row.
+    width : int | None
+        Output width that the rows must have, or None to accept the width of this call.
+
+    Returns
+    -------
+    FloatArray
+        Finite outputs, shape (n_rows, n_outputs).
+
+    Raises
+    ------
+    ValueError
+        The callback returns another number of rows, another width, or a value that is not
+        finite.
+    """
+    values = as_float_array(function(rows), name="function")
+    if values.ndim == 1:
+        values = values.reshape(-1, 1)
+    if values.ndim != 2 or values.shape[0] != rows.shape[0]:
+        raise ValueError("function must return one output row per design row in batched mode.")
+    if not np.all(np.isfinite(values)) or (width is not None and values.shape[1] != width):
+        raise ValueError("function must return finite outputs with a stable width.")
+    return values
 
 
 def finite_difference_gradient(
-    function: Callable[[FloatArray], float],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
     point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_GRADIENT_STEP,
     typical_x: float | FloatArray = 1.0,
     bounds: Bounds | None = None,
     value_at_point: float | None = None,
+    batched: bool = False,
 ) -> FloatArray:
     """Approximate the gradient of a scalar function within its design domain.
 
@@ -299,6 +406,9 @@ def finite_difference_gradient(
     A fixed coordinate contributes zero because no independent movement is allowed.
     The function evaluates the objective once at ``point``, or not at all when ``value_at_point``
     is supplied. Then it evaluates the objective twice for each coordinate that is not fixed.
+    By default each evaluation is one callback call with one design vector. With
+    ``batched=True`` all these designs go to the callback in one call, as rows of one matrix;
+    :func:`finite_difference_jacobian` describes this batch form.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -312,8 +422,10 @@ def finite_difference_gradient(
 
     Parameters
     ----------
-    function : Callable[[FloatArray], float]
-        Finite scalar objective callback evaluated at one design vector.
+    function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
+        Finite scalar objective callback evaluated at one design vector. With ``batched=True``,
+        a callback that maps design rows, shape ``(n_rows, n_variables)``, to one finite value
+        per row, shape ``(n_rows,)``.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -333,6 +445,9 @@ def finite_difference_gradient(
         objective value of a solver. The function then makes no callback at ``point``. The value
         must equal ``function(point)``; a different value gives a wrong derivative. None
         evaluates the function at ``point``.
+    batched : bool
+        False (default) calls ``function`` once per design vector. True calls it once with all
+        designs of the stencil as rows. See :func:`finite_difference_jacobian`.
 
     Returns
     -------
@@ -341,14 +456,22 @@ def finite_difference_gradient(
 
     Raises
     ------
+    TypeError
+        ``batched`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     evaluation_point = as_float_array(point, name="point").reshape(-1)
+    # Both forms give the Jacobian one output row: one scalar per design, or one per design row.
+    scalar_output: Callable[[FloatArray], ArrayLike] = (
+        (lambda rows: _finite_vector(function(rows), rows.shape[0]))
+        if batched is True
+        else (lambda value: np.atleast_1d(_finite_scalar(function(value))))
+    )
     jacobian = finite_difference_jacobian(
-        lambda value: np.atleast_1d(_finite_scalar(function(value))),
+        scalar_output,
         evaluation_point,
         relative_step=relative_step,
         typical_x=typical_x,
@@ -356,18 +479,20 @@ def finite_difference_gradient(
         value_at_point=None
         if value_at_point is None
         else np.atleast_1d(_finite_scalar(value_at_point)),
+        batched=batched,
     )
     return np.asarray(jacobian[0], dtype=np.float64)
 
 
 def finite_difference_jacobian(
-    function: Callable[[FloatArray], FloatArray],
+    function: Callable[[FloatArray], ArrayLike],
     point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_GRADIENT_STEP,
     typical_x: float | FloatArray = 1.0,
     bounds: Bounds | None = None,
     value_at_point: object | None = None,
+    batched: bool = False,
 ) -> FloatArray:
     """Approximate a Jacobian within the design domain, with outputs in rows.
 
@@ -378,6 +503,19 @@ def finite_difference_jacobian(
     A one-sided stencil also has a probe at ``point``; it reuses that value instead of a second
     callback.
     Column i is ``sum(w * (f - f0)) / h_i`` with the nominal unit weights w.
+
+    The function works in three steps: it builds the probe designs of every coordinate, it
+    evaluates them, and it forms the weighted sums. By default, the evaluation calls the
+    callback once per design vector, in the order of the coordinates. With ``batched=True`` it
+    calls the callback once with all designs as the rows of one matrix: the point first when
+    ``value_at_point`` is None, then the probes in the same order. The weights and the order of
+    the sums are the same in both forms. The batch form therefore gives the same derivative for
+    a callback that treats its rows independently, with one callback call instead of up to
+    ``2 * n_variables + 1``. A vectorized or parallel model can evaluate the probes together.
+    Tradeoffs of the batch form: a callback whose batch arithmetic differs at rounding level
+    gives other last bits, and the finite-difference quotient amplifies them by ``1 / h``. An
+    evaluation budget admits or denies the whole batch, so a run near its row limit stops before
+    it spends the remaining rows. A callback that accepts only one design per call fails.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -391,8 +529,11 @@ def finite_difference_jacobian(
 
     Parameters
     ----------
-    function : Callable[[FloatArray], FloatArray]
-        Scalar- or vector-valued callback to differentiate or evaluate.
+    function : Callable[[FloatArray], ArrayLike]
+        Scalar- or vector-valued callback to differentiate or evaluate, called with one design
+        vector. With ``batched=True``, a callback that maps design rows, shape
+        ``(n_rows, n_variables)``, to one output row per design, shape ``(n_rows, n_outputs)``,
+        or shape ``(n_rows,)`` for one output.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -411,6 +552,10 @@ def finite_difference_jacobian(
         Callback output at ``point`` when the caller already has it. The function then makes
         no callback at ``point``. The value must equal ``function(point)``; a different value
         gives a wrong derivative. None evaluates the callback at ``point``.
+    batched : bool
+        False (default) calls ``function`` once per design vector. True calls it once with all
+        designs as rows; a design that needs no evaluation adds no row, and without any such
+        design the function makes no call.
 
     Returns
     -------
@@ -419,11 +564,15 @@ def finite_difference_jacobian(
 
     Raises
     ------
+    TypeError
+        ``batched`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
+    if not isinstance(batched, bool):
+        raise TypeError("batched must be a boolean.")
     evaluation_point = as_float_array(point, name="point").reshape(-1)
     steps, typical = _coordinate_controls(relative_step, typical_x, evaluation_point.size)
     if not np.all(np.isfinite(evaluation_point)):
@@ -433,31 +582,50 @@ def finite_difference_jacobian(
         _stencil(evaluation_point, index, float(steps[index]), float(typical[index]), bounds)
         for index in range(evaluation_point.size)
     ]
-    initial = _finite_vector(
-        function(evaluation_point) if value_at_point is None else value_at_point
-    )
-    jacobian = np.zeros((initial.size, evaluation_point.size), dtype=np.float64)
-    for index in range(evaluation_point.size):
-        offsets, weights, _, step = stencils[index]
+
+    # Step 1: build one probe design per nonzero weight. A fixed coordinate has no probe and
+    # keeps a zero derivative. The probe at offset 0 is the point itself; its difference from
+    # the base value is zero, so it needs no evaluation.
+    probes: list[tuple[int, float, FloatArray]] = []
+    for index, (offsets, weights, _, step) in enumerate(stencils):
         if step == 0.0:
-            # A fixed coordinate keeps a zero derivative.
             continue
-        weighted_sum = np.zeros(initial.size, dtype=np.float64)
         for offset, weight in zip(offsets, weights, strict=True):
-            # The probe at offset 0 is the point itself; its difference from initial is zero.
             if weight != 0.0 and offset != 0.0:
-                trial = evaluation_point.copy()
-                trial[index] += offset
-                if bounds is not None:
-                    # Clipping removes a last-bit rounding of x + offset past a bound.
-                    trial = bounds.clip(trial)[0]
-                values = _finite_vector(function(trial), initial.size)
-                # Overflow gives a derivative that is not finite; the check below reports it.
-                with np.errstate(over="ignore", invalid="ignore"):
-                    weighted_sum += weight * (values - initial)
-        # Divide after the summation, so no product of steps is formed.
-        with np.errstate(over="ignore", invalid="ignore"):
-            jacobian[:, index] = weighted_sum / step
+                probes.append(
+                    (index, weight, _probe_design(evaluation_point, ((index, offset),), bounds))
+                )
+
+    # Step 2: evaluate the base value and the probes, one call per design or one call for all.
+    if batched:
+        known = None if value_at_point is None else _finite_vector(value_at_point)
+        rows = [design for _, _, design in probes]
+        if known is None:
+            rows.insert(0, evaluation_point)
+        outputs = (
+            _batch_values(function, np.vstack(rows), None if known is None else known.size)
+            if rows
+            else np.empty((0, 0))
+        )
+        initial = outputs[0] if known is None else known
+        values = list(outputs[1:] if known is None else outputs)
+    else:
+        initial = _finite_vector(
+            function(evaluation_point) if value_at_point is None else value_at_point
+        )
+        values = [_finite_vector(function(design), initial.size) for _, _, design in probes]
+
+    # Step 3: form sum(w * (f - f0)) per column, then divide by h after the summation, so no
+    # product of steps is formed. Overflow gives a derivative that is not finite; the check
+    # below reports it.
+    weighted_sums = np.zeros((initial.size, evaluation_point.size), dtype=np.float64)
+    jacobian = np.zeros_like(weighted_sums)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for (index, weight, _), probe_values in zip(probes, values, strict=True):
+            weighted_sums[:, index] += weight * (probe_values - initial)
+        for index, (_, _, _, step) in enumerate(stencils):
+            if step != 0.0:
+                jacobian[:, index] = weighted_sums[:, index] / step
     nonfinite = np.argwhere(~np.isfinite(jacobian))
     if nonfinite.size:
         output, variable = (int(position) for position in nonfinite[0])
@@ -469,13 +637,14 @@ def finite_difference_jacobian(
 
 
 def finite_difference_hessian(
-    function: Callable[[FloatArray], float],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
     point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_HESSIAN_STEP,
     typical_x: float | FloatArray = 1.0,
     bounds: Bounds | None = None,
     value_at_point: float | None = None,
+    batched: bool = False,
 ) -> FloatArray:
     """Approximate a symmetric Hessian within the design domain.
 
@@ -485,7 +654,10 @@ def finite_difference_hessian(
     ``value_at_point`` is supplied. A diagonal entry is ``sum(v * (f - f0)) / h_i / h_i``. A
     mixed entry is
     ``sum(w_i * w_j * (f - f0)) / min(h_i, h_j) / max(h_i, h_j)``; division by the smaller step
-    first keeps a large step from removing the entry by underflow.
+    first keeps a large step from removing the entry by underflow. By default each distinct
+    probe design is one callback call. With ``batched=True`` all distinct probe designs go to
+    the callback in one call, as rows of one matrix; :func:`finite_difference_jacobian`
+    describes the tradeoffs of this batch form.
 
     A stencil is a set of probe positions and derivative weights.
     Central probes use both sides of the point.
@@ -498,8 +670,10 @@ def finite_difference_hessian(
 
     Parameters
     ----------
-    function : Callable[[FloatArray], float]
-        Finite scalar objective callback evaluated at one design vector.
+    function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
+        Finite scalar objective callback evaluated at one design vector. With ``batched=True``,
+        a callback that maps design rows, shape ``(n_rows, n_variables)``, to one finite value
+        per row, shape ``(n_rows,)``.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -519,6 +693,9 @@ def finite_difference_hessian(
         objective value of a solver. The function then makes no callback at ``point``. The value
         must equal ``function(point)``; a different value gives a wrong Hessian. None evaluates
         the function at ``point``.
+    batched : bool
+        False (default) calls ``function`` once per distinct design vector. True calls it once
+        with all distinct designs as rows.
 
     Returns
     -------
@@ -527,26 +704,29 @@ def finite_difference_hessian(
 
     Raises
     ------
+    TypeError
+        ``batched`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     _, hessian = _second_order_sweep(
-        function, point, relative_step, typical_x, bounds, value_at_point
+        function, point, relative_step, typical_x, bounds, value_at_point, batched=batched
     )
     _require_finite_hessian(hessian)
     return hessian
 
 
 def finite_difference_gradient_and_hessian(
-    function: Callable[[FloatArray], float],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
     point: ArrayLike,
     *,
     relative_step: float | FloatArray = DEFAULT_HESSIAN_STEP,
     typical_x: float | FloatArray = 1.0,
     bounds: Bounds | None = None,
     value_at_point: float | None = None,
+    batched: bool = False,
 ) -> tuple[FloatArray, FloatArray]:
     """Approximate the gradient and the Hessian from the probes of one Hessian stencil.
 
@@ -557,14 +737,16 @@ def finite_difference_gradient_and_hessian(
     :func:`finite_difference_gradient` with the same ``relative_step``, ``typical_x``, and
     ``bounds``, up to rounding.
 
-    The probes, weights, and domain rules are those of :func:`finite_difference_hessian`. The
-    gradient uses the Hessian step, ``1e-4`` by default. Its three-point truncation error,
-    ``O(h**2)``, is then larger than with the gradient default ``cbrt(eps)``.
+    The probes, weights, domain rules, and the batch form are those of
+    :func:`finite_difference_hessian`. The gradient uses the Hessian step, ``1e-4`` by default.
+    Its three-point truncation error, ``O(h**2)``, is then larger than with the gradient default
+    ``cbrt(eps)``.
 
     Parameters
     ----------
-    function : Callable[[FloatArray], float]
-        Finite scalar objective callback evaluated at one design vector.
+    function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
+        Finite scalar objective callback evaluated at one design vector, or with
+        ``batched=True`` a callback that maps design rows to one finite value per row.
     point : object
         Design point to evaluate.
     relative_step : float | FloatArray
@@ -579,6 +761,9 @@ def finite_difference_gradient_and_hessian(
     value_at_point : float | None
         Finite ``function(point)`` when the caller already has it. The function then makes no
         callback at ``point``. None evaluates the function at ``point``.
+    batched : bool
+        False (default) calls ``function`` once per distinct design vector. True calls it once
+        with all distinct designs as rows.
 
     Returns
     -------
@@ -589,13 +774,15 @@ def finite_difference_gradient_and_hessian(
 
     Raises
     ------
+    TypeError
+        ``batched`` is not a boolean.
     ValueError
         If an input or callback output is invalid, the stencil is outside the supported
         numeric domain, or a derivative is not finite. The module docstring states the domain.
     """
 
     gradient, hessian = _second_order_sweep(
-        function, point, relative_step, typical_x, bounds, value_at_point
+        function, point, relative_step, typical_x, bounds, value_at_point, batched=batched
     )
     nonfinite = np.flatnonzero(~np.isfinite(gradient))
     if nonfinite.size:
@@ -608,12 +795,14 @@ def finite_difference_gradient_and_hessian(
 
 
 def _second_order_sweep(
-    function: Callable[[FloatArray], float],
+    function: Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray],
     point: ArrayLike,
     relative_step: float | FloatArray,
     typical_x: float | FloatArray,
     bounds: Bounds | None,
     value_at_point: float | None,
+    *,
+    batched: bool,
 ) -> tuple[FloatArray, FloatArray]:
     """Evaluate one bounded Hessian stencil and assemble the gradient and the Hessian.
 
@@ -622,15 +811,19 @@ def _second_order_sweep(
     the second derivative with the weights v. The mixed probe values give the mixed entries. Each
     sum is divided by the steps after the summation.
 
-    The function evaluates each distinct probe design once. A one-sided stencil has a nonzero
-    mixed weight at its offset zero, so its mixed probes along another coordinate repeat that
-    coordinate's diagonal probes, or the point itself. The repeated design reuses the known
-    value. For a deterministic function the Hessian is unchanged.
+    The function works in three steps. It builds the probe designs, it evaluates them, and it
+    forms the weighted sums. It evaluates each distinct probe design once. A one-sided stencil
+    has a nonzero mixed weight at its offset zero, so its mixed probes along another coordinate
+    repeat that coordinate's diagonal probes, or the point itself. The repeated design reuses
+    the known value. For a deterministic function the Hessian is unchanged. The scalar form
+    evaluates the distinct designs one call each, in the order of the coordinates: the diagonal
+    probes of coordinate i, then the mixed probes of the pairs (i, j) with j > i. The batch form
+    sends the same designs in the same order as the rows of one call.
 
     Parameters
     ----------
-    function : Callable[[FloatArray], float]
-        Finite scalar objective callback.
+    function : Callable[[FloatArray], float] | Callable[[FloatArray], FloatArray]
+        Finite scalar objective callback; with ``batched`` a callback of design rows.
     point : object
         Design point inside ``bounds``.
     relative_step, typical_x : float | FloatArray
@@ -639,6 +832,8 @@ def _second_order_sweep(
         Optional callback domain.
     value_at_point : float | None
         Known ``function(point)``, or None to evaluate it.
+    batched : bool
+        True evaluates all distinct designs in one call.
 
     Returns
     -------
@@ -648,9 +843,13 @@ def _second_order_sweep(
 
     Raises
     ------
+    TypeError
+        ``batched`` is not a boolean.
     ValueError
         An input or callback output is invalid, or a stencil is outside the supported domain.
     """
+    if not isinstance(batched, bool):
+        raise TypeError("batched must be a boolean.")
     evaluation_point = as_float_array(point, name="point").reshape(-1)
     steps, typical = _coordinate_controls(relative_step, typical_x, evaluation_point.size)
     if not np.all(np.isfinite(evaluation_point)):
@@ -661,66 +860,109 @@ def _second_order_sweep(
         for i in range(evaluation_point.size)
     ]
     size = evaluation_point.size
-    gradient = np.zeros(size)
-    hessian = np.zeros((size, size))
-    center_value = _finite_scalar(
-        function(evaluation_point) if value_at_point is None else value_at_point
-    )
-    # Values of the designs evaluated so far, keyed by their float64 bytes. Adding 0.0 maps -0.0
-    # to 0.0, so equal coordinates give equal keys.
-    known_values: dict[bytes, float] = {
-        np.ascontiguousarray(evaluation_point + 0.0, dtype=np.float64).tobytes(): center_value
+
+    # Step 1: build the distinct probe designs. Each design is keyed by its float64 bytes; adding
+    # 0.0 maps -0.0 to 0.0, so equal coordinates give equal keys. The point itself has the
+    # position -1. Each term holds the position of its design and its weights.
+    designs: list[FloatArray] = []
+    positions: dict[bytes, int] = {
+        np.ascontiguousarray(evaluation_point + 0.0, dtype=np.float64).tobytes(): -1
     }
 
-    def probe(trial: FloatArray) -> float:
-        """Evaluate one distinct probe once; clipping removes a last-bit rounding past a bound.
+    def position_of(moves: tuple[tuple[int, float], ...]) -> int:
+        """Return the position of one probe design, and add the design when it is new.
 
         Parameters
         ----------
-        trial : FloatArray
-            Finite design vector with shape (n_variables,) from the current difference stencil.
+        moves : tuple[tuple[int, float], ...]
+            Pairs (coordinate, offset) that define the probe.
+
+        Returns
+        -------
+        int
+            Index into the distinct designs, or -1 for the point itself.
+        """
+        design = _probe_design(evaluation_point, moves, bounds)
+        key = np.ascontiguousarray(design + 0.0, dtype=np.float64).tobytes()
+        if key not in positions:
+            positions[key] = len(designs)
+            designs.append(design)
+        return positions[key]
+
+    diagonal_terms: list[list[tuple[int, float, float]]] = [[] for _ in range(size)]
+    mixed_terms: dict[tuple[int, int], list[tuple[int, float]]] = {}
+    for i, (offsets, first, second, step) in enumerate(stencils):
+        if step == 0.0:
+            # A fixed coordinate keeps a zero row and column.
+            continue
+        for offset, weight, curvature_weight in zip(offsets, first, second, strict=True):
+            # The probe at offset 0 is the point itself; its difference is zero.
+            if offset != 0.0:
+                diagonal_terms[i].append((position_of(((i, offset),)), weight, curvature_weight))
+        for j in range(i + 1, size):
+            other_offsets, other_first, _, other_step = stencils[j]
+            if other_step == 0.0:
+                continue
+            terms = mixed_terms.setdefault((i, j), [])
+            for offset, weight in zip(offsets, first, strict=True):
+                for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
+                    if weight * other_weight != 0.0:
+                        position = position_of(((i, offset), (j, other_offset)))
+                        terms.append((position, weight * other_weight))
+
+    # Step 2: evaluate the point and the distinct designs, one call per design or one call for
+    # all designs.
+    if batched:
+        rows = list(designs) if value_at_point is not None else [evaluation_point, *designs]
+        outputs = _finite_vector(function(np.vstack(rows)), len(rows)) if rows else np.empty(0)
+        center_value = (
+            float(outputs[0]) if value_at_point is None else _finite_scalar(value_at_point)
+        )
+        design_values = [float(value) for value in outputs[len(rows) - len(designs) :]]
+    else:
+        center_value = _finite_scalar(
+            function(evaluation_point) if value_at_point is None else value_at_point
+        )
+        design_values = [_finite_scalar(function(design)) for design in designs]
+
+    def difference(position: int) -> float:
+        """Return ``f(design) - f0`` for one design position; the point itself gives zero.
+
+        Parameters
+        ----------
+        position : int
+            Index into the distinct designs, or -1 for the point itself.
 
         Returns
         -------
         float
-            Finite scalar callback value. A cached value serves an identical clipped design.
+            Value difference from the point.
         """
-        design = trial if bounds is None else bounds.clip(trial)[0]
-        key = np.ascontiguousarray(design + 0.0, dtype=np.float64).tobytes()
-        if key not in known_values:
-            known_values[key] = _finite_scalar(function(design))
-        return known_values[key]
+        return (center_value if position < 0 else design_values[position]) - center_value
 
-    # Overflow gives a derivative that is not finite; the public functions report it.
+    # Step 3: form the weighted sums and divide by the steps. Overflow gives a derivative that
+    # is not finite; the public functions report it.
+    gradient = np.zeros(size)
+    hessian = np.zeros((size, size))
     with np.errstate(over="ignore", invalid="ignore"):
-        for i, (offsets, first, second, step) in enumerate(stencils):
+        for i, (_, _, _, step) in enumerate(stencils):
             if step == 0.0:
-                # A fixed coordinate keeps a zero row and column.
                 continue
             first_sum = 0.0
             second_sum = 0.0
-            for offset, weight, curvature_weight in zip(offsets, first, second, strict=True):
-                # The probe at offset 0 is the point itself; its difference is zero.
-                if offset != 0.0:
-                    trial = evaluation_point.copy()
-                    trial[i] += offset
-                    difference = probe(trial) - center_value
-                    first_sum += weight * difference
-                    second_sum += curvature_weight * difference
+            for position, weight, curvature_weight in diagonal_terms[i]:
+                value_difference = difference(position)
+                first_sum += weight * value_difference
+                second_sum += curvature_weight * value_difference
             gradient[i] = first_sum / step
             hessian[i, i] = (second_sum / step) / step
             for j in range(i + 1, size):
-                other_offsets, other_first, _, other_step = stencils[j]
+                other_step = stencils[j][3]
                 if other_step == 0.0:
                     continue
                 mixed_sum = 0.0
-                for offset, weight in zip(offsets, first, strict=True):
-                    for other_offset, other_weight in zip(other_offsets, other_first, strict=True):
-                        if weight * other_weight != 0.0:
-                            trial = evaluation_point.copy()
-                            trial[i] += offset
-                            trial[j] += other_offset
-                            mixed_sum += weight * other_weight * (probe(trial) - center_value)
+                for position, product in mixed_terms[(i, j)]:
+                    mixed_sum += product * difference(position)
                 # Divide by the smaller step first, so a large step cannot remove the entry.
                 smaller, larger = sorted((step, other_step))
                 hessian[i, j] = (mixed_sum / smaller) / larger

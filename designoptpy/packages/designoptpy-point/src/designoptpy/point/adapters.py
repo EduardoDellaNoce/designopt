@@ -115,6 +115,12 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         tolerances of :class:`~designoptpy.point.methods.constrained.StationarityOptions`.
         ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED without
         the check: faster, but a stall can then pass as convergence.
+    derivative_policy : DerivativePolicy
+        Finite-difference steps of the stationarity check and its probe-batch switch, the
+        :class:`~designoptpy.point.DerivativePolicy` defaults by default. With
+        ``batch_derivative_probes=True`` each gradient and constraint Jacobian of the check
+        sends all its probe designs to the objective or the constraint sources in one call,
+        instead of one call per probe. The policy does not change the SciPy run itself.
     """
 
     method: str = "SLSQP"
@@ -124,6 +130,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     history_limit: int | None = None
     retain_backend_result: bool = True
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    derivative_policy: DerivativePolicy = field(default_factory=DerivativePolicy)
 
     def __post_init__(self) -> None:
         """Validate the method name, SciPy controls, derivatives, and retention settings.
@@ -156,6 +163,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
             raise TypeError("retain_backend_result must be a boolean.")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions.")
+        if not isinstance(self.derivative_policy, DerivativePolicy):
+            raise TypeError("derivative_policy must be DerivativePolicy.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -488,6 +497,7 @@ def scipy_minimize(
             if analytic_gradient is None
             else lambda _scalar, design: analytic_gradient(design),
             message,
+            controls.derivative_policy,
         )
     backend_gradients = _backend_count(result, "njev")
     return OptimizationResult(
@@ -1102,6 +1112,7 @@ def _verify_scipy_stationarity(
     stationarity: StationarityOptions,
     gradient_function: GradientFunction | None,
     message: str,
+    policy: DerivativePolicy,
 ) -> tuple[OptimizationStatus, str, int]:
     """Check first-order stationarity after a SciPy success and qualify the CONVERGED claim.
 
@@ -1128,6 +1139,8 @@ def _verify_scipy_stationarity(
         Counted analytic gradient, or None for bound-aware finite differences.
     message : str
         SciPy message of the claim.
+    policy : DerivativePolicy
+        Finite-difference steps and probe-batch switch of the check.
 
     Returns
     -------
@@ -1145,7 +1158,6 @@ def _verify_scipy_stationarity(
         return OptimizationStatus.CONVERGED, message, 0
     if not problem.bounds.contains(point)[0]:
         return OptimizationStatus.CONVERGED, message, 0
-    step = DerivativePolicy().gradient_relative_step
     gradients = 0
 
     def scalar(design: FloatArray) -> float:
@@ -1163,6 +1175,32 @@ def _verify_scipy_stationarity(
         """
         return _single_objective(problem, design)
 
+    def rows(designs: FloatArray) -> FloatArray:
+        """Return the objective of each design row in one objective call.
+
+        Parameters
+        ----------
+        designs : FloatArray
+            Design rows, shape (n_rows, n_variables).
+
+        Returns
+        -------
+        FloatArray
+            One objective value per row, shape (n_rows,). The derivative stencil checks that
+            each value is finite.
+
+        Raises
+        ------
+        ValueError
+            The objective returns more than one column.
+        """
+        values = as_float_array(problem.objective(designs), name="objective")
+        if values.size != designs.shape[0]:
+            raise ValueError("SciPy adapters require a scalar objective.")
+        return values.reshape(-1)
+
+    objective_rows = rows if policy.batch_derivative_probes else None
+
     try:
         values = problem.evaluate_constraints(point.reshape(1, -1))
         if not bool(values.feasible()[0]):
@@ -1170,10 +1208,11 @@ def _verify_scipy_stationarity(
         initial_gradient = _gradient(
             scalar,
             initial,
-            step,
+            policy.gradient_relative_step,
             gradient_function,
             problem.bounds,
             value_at_point=initial_objective_value,
+            objective_rows=objective_rows,
         )
         gradients += int(gradient_function is None)
         initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)
@@ -1187,7 +1226,9 @@ def _verify_scipy_stationarity(
             scale,
             objective_value=objective_value,
             gradient_function=gradient_function,
+            policy=policy,
             options=stationarity,
+            objective_rows=objective_rows,
         )
         gradients += int(gradient_function is None)
     except EvaluationBudgetExceededError as error:

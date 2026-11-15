@@ -115,3 +115,15 @@ The [README](README.md) states the problem, the solver choices, the result signa
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- New option `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+  `LeastSquaresOptions`, and `DerivativePolicy`, and the new keyword `batched` (default False) of `finite_difference_gradient`,
+  `finite_difference_jacobian`, `finite_difference_hessian`, and `finite_difference_gradient_and_hessian`.
+  Before, every finite-difference probe was one callback call with one design vector: `2 n` calls per gradient or Jacobian and about `2 n**2` per Hessian.
+  With the option, each sweep sends all its probe designs in one call, with the same weights and the same summation order.
+  A callback that treats its rows independently gives the same derivatives and the same run; only the batch counts fall.
+  In a 20-variable gradient through `ObjectiveEvaluator`, one sweep took 1.0 ms instead of 5.2 ms.
+  Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  A callback whose batch arithmetic differs at rounding level gives other last bits, and a callback that accepts only one design per call fails.
+- New field `ScipyMinimizeOptions.derivative_policy` (default `DerivativePolicy()`): the steps and the probe-batch switch of the stationarity check after a SciPy success.
+  Before, the check always used the default steps with one probe per call. The default keeps that behavior.

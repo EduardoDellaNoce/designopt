@@ -1133,6 +1133,19 @@ Callback cost:
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
   Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
 
+Probe batches:
+
+- By default each probe is one callback call with one design vector.
+  Every derivative function builds all probe designs first, then evaluates them, then forms the weighted sums.
+- `batched=True` sends all probe designs of one sweep to the callback in one call, as the rows of one matrix.
+  The weights and the order of the sums do not change, so a callback that treats its rows independently gives the same derivative.
+  A gradient or Jacobian then costs one call instead of up to `2 n + 1`, and a Hessian one call instead of about `2 n**2`.
+- The solver switch is `batch_derivative_probes` (default False) in `LocalOptions`, `LimitedMemoryBFGSOptions`, `TrustRegionOptions`,
+  `LeastSquaresOptions`, and `DerivativePolicy` (SLP, SQP, MMA, penalty, and the SciPy stationarity check through `ScipyMinimizeOptions.derivative_policy`).
+- Tradeoffs: an evaluation budget admits or denies a whole sweep, so a run near its row limit stops before it spends the remaining rows (the status stays `MAX_EVALUATIONS`).
+  The batch counts fall, and a callback whose batch arithmetic differs at rounding level gives other last bits, which the difference quotient amplifies by `1 / h`.
+  A callback that accepts only one design per call fails.
+
 Constrained methods:
 
 - SLP, SQP, MMA, and the final stationarity check estimate the inequality and equality Jacobians in one sweep. Each probe design calls each constraint callback once.

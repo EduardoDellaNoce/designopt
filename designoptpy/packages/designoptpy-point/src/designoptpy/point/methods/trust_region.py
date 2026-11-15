@@ -129,6 +129,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Positive finite typical magnitude of the design coordinates, one scalar or one value per
         design variable; default ``1.0``. Coordinate i of both stencils
         uses the step scale ``max(|x_i|, typical_x[i])``.
+    batch_derivative_probes : bool
+        False (default) evaluates each finite-difference probe of the gradient and the Hessian
+        in its own objective call. True sends all probe designs of one sweep to the objective in
+        one call, with the same derivative for an objective that treats its rows independently.
+        :class:`designoptpy.point.LocalOptions` states the tradeoffs: a whole sweep is admitted
+        or denied by an evaluation budget, the batch counts fall, and an objective that accepts
+        only one design per call fails.
     initial_radius, maximum_radius, minimum_radius : float
         Positive Euclidean radii. A trial that shrinks the radius below the minimum, without an
         accepted stationary design, terminates without claiming convergence.
@@ -157,6 +164,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     typical_x: float | FloatArray = 1.0
+    batch_derivative_probes: bool = False
     initial_radius: float = 1.0
     maximum_radius: float = 100.0
     minimum_radius: float = 1e-12
@@ -187,7 +195,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If integer controls, evaluation settings, or stop_callback have incompatible types.
+            If integer controls, evaluation settings, a boolean switch, or stop_callback have
+            incompatible types.
         ValueError
             If counts, radii, derivative steps, or acceptance controls violate their limits.
         """
@@ -212,6 +221,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
             raise ValueError("cg_tolerance must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        if not isinstance(self.batch_derivative_probes, bool):
+            raise TypeError("batch_derivative_probes must be a boolean.")
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -339,6 +350,7 @@ def trust_region(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
                 )
                 gradient_count += 1
                 # Converge at first-order stationarity: a small projected gradient.
@@ -355,12 +367,13 @@ def trust_region(
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(
-                        evaluator.scalar,
+                        evaluator.values if options.batch_derivative_probes else evaluator.scalar,
                         current,
                         relative_step=options.hessian_step,
                         typical_x=options.typical_x,
                         bounds=problem.bounds,
                         value_at_point=current_value,
+                        batched=options.batch_derivative_probes,
                     )
                     if hessian_function is None
                     else hessian_function(evaluator.scalar, current.copy()),
@@ -535,6 +548,7 @@ def trust_region(
                     problem.bounds,
                     value_at_point=current_value,
                     typical_x=options.typical_x,
+                    objective_rows=evaluator.values if options.batch_derivative_probes else None,
                 )
                 gradient_count += 1
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)

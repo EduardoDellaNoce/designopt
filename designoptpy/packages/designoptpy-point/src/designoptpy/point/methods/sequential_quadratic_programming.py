@@ -558,6 +558,9 @@ def sequential_quadratic_programming(
                 gradient_function,
                 problem.bounds,
                 value_at_point=current_objective_value,
+                objective_rows=evaluator.values
+                if options.derivative_policy.batch_derivative_probes
+                else None,
             )
             evaluator.gradient_evaluations += 1
             if initial_gradient is None:
@@ -594,6 +597,7 @@ def sequential_quadratic_programming(
                 # Zero multipliers make the Lagrangian equal to the objective.
                 # The objective scalar then gives the same Hessian without constraint rows.
                 hessian_objective = evaluator.scalar
+                hessian_rows = evaluator.values
                 if options.use_lagrangian_quadratic_formulation and (
                     np.any(inequality_multipliers) or np.any(equality_multipliers)
                 ):
@@ -604,12 +608,21 @@ def sequential_quadratic_programming(
                         inequality_multipliers=inequality_multipliers.copy(),
                         equality_multipliers=equality_multipliers.copy(),
                     )
+                    hessian_rows = partial(
+                        _lagrangian_values,
+                        evaluator=evaluator,
+                        constraints=constraints,
+                        inequality_multipliers=inequality_multipliers.copy(),
+                        equality_multipliers=equality_multipliers.copy(),
+                    )
+                batched = options.derivative_policy.batch_derivative_probes
                 hessian = as_float_array(
                     finite_difference_hessian(
-                        hessian_objective,
+                        hessian_rows if batched else hessian_objective,
                         current,
                         relative_step=options.derivative_policy.hessian_relative_step,
                         bounds=problem.bounds,
+                        batched=batched,
                     )
                     if hessian_function is None
                     else hessian_function(hessian_objective, current.copy()),
@@ -1013,6 +1026,51 @@ def _lagrangian_value(
         evaluator.scalar(point)
         + inequality_multipliers @ residuals.inequality.reshape(-1)
         + equality_multipliers @ residuals.equality.reshape(-1)
+    )
+
+
+def _lagrangian_values(
+    points: FloatArray,
+    *,
+    evaluator: ObjectiveEvaluator,
+    constraints: ConstraintEvaluator,
+    inequality_multipliers: FloatArray,
+    equality_multipliers: FloatArray,
+) -> FloatArray:
+    """Return the SQP Lagrangian of each design row, for a batched Hessian sweep.
+
+    Each row gets ``f + lambda @ c + mu @ h`` with the arithmetic of :func:`_lagrangian_value`,
+    so a row-independent model gives the same value as one call per design. The constraint
+    sources and the objective each receive all rows in one call.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Design rows, shape (n_rows, n_variables).
+    evaluator : ObjectiveEvaluator
+        Evaluator of the scalar objective f.
+    constraints : ConstraintEvaluator
+        Evaluator of the inequality residuals c and equality residuals h.
+    inequality_multipliers, equality_multipliers : FloatArray
+        Multipliers lambda and mu, one per residual.
+
+    Returns
+    -------
+    FloatArray
+        Lagrangian value of each row, shape (n_rows,).
+    """
+
+    residuals = constraints(points)
+    values = evaluator.values(points)
+    return np.array(
+        [
+            float(
+                values[row]
+                + inequality_multipliers @ residuals.inequality[row]
+                + equality_multipliers @ residuals.equality[row]
+            )
+            for row in range(values.size)
+        ]
     )
 
 
