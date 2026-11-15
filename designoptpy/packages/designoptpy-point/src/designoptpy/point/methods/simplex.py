@@ -1488,7 +1488,8 @@ def _simplex_coordinate_limits(
     with np.errstate(over="ignore"):
         np.divide(np.broadcast_to(rhs[:, None], rows.shape), rows, out=implied, where=positive)
     implied[positive] = np.nextafter(implied[positive], np.inf)
-    return np.minimum(widths, np.min(implied, axis=0, initial=np.inf))
+    limits: FloatArray = np.minimum(widths, np.min(implied, axis=0, initial=np.inf))
+    return limits
 
 
 def _simplex_coordinate_scale(bounds: Bounds) -> FloatArray:
