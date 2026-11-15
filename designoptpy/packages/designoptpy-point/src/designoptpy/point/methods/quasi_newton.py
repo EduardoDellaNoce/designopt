@@ -151,12 +151,13 @@ def _reduced_inverse(inverse_hessian: FloatArray, free: BoolArray) -> FloatArray
     Returns
     -------
     FloatArray
-        Matrix of shape ``(n_free, n_free)``; ``H`` itself when no coordinate is active.
+        Matrix of shape ``(n_free, n_free)``; ``H`` itself, not a copy, when no coordinate is
+        active. The caller only multiplies it with the free gradient.
     """
     active = ~free
-    reduced = inverse_hessian[np.ix_(free, free)]
     if not np.any(active):
-        return reduced
+        return inverse_hessian
+    reduced = inverse_hessian[np.ix_(free, free)]
     coupling = inverse_hessian[np.ix_(free, active)]
     return reduced - coupling @ np.linalg.solve(
         inverse_hessian[np.ix_(active, active)], inverse_hessian[np.ix_(active, free)]
