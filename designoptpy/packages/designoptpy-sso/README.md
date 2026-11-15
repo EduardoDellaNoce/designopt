@@ -634,7 +634,8 @@ Trial copies for box and hull regions:
 - By default (`fast_trial_membership=False`), every hull trial runs both fits.
   A trial fit that fails therefore always drops its proposal and makes the search incomplete, also when another component wins.
   A rank-deficient trial is the exception (see below).
-- A repeated trial of the same region and labels reuses its stored membership. Anchored passes repeat many trials of earlier passes.
+- A repeated trial of the same region and labels reuses its stored membership, in every pass mode. Anchored passes repeat many trials of earlier passes,
+  and two proposals of one pass can retain the same labels.
   The first trial established both the membership and the availability, so the reuse changes no result.
 
 Rank-deficient hull trials:

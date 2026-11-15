@@ -2511,11 +2511,9 @@ def trim_components(
         if keep_replay
         else []
     )
-    proposal_cache = (
-        _ProposalCache(store_proposals=passes is not TrimmingPasses.SINGLE)
-        if removal.shape[1] > 1 or passes is not TrimmingPasses.SINGLE
-        else None
-    )
+    # Every search keeps its trial memberships, also single passes in one removal order: two
+    # proposals with equal retained labels then share one trial.
+    proposal_cache = _ProposalCache(store_proposals=passes is not TrimmingPasses.SINGLE)
 
     def prefers(incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult) -> bool:
         """Apply the pass chooser and require a Boolean answer.

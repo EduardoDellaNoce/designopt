@@ -2271,6 +2271,73 @@ def test_hull_trial_failure_on_full_rank_evidence_stays_unavailable() -> None:
     ]
 
 
+def test_single_pass_in_one_order_runs_each_distinct_hull_trial_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A single pass in one removal order reuses the membership of a repeated hull trial.
+
+    Parameters
+    ----------
+    monkeypatch : pytest.MonkeyPatch
+        Wraps ``ConvexHullRegion.trial_membership`` with a recorder and restores it after
+        the test.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Thirty seeded rows in four coordinates are trimmed by two 2-D hull components in one
+    removal order. Several proposals of the pass retain the same labels of one region, so
+    their trials repeat. The recorder keys each call by the region object and the labels. Each
+    key must occur once.
+
+    Regression: Prevents single passes in one removal order from running a repeated hull trial
+    again, without the membership cache of the other pass modes.
+    """
+    calls: list[tuple[int, bytes]] = []
+    original = ConvexHullRegion.trial_membership
+
+    def recorded(
+        self: ConvexHullRegion, samples: ArrayLike, is_inside: ArrayLike
+    ) -> BoolArray | None:
+        """Record the region and the labels of one trial, then run the trial.
+
+        Parameters
+        ----------
+        self : ConvexHullRegion
+            Region of the trial.
+        samples : array_like, shape (n_samples, 2)
+            Trial rows in component coordinates.
+        is_inside : array_like, shape (n_samples,)
+            Trial labels.
+
+        Returns
+        -------
+        BoolArray or None
+            The result of the original method.
+        """
+        calls.append((id(self), np.asarray(is_inside, dtype=bool).tobytes()))
+        return original(self, samples, is_inside)
+
+    monkeypatch.setattr(ConvexHullRegion, "trial_membership", recorded)
+    rng = np.random.default_rng(1)
+    samples = rng.uniform(-1.0, 1.0, (30, 4))
+    viable = np.sum(samples**2, axis=1) <= 1.5
+    rejected = np.flatnonzero(~viable)
+    order = rejected[np.argsort(np.sum(samples[rejected] ** 2, axis=1))][:, None]
+    domain = Box(np.full(2, -1.0), np.full(2, 1.0))
+    start = Box(np.full(2, -0.95), np.full(2, 0.95))
+    regions = tuple(ConvexHullRegion(domain).initialize_from_box(start) for _ in range(2))
+    layout = ComponentLayout((np.array([0, 1]), np.array([2, 3])), 4)
+    trimmed = trim_components(samples, viable, order, regions, layout, passes=TrimmingPasses.SINGLE)
+    assert trimmed.search_complete is True
+    assert calls
+    assert len(calls) == len(set(calls))
+
+
 @pytest.mark.parametrize("fast_trial_membership", [False, True])
 def test_numerically_flat_hull_trial_is_rejected_also_with_trial_shortcuts(
     fast_trial_membership: bool,

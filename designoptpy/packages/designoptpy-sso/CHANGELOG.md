@@ -534,3 +534,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, `import designoptpy.sso` loaded `scipy.optimize`, `scipy.sparse`, and `scipy.spatial`. Now it loads no SciPy module,
   and a fresh import falls from about 1.5 s to 0.7 s on the development machine (median of 9 processes). Tradeoff: an import
   error of SciPy now appears at the first call of a function that needs it. Results do not change.
+- Component trimming with single passes in one removal order now keeps the trial memberships of the search, as the
+  other pass modes do. Before, this mode had no cache, so two proposals with equal retained labels each ran the region's
+  `trial_membership` or `shortcut_trial_membership` again. The memberships, rankings, regions, and all counters do not
+  change; a region method runs fewer times. In a hull trimming of 150 rows in two 2-D components, the trial calls fall
+  from 144 to 107 and the run from 1.48 s to 0.89 s.
