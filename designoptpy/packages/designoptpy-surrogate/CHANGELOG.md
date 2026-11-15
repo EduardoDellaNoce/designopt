@@ -83,3 +83,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   longer called. On the selected route, the prediction must have one column; the check of the full output width of
   the request no longer runs. A negative `measure_index` in `ExplorationCandidateStrategy` now raises `IndexError`, as
   in `LimitCandidateStrategy`; before, NumPy indexing selected an output from the end.
+- `CascadeForwardSurrogate` option `prediction_block_rows` (default `None`). With `None`, `predict` passes all query rows
+  through the network in one batch, as before. With a positive integer, it standardizes and predicts one row block at a
+  time and writes the blocks into one result. Reason: the point-prediction route of `train_top_down_mapping` predicts
+  pools of 1,000,000 rows, and every temporary had the pool size. With 50,000-row blocks, the traced peak memory of a
+  1,000,000 x 10 prediction falls from 392 MB to 53 MB at about the same time. Tradeoff: a block matrix product can round
+  differently from one product over all rows, so a prediction can change in its last bits, and candidates with almost
+  equal predictions can change rank. Independently, the forward pass no longer copies the inputs of the first hidden
+  layer, no longer keeps the preactivations of a prediction, and returns the output features to the training objective.
+  Fitted networks and predictions keep their bits; the default prediction peak falls from 528 MB to 392 MB.

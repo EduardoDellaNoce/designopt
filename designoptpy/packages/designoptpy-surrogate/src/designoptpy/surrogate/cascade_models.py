@@ -78,6 +78,14 @@ class CascadeForwardSurrogate:
         fields (``x``, ``fun``, ``success``, ``status``, ``message``).
     optimizer_options : mapping, default={}
         Extra L-BFGS-B options. Its keys override ``maxiter``, ``ftol``, and ``gtol``.
+    prediction_block_rows : int or None, default=None
+        Positive number of query rows that :meth:`predict` passes through the network at
+        one time. None (the default) passes all rows in one batch. A block size bounds the
+        temporary memory of a large query, such as a candidate pool of 1,000,000 rows, by
+        the block size instead of the query size. Tradeoff: a matrix product over one
+        block can round differently from one product over all rows, so a predicted value
+        can change in its last bits, and a ranking of candidates with almost equal
+        predictions can change. Training is not affected.
 
     Attributes
     ----------
@@ -163,6 +171,7 @@ class CascadeForwardSurrogate:
 
     optimizer: Callable[..., Any] | None = field(default=None, repr=False)
     optimizer_options: Mapping[str, object] = field(default_factory=dict)
+    prediction_block_rows: int | None = None
 
     def __post_init__(self) -> None:
         """Validate cascade-network architecture and optimizer controls.
@@ -171,8 +180,8 @@ class CascadeForwardSurrogate:
 
         The method reads the optimizer options, nonconvergence policy, hidden-layer
         sizes, activation, iteration cap, regularization, tolerance, initial weight
-        scale, and random source. Layer sizes and the iteration cap are positive
-        integers. Regularization is nonnegative finite; tolerance and initial scale are
+        scale, random source, and prediction block size. Layer sizes, the iteration cap,
+        and a prediction block size are positive integers. Regularization is nonnegative finite; tolerance and initial scale are
         positive finite. A random source is a Generator, a nonnegative integer seed, or
         None. These checks preserve the configured training policy without claiming the
         later optimizer will converge.
@@ -199,6 +208,12 @@ class CascadeForwardSurrogate:
             or self.maximum_iterations <= 0
         ):
             raise ValueError("maximum_iterations must be a positive integer")
+        if self.prediction_block_rows is not None and (
+            isinstance(self.prediction_block_rows, bool)
+            or not isinstance(self.prediction_block_rows, int)
+            or self.prediction_block_rows <= 0
+        ):
+            raise ValueError("prediction_block_rows must be None or a positive integer")
         for name, value, allow_zero in (
             ("l2_regularization", self.l2_regularization, True),
             ("tolerance", self.tolerance, False),
@@ -408,7 +423,14 @@ class CascadeForwardSurrogate:
         output_weights: FloatArray,
         output_bias: FloatArray,
         activation_name: str | None = None,
-    ) -> tuple[FloatArray, tuple[FloatArray, ...], tuple[FloatArray, ...], tuple[FloatArray, ...]]:
+        keep_intermediates: bool = True,
+    ) -> tuple[
+        FloatArray,
+        FloatArray,
+        tuple[FloatArray, ...],
+        tuple[FloatArray, ...],
+        tuple[FloatArray, ...],
+    ]:
         """Evaluate direct and cascading hidden connections and the linear output layer.
 
         Parameters
@@ -421,11 +443,18 @@ class CascadeForwardSurrogate:
             Linear output-layer weights and bias.
         activation_name : str, optional
             Activation name. None uses :attr:`activation`.
+        keep_intermediates : bool, default=True
+            Keep the layer inputs and preactivations for backpropagation. False, for a
+            prediction, releases each preactivation after its activation is computed and
+            returns empty tuples for both.
 
         Returns
         -------
         prediction : ndarray of shape (n_samples, n_measures)
             Network outputs in training response coordinates.
+        output_features : ndarray of shape (n_samples, n_dimensions + n_hidden_units)
+            Inputs of the output layer: ``samples`` followed by every hidden activation.
+            The gradient of the output weights reuses this matrix.
         layer_inputs, preactivations, activations : tuple of ndarray
             Per-layer values that backpropagation reuses.
 
@@ -434,20 +463,33 @@ class CascadeForwardSurrogate:
         A forward calculation passes inputs through the fitted network to produce
         predictions. Hidden activations are transformed unit outputs; the final output
         uses a weighted sum plus a constant.
+
+        The first hidden layer reads ``samples`` itself, because it has no earlier
+        activations to append. Later layers and the output layer read a new matrix with
+        the columns ``[samples | layer 1 | layer 2 | ...]``.
         """
         activations: list[FloatArray] = []
         preactivations: list[FloatArray] = []
         layer_inputs: list[FloatArray] = []
         for weights, bias in zip(hidden_weights, hidden_biases, strict=True):
-            layer_input = np.column_stack((samples, *activations))
+            layer_input = np.column_stack((samples, *activations)) if activations else samples
             preactivation = layer_input @ weights + bias
             activation = self._activate(preactivation, activation_name)
-            layer_inputs.append(layer_input)
-            preactivations.append(preactivation)
+            if keep_intermediates:
+                layer_inputs.append(layer_input)
+                preactivations.append(preactivation)
             activations.append(activation)
+            # Without the lists, this releases the layer temporaries before the next allocation.
+            del layer_input, preactivation
         output_features = np.column_stack((samples, *activations))
         prediction = output_features @ output_weights + output_bias
-        return prediction, tuple(layer_inputs), tuple(preactivations), tuple(activations)
+        return (
+            prediction,
+            output_features,
+            tuple(layer_inputs),
+            tuple(preactivations),
+            tuple(activations),
+        )
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit cascade-forward network weights with the L-BFGS-B optimizer.
@@ -546,12 +588,14 @@ class CascadeForwardSurrogate:
             hidden_weights, hidden_biases, output_weights, output_bias = self._unpack(
                 parameters, x.shape[1], y.shape[1]
             )
-            prediction, layer_inputs, preactivations, activations = self._forward(
-                normalized_x,
-                hidden_weights,
-                hidden_biases,
-                output_weights,
-                output_bias,
+            prediction, output_features, layer_inputs, preactivations, activations = (
+                self._forward(
+                    normalized_x,
+                    hidden_weights,
+                    hidden_biases,
+                    output_weights,
+                    output_bias,
+                )
             )
             residual = prediction - normalized_y
             weight_norm = sum(float(np.sum(weights**2)) for weights in hidden_weights)
@@ -559,7 +603,6 @@ class CascadeForwardSurrogate:
             loss = 0.5 * float(np.sum(residual**2)) / x.shape[0]
             loss += 0.5 * self.l2_regularization * weight_norm
             output_gradient = residual / x.shape[0]
-            output_features = np.column_stack((normalized_x, *activations))
             gradient_output_weights = output_features.T @ output_gradient
             gradient_output_weights += self.l2_regularization * output_weights
             gradient_output_bias = np.sum(output_gradient, axis=0)
@@ -704,6 +747,11 @@ class CascadeForwardSurrogate:
 
         Standardization uses fitted training means and standard deviations.
         Destandardization reverses this transformation for response outputs.
+
+        With ``prediction_block_rows``, the method standardizes and predicts one row
+        block at a time and writes each block into one result matrix. Each row is
+        predicted independently, so only rounding of the block matrix products differs
+        from one batch.
         """
         if any(
             value is None
@@ -726,16 +774,22 @@ class CascadeForwardSurrogate:
         x = _matrix(design_samples, "design_samples")
         if x.shape[1] != self.design_samples.shape[1]:
             raise ValueError("design dimension does not match the fitted model")
-        normalized_x = (x - self._x_mean) / self._x_scale
-        normalized_prediction = self._forward(
-            normalized_x,
-            self.hidden_weights,
-            self.hidden_biases,
-            self.output_weights,
-            self.output_bias,
-            self._fitted_activation,
-        )[0]
-        return Prediction(normalized_prediction * self._y_scale + self._y_mean)
+        block_rows = self.prediction_block_rows or max(x.shape[0], 1)
+        mean = np.empty((x.shape[0], self.output_weights.shape[1]), dtype=np.float64)
+        for start in range(0, x.shape[0], block_rows):
+            stop = min(start + block_rows, x.shape[0])
+            normalized_x = (x[start:stop] - self._x_mean) / self._x_scale
+            normalized_prediction = self._forward(
+                normalized_x,
+                self.hidden_weights,
+                self.hidden_biases,
+                self.output_weights,
+                self.output_bias,
+                self._fitted_activation,
+                keep_intermediates=False,
+            )[0]
+            mean[start:stop] = normalized_prediction * self._y_scale + self._y_mean
+        return Prediction(mean)
 
 
 __all__ = ["CascadeForwardSurrogate"]

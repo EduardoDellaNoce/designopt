@@ -109,6 +109,8 @@ Other factories:
   It starts from the constant model and adds or removes one linear or pairwise-interaction term per step (`p_enter=0.05`, `p_remove=0.10`, `upper="interactions"`).
 - Construct the cascade-forward network directly with `CascadeForwardSurrogate`.
   Its `rng` field (default 0) sets the initial weights. An integer seed gives equal networks for equal data.
+  Its `prediction_block_rows` field (default `None`, one batch) predicts a large query in row blocks of that size.
+  The blocks bound the temporary memory; a block product can round differently, so predictions can change in their last bits.
 - Support-vector classifiers fit boundaries using selected training points called support vectors.
 
 ### Gaussian processes
