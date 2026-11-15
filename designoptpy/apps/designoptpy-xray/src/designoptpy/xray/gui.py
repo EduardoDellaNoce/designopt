@@ -2757,13 +2757,21 @@ class XRayController:
             return
         pairs = self._view_pairs(matrix)
         shown = self.runtime.projection_result
-        candidates = [self._view_results.get(matrix)]
-        if shown is not None:
-            candidates.append(self.runtime.rearranged_result(shown, pairs))
-        usable = [item for item in candidates if item is not None and item.work_plan.pairs == pairs]
-        chosen = next((item for item in usable if self._is_current(item)), None)
-        if chosen is None and usable:
-            chosen = usable[0]
+        # Candidate order: the current cached result, the current rearranged result, then the
+        # first usable outdated one. The rearrangement copies the transposed pairs, so it is
+        # built only when the cached result is missing, holds other pairs, or is outdated.
+        cached = self._view_results.get(matrix)
+        if cached is not None and cached.work_plan.pairs != pairs:
+            cached = None
+        chosen = cached if cached is not None and self._is_current(cached) else None
+        if chosen is None:
+            rearranged = None if shown is None else self.runtime.rearranged_result(shown, pairs)
+            if rearranged is not None and rearranged.work_plan.pairs != pairs:
+                rearranged = None
+            if rearranged is not None and self._is_current(rearranged):
+                chosen = rearranged
+            else:
+                chosen = cached if cached is not None else rearranged
         if chosen is None:
             # No retained samples hold these pairs, so a job evaluates them. The plots change
             # when the job completes; see _apply_background_result.
