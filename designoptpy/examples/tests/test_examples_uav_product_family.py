@@ -439,7 +439,8 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     tiny_study : UavFamilyResult
         Shared result of the tiny study; it supplies the regions and the exhaustive family.
     monkeypatch : pytest.MonkeyPatch
-        Counts the searches of the shared finder and restores the module afterwards.
+        Records the region subset of each search of the shared finder and restores the module
+        afterwards.
 
     Returns
     -------
@@ -457,9 +458,12 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     assignments, so a later run records only the common-design searches that it still needs:
     each of them is a search of the independent run with the same answer, and the counted
     searches of a run do not grow. The searches that the shared finder actually runs are fewer,
-    because the second run reuses the answers of the first.
+    because the second run reuses the answers of the first. The shared finder memoizes its
+    answers, so it searches no region subset twice. The solved assignments alone also give
+    fewer searches, so only the subset record detects a finder that searches a subset again.
 
-    Regression: a shared step 6 finder that changes a run, or that repeats every search.
+    Regression: a shared step 6 finder that changes a run, or that searches a region subset
+    again in a later run.
     """
     spaces = tiny_study.solution_spaces
     family = tiny_study.component_family
@@ -468,17 +472,17 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
         tuple(candidate_regions(space.component)[index] for space in spaces)
         for index in range(len(COMPONENT_NAMES))
     ]
-    searches = 0
+    # The region identities of each actual search; the regions stay alive during the test.
+    searched_subsets: list[tuple[int, ...]] = []
 
-    def counting_search(
+    def recording_search(
         members: Sequence[RegionQuery], options: CommonDesignOptions
     ) -> CommonDesignResult:
-        """Count one search of the shared finder and return its result."""
-        nonlocal searches
-        searches += 1
+        """Record the region subset of one search of the shared finder and return its result."""
+        searched_subsets.append(tuple(id(region) for region in members))
         return find_common_design(members, options)
 
-    monkeypatch.setattr(uav_product_family, "find_common_design", counting_search)
+    monkeypatch.setattr(uav_product_family, "find_common_design", recording_search)
     independent = metaheuristic_study(
         tiny_study.problem,
         regions,
@@ -486,7 +490,7 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
         replace(_TINY_STUDY, number_metaheuristic_runs=2),
         _TINY_STUDY.random_seed,
     )
-    searches = 0
+    searched_subsets.clear()
     shared = metaheuristic_study(
         tiny_study.problem,
         regions,
@@ -515,7 +519,8 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
             first_count = first.diagnostics.common_design_evaluations
             assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
-    assert 0 < searches < requested
+    assert 0 < len(searched_subsets) < requested
+    assert len(set(searched_subsets)) == len(searched_subsets)
 
 
 def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
