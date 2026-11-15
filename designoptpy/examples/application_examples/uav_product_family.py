@@ -716,16 +716,23 @@ def assignment_cost(
     The demand ``n`` of a group is the component demand per aircraft times the summed volume of
     its products. Sharing raises the demand of a design and lowers its unit cost
     (economies of scale); each distinct design adds the complexity cost.
+
+    One call of the cost fit prices the blocks of every group with a positive demand; the fits
+    act on each row alone. The group terms are then added in group order.
     """
     groups = np.asarray(assignment.groups)
     width = len(component.indices)
     blocks = np.asarray(design, dtype=np.float64).reshape(assignment.number_of_groups, width)
+    demands = [
+        component.demand * float(np.sum(units[groups == group]))
+        for group in range(assignment.number_of_groups)
+    ]
+    priced = [group for group, demand in enumerate(demands) if demand > 0.0]
+    unit_costs = component.cost(blocks[priced])
     total = complexity_cost * assignment.number_of_groups
-    for group in range(assignment.number_of_groups):
-        demand = component.demand * float(np.sum(units[groups == group]))
-        if demand > 0.0:
-            unit_cost = float(component.cost(blocks[group : group + 1])[0])
-            total += demand * unit_cost * demand**exponent
+    for group, unit_cost in zip(priced, unit_costs, strict=True):
+        demand = demands[group]
+        total += demand * float(unit_cost) * demand**exponent
     return float(total)
 
 
