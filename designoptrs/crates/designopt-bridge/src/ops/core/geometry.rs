@@ -217,7 +217,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "pairwise_distances",
-        "Compare finite sample rows with supplied geometry. Undefined cosine/correlation and singular covariance fail.",
+        "Compare finite sample rows with supplied geometry. Undefined cosine/correlation and singular covariance fail. workers fills blocks of output rows on several threads; the distances do not depend on it.",
         const {
             &[
                 req("first", ParamKind::RealArray),
@@ -226,6 +226,7 @@ pub(super) fn register(registry: &mut Registry) {
                 kw("power", ParamKind::Any, "None"),
                 kw("variance", ParamKind::Any, "None"),
                 kw("inverse_covariance", ParamKind::Any, "None"),
+                kw("workers", ParamKind::UInt, "1"),
             ]
         },
         |a, _| {
@@ -249,10 +250,11 @@ pub(super) fn register(registry: &mut Registry) {
                 super::distance::metric(Some(&Value::Record(fields)))?,
                 first.ncols(),
             )?;
-            Ok(real(&designopt_core::pairwise_distances(
+            Ok(real(&designopt_core::pairwise_distances_with_workers(
                 first.view(),
                 a2(a.required("second")?)?.view(),
                 &prepared,
+                super::distance::workers(a)?,
             )?))
         },
     );

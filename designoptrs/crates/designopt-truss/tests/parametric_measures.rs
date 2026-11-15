@@ -5,12 +5,13 @@
 
 use std::f64::consts::PI;
 
+use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
     MaterialFeasibilityEstimator, MovableNodeProperties, TrussAnalysisResult,
-    TrussApplicationDefinition, TrussError, TrussEvaluationOptions, evaluate_movable_node_truss,
-    evaluate_movable_node_truss_with_options, evaluate_truss_bar_properties,
-    evaluate_truss_bar_properties_fixed_material, evaluate_truss_bar_properties_with_options,
-    two_bar_definition,
+    TrussApplicationDefinition, TrussError, TrussEvaluationOptions, TrussMappingResult,
+    evaluate_movable_node_truss, evaluate_movable_node_truss_with_options,
+    evaluate_truss_bar_properties, evaluate_truss_bar_properties_fixed_material,
+    evaluate_truss_bar_properties_with_options, two_bar_definition,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
@@ -44,6 +45,7 @@ fn tube_measures_follow_section_formulas_and_material_changes() {
         None,
         &TrussEvaluationOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -199,6 +201,7 @@ fn movable_geometry_rejection_does_not_abort_other_designs() {
         &properties,
         &TrussEvaluationOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -236,6 +239,7 @@ fn movable_coordinates_and_optional_buckling_columns_preserve_mechanical_meaning
         &MovableNodeProperties::new(1.0, 100.0),
         &TrussEvaluationOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -409,4 +413,100 @@ fn load_direction_projection_preserves_extreme_scale_displacement() {
         .unwrap();
         close(movable.performance[[0, 0]], 1.0);
     }
+}
+
+/// Require two batch results to hold the same measures, rejections, and mechanical responses.
+fn assert_same_batch(serial: &TrussMappingResult, parallel: &TrussMappingResult) {
+    assert_eq!(serial.performance, parallel.performance);
+    assert_eq!(serial.physical_feasibility, parallel.physical_feasibility);
+    assert_eq!(serial.performance_names, parallel.performance_names);
+    let serial = serial.diagnostics.as_ref().unwrap();
+    let parallel = parallel.diagnostics.as_ref().unwrap();
+    assert_eq!(serial.rejection_reasons, parallel.rejection_reasons);
+    assert_eq!(serial.responses.len(), parallel.responses.len());
+    for (first, second) in serial.responses.iter().zip(&parallel.responses) {
+        assert_eq!(first.is_some(), second.is_some());
+        if let (Some(first), Some(second)) = (first, second) {
+            assert_eq!(first.displacements, second.displacements);
+            assert_eq!(first.reactions, second.reactions);
+            assert_eq!(first.axial_force, second.axial_force);
+            assert_eq!(first.stress, second.stress);
+            assert_eq!(first.conditioning_estimate, second.conditioning_estimate);
+            assert_eq!(
+                first.equilibrium_backward_error,
+                second.equilibrium_backward_error
+            );
+        }
+    }
+}
+
+/// Solving design rows on three threads keeps every output and the first error in row order.
+///
+/// Regression: a parallel row loop that stores rows out of order, loses a rejection, or reports
+/// the error of a later row than the serial loop does.
+#[test]
+fn row_threads_keep_every_output_and_the_first_row_error() {
+    let serial = TrussEvaluationOptions {
+        keep_diagnostics: true,
+        ..Default::default()
+    };
+    let threads = TrussEvaluationOptions {
+        keep_diagnostics: true,
+        workers: WorkerCount::new(3).unwrap(),
+    };
+    // 520 rows of two elements exceed the serial minimum of 1024 element rows.
+    // Every seventh row has a wall thicker than its radius.
+    let definition = two_bar_definition(-10.0).unwrap();
+    let mut tubes = Array2::from_shape_fn((520, 10), |(sample, column)| match column % 5 {
+        0 => 0.05 + 0.001 * sample as f64,
+        1 => 0.01,
+        2 => 200.0 + sample as f64,
+        3 => 7.8,
+        _ => 250.0,
+    });
+    for sample in (0..520).step_by(7) {
+        tubes[[sample, 1]] = 0.2;
+    }
+    let expected =
+        evaluate_truss_bar_properties_with_options(tubes.view(), &definition, None, &serial)
+            .unwrap();
+    let actual =
+        evaluate_truss_bar_properties_with_options(tubes.view(), &definition, None, &threads)
+            .unwrap();
+    assert_same_batch(&expected, &actual);
+    // Row 35 has an unrepresentable mass; row 36 has an unrepresentable Euler load.
+    tubes
+        .row_mut(35)
+        .assign(&array![1.0, 1.0, 1.0, 1e308, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    tubes
+        .row_mut(36)
+        .assign(&array![1.0, 1.0, 1e308, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    let serial_error =
+        evaluate_truss_bar_properties_with_options(tubes.view(), &definition, None, &serial)
+            .unwrap_err();
+    assert!(serial_error.to_string().contains("mass"), "{serial_error}");
+    assert_eq!(
+        evaluate_truss_bar_properties_with_options(tubes.view(), &definition, None, &threads)
+            .unwrap_err(),
+        serial_error
+    );
+    // 1100 movable rows of one element; every fifth row collapses the bar to zero length.
+    let movable = axial_definition(true);
+    let mut properties = MovableNodeProperties::new(2.0, 100.0);
+    properties.density = Some(3.0.into());
+    properties.moments_of_inertia = Some(0.1.into());
+    let positions = Array2::from_shape_fn((1100, 1), |(sample, _)| {
+        if sample % 5 == 0 {
+            0.0
+        } else {
+            1.0 + 0.1 * sample as f64
+        }
+    });
+    let expected =
+        evaluate_movable_node_truss_with_options(positions.view(), &movable, &properties, &serial)
+            .unwrap();
+    let actual =
+        evaluate_movable_node_truss_with_options(positions.view(), &movable, &properties, &threads)
+            .unwrap();
+    assert_same_batch(&expected, &actual);
 }

@@ -520,7 +520,11 @@ impl SurrogateModel for BindingModel {
     }
     /// Forward an append update to the selected model, so a native family keeps its own update behavior.
     /// A Python callback model keeps the protocol default, which appends the rows and fits again.
-    fn update(&mut self, samples: ArrayView2<'_, f64>, measures: ArrayView2<'_, f64>) -> Result<()> {
+    fn update(
+        &mut self,
+        samples: ArrayView2<'_, f64>,
+        measures: ArrayView2<'_, f64>,
+    ) -> Result<()> {
         self.model_mut().update(samples, measures)
     }
     /// Forward a weighted append update to the selected model, as `update` does.

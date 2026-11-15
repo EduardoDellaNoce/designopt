@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
         &TrussEvaluationOptions {
             keep_diagnostics: true,
+            ..Default::default()
         },
     )?;
     for sample in 0..designs.nrows() {

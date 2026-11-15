@@ -51,7 +51,7 @@ mod function_evaluation;
 pub use classification_membership::{
     ClassificationEvaluationArrays, classification_membership_metrics,
 };
-pub use function_evaluation::{SampleEvaluationMode, evaluate_samples};
+pub use function_evaluation::{SampleEvaluationMode, evaluate_samples, evaluate_samples_per_row};
 mod derivative_reuse;
 pub use derivative_reuse::gradient_from_function_values;
 mod differentiation;
@@ -69,6 +69,7 @@ pub use differentiation::{
 };
 pub use distance::{
     DistanceMetric, PreparedDistanceMetric, StatisticalDistance, pairwise_distances,
+    pairwise_distances_with_workers,
 };
 mod geometry;
 mod grid;

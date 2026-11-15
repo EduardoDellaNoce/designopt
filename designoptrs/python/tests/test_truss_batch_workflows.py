@@ -148,3 +148,26 @@ class TrussBatchBehavior(unittest.TestCase):
             density=2.0, moments_of_inertia=0.0001)
         self.assertEqual(extended["performance"].shape, (1, 6))
         self.assertIsNone(extended["diagnostics"])
+
+    def test_row_threads_return_the_serial_batch_and_reject_zero_workers(self) -> None:
+        """Three native row threads give the serial measures, deficits, and rejections; zero workers raise.
+
+        Regression: a dropped workers keyword, or a threaded batch that differs from the serial batch.
+        """
+        definition = two_bar_definition(-1.0)
+        rows = 600
+        block = np.column_stack([0.05 + 0.0001 * np.arange(rows), np.full(rows, 0.01), np.full(rows, 100.0)])
+        designs = np.hstack([block, block])
+        designs[::7, 1] = 0.2
+        serial = evaluate_truss_bar_properties_fixed_material(designs, definition, 2.0, 10.0,
+            keep_diagnostics=True)
+        threaded = evaluate_truss_bar_properties_fixed_material(designs, definition, 2.0, 10.0,
+            keep_diagnostics=True, workers=3)
+        np.testing.assert_array_equal(serial["performance"], threaded["performance"])
+        np.testing.assert_array_equal(serial["physical_feasibility"], threaded["physical_feasibility"])
+        serial_diagnostics = serial["diagnostics"]
+        threaded_diagnostics = threaded["diagnostics"]
+        assert serial_diagnostics is not None and threaded_diagnostics is not None
+        self.assertEqual(serial_diagnostics["rejection_reasons"], threaded_diagnostics["rejection_reasons"])
+        with self.assertRaises(ValueError):
+            evaluate_movable_node_truss(np.empty((0, 0)), definition, 1.0, 1.0, workers=0)

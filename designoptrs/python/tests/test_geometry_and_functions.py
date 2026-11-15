@@ -30,6 +30,20 @@ class NativeGeometryAndFunctionsBehavior(unittest.TestCase):
         with self.assertRaises(ValueError):
             pairwise_distances([[0.0, 0.0]], [[1.0, 1.0]], metric="mahalanobis", inverse_covariance=[[1.0, 0.0], [0.0, 0.0]])
 
+    def test_pairwise_distance_threads_keep_every_value(self) -> None:
+        """Three native threads give the serial distances bit for bit; zero workers raise ValueError.
+
+        Regression: a dropped workers keyword, or threaded row blocks written into the wrong rows.
+        """
+        generator = np.random.default_rng(3)
+        first = generator.uniform(-1.0, 1.0, (600, 6))
+        second = generator.uniform(-1.0, 1.0, (300, 6))
+        for metric in ("euclidean", "cityblock", "cosine"):
+            serial = pairwise_distances(first, second, metric=metric)
+            np.testing.assert_array_equal(pairwise_distances(first, second, metric=metric, workers=3), serial)
+        with self.assertRaises(ValueError):
+            pairwise_distances(first, second, workers=0)
+
     def test_functional_nodes_use_native_interpolation_and_explicit_extrapolation(self) -> None:
         """Fixed support removes matching free coordinates and all-fixed variables consume no scalar input."""
         variable = FunctionalVariable([0.0, 0.5, 1.0], fixed_locations=[0.5], fixed_values=[2.0])

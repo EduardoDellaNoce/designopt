@@ -296,6 +296,7 @@ Minkowski requires `power`; standardized Euclidean requires positive `variance`;
 Minkowski power must be positive and finite. Powers below one do not satisfy the triangle inequality.
 Supplied scale parameters stay fixed. The wrapper estimates no pooled statistics and substitutes no pseudoinverse.
 Cosine distance rejects zero vectors. Correlation distance rejects constant vectors.
+`workers` (default 1) fills blocks of output rows on native threads; the distances do not depend on it.
 
 `InterpolationCurve(locations, values, method="pchip", extrapolate=True)` owns finite scalar support data.
 PCHIP means piecewise cubic Hermite interpolating polynomial. Its native slope rules preserve shape on monotone intervals.

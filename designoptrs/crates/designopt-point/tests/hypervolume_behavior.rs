@@ -7,6 +7,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{DesignBox, Result};
 use designopt_point::OptimizationStatus;
 use designopt_point::constrained::{
@@ -147,6 +148,7 @@ fn invalid_hypervolume_inputs_raise_errors() {
 fn dominated_row_filter_keeps_the_measure() {
     let filter = HypervolumeOptions {
         remove_dominated_rows: true,
+        ..Default::default()
     };
     let front = array![[1.0, 3.0], [2.0, 2.0], [3.0, 1.0], [2.5, 2.5], [2.0, 2.0]];
     let reference = array![4.0, 4.0];
@@ -163,6 +165,55 @@ fn dominated_row_filter_keeps_the_measure() {
     assert_eq!(
         pareto_hypervolume_with_options(tiny.view(), origin.view(), &filter).unwrap(),
         Some(1.0)
+    );
+}
+
+/// Top-level slices on three threads give the same value, bit for bit, and the same unavailable
+/// signal as the serial slicing, for four and five objectives.
+/// It protects against slice volumes added out of order or a lost unavailable slice.
+#[test]
+fn threaded_slices_keep_the_value_and_the_unavailable_signal() {
+    let threads = HypervolumeOptions {
+        workers: WorkerCount::new(3).unwrap(),
+        ..Default::default()
+    };
+    let mut rng = ChaCha8Rng::seed_from_u64(5);
+    // Both fronts exceed the serial minimum of 2^20 estimated row visits.
+    for (rows, objectives) in [(200, 4), (72, 5)] {
+        let front = Array2::from_shape_fn((rows, objectives), |_| rng.random_range(0.0..1.0));
+        let reference = Array1::from_elem(objectives, 1.5);
+        let serial = pareto_hypervolume(front.view(), reference.view()).unwrap();
+        assert!(serial.is_some_and(|value| value > 0.0));
+        assert_eq!(
+            pareto_hypervolume_with_options(front.view(), reference.view(), &threads).unwrap(),
+            serial,
+            "{objectives} objectives"
+        );
+    }
+    // Thin boxes make the cross-section of the last slice below 1e-3. Its thickness 3e-308 then
+    // gives a slice product below the normal range, so the measure is unavailable.
+    let mut distances = Array2::from_shape_fn((190, 4), |(_, column)| {
+        if column == 3 {
+            rng.random_range(0.5..1.5)
+        } else {
+            rng.random_range(0.001..0.01)
+        }
+    });
+    for column in 0..3 {
+        distances[[column, column]] = 1.5;
+    }
+    distances
+        .row_mut(189)
+        .assign(&array![0.01, 0.01, 0.01, 3e-308]);
+    let front = -distances;
+    let origin = Array1::zeros(4);
+    assert_eq!(
+        pareto_hypervolume(front.view(), origin.view()).unwrap(),
+        None
+    );
+    assert_eq!(
+        pareto_hypervolume_with_options(front.view(), origin.view(), &threads).unwrap(),
+        None
     );
 }
 

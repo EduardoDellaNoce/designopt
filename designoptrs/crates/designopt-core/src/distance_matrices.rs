@@ -9,7 +9,8 @@
 
 use ndarray::{Array2, ArrayView2};
 
-use super::{CosineRows, DistanceMetric, PreparedDistanceMetric};
+use super::{CosineRows, DistanceMetric, PreparedDistanceMetric, fill_row_blocks};
+use crate::parallel::WorkerCount;
 use crate::{DesignOptError, Result};
 
 #[cfg(test)]
@@ -53,10 +54,12 @@ impl FastDistanceMatrix {
 /// Empty and zero-width inputs use the existing caller, which retains signed zeros and angular error rules.
 /// Angular row errors remain deferred to their first row-major pair. Other eligible kernels cannot fail numerically.
 /// Angular and Mahalanobis memory grow with input coordinates. Mahalanobis also stores `dimension^2` factor coefficients.
+/// `workers` fills blocks of output rows on several threads. Every value keeps its bits.
 pub(super) fn try_fast_matrix(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
+    workers: WorkerCount,
 ) -> Option<Result<FastDistanceMatrix>> {
     if !matches!(
         metric.metric,
@@ -96,12 +99,12 @@ pub(super) fn try_fast_matrix(
                 RowReduction::MaximumAbsolute
             };
             Some(Ok(FastDistanceMatrix {
-                values: tiled_row_distances(first, second, kind),
+                values: tiled_row_distances(first, second, kind, workers),
                 roundoff: MatrixRoundoff::Exact,
             }))
         }
         DistanceMetric::Cosine | DistanceMetric::Correlation => {
-            Some(angular_matrix(first, second, metric))
+            Some(angular_matrix(first, second, metric, workers))
         }
         DistanceMetric::Mahalanobis { .. } => {
             let factor = metric.transform.as_ref()?;
@@ -109,7 +112,7 @@ pub(super) fn try_fast_matrix(
                 return None;
             }
             Some(Ok(FastDistanceMatrix {
-                values: difference_first_mahalanobis(first, second, factor),
+                values: difference_first_mahalanobis(first, second, factor, workers),
                 roundoff: MatrixRoundoff::GuardedNorm {
                     relative: 1024.0 * f64::EPSILON * (metric.dimension + 1) as f64,
                 },
@@ -127,15 +130,19 @@ pub(super) fn try_fast_matrix(
 /// Representable norms must return finite nonnegative values, and hypot of two zeros must return positive zero.
 /// These are explicit library assumptions, not a universal Rust guarantee.
 /// Unsafe transformed magnitudes retain the original hypot reduction. Exact zeros and numerical errors stay unchanged.
+/// `workers` fills blocks of output rows on several threads. Every value keeps its bits.
 pub(super) fn try_fast_distances(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
+    workers: WorkerCount,
 ) -> Option<Result<Array2<f64>>> {
-    Some(try_fast_matrix(first, second, metric)?.map(|matrix| {
-        debug_assert!(matrix.absolute_error(0, 0).is_finite());
-        matrix.values
-    }))
+    Some(
+        try_fast_matrix(first, second, metric, workers)?.map(|matrix| {
+            debug_assert!(matrix.absolute_error(0, 0).is_finite());
+            matrix.values
+        }),
+    )
 }
 
 /// Check a sufficient domain for normal finite differences and products across every input pair.
@@ -179,10 +186,13 @@ enum RowReduction {
 /// Absolute zero is positive zero. Equal operands therefore have identical bits, so retaining the old accumulator is exact.
 /// This avoids the extra NaN handling of a general floating-point maximum. The existing input domain excludes NaNs.
 /// Packing duplicates at most three padding rows and uses `4 * ceil(second_rows/4) * dimension` doubles.
+/// Each output row reads only its own first row and the shared packed second rows, so `workers`
+/// can fill blocks of output rows on several threads.
 fn tiled_row_distances(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     kind: RowReduction,
+    workers: WorkerCount,
 ) -> Array2<f64> {
     let width = first.ncols();
     let first_values = first.as_slice().expect("certified contiguous first rows");
@@ -195,51 +205,72 @@ fn tiled_row_distances(
         }
     }
     let mut output = Array2::zeros((first.nrows(), second.nrows()));
-    for (point, output_row) in first_values.chunks_exact(width).zip(
-        output
-            .as_slice_mut()
-            .expect("contiguous output")
-            .chunks_exact_mut(second.nrows()),
-    ) {
-        for (tile, values) in packed.chunks_exact(width).zip(output_row.chunks_mut(4)) {
-            let mut sums = [0.0_f64; 4];
-            // Dispatch once per tile. Each inner loop exposes four independent equal-order reductions.
-            match kind {
-                RowReduction::SumAbsolute => {
-                    for (a, b) in point.iter().zip(tile) {
-                        sums[0] += (a - b[0]).abs();
-                        sums[1] += (a - b[1]).abs();
-                        sums[2] += (a - b[2]).abs();
-                        sums[3] += (a - b[3]).abs();
-                    }
+    let columns = second.nrows();
+    let fill_rows = |rows: std::ops::Range<usize>, block: &mut [f64]| {
+        let points = &first_values[rows.start * width..rows.end * width];
+        for (point, output_row) in points
+            .chunks_exact(width)
+            .zip(block.chunks_exact_mut(columns))
+        {
+            tiled_row(point, &packed, width, kind, output_row);
+        }
+    };
+    fill_row_blocks(
+        workers,
+        first.nrows(),
+        width,
+        output.as_slice_mut().expect("contiguous output"),
+        fill_rows,
+    );
+    output
+}
+
+/// Fill one output row of `tiled_row_distances` from one first row and the packed second rows.
+#[inline]
+fn tiled_row(
+    point: &[f64],
+    packed: &[[f64; 4]],
+    width: usize,
+    kind: RowReduction,
+    output_row: &mut [f64],
+) {
+    for (tile, values) in packed.chunks_exact(width).zip(output_row.chunks_mut(4)) {
+        let mut sums = [0.0_f64; 4];
+        // Dispatch once per tile. Each inner loop exposes four independent equal-order reductions.
+        match kind {
+            RowReduction::SumAbsolute => {
+                for (a, b) in point.iter().zip(tile) {
+                    sums[0] += (a - b[0]).abs();
+                    sums[1] += (a - b[1]).abs();
+                    sums[2] += (a - b[2]).abs();
+                    sums[3] += (a - b[3]).abs();
                 }
-                RowReduction::MaximumAbsolute => {
-                    for (a, b) in point.iter().zip(tile) {
-                        let differences = [
-                            (a - b[0]).abs(),
-                            (a - b[1]).abs(),
-                            (a - b[2]).abs(),
-                            (a - b[3]).abs(),
-                        ];
-                        if differences[0] > sums[0] {
-                            sums[0] = differences[0];
-                        }
-                        if differences[1] > sums[1] {
-                            sums[1] = differences[1];
-                        }
-                        if differences[2] > sums[2] {
-                            sums[2] = differences[2];
-                        }
-                        if differences[3] > sums[3] {
-                            sums[3] = differences[3];
-                        }
+            }
+            RowReduction::MaximumAbsolute => {
+                for (a, b) in point.iter().zip(tile) {
+                    let differences = [
+                        (a - b[0]).abs(),
+                        (a - b[1]).abs(),
+                        (a - b[2]).abs(),
+                        (a - b[3]).abs(),
+                    ];
+                    if differences[0] > sums[0] {
+                        sums[0] = differences[0];
+                    }
+                    if differences[1] > sums[1] {
+                        sums[1] = differences[1];
+                    }
+                    if differences[2] > sums[2] {
+                        sums[2] = differences[2];
+                    }
+                    if differences[3] > sums[3] {
+                        sums[3] = differences[3];
                     }
                 }
             }
-            values.copy_from_slice(&sums[..values.len()]);
         }
+        values.copy_from_slice(&sums[..values.len()]);
     }
-    output
 }
 
 /// Find the first row-major angular pair with deferred scalar domain flags.
@@ -263,10 +294,13 @@ fn first_angular_failure(first: &CosineRows, second: &CosineRows) -> Option<(usi
 /// Scaling, means, norms, dot coordinate order, division order, and clamping retain the scalar arithmetic.
 /// Pair lanes expose independent arithmetic to automatic vectorization without changing any pair's addition order.
 /// Storage includes the scaled input caches and one packed copy of the second scaled input.
+/// Each output row reads only its own cached first row and the shared packed second rows, so
+/// `workers` can fill blocks of output rows on several threads.
 fn angular_matrix(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
+    workers: WorkerCount,
 ) -> Result<FastDistanceMatrix> {
     let centered = matches!(metric.metric, DistanceMetric::Correlation);
     let first_rows = CosineRows::new(first, centered);
@@ -293,42 +327,68 @@ fn angular_matrix(
         }
     }
     let mut values = Array2::zeros((first.nrows(), second.nrows()));
-    for (row, (point, output)) in first_rows
+    let columns = second.nrows();
+    let coordinates = first_rows
         .coordinates
         .as_slice()
-        .expect("contiguous scaled rows")
-        .chunks_exact(width)
-        .zip(
-            values
-                .as_slice_mut()
-                .expect("contiguous output")
-                .chunks_exact_mut(second.nrows()),
-        )
-        .enumerate()
-    {
-        for (tile_index, (tile, output)) in packed
-            .chunks_exact(width)
-            .zip(output.chunks_mut(4))
-            .enumerate()
-        {
-            let mut products = [0.0; 4];
-            for (a, b) in point.iter().zip(tile) {
-                products[0] += a * b[0];
-                products[1] += a * b[1];
-                products[2] += a * b[2];
-                products[3] += a * b[3];
-            }
-            for (lane, value) in output.iter_mut().enumerate() {
-                let cosine = (products[lane] / first_rows.norms[row])
-                    / second_rows.norms[4 * tile_index + lane];
-                *value = 1.0 - cosine.clamp(-1.0, 1.0);
-            }
+        .expect("contiguous scaled rows");
+    let fill_rows = |rows: std::ops::Range<usize>, block: &mut [f64]| {
+        let points = &coordinates[rows.start * width..rows.end * width];
+        for (row, (point, output)) in rows.zip(
+            points
+                .chunks_exact(width)
+                .zip(block.chunks_exact_mut(columns)),
+        ) {
+            angular_row(
+                point,
+                first_rows.norms[row],
+                &second_rows.norms,
+                &packed,
+                width,
+                output,
+            );
         }
-    }
+    };
+    fill_row_blocks(
+        workers,
+        first.nrows(),
+        width,
+        values.as_slice_mut().expect("contiguous output"),
+        fill_rows,
+    );
     Ok(FastDistanceMatrix {
         values,
         roundoff: MatrixRoundoff::Exact,
     })
+}
+
+/// Fill one output row of `angular_matrix` from one scaled first row and its norm.
+#[inline]
+fn angular_row(
+    point: &[f64],
+    norm: f64,
+    second_norms: &[f64],
+    packed: &[[f64; 4]],
+    width: usize,
+    output: &mut [f64],
+) {
+    for (tile_index, (tile, output)) in packed
+        .chunks_exact(width)
+        .zip(output.chunks_mut(4))
+        .enumerate()
+    {
+        let mut products = [0.0; 4];
+        for (a, b) in point.iter().zip(tile) {
+            products[0] += a * b[0];
+            products[1] += a * b[1];
+            products[2] += a * b[2];
+            products[3] += a * b[3];
+        }
+        for (lane, value) in output.iter_mut().enumerate() {
+            let cosine = (products[lane] / norm) / second_norms[4 * tile_index + lane];
+            *value = 1.0 - cosine.clamp(-1.0, 1.0);
+        }
+    }
 }
 
 /// Calculate four independent Mahalanobis pairs from their original difference-first transformed vectors.
@@ -350,13 +410,15 @@ fn angular_matrix(
 /// The library assumptions also require positive-zero output for hypot of two zeros. Rust supplies no universal precision guarantee.
 /// Extra memory is `dimension^2` coefficients, `dimension` starts, two four-lane row buffers, and packed second rows.
 /// Packing uses `4 * ceil(second_rows/4) * dimension` doubles. No allocation occurs inside a pair or tile loop.
+/// Each output row reads only its own first row and the shared coefficients and packed rows, so
+/// `workers` can fill blocks of output rows on several threads. Each block has its own two
+/// four-lane row buffers.
 fn difference_first_mahalanobis(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     factor: &Array2<f64>,
+    workers: WorkerCount,
 ) -> Array2<f64> {
-    const MINIMUM: f64 = f64::from_bits(573_u64 << 52);
-    const MAXIMUM: f64 = f64::from_bits(1473_u64 << 52);
     let width = first.ncols();
     let coefficients: Vec<f64> = (0..width)
         .flat_map(|column| (0..width).map(move |row| factor[(row, column)]))
@@ -382,66 +444,99 @@ fn difference_first_mahalanobis(
             lanes[row & 3] = *coordinate;
         }
     }
-    let mut differences = vec![[0.0_f64; 4]; width];
-    let mut transformed = vec![[0.0_f64; 4]; width];
     let mut output = Array2::zeros((first.nrows(), second.nrows()));
-    for (point, values) in first
-        .as_slice()
-        .expect("contiguous first rows")
-        .chunks_exact(width)
-        .zip(
-            output
-                .as_slice_mut()
-                .expect("contiguous output")
-                .chunks_exact_mut(second.nrows()),
-        )
-    {
-        for (tile, values) in packed.chunks_exact(width).zip(values.chunks_mut(4)) {
-            for ((difference, a), b) in differences.iter_mut().zip(point).zip(tile) {
-                difference[0] = a - b[0];
-                difference[1] = a - b[1];
-                difference[2] = a - b[2];
-                difference[3] = a - b[3];
-            }
-            let mut ordinary = [true; 4];
-            let mut partial = [[0.0_f64; 4]; 4];
-            for (column, ((coefficient, start), coordinate)) in coefficients
-                .chunks_exact(width)
-                .zip(&starts)
-                .zip(&mut transformed)
-                .enumerate()
+    let columns = second.nrows();
+    let first_values = first.as_slice().expect("contiguous first rows");
+    let fill_rows = |rows: std::ops::Range<usize>, block: &mut [f64]| {
+        let mut differences = vec![[0.0_f64; 4]; width];
+        let mut transformed = vec![[0.0_f64; 4]; width];
+        let points = &first_values[rows.start * width..rows.end * width];
+        for (point, values) in points
+            .chunks_exact(width)
+            .zip(block.chunks_exact_mut(columns))
+        {
+            mahalanobis_row(
+                point,
+                &coefficients,
+                &starts,
+                &packed,
+                &mut differences,
+                &mut transformed,
+                values,
+            );
+        }
+    };
+    fill_row_blocks(
+        workers,
+        first.nrows(),
+        width,
+        output.as_slice_mut().expect("contiguous output"),
+        fill_rows,
+    );
+    output
+}
+
+/// Fill one output row of `difference_first_mahalanobis` from one first row.
+///
+/// Inputs: the first row, the transposed factor columns and their first nonzero rows, the packed
+/// second rows, and two four-lane row buffers of the factor width. Output: the row's distances.
+#[inline]
+fn mahalanobis_row(
+    point: &[f64],
+    coefficients: &[f64],
+    starts: &[usize],
+    packed: &[[f64; 4]],
+    differences: &mut [[f64; 4]],
+    transformed: &mut [[f64; 4]],
+    values: &mut [f64],
+) {
+    const MINIMUM: f64 = f64::from_bits(573_u64 << 52);
+    const MAXIMUM: f64 = f64::from_bits(1473_u64 << 52);
+    let width = point.len();
+    for (tile, values) in packed.chunks_exact(width).zip(values.chunks_mut(4)) {
+        for ((difference, a), b) in differences.iter_mut().zip(point).zip(tile) {
+            difference[0] = a - b[0];
+            difference[1] = a - b[1];
+            difference[2] = a - b[2];
+            difference[3] = a - b[3];
+        }
+        let mut ordinary = [true; 4];
+        let mut partial = [[0.0_f64; 4]; 4];
+        for (column, ((coefficient, start), coordinate)) in coefficients
+            .chunks_exact(width)
+            .zip(starts)
+            .zip(transformed.iter_mut())
+            .enumerate()
+        {
+            let mut sum = [0.0_f64; 4];
+            for (coefficient, difference) in
+                coefficient[*start..].iter().zip(&differences[*start..])
             {
-                let mut sum = [0.0_f64; 4];
-                for (coefficient, difference) in
-                    coefficient[*start..].iter().zip(&differences[*start..])
-                {
-                    // Each lane keeps the baseline product and addition sequence for this column.
-                    sum[0] += coefficient * difference[0];
-                    sum[1] += coefficient * difference[1];
-                    sum[2] += coefficient * difference[2];
-                    sum[3] += coefficient * difference[3];
-                }
-                *coordinate = sum;
-                for (lane, component) in sum.iter().enumerate() {
-                    let magnitude = component.abs();
-                    if magnitude == 0.0 || (MINIMUM..=MAXIMUM).contains(&magnitude) {
-                        partial[column & 3][lane] += magnitude * magnitude;
-                    } else {
-                        ordinary[lane] = false;
-                    }
-                }
+                // Each lane keeps the baseline product and addition sequence for this column.
+                sum[0] += coefficient * difference[0];
+                sum[1] += coefficient * difference[1];
+                sum[2] += coefficient * difference[2];
+                sum[3] += coefficient * difference[3];
             }
-            for (lane, value) in values.iter_mut().enumerate() {
-                *value = if ordinary[lane] {
-                    (((partial[0][lane] + partial[1][lane]) + partial[2][lane]) + partial[3][lane])
-                        .sqrt()
+            *coordinate = sum;
+            for (lane, component) in sum.iter().enumerate() {
+                let magnitude = component.abs();
+                if magnitude == 0.0 || (MINIMUM..=MAXIMUM).contains(&magnitude) {
+                    partial[column & 3][lane] += magnitude * magnitude;
                 } else {
-                    transformed
-                        .iter()
-                        .fold(0.0_f64, |norm, coordinate| norm.hypot(coordinate[lane]))
-                };
+                    ordinary[lane] = false;
+                }
             }
         }
+        for (lane, value) in values.iter_mut().enumerate() {
+            *value = if ordinary[lane] {
+                (((partial[0][lane] + partial[1][lane]) + partial[2][lane]) + partial[3][lane])
+                    .sqrt()
+            } else {
+                transformed
+                    .iter()
+                    .fold(0.0_f64, |norm, coordinate| norm.hypot(coordinate[lane]))
+            };
+        }
     }
-    output
 }

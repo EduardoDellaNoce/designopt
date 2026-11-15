@@ -3,7 +3,7 @@
 use super::{RealArray1, RealArray2, native_error};
 use designopt_core::{
     ContinuousVariableMapping, DistanceMetric, Ellipsoid, FunctionalVariable, InterpolationCurve,
-    InterpolationMethod, PreparedDistanceMetric, pairwise_distances,
+    InterpolationMethod, PreparedDistanceMetric, pairwise_distances_with_workers,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
@@ -225,7 +225,9 @@ impl PyEllipsoid {
 /// Coordinate widths must match. Supplied variance/inverse covariance remains fixed.
 /// Cosine zero vectors and correlation constant vectors are undefined and raise errors.
 /// Singular covariance is rejected; no estimated statistics or pseudoinverse is substituted.
-#[pyfunction(name="pairwise_distances", signature=(first, second, *, metric="euclidean", power=None, variance=None, inverse_covariance=None))]
+/// `workers` is the number of threads that fill blocks of output rows (default 1, the serial fill).
+/// The distances do not depend on it. Zero raises ValueError.
+#[pyfunction(name="pairwise_distances", signature=(first, second, *, metric="euclidean", power=None, variance=None, inverse_covariance=None, workers=1))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python selects a metric and its independent native parameter family explicitly."
@@ -238,7 +240,9 @@ fn py_pairwise_distances<'py>(
     #[pyo3(from_py_with = super::scalars::checked_extract)] power: Option<f64>,
     variance: Option<RealArray1>,
     inverse_covariance: Option<RealArray2>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] workers: usize,
 ) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let workers = super::distance::worker_count(workers)?;
     if (power.is_some() && metric != "minkowski")
         || (variance.is_some() && metric != "seuclidean")
         || (inverse_covariance.is_some() && metric != "mahalanobis")
@@ -271,7 +275,7 @@ fn py_pairwise_distances<'py>(
     };
     let prepared = PreparedDistanceMetric::new(metric, first.0.ncols()).map_err(native_error)?;
     Ok(
-        pairwise_distances(first.as_array(), second.as_array(), &prepared)
+        pairwise_distances_with_workers(first.as_array(), second.as_array(), &prepared, workers)
             .map_err(native_error)?
             .into_pyarray(py),
     )

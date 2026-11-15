@@ -3,9 +3,13 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
+
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 use serde::{Deserialize, Serialize};
 
+use crate::parallel::{WorkerCount, try_map_ordered};
 use crate::{DesignOptError, Result};
 
 #[path = "distance_statistics.rs"]
@@ -331,12 +335,36 @@ impl DistanceWorkspace {
 /// This assumes each library hypot has relative error at most `256 * EPS`, finite nonnegative representable norms, and positive-zero zero norms.
 /// These are explicit library assumptions, not a universal Rust precision guarantee.
 /// See the private matrix module for numerical bounds and temporary storage costs.
+/// `pairwise_distances_with_workers` gives the same matrix, with the rows filled on several threads.
 pub fn pairwise_distances(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
 ) -> Result<Array2<f64>> {
-    if let Some(result) = matrices::try_fast_distances(first, second, metric) {
+    pairwise_distances_with_workers(first, second, metric, WorkerCount::ONE)
+}
+
+/// Return the pairwise distances of `pairwise_distances`, with the output rows filled on up to
+/// `workers` threads.
+///
+/// Inputs, output, numerical domains, and errors are those of `pairwise_distances`.
+/// `WorkerCount::ONE` gives the serial fill on the calling thread.
+///
+/// Behavior: the output rows are cut into contiguous blocks of whole rows. Each block fills its
+/// rows with the kernel that `pairwise_distances` selects. An output with too little work for a
+/// thread start, about `2^18` coordinate operations per block, stays serial.
+///
+/// Theory: an output row depends only on its own first-input row and on read-only data that all
+/// rows share, such as packed second rows. Each pair keeps its arithmetic order, so every value
+/// keeps its bits for any worker count. A failing kernel returns the error of the first failing
+/// pair in row-major order, which is the error of the serial fill.
+pub fn pairwise_distances_with_workers(
+    first: ArrayView2<'_, f64>,
+    second: ArrayView2<'_, f64>,
+    metric: &PreparedDistanceMetric,
+    workers: WorkerCount,
+) -> Result<Array2<f64>> {
+    if let Some(result) = matrices::try_fast_distances(first, second, metric, workers) {
         return result;
     }
     if metric.dimension > 1024
@@ -347,7 +375,7 @@ pub fn pairwise_distances(
                 | DistanceMetric::StandardizedEuclidean { .. }
         )
     {
-        return pairwise_distances_stable(first, second, metric);
+        return pairwise_distances_stable(first, second, metric, workers);
     }
     if first.ncols() != metric.dimension
         || second.ncols() != metric.dimension
@@ -364,18 +392,149 @@ pub fn pairwise_distances(
     if distances.is_empty() || metric.dimension == 0 {
         return Ok(distances);
     }
-    let mut workspace = DistanceWorkspace::new(metric);
+    let output = distances
+        .as_slice_mut()
+        .expect("pairwise output is contiguous");
     if first.is_standard_layout()
         && second.is_standard_layout()
         && whole_input_norm_domain(first, second, metric)
     {
-        fill_domain_norms(first, second, metric, &mut distances);
+        fill_row_blocks(
+            workers,
+            first.nrows(),
+            metric.dimension,
+            output,
+            |rows, values| {
+                fill_domain_norms(
+                    first.slice_axis(Axis(0), Slice::from(rows)),
+                    second,
+                    metric,
+                    values,
+                );
+            },
+        );
         return Ok(distances);
     }
-    for ((row, column), value) in distances.indexed_iter_mut() {
-        *value = guarded_norm_distance(first.row(row), second.row(column), metric, &mut workspace)?;
-    }
+    try_fill_row_blocks(
+        workers,
+        first.nrows(),
+        metric.dimension,
+        output,
+        |rows, values| {
+            fill_guarded_norms(
+                first.slice_axis(Axis(0), Slice::from(rows)),
+                second,
+                metric,
+                values,
+            )
+        },
+    )?;
     Ok(distances)
+}
+
+/// Smallest number of coordinate operations, pairs times dimension, in one block of output rows.
+///
+/// About `2^18` operations of the fast kernels take some tenths of a millisecond, about the cost of
+/// the thread starts on a busy computer. The value changes only the run time, never a result.
+const MINIMUM_BLOCK_WORK: usize = 1 << 18;
+
+/// Fill a row-major pairwise output in blocks of whole rows, on up to `workers` threads.
+///
+/// Inputs: `workers`, the largest number of threads; `rows`, the number of output rows;
+/// `dimension`, the coordinates per pair, which sizes the blocks; `output`, the row-major output;
+/// and `fill`, which fills the output rows of one row range, given as their slice of `output`.
+/// See `try_fill_row_blocks` for the blocks and the theory.
+fn fill_row_blocks<F>(
+    workers: WorkerCount,
+    rows: usize,
+    dimension: usize,
+    output: &mut [f64],
+    fill: F,
+) where
+    F: Fn(Range<usize>, &mut [f64]) + Sync,
+{
+    let filled = try_fill_row_blocks(workers, rows, dimension, output, |range, values| {
+        fill(range, values);
+        Ok::<(), std::convert::Infallible>(())
+    });
+    match filled {
+        Ok(()) => {}
+        Err(never) => match never {},
+    }
+}
+
+/// Fill a row-major pairwise output in blocks of whole rows and return the first row-major error.
+///
+/// Inputs: as for `fill_row_blocks`; here `fill` fills its rows in row-major order and returns
+/// its first error. Output: `Ok(())`, or the error of the lowest failing block.
+///
+/// Behavior: with one worker, or when one block would hold all rows, `fill` receives all rows on
+/// the calling thread. Otherwise the rows form contiguous blocks with at least
+/// `MINIMUM_BLOCK_WORK` coordinate operations each, about four blocks per thread, so that
+/// threads that finish early take more blocks. Each block owns its output rows; the mutex only
+/// hands that exclusive borrow to the worker that takes the block.
+///
+/// Theory: a block reads only shared read-only data and writes only its own rows, so the blocks
+/// are independent. A serial fill stops at the first row-major error. That error lies in the
+/// lowest failing block and is the first error of that block, so the returned error is the
+/// serial one.
+fn try_fill_row_blocks<E, F>(
+    workers: WorkerCount,
+    rows: usize,
+    dimension: usize,
+    output: &mut [f64],
+    fill: F,
+) -> std::result::Result<(), E>
+where
+    E: Send,
+    F: Fn(Range<usize>, &mut [f64]) -> std::result::Result<(), E> + Sync,
+{
+    if workers.is_serial() || output.is_empty() {
+        return fill(0..rows, output);
+    }
+    let columns = output.len() / rows;
+    let minimum_rows = MINIMUM_BLOCK_WORK.div_ceil(columns * dimension.max(1));
+    let block_rows = rows.div_ceil(4 * workers.get()).max(minimum_rows);
+    if block_rows >= rows {
+        return fill(0..rows, output);
+    }
+    let blocks: Vec<(Range<usize>, Mutex<&mut [f64]>)> = output
+        .chunks_mut(block_rows * columns)
+        .enumerate()
+        .map(|(block, values)| {
+            let start = block * block_rows;
+            (start..start + values.len() / columns, Mutex::new(values))
+        })
+        .collect();
+    try_map_ordered(workers, &blocks, |_, (range, values)| {
+        let mut values = values.lock().unwrap_or_else(PoisonError::into_inner);
+        fill(range.clone(), &mut values)
+    })?;
+    Ok(())
+}
+
+/// Fill the output rows of `first` with guarded norm distances to every row of `second`.
+///
+/// Inputs: finite rows of the metric's width, an Euclidean-family metric, and the row-major
+/// output rows of `first`. Output: `Ok(())`, or the first row-major pair error.
+/// Each pair uses `guarded_norm_distance`; one workspace serves all pairs of the block.
+fn fill_guarded_norms(
+    first: ArrayView2<'_, f64>,
+    second: ArrayView2<'_, f64>,
+    metric: &PreparedDistanceMetric,
+    output: &mut [f64],
+) -> Result<()> {
+    let mut workspace = DistanceWorkspace::new(metric);
+    for (point, output_row) in first
+        .rows()
+        .into_iter()
+        .zip(output.chunks_exact_mut(second.nrows()))
+    {
+        for (other, value) in second.rows().into_iter().zip(output_row) {
+            *value = guarded_norm_distance(point, other, metric, &mut workspace)?;
+        }
+    }
+    Ok(())
 }
 
 /// Check a sufficient input domain for finite, normal sum-of-squares arithmetic without pairwise guards.
@@ -406,7 +565,7 @@ fn whole_input_norm_domain(
         })
 }
 
-/// Fill a nonempty standard-layout output for contiguous inputs in the certified whole-input norm domain.
+/// Fill the nonempty row-major output rows of `first` for contiguous inputs in the certified whole-input norm domain.
 /// Input width is positive and matches the metric. Return no error because all arithmetic is representable.
 /// Preserve subtraction before division, four coordinate-modulo-four sums, and row-major pair order.
 /// These operations equal the guarded sum path. Exact zero distances retain positive-zero bits.
@@ -414,14 +573,11 @@ fn fill_domain_norms(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
-    distances: &mut Array2<f64>,
+    output: &mut [f64],
 ) {
     let width = metric.dimension;
     let first_values = first.as_slice().expect("domain input is contiguous");
     let second_values = second.as_slice().expect("domain input is contiguous");
-    let output = distances
-        .as_slice_mut()
-        .expect("pairwise output is contiguous");
     let squared = matches!(metric.metric, DistanceMetric::SquaredEuclidean);
     if let Some(scales) = &metric.standard_deviations {
         let scales = scales.as_slice().expect("domain scales are contiguous");
@@ -514,10 +670,12 @@ fn domain_standardized_sum(first: &[f64], second: &[f64], scales: &[f64]) -> f64
 /// Empty point groups preserve their declared dimensions. Metric statistics remain fixed throughout the calculation.
 /// Cosine and correlation cache scaled rows and norms, using additional linear input-sized storage.
 /// This cache uses `O((first_rows + second_rows) * dimension)` coordinates, besides the pairwise output.
+/// `workers` fills blocks of output rows on several threads; values and errors do not change.
 pub(super) fn pairwise_distances_stable(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
+    workers: WorkerCount,
 ) -> Result<Array2<f64>> {
     if first.ncols() != metric.dimension
         || second.ncols() != metric.dimension
@@ -543,6 +701,7 @@ pub(super) fn pairwise_distances_stable(
             second,
             matches!(metric.metric, DistanceMetric::Correlation),
             distances,
+            workers,
         );
     }
     if matches!(
@@ -551,13 +710,32 @@ pub(super) fn pairwise_distances_stable(
             | DistanceMetric::SquaredEuclidean
             | DistanceMetric::StandardizedEuclidean { .. }
     ) {
-        return pairwise_interleaved_norms(first, second, metric, distances, false);
+        return pairwise_interleaved_norms(first, second, metric, distances, false, workers);
     }
-    let mut workspace = DistanceWorkspace::new(metric);
-    for ((row, column), value) in distances.indexed_iter_mut() {
-        *value =
-            metric.distance_prevalidated(first.row(row), second.row(column), &mut workspace)?;
-    }
+    let output = distances
+        .as_slice_mut()
+        .expect("pairwise output is contiguous");
+    // Each output row compares its own first row with every second row.
+    try_fill_row_blocks(
+        workers,
+        first.nrows(),
+        metric.dimension,
+        output,
+        |rows, values| {
+            let mut workspace = DistanceWorkspace::new(metric);
+            for (point, output_row) in first
+                .slice_axis(Axis(0), Slice::from(rows))
+                .rows()
+                .into_iter()
+                .zip(values.chunks_exact_mut(second.nrows()))
+            {
+                for (other, value) in second.rows().into_iter().zip(output_row) {
+                    *value = metric.distance_prevalidated(point, other, &mut workspace)?;
+                }
+            }
+            Ok(())
+        },
+    )?;
     Ok(distances)
 }
 
@@ -579,7 +757,7 @@ pub(super) fn self_distances_stable(
         metric.metric,
         DistanceMetric::Cosine | DistanceMetric::Correlation
     ) {
-        return pairwise_distances_stable(points, points, metric);
+        return pairwise_distances_stable(points, points, metric, WorkerCount::ONE);
     }
     if points.ncols() != metric.dimension || points.iter().any(|value| !value.is_finite()) {
         return Err(DesignOptError::InvalidInput(
@@ -596,7 +774,14 @@ pub(super) fn self_distances_stable(
             | DistanceMetric::SquaredEuclidean
             | DistanceMetric::StandardizedEuclidean { .. }
     ) {
-        return pairwise_interleaved_norms(points, points, metric, distances, true);
+        return pairwise_interleaved_norms(
+            points,
+            points,
+            metric,
+            distances,
+            true,
+            WorkerCount::ONE,
+        );
     }
     let mut distances = distances;
     let mut workspace = DistanceWorkspace::new(metric);
@@ -867,46 +1052,72 @@ impl CosineRows {
 /// `centered` selects correlation. Return the completed matrix or the scalar pair's first error.
 /// Row preparation defers errors until the original row-major pair reaches them.
 /// Pair products keep coordinate order, division order, clamping, and final result checks.
+/// `workers` fills blocks of output rows on several threads from the shared row caches.
 fn pairwise_cosine_distances(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     centered: bool,
     mut distances: Array2<f64>,
+    workers: WorkerCount,
 ) -> Result<Array2<f64>> {
     let first = CosineRows::new(first, centered);
     let second = CosineRows::new(second, centered);
-    for ((row, column), value) in distances.indexed_iter_mut() {
-        if first.constant[row] || second.constant[column] {
-            return Err(DesignOptError::Numerical(
-                "correlation distance is undefined for a constant vector".into(),
-            ));
+    let (rows, columns) = distances.dim();
+    let dimension = first.coordinates.ncols();
+    let output = distances
+        .as_slice_mut()
+        .expect("pairwise output is contiguous");
+    // Each output row reads only its own cached first row and the shared second-row cache.
+    try_fill_row_blocks(workers, rows, dimension, output, |block, values| {
+        for (row, output_row) in block.zip(values.chunks_exact_mut(columns)) {
+            for (column, value) in output_row.iter_mut().enumerate() {
+                *value = cached_cosine_distance(&first, &second, row, column)?;
+            }
         }
-        if first.zero_scale[row] || second.zero_scale[column] {
-            return Err(DesignOptError::Numerical(
-                "cosine or correlation distance is undefined for a zero vector".into(),
-            ));
-        }
-        let mut product: f64 = 0.0;
-        let first_row = first.coordinates.row(row);
-        let second_row = second.coordinates.row(column);
-        for (a, b) in first_row.iter().zip(second_row.iter()) {
-            product += a * b;
-        }
-        if first.norms[row] == 0.0 || second.norms[column] == 0.0 {
-            return Err(DesignOptError::Numerical(
-                "correlation distance is undefined for a constant vector".into(),
-            ));
-        }
-        let cosine = (product / first.norms[row]) / second.norms[column];
-        let result = 1.0 - cosine.clamp(-1.0, 1.0);
-        if !result.is_finite() || result < 0.0 {
-            return Err(DesignOptError::Numerical(
-                "distance is undefined or not representable as a finite nonnegative value".into(),
-            ));
-        }
-        *value = result;
-    }
+        Ok(())
+    })?;
     Ok(distances)
+}
+
+/// Return the cosine or correlation distance of one pair from cached row statistics.
+///
+/// Inputs: the two row caches and the indices of the pair. Output: a finite distance in
+/// `[0, 2]`, or the error of the scalar method for a constant or zero row.
+fn cached_cosine_distance(
+    first: &CosineRows,
+    second: &CosineRows,
+    row: usize,
+    column: usize,
+) -> Result<f64> {
+    if first.constant[row] || second.constant[column] {
+        return Err(DesignOptError::Numerical(
+            "correlation distance is undefined for a constant vector".into(),
+        ));
+    }
+    if first.zero_scale[row] || second.zero_scale[column] {
+        return Err(DesignOptError::Numerical(
+            "cosine or correlation distance is undefined for a zero vector".into(),
+        ));
+    }
+    let mut product: f64 = 0.0;
+    let first_row = first.coordinates.row(row);
+    let second_row = second.coordinates.row(column);
+    for (a, b) in first_row.iter().zip(second_row.iter()) {
+        product += a * b;
+    }
+    if first.norms[row] == 0.0 || second.norms[column] == 0.0 {
+        return Err(DesignOptError::Numerical(
+            "correlation distance is undefined for a constant vector".into(),
+        ));
+    }
+    let cosine = (product / first.norms[row]) / second.norms[column];
+    let result = 1.0 - cosine.clamp(-1.0, 1.0);
+    if !result.is_finite() || result < 0.0 {
+        return Err(DesignOptError::Numerical(
+            "distance is undefined or not representable as a finite nonnegative value".into(),
+        ));
+    }
+    Ok(result)
 }
 
 /// First coordinate failure for one norm lane, retained until row-major result selection.
@@ -926,17 +1137,54 @@ enum NormCoordinateFailure {
 /// Norm overflow and squared underflow are checked only after that pair's coordinate checks complete.
 /// Four independent norm chains may expose instruction overlap. No speed gain is assumed before measurement.
 /// `symmetric` declares that both inputs are the same rows. Then only pairs with `column >= row` are
-/// computed and each value is mirrored, which `self_distances_stable` justifies.
+/// computed. After the fill, each value is mirrored, which `self_distances_stable` justifies.
+/// `workers` fills blocks of output rows on several threads; each block writes only its rows.
 fn pairwise_interleaved_norms(
     first: ArrayView2<'_, f64>,
     second: ArrayView2<'_, f64>,
     metric: &PreparedDistanceMetric,
     mut distances: Array2<f64>,
     symmetric: bool,
+    workers: WorkerCount,
 ) -> Result<Array2<f64>> {
+    let columns = second.nrows();
+    let output = distances
+        .as_slice_mut()
+        .expect("pairwise output is contiguous");
+    try_fill_row_blocks(
+        workers,
+        first.nrows(),
+        metric.dimension,
+        output,
+        |rows, values| interleaved_norm_rows(first, second, metric, symmetric, rows, values),
+    )?;
+    if symmetric {
+        for row in 0..columns {
+            for column in row + 1..columns {
+                distances[(column, row)] = distances[(row, column)];
+            }
+        }
+    }
+    Ok(distances)
+}
+
+/// Fill the output rows `rows` of `pairwise_interleaved_norms`, four pairs at a time.
+///
+/// Inputs: the inputs of `pairwise_interleaved_norms`, the row range, and its row-major output
+/// rows. With `symmetric`, only the pairs with `column >= row` are written. Output: `Ok(())`, or
+/// the earliest row-major pair error of the range.
+fn interleaved_norm_rows(
+    first: ArrayView2<'_, f64>,
+    second: ArrayView2<'_, f64>,
+    metric: &PreparedDistanceMetric,
+    symmetric: bool,
+    rows: Range<usize>,
+    output: &mut [f64],
+) -> Result<()> {
     let standard_deviations = metric.standard_deviations.as_ref();
     let squared = matches!(metric.metric, DistanceMetric::SquaredEuclidean);
-    for row in 0..first.nrows() {
+    let columns = second.nrows();
+    for (row, output_row) in rows.zip(output.chunks_exact_mut(columns)) {
         let first_point = first.row(row);
         let first_column = if symmetric { row } else { 0 };
         for start in (first_column..second.nrows()).step_by(4) {
@@ -1003,12 +1251,9 @@ fn pairwise_interleaved_norms(
                             .into(),
                     ));
                 }
-                distances[(row, start + lane)] = result;
-                if symmetric {
-                    distances[(start + lane, row)] = result;
-                }
+                output_row[start + lane] = result;
             }
         }
     }
-    Ok(distances)
+    Ok(())
 }

@@ -404,7 +404,7 @@ class Ellipsoid:
         """Return the positive-definite inverse-square geometry matrix when representable."""
         ...
 
-def pairwise_distances(first: ArrayLike, second: ArrayLike, *, metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'minkowski', 'seuclidean', 'mahalanobis', 'cosine', 'correlation']='euclidean', power: float | None=None, variance: ArrayLike | None=None, inverse_covariance: ArrayLike | None=None) -> FloatArray:
+def pairwise_distances(first: ArrayLike, second: ArrayLike, *, metric: Literal['euclidean', 'sqeuclidean', 'cityblock', 'chebyshev', 'minkowski', 'seuclidean', 'mahalanobis', 'cosine', 'correlation']='euclidean', power: float | None=None, variance: ArrayLike | None=None, inverse_covariance: ArrayLike | None=None, workers: int=1) -> FloatArray:
     """Compare finite point rows with a native metric and fixed supplied scale parameters."""
     ...
 
@@ -1346,7 +1346,7 @@ class PreparedDistanceMetric:
         """Use checked native inputs and return copied evidence for metric."""
         ...
 
-    def pairwise(self, first: ArrayLike, second: ArrayLike) -> FloatArray:
+    def pairwise(self, first: ArrayLike, second: ArrayLike, *, workers: int=1) -> FloatArray:
         """Use checked native inputs and return copied evidence for pairwise."""
         ...
 
@@ -2802,15 +2802,15 @@ def truss_performance_names(definition: TrussApplicationDefinition, *, normalize
     """Use checked native inputs and return copied evidence for truss_performance_names."""
     ...
 
-def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
+def evaluate_truss_bar_properties(designs: ArrayLike, definition: TrussApplicationDefinition, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False, workers: int=1) -> TrussMappingResult:
     """Use checked native inputs and return copied evidence for evaluate_truss_bar_properties."""
     ...
 
-def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
+def evaluate_truss_bar_properties_fixed_material(designs: ArrayLike, definition: TrussApplicationDefinition, density: ArrayLike, yield_strength: ArrayLike, *, material_feasibility_estimator: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, material_feasibility_estimator_batch: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, keep_diagnostics: bool=False, workers: int=1) -> TrussMappingResult:
     """Use checked native inputs and return copied evidence for evaluate_truss_bar_properties_fixed_material."""
     ...
 
-def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None=None, moments_of_inertia: ArrayLike | None=None, keep_diagnostics: bool=False) -> TrussMappingResult:
+def evaluate_movable_node_truss(designs: ArrayLike, definition: TrussApplicationDefinition, cross_section_areas: ArrayLike, young_moduli: ArrayLike, *, density: ArrayLike | None=None, moments_of_inertia: ArrayLike | None=None, keep_diagnostics: bool=False, workers: int=1) -> TrussMappingResult:
     """Use checked native inputs and return copied evidence for evaluate_movable_node_truss."""
     ...
 

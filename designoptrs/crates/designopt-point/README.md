@@ -19,6 +19,8 @@ See [NELDER_MEAD.md](NELDER_MEAD.md) for distinct derivative-free mirrored geome
 See [population.md](population.md) for stochastic population methods, explicit generators, and Pareto results.
 `hypervolume::pareto_hypervolume` measures the objective region that a Pareto archive dominates up to a reference point.
 Pareto search uses it for its optional hypervolume target, its only success criterion besides fixed bounds.
+`HypervolumeOptions::workers` computes the top-level slices of four or more objectives on several threads.
+The slice volumes are added in slice order, so the value and the unavailable signal do not depend on the worker count.
 See [programming.md](programming.md) for linear/quadratic programs, least squares, and numerical certificates.
 See [constrained.md](constrained.md) for physical constraint recovery, penalty/barrier, augmented Lagrangian,
 sequential programming, and moving asymptotes.

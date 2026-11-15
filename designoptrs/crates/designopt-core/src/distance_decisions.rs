@@ -24,6 +24,7 @@ use super::{
     domain_unscaled_sum, pairwise_distances, pairwise_distances_stable, whole_input_norm_domain,
 };
 use crate::Result;
+use crate::parallel::WorkerCount;
 use ndarray::{Array2, ArrayView2, Axis, Slice};
 
 /// Checked pair values and a conservative ordinary-norm comparison margin.
@@ -47,7 +48,9 @@ impl<'a> DecisionDistances<'a> {
         second: ArrayView2<'a, f64>,
         metric: &'a PreparedDistanceMetric,
     ) -> Result<Self> {
-        if let Some(matrix) = super::matrices::try_fast_matrix(first, second, metric) {
+        if let Some(matrix) =
+            super::matrices::try_fast_matrix(first, second, metric, WorkerCount::ONE)
+        {
             let matrix = matrix?;
             let relative_guard = match matrix.roundoff {
                 super::matrices::MatrixRoundoff::Exact => 0.0,
@@ -90,7 +93,7 @@ impl<'a> DecisionDistances<'a> {
             })
         } else {
             Ok(Self {
-                values: pairwise_distances_stable(first, second, metric)?,
+                values: pairwise_distances_stable(first, second, metric, WorkerCount::ONE)?,
                 relative_guard: 0.0,
                 first,
                 second,

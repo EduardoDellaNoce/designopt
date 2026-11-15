@@ -239,6 +239,11 @@ The vectorized mode passes the complete sample matrix once. The per-row mode pas
 Scalar and vector responses acquire a sample axis. Higher-dimensional responses retain their trailing dimensions.
 All samples and responses must be finite. A declared output shape enables empty per-row batches without callback calls.
 Callback errors keep their original error category. Shape or response-domain failures return evaluation errors.
+`evaluate_samples_per_row` is the per-row form for a thread-safe `Fn + Sync` model and a `WorkerCount`.
+The first row runs on the calling thread and fixes the output shape. The other rows run on the worker threads.
+Values, checks, and errors equal those of `evaluate_samples` in per-row mode; the lowest failing row decides the error.
+A model with shared state can observe its calls in another order, and calls for rows after a failing row.
+Stateful `FnMut` models and Python or host callbacks keep the serial `evaluate_samples`.
 
 `MappingResult<M>` adds optional physical groups and caller-selected typed metadata without changing `MappingResponse`.
 The declared sample count remains available when both groups are absent. Available zero-column groups remain distinct from absence.
@@ -419,6 +424,9 @@ Mahalanobis covariance and inverse covariance require a Cholesky factor and reci
 Their symmetry allowance is `100 * spacing(max(abs(matrix)))`, measured over the complete matrix.
 A supplied inverse covariance is already inverted. Preparation does not invert it again.
 `pairwise_distances` returns one row per first point and one column per second point.
+`pairwise_distances_with_workers` returns the same matrix and fills blocks of output rows on several threads.
+Each output row depends only on its own first row and on shared read-only data, so every value keeps its bits.
+The error is the first failing pair in row-major order, as in the serial fill. Small outputs stay serial.
 `PreparedDistanceMetric::distances_from` compares one query with each row of a matrix.
 Each of its values has the bits of the scalar `distance`, and the first failing row decides the error.
 Decision algorithms that need the scalar rounding, such as nearest-neighbor paths, use it.

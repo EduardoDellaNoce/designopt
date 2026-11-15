@@ -10,6 +10,7 @@ use crate::{
     FailureLatch, Getter, HostFailure, Method, ObjectCell, ObjectRef, Operation, Param, ParamKind,
     PlainValue, Registry, Value,
 };
+use designopt_core::parallel::WorkerCount;
 use designopt_truss::{
     ElementValues, MaterialFeasibilityEstimator, MovableNodeProperties, SampleElementValues,
     TrussAnalysisOptions, TrussAnalysisResult, TrussApplicationDefinition, TrussError,
@@ -388,14 +389,24 @@ fn mapping_value(result: TrussMappingResult) -> BridgeResult<Value> {
     ]))
 }
 
-/// Read the shared diagnostic retention option of the batch operations.
+/// Read the shared diagnostic retention and thread options of the batch operations.
+///
+/// `keep_diagnostics` defaults to false. `workers`, the number of threads that solve the design
+/// rows, defaults to one, the serial loop. Zero workers is an input error. The result does not
+/// depend on the worker count. Callbacks always run on the calling thread.
 fn evaluation_options(args: &Args) -> BridgeResult<TrussEvaluationOptions> {
+    let workers = match args.optional("workers") {
+        None => WorkerCount::ONE,
+        Some(value) => WorkerCount::new(value.as_usize()?)
+            .ok_or_else(|| BridgeError::invalid("workers must be at least one"))?,
+    };
     Ok(TrussEvaluationOptions {
         keep_diagnostics: args
             .optional("keep_diagnostics")
             .map(Value::as_bool)
             .transpose()?
             .unwrap_or(false),
+        workers,
     })
 }
 
@@ -608,7 +619,7 @@ pub(crate) fn register(registry: &mut Registry) {
             Operation {
                 name: "evaluate_truss_bar_properties",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity. A material callback is either per row, (modulus_row, density_row) -> deficit_row, or batch, (modulus_matrix, density_matrix) -> deficit_matrix of shape (samples, elements), called once per batch. Supply at most one form.",
+                doc: "Evaluate positive radius, thickness, modulus, density, and yield-strength blocks with shape (samples, 5*elements). A rejected row holds positive infinity. A material callback is either per row, (modulus_row, density_row) -> deficit_row, or batch, (modulus_matrix, density_matrix) -> deficit_matrix of shape (samples, elements), called once per batch. Supply at most one form. workers sets the threads of the row solves; the result does not depend on it.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -623,13 +634,14 @@ pub(crate) fn register(registry: &mut Registry) {
                         "None",
                     ),
                     keyword("keep_diagnostics", Bool, "false"),
+                    keyword("workers", UInt, "1"),
                 ],
                 run: bar_properties,
             },
             Operation {
                 name: "evaluate_truss_bar_properties_fixed_material",
                 family: "truss",
-                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength. The material callback forms are those of evaluate_truss_bar_properties.",
+                doc: "Evaluate positive radius, thickness, and modulus blocks with shape (samples, 3*elements) and fixed density and yield strength. The material callback forms are those of evaluate_truss_bar_properties. workers sets the threads of the row solves; the result does not depend on it.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -646,13 +658,14 @@ pub(crate) fn register(registry: &mut Registry) {
                         "None",
                     ),
                     keyword("keep_diagnostics", Bool, "false"),
+                    keyword("workers", UInt, "1"),
                 ],
                 run: fixed_material,
             },
             Operation {
                 name: "evaluate_movable_node_truss",
                 family: "truss",
-                doc: "Replace NaN positions by design columns in node-row order. Density adds mass. Second moments of area add Euler ratios for straight elastic pinned bars.",
+                doc: "Replace NaN positions by design columns in node-row order. Density adds mass. Second moments of area add Euler ratios for straight elastic pinned bars. workers sets the threads of the row solves; the result does not depend on it.",
                 params: &[
                     required("designs", RealArray),
                     required("definition", Object),
@@ -661,6 +674,7 @@ pub(crate) fn register(registry: &mut Registry) {
                     keyword("density", Any, "None"),
                     keyword("moments_of_inertia", Any, "None"),
                     keyword("keep_diagnostics", Bool, "false"),
+                    keyword("workers", UInt, "1"),
                 ],
                 run: movable,
             },

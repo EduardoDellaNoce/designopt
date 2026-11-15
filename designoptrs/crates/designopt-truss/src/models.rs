@@ -6,6 +6,7 @@
 use std::f64::consts::PI;
 use std::time::Instant;
 
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
 use crate::analysis::{SupportLoads, solve_prepared, validate_boundary_data, validate_source};
@@ -218,11 +219,70 @@ where
     }
 }
 
-/// Controls optional per-design responses and rejection explanations for a parametric evaluation.
+/// Controls optional per-design responses, rejection explanations, and threads of a parametric evaluation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TrussEvaluationOptions {
     /// Retain elapsed time, complete accepted responses, numerical evidence, and row rejection reasons.
     pub keep_diagnostics: bool,
+    /// Number of threads that solve the design rows. Default: `WorkerCount::ONE`, the serial loop.
+    ///
+    /// Each row is its own structural solve and reads only shared read-only data, so every value,
+    /// rejection, and error is the same for any worker count. The batch returns the first error in
+    /// row order. Rows after a failed row can already be solved; their results are dropped.
+    /// Batches with fewer than 1024 element rows (design rows times elements) stay serial, because
+    /// thread starts cost more than they save there. The material estimator always runs on the
+    /// calling thread, after the row solves. Elapsed times are measurements and change with the
+    /// schedule.
+    pub workers: WorkerCount,
+}
+
+/// Smallest batch size, in design rows times elements, that splits the row solves over threads.
+///
+/// One row costs some microseconds plus about two microseconds per element. Below this size the
+/// thread starts, some tenths of a millisecond on a busy computer, cost more than the parallel
+/// solves save. The value changes only the run time, never a result.
+const PARALLEL_MINIMUM_ELEMENT_ROWS: usize = 1024;
+
+/// Return the worker count for `rows` design rows of `elements` elements: one worker below the
+/// minimum batch size, otherwise `options.workers`.
+fn row_workers(options: &TrussEvaluationOptions, rows: usize, elements: usize) -> WorkerCount {
+    if rows.saturating_mul(elements) < PARALLEL_MINIMUM_ELEMENT_ROWS {
+        WorkerCount::ONE
+    } else {
+        options.workers
+    }
+}
+
+/// One evaluated design row, kept until the batch stores the rows in row order.
+enum RowResponse {
+    /// Finite measures, and the complete mechanical response when diagnostics are kept.
+    /// The response is boxed, so a row without diagnostics stays small.
+    Accepted {
+        measures: Vec<f64>,
+        response: Option<Box<TrussResult>>,
+    },
+    /// A physical rejection and its explanation.
+    Rejected(String),
+}
+
+impl RowResponse {
+    /// Classify the result of one row solve.
+    ///
+    /// Input: the solve result and whether diagnostics are kept. Output: an accepted or rejected
+    /// row. A physical rejection is a row result. Any other error is returned and aborts the batch.
+    fn from_solve(
+        solve: TrussAnalysisResult<(TrussResult, Vec<f64>)>,
+        keep_diagnostics: bool,
+    ) -> TrussAnalysisResult<Self> {
+        match solve {
+            Ok((response, measures)) => Ok(Self::Accepted {
+                measures,
+                response: keep_diagnostics.then(|| Box::new(response)),
+            }),
+            Err(TrussError::DesignRejected(reason)) => Ok(Self::Rejected(reason)),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// Optional batch evidence. A rejected row has no mechanical response.
@@ -348,6 +408,7 @@ pub fn evaluate_truss_bar_properties(
 
 /// Evaluate five-property tube blocks and optionally retain per-design responses and rejection reasons.
 /// See `evaluate_truss_bar_properties` for finite domains, column layout, and physical rejection behavior.
+/// `options.workers` solves the design rows on several threads; the result does not depend on it.
 pub fn evaluate_truss_bar_properties_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -400,6 +461,7 @@ pub fn evaluate_truss_bar_properties_fixed_material(
 
 /// Evaluate three-property tube blocks with optional batch evidence.
 /// All inputs and outputs follow `evaluate_truss_bar_properties_fixed_material`; `options` controls retained diagnostics.
+/// `options.workers` solves the design rows on several threads; the result does not depend on it.
 pub fn evaluate_truss_bar_properties_fixed_material_with_options(
     designs: ArrayView2<'_, f64>,
     definition: &TrussApplicationDefinition,
@@ -455,6 +517,7 @@ pub fn evaluate_movable_node_truss(
 
 /// Evaluate movable-node designs and optionally retain responses, evidence, timing, and rejection reasons.
 /// Input domains and column layout follow `evaluate_movable_node_truss`.
+/// `options.workers` solves the design rows on several threads; the result does not depend on it.
 /// Euler loads assume straight elastic bars with pinned ends; they do not model post-buckling behavior.
 pub fn evaluate_movable_node_truss_with_options(
     designs: ArrayView2<'_, f64>,
@@ -505,54 +568,65 @@ pub fn evaluate_movable_node_truss_with_options(
     let analysis_options = TrussAnalysisOptions {
         keep_diagnostics: options.keep_diagnostics,
     };
-    for sample in 0..designs.nrows() {
-        // Finite design values replace every NaN placeholder, so the coordinates are finite.
-        let mut positions = definition.node_positions.clone();
-        for (column, index) in movable.iter().copied().enumerate() {
-            positions[index] = designs[[sample, column]];
-        }
-        let response = (|| {
-            let geometry = TrussGeometry::new(
-                positions,
-                definition.connectivity.clone(),
-                Some(supports.fixed().clone()),
-            )?;
-            let analysis_started = Instant::now();
-            let response = solve_prepared(
-                &geometry,
-                &supports,
-                areas.view(),
-                moduli.view(),
-                true,
-                analysis_started,
-                &analysis_options,
-            )?;
-            let mut measures = vec![load_direction_displacement(
-                &response.displacements,
-                &definition.node_forces,
-            )?];
-            if let Some(density) = &density {
-                measures.push(
-                    (0..elements)
-                        .map(|element| {
-                            density[element] * geometry.lengths()[element] * areas[element]
-                        })
-                        .sum(),
-                );
+    let performance_names = &result.performance_names;
+    // Solve one design row: its geometry, rigidity check, sparse solve, and measures.
+    let movable_row =
+        |_: usize, design: &ArrayView1<'_, f64>| -> TrussAnalysisResult<RowResponse> {
+            // Finite design values replace every NaN placeholder, so the coordinates are finite.
+            let mut positions = definition.node_positions.clone();
+            for (column, index) in movable.iter().copied().enumerate() {
+                positions[index] = design[column];
             }
-            measures.extend(response.stress.iter().map(|value| value.abs()));
-            if let Some(numerator) = &euler_numerator {
-                for element in 0..elements {
-                    let length = geometry.lengths()[element];
-                    let euler_load = numerator[element] / (length * length);
-                    require_positive_response(euler_load, "Euler buckling load")?;
-                    measures.push((-response.axial_force[element]).max(0.0) / euler_load);
+            let response = (|| {
+                let geometry = TrussGeometry::new(
+                    positions,
+                    definition.connectivity.clone(),
+                    Some(supports.fixed().clone()),
+                )?;
+                let analysis_started = Instant::now();
+                let response = solve_prepared(
+                    &geometry,
+                    &supports,
+                    areas.view(),
+                    moduli.view(),
+                    true,
+                    analysis_started,
+                    &analysis_options,
+                )?;
+                let mut measures = vec![load_direction_displacement(
+                    &response.displacements,
+                    &definition.node_forces,
+                )?];
+                if let Some(density) = &density {
+                    measures.push(
+                        (0..elements)
+                            .map(|element| {
+                                density[element] * geometry.lengths()[element] * areas[element]
+                            })
+                            .sum(),
+                    );
                 }
-            }
-            require_finite_measures(&measures, &result.performance_names)?;
-            Ok((response, measures))
-        })();
-        store_design_response(&mut result, sample, response)?;
+                measures.extend(response.stress.iter().map(|value| value.abs()));
+                if let Some(numerator) = &euler_numerator {
+                    for element in 0..elements {
+                        let length = geometry.lengths()[element];
+                        let euler_load = numerator[element] / (length * length);
+                        require_positive_response(euler_load, "Euler buckling load")?;
+                        measures.push((-response.axial_force[element]).max(0.0) / euler_load);
+                    }
+                }
+                require_finite_measures(&measures, performance_names)?;
+                Ok((response, measures))
+            })();
+            RowResponse::from_solve(response, options.keep_diagnostics)
+        };
+    // Each row builds its own geometry and reads only shared read-only data, so the rows are
+    // independent. The outputs return in row order, with the first error in row order.
+    let design_rows: Vec<ArrayView1<'_, f64>> = designs.rows().into_iter().collect();
+    let workers = row_workers(options, design_rows.len(), elements);
+    let responses = try_map_ordered(workers, &design_rows, movable_row)?;
+    for (sample, response) in responses.into_iter().enumerate() {
+        store_row_response(&mut result, sample, response);
     }
     if let Some(diagnostics) = &mut result.diagnostics {
         diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();
@@ -574,6 +648,7 @@ struct TubeProperties {
 /// The geometry, its stiffness pattern, and the support and load record are shared by all rows.
 /// Each row supplies only its areas and moduli to the sparse solve.
 /// Return independent accepted/rejected rows; callback and numerical failures abort the call.
+/// `options.workers` splits the row solves over threads. The material estimator runs afterwards on the calling thread.
 fn evaluate_tubes(
     definition: &TrussApplicationDefinition,
     properties: TubeProperties,
@@ -642,14 +717,13 @@ fn evaluate_tubes(
             }
         }
     }
-    for (sample, physical) in physical_tube.into_iter().enumerate() {
-        if !physical {
-            if let Some(diagnostics) = &mut result.diagnostics {
-                diagnostics.rejection_reasons[sample] = Some(
-                    "a tube property is nonpositive or its wall exceeds its outer radius".into(),
-                );
-            }
-            continue;
+    let performance_names = &result.performance_names;
+    // Solve one design row: its Euler loads, mass, sparse solve, and measures.
+    let tube_row = |sample: usize, physical: &bool| -> TrussAnalysisResult<RowResponse> {
+        if !*physical {
+            return Ok(RowResponse::Rejected(
+                "a tube property is nonpositive or its wall exceeds its outer radius".into(),
+            ));
         }
         let area = section_area.row(sample);
         let mut euler_load = Array1::zeros(elements);
@@ -684,10 +758,17 @@ fn evaluate_tubes(
                 .extend((0..elements).map(|element| {
                     (-response.axial_force[element]).max(0.0) / euler_load[element]
                 }));
-            require_finite_measures(&measures, &result.performance_names)?;
+            require_finite_measures(&measures, performance_names)?;
             Ok((response, measures))
         });
-        store_design_response(&mut result, sample, response)?;
+        RowResponse::from_solve(response, options.keep_diagnostics)
+    };
+    // Each row reads only shared read-only data (geometry, supports, section properties), so the
+    // rows are independent. The outputs return in row order, with the first error in row order.
+    let workers = row_workers(options, samples, elements);
+    let responses = try_map_ordered(workers, &physical_tube, tube_row)?;
+    for (sample, response) in responses.into_iter().enumerate() {
+        store_row_response(&mut result, sample, response);
     }
     // Material conditions apply even to rejected tube walls or equilibrium responses.
     // One batch call receives every row. An empty batch makes no call.
@@ -733,31 +814,29 @@ fn empty_mapping(
     }
 }
 
-/// Store finite accepted measures or a physical rejection. Propagate malformed input and numerical failures.
-fn store_design_response(
-    result: &mut TrussMappingResult,
-    sample: usize,
-    response: TrussAnalysisResult<(TrussResult, Vec<f64>)>,
-) -> TrussAnalysisResult<()> {
+/// Store the finite measures of an accepted row or the explanation of a rejected row.
+///
+/// Inputs: the batch result, the row index, and the row response. An accepted row gets its
+/// measures and a satisfied structural-rejection deficit. A rejected row keeps its positive-infinity
+/// entries. Responses and explanations are stored only when the batch keeps diagnostics.
+fn store_row_response(result: &mut TrussMappingResult, sample: usize, response: RowResponse) {
     match response {
-        Ok((response, measures)) => {
+        RowResponse::Accepted { measures, response } => {
             for (column, value) in measures.into_iter().enumerate() {
                 result.performance[[sample, column]] = value;
             }
             let last = result.physical_feasibility.ncols() - 1;
             result.physical_feasibility[[sample, last]] = f64::NEG_INFINITY;
             if let Some(diagnostics) = &mut result.diagnostics {
-                diagnostics.responses[sample] = Some(response);
+                diagnostics.responses[sample] = response.map(|response| *response);
             }
         }
-        Err(TrussError::DesignRejected(reason)) => {
+        RowResponse::Rejected(reason) => {
             if let Some(diagnostics) = &mut result.diagnostics {
                 diagnostics.rejection_reasons[sample] = Some(reason);
             }
         }
-        Err(error) => return Err(error),
     }
-    Ok(())
 }
 
 /// Validate one finite design per row and its expected width. Physical rejection belongs to the model.

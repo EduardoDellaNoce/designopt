@@ -1,6 +1,10 @@
 //! Batched distances retain bounded numerical accuracy, exact refusals, and public domains.
 
-use designopt_core::{DesignOptError, DistanceMetric, PreparedDistanceMetric, pairwise_distances};
+use designopt_core::parallel::WorkerCount;
+use designopt_core::{
+    DesignOptError, DistanceMetric, PreparedDistanceMetric, pairwise_distances,
+    pairwise_distances_with_workers,
+};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis, Slice, array};
 
 /// Sum finite bounded reference terms while retaining low addition bits.
@@ -274,5 +278,103 @@ fn norm_batches_retain_first_pair_failure() {
     ] {
         let metric = PreparedDistanceMetric::new(DistanceMetric::SquaredEuclidean, 2).unwrap();
         check_scalar_agreement(first.view(), second.view(), &metric, None);
+    }
+}
+
+/// Return a deterministic bounded matrix whose rows are neither zero nor constant.
+fn spread_points(rows: usize, columns: usize, offset: usize) -> Array2<f64> {
+    Array2::from_shape_fn((rows, columns), |(row, column)| {
+        ((row * 7 + column * 13 + offset) % 17) as f64 / 17.0 - 0.4 + 0.01 * column as f64
+    })
+}
+
+/// Return the bit patterns of a matrix, so that signed zeros also compare.
+fn matrix_bits(matrix: &Array2<f64>) -> Vec<u64> {
+    matrix.iter().map(|value| value.to_bits()).collect()
+}
+
+/// Filling output rows on three threads keeps every distance bit and the first row-major error.
+///
+/// Regression: a parallel row fill that writes a block into the wrong rows, shares a scratch
+/// buffer between threads, or reports the error of a later row than the serial fill does.
+#[test]
+fn threaded_row_blocks_keep_every_distance_bit_and_the_first_error() {
+    let threads = WorkerCount::new(3).unwrap();
+    let inverse_covariance = Array2::from_shape_fn(
+        (6, 6),
+        |(row, column)| {
+            if row == column { 2.0 } else { 0.1 }
+        },
+    );
+    let metrics = [
+        DistanceMetric::Euclidean,
+        DistanceMetric::SquaredEuclidean,
+        DistanceMetric::StandardizedEuclidean {
+            variance: array![0.5, 1.0, 2.0, 0.25, 4.0, 1.5],
+        },
+        DistanceMetric::Manhattan,
+        DistanceMetric::Chebyshev,
+        DistanceMetric::Minkowski { power: 3.0 },
+        DistanceMetric::Cosine,
+        DistanceMetric::Correlation,
+        DistanceMetric::Mahalanobis { inverse_covariance },
+    ];
+    // Bounded inputs use the fast kernels. Scaled inputs leave their certified domains and use the
+    // guarded and stable kernels. Each case has enough work for several row blocks.
+    let first = spread_points(600, 6, 0);
+    let second = spread_points(300, 6, 5);
+    for scale in [1.0, 1e-100] {
+        let first = &first * scale;
+        let second = &second * scale;
+        for metric in &metrics {
+            let prepared = PreparedDistanceMetric::new(metric.clone(), 6).unwrap();
+            let serial = pairwise_distances(first.view(), second.view(), &prepared).unwrap();
+            let parallel =
+                pairwise_distances_with_workers(first.view(), second.view(), &prepared, threads)
+                    .unwrap();
+            assert_eq!(
+                matrix_bits(&serial),
+                matrix_bits(&parallel),
+                "{metric:?}, {scale}"
+            );
+        }
+    }
+    // More than 1024 coordinates use the stable interleaved norm kernel.
+    let wide_first = spread_points(70, 1100, 1);
+    let wide_second = spread_points(60, 1100, 2);
+    let prepared = PreparedDistanceMetric::new(DistanceMetric::Euclidean, 1100).unwrap();
+    let serial = pairwise_distances(wide_first.view(), wide_second.view(), &prepared).unwrap();
+    let parallel =
+        pairwise_distances_with_workers(wide_first.view(), wide_second.view(), &prepared, threads)
+            .unwrap();
+    assert_eq!(matrix_bits(&serial), matrix_bits(&parallel));
+    // Row 100 has an unrepresentable coordinate difference with second row 1. Row 200, in a later
+    // row block, has an unrepresentable norm with second row 0. The serial fill reports row 100.
+    let prepared = PreparedDistanceMetric::new(DistanceMetric::Euclidean, 6).unwrap();
+    let mut failing_first = first.clone();
+    let mut failing_second = second.clone();
+    failing_second[[1, 0]] = -1e308;
+    failing_first.row_mut(200).fill(1e308);
+    for (marked, message) in [
+        (true, "coordinate difference"),
+        (false, "finite nonnegative"),
+    ] {
+        let mut failing_first = failing_first.clone();
+        if marked {
+            failing_first[[100, 0]] = 1e308;
+        }
+        let serial =
+            pairwise_distances(failing_first.view(), failing_second.view(), &prepared).unwrap_err();
+        assert!(serial.to_string().contains(message), "{serial}");
+        assert_eq!(
+            pairwise_distances_with_workers(
+                failing_first.view(),
+                failing_second.view(),
+                &prepared,
+                threads
+            )
+            .unwrap_err(),
+            serial
+        );
     }
 }

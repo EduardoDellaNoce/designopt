@@ -2,13 +2,19 @@
 
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{
-    DistanceMetric, PreparedDistanceMetric, StatisticalDistance, pairwise_distances,
+    DistanceMetric, PreparedDistanceMetric, StatisticalDistance, pairwise_distances_with_workers,
 };
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+
+/// Return the thread count of a pairwise distance call. Zero raises ValueError.
+pub(super) fn worker_count(workers: usize) -> PyResult<WorkerCount> {
+    WorkerCount::new(workers).ok_or_else(|| PyValueError::new_err("workers must be at least one"))
+}
 
 /// Parse canonical metric settings and ignore unused variance or inverse covariance without conversion.
 /// Relevant parameters retain their real-array domains. Unknown keys, including retired policy keys, return errors.
@@ -156,17 +162,25 @@ impl PyPreparedDistance {
     }
 
     /// Compare finite equal-width sample matrices using the stored geometry and return finite nonnegative distances.
+    /// `workers` is the number of threads that fill blocks of output rows (default 1, the serial fill).
+    /// The distances do not depend on it. Zero raises ValueError.
+    #[pyo3(signature = (first, second, *, workers=1))]
     fn pairwise<'py>(
         &self,
         py: Python<'py>,
         first: RealArray2,
         second: RealArray2,
+        #[pyo3(from_py_with = checked_extract)] workers: usize,
     ) -> PyResult<Bound<'py, PyArray2<f64>>> {
-        Ok(
-            pairwise_distances(first.as_array(), second.as_array(), &self.inner)
-                .map_err(native_error)?
-                .into_pyarray(py),
+        let workers = worker_count(workers)?;
+        Ok(pairwise_distances_with_workers(
+            first.as_array(),
+            second.as_array(),
+            &self.inner,
+            workers,
         )
+        .map_err(native_error)?
+        .into_pyarray(py))
     }
     /// Compare two finite coordinate vectors without recomputing supplied or pooled statistics.
     fn distance(&self, first: RealArray1, second: RealArray1) -> PyResult<f64> {

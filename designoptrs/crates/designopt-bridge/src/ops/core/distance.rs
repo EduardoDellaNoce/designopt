@@ -1,7 +1,18 @@
 //! Supplied and population-estimated native statistical distances.
 
 use super::*;
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{DistanceMetric, PreparedDistanceMetric, StatisticalDistance};
+
+/// Read the optional positive thread count `workers` of a pairwise distance operation.
+/// Default: one, the serial fill. Zero is an input error. The distances do not depend on it.
+pub(super) fn workers(a: &Args) -> BridgeResult<WorkerCount> {
+    match a.optional("workers") {
+        None => Ok(WorkerCount::ONE),
+        Some(value) => WorkerCount::new(value.as_usize()?)
+            .ok_or_else(|| BridgeError::invalid("workers must be at least one")),
+    }
+}
 
 /// Parse the canonical metric record. Unused statistical arrays remain uninterpreted, matching Python.
 pub(super) fn metric(value: Option<&Value>) -> BridgeResult<DistanceMetric> {
@@ -107,19 +118,22 @@ pub(super) fn register(registry: &mut Registry) {
             &[
                 method(
                     "pairwise",
-                    "Return finite nonnegative pairwise distances between equal-width finite sample matrices.",
+                    "Return finite nonnegative pairwise distances between equal-width finite sample matrices. workers fills blocks of output rows on several threads; the distances do not depend on it.",
                     const {
                         &[
                             req("first", ParamKind::RealArray),
                             req("second", ParamKind::RealArray),
+                            kw("workers", ParamKind::UInt, "1"),
                         ]
                     },
                     |o, a, _| {
+                        let workers = workers(a)?;
                         o.with::<PreparedDistanceMetric, _>(|s| {
-                            Ok(real(&designopt_core::pairwise_distances(
+                            Ok(real(&designopt_core::pairwise_distances_with_workers(
                                 a2(a.required("first")?)?.view(),
                                 a2(a.required("second")?)?.view(),
                                 s,
+                                workers,
                             )?))
                         })
                     },

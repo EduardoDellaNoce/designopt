@@ -189,7 +189,7 @@ class PreparedDistanceMetric:
     def metric(self) -> EffectiveDistanceMetric:
         ...
 
-    def pairwise(self, first: ArrayLike, second: ArrayLike) -> FloatArray:
+    def pairwise(self, first: ArrayLike, second: ArrayLike, *, workers: int = 1) -> FloatArray:
         ...
 
     def distance(self, first: ArrayLike, second: ArrayLike) -> float:
@@ -384,6 +384,9 @@ Their values can differ from repeated scalar distances by floating-point roundin
 Extreme values retain stable norm handling, finite-error checks, and exact zero/nonzero signals.
 Mahalanobis batches keep the original difference-first transformed vector and permit guarded norm rounding.
 Manhattan, Chebyshev, cosine, and correlation batch arithmetic retains scalar result bits.
+`workers` in `pairwise_distances` and `PreparedDistanceMetric.pairwise` fills blocks of output rows on native threads.
+Each pair keeps its arithmetic, so every value and the first row-major error are the same for any worker count.
+The default 1 runs the serial fill. Outputs with too little work for a thread start stay serial. Zero raises ValueError.
 Boundary and farthest-first selection refine all possible winners with stable scalar arithmetic.
 A conservative comparison envelope retains near ties; strict updates keep the original first-index rule.
 The envelope assumes finite nonnegative library hypot results with relative error at most 256 machine epsilons.

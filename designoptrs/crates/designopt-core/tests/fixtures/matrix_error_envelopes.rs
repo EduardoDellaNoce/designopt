@@ -36,7 +36,7 @@ fn compact_error_envelopes_contain_stable_scalar_distances() {
     ] {
         let metric = PreparedDistanceMetric::new(specification, 3).unwrap();
         for points in &populations {
-            let fast = try_fast_matrix(points.view(), points.view(), &metric)
+            let fast = try_fast_matrix(points.view(), points.view(), &metric, WorkerCount::ONE)
                 .expect("bounded input")
                 .unwrap();
             for ((row, column), actual) in fast.values.indexed_iter() {

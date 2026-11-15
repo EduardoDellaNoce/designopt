@@ -8,6 +8,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, ArrayView1, ArrayView2};
 use serde::Serialize;
@@ -43,9 +44,10 @@ impl HypervolumeTarget {
     }
 }
 
-/// Choose optional preprocessing for `pareto_hypervolume_with_options`.
+/// Choose optional preprocessing and threads for `pareto_hypervolume_with_options`.
 ///
-/// The default keeps every row, so it gives the same value as `pareto_hypervolume`.
+/// The default keeps every row and uses one thread, so it gives the same value as
+/// `pareto_hypervolume`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HypervolumeOptions {
     /// Remove each row whose box another row contains before the slicing. Default: false.
@@ -57,6 +59,29 @@ pub struct HypervolumeOptions {
     /// the default gives `None`. The filter costs at most `n^2 * m` comparisons for `n` rows and
     /// `m` objectives, which can exceed the work that it saves when few rows are contained.
     pub remove_dominated_rows: bool,
+    /// Number of threads for the top-level slices of four or more objectives.
+    /// Default: `WorkerCount::ONE`, the serial loop.
+    ///
+    /// The slices of the outer loop are independent, and their volumes are added in slice order,
+    /// so the value and the unavailable signal are the same, bit for bit, for any worker count.
+    /// Two and three objectives stay serial, and so do fronts whose slicing visits fewer than
+    /// `2^20` rows (`n^(m-1) / (m-1)!` for `n` rows and `m` objectives, for example fewer than
+    /// 185 rows of four objectives or 71 rows of five). One call is then short, and thread starts
+    /// would cost more than they save.
+    pub workers: WorkerCount,
+}
+
+/// Smallest estimated slicing work, in row visits, for which the top-level slices use threads.
+///
+/// About `2^20` visits take about one millisecond on one thread. Below this size the thread
+/// starts cost about as much as the parallel slices save. The value changes only the run time,
+/// never a result.
+const PARALLEL_MINIMUM_VISITS: f64 = 1_048_576.0;
+
+/// Return the estimated row visits `n^(m-1) / (m-1)!` of the slicing for `count` rows and
+/// `columns` objectives. The estimate only chooses between the serial and the parallel loop.
+fn slicing_visits(count: usize, columns: usize) -> f64 {
+    (1..columns).fold(1.0, |visits, level| visits * count as f64 / level as f64)
 }
 
 /// Return the hypervolume that the rows of `objectives` dominate up to `reference`.
@@ -105,7 +130,8 @@ pub fn pareto_hypervolume(
 /// selects the preprocessing; the default options give the same value as `pareto_hypervolume`.
 /// With `remove_dominated_rows`, the rows that another row contains are removed after the
 /// distances are formed. Of several equal rows, the first one stays. See `HypervolumeOptions`
-/// for the effect on rounding and on the unavailable signal.
+/// for the effect on rounding and on the unavailable signal. With `workers` above one, four or
+/// more objectives compute the top-level slices on several threads; the value does not change.
 pub fn pareto_hypervolume_with_options(
     objectives: ArrayView2<'_, f64>,
     reference: ArrayView1<'_, f64>,
@@ -171,7 +197,7 @@ pub fn pareto_hypervolume_with_options(
     if distances.iter().any(|value| *value < f64::MIN_POSITIVE) {
         return Ok(None);
     }
-    let Some(scaled) = sliced_hypervolume(&distances, columns, count) else {
+    let Some(scaled) = sliced_hypervolume(&distances, columns, count, options.workers) else {
         return Ok(None);
     };
     let exponent = i32::try_from(total_exponent).unwrap_or(if total_exponent > 0 {
@@ -212,7 +238,14 @@ fn without_contained_rows(distances: &[f64], columns: usize) -> Vec<f64> {
 /// Behavior: the rows stay in place. Each recursion depth works on a list of row indices. The
 /// top level sorts the indices once by its sort key: the first distance for two objectives,
 /// otherwise the last distance, largest first. A stable sort keeps equal values in input order.
-fn sliced_hypervolume(distances: &[f64], columns: usize, count: usize) -> Option<f64> {
+/// `workers` above one computes the top-level slices of four or more columns on several threads,
+/// when the slicing visits at least `PARALLEL_MINIMUM_VISITS` rows. The value does not change.
+fn sliced_hypervolume(
+    distances: &[f64],
+    columns: usize,
+    count: usize,
+    workers: WorkerCount,
+) -> Option<f64> {
     let value = |row: usize, column: usize| distances[row * columns + column];
     if columns == 1 {
         return Some((0..count).map(|row| value(row, 0)).fold(0.0, f64::max));
@@ -222,6 +255,12 @@ fn sliced_hypervolume(distances: &[f64], columns: usize, count: usize) -> Option
     sorted.sort_by(|&first, &second| value(second, key).total_cmp(&value(first, key)));
     if columns == 2 {
         return staircase_area(distances, columns, &mut sorted);
+    }
+    if columns >= 4
+        && !workers.is_serial()
+        && slicing_visits(count, columns) >= PARALLEL_MINIMUM_VISITS
+    {
+        return parallel_top_slices(distances, columns, &sorted, workers);
     }
     // One reusable section list per slicing depth from three columns up to `columns`.
     let mut sections: Vec<Vec<usize>> = (2..columns).map(|_| Vec::with_capacity(count)).collect();
@@ -280,6 +319,64 @@ fn sliced_measure(
         }
     }
     Some(volume)
+}
+
+/// Return the measure over all `width >= 4` columns, with the top-level slices on several threads.
+///
+/// Inputs: row-major distances with `width` columns per row, all rows sorted by the last column
+/// with the largest value first, and the worker count. Output: the value of `sliced_measure` at
+/// depth `width`, bit for bit, or `None` in the same cases.
+///
+/// Slice `k` reads only the prefix `sorted[..=k]` and lower section lists of its own, so the slices
+/// are independent. `top_slice_volume` computes one slice. The volumes are added in slice order,
+/// as in `sliced_measure`, so the sum has the same rounding. A parallel reduction in another order
+/// would change the last bits and could change a target stop decision.
+/// After an unavailable slice, no new slice starts. Slices that already run are dropped.
+fn parallel_top_slices(
+    distances: &[f64],
+    width: usize,
+    sorted: &[usize],
+    workers: WorkerCount,
+) -> Option<f64> {
+    let volumes = try_map_ordered(workers, sorted, |k, _| {
+        top_slice_volume(distances, width, sorted, k).ok_or(())
+    })
+    .ok()?;
+    let mut volume = 0.0;
+    for slice in volumes {
+        volume += slice;
+    }
+    Some(volume)
+}
+
+/// Return the volume of the top-level slice `k` of `sliced_measure` at depth `width >= 4`.
+///
+/// Inputs: as for `parallel_top_slices`, and the slice index `k`. Output: the slice thickness
+/// times the cross-section measure, zero for a slice of zero thickness, or `None` when the
+/// cross-section is unavailable or the slice product falls below the normal range.
+///
+/// `sliced_measure` builds the section list of slice `k` by insertion. That list is the stable
+/// sort of the prefix `sorted[..=k]` by the next key, largest first (see `sliced_measure`), so a
+/// stable sort of the prefix gives the same list and the same terms in the same order.
+/// A slice of zero thickness adds no term there. Here it adds an exact zero to a nonnegative sum,
+/// which does not change any bit of the sum.
+fn top_slice_volume(distances: &[f64], width: usize, sorted: &[usize], k: usize) -> Option<f64> {
+    let value = |row: usize, column: usize| distances[row * width + column];
+    let last = width - 1;
+    let upper = value(sorted[k], last);
+    let lower = sorted.get(k + 1).map_or(0.0, |&next| value(next, last));
+    let thickness = upper - lower;
+    if thickness <= 0.0 {
+        return Some(0.0);
+    }
+    let next_key = width - 2;
+    let mut section = sorted[..=k].to_vec();
+    section.sort_by(|&first, &second| value(second, next_key).total_cmp(&value(first, next_key)));
+    // One section list per slicing depth from three columns up to `width - 1`.
+    let mut sections: Vec<Vec<usize>> = (3..width).map(|_| Vec::with_capacity(k + 1)).collect();
+    let measure = sliced_measure(distances, width, &section, width - 1, &mut sections)?;
+    let slice = thickness * measure;
+    (slice >= f64::MIN_POSITIVE).then_some(slice)
 }
 
 /// Return the staircase area over the first two columns of the rows in `sorted`.

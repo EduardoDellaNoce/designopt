@@ -125,6 +125,10 @@ Movable-node properties use `MovableNodeProperties`. Optional density enables ma
 Their Euler-load numerator `pi*pi*E*I` is prepared once per batch because the material properties do not change.
 Each accepted geometry supplies its lengths. Positive finite Euler-load checks remain after the structural solve.
 Each function has a `_with_options` variant accepting `TrussEvaluationOptions { keep_diagnostics: true }`.
+`TrussEvaluationOptions::workers` (default `WorkerCount::ONE`) solves the design rows on several threads.
+Rows share only read-only data, so every measure, rejection, and error is the same for any worker count.
+The first error in row order aborts the batch. Batches below 1024 element rows (rows times elements) stay serial.
+The material estimator always runs on the calling thread, after the row solves.
 Tube batches prepare one geometry, one stiffness pattern, and one support and load record for all rows.
 Movable-node batches share the support and load record. Each row prepares its own geometry.
 Optional batch diagnostics retain accepted responses, row rejection reasons, and elapsed time.
