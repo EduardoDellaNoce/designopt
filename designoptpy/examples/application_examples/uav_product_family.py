@@ -174,6 +174,8 @@ _UNLIMITED_EVALUATIONS: Final[int] = 2**62
 #: First spawn-key entry of the random stream of each product in step 2 (see
 #: :func:`unit_stream`).
 SOLUTION_SPACE_STREAM: Final[int] = 0
+#: First spawn-key entry of the random stream of each genetic algorithm run in step 6.
+METAHEURISTIC_STREAM: Final[int] = 1
 
 
 def _is_integer(value: object, minimum: int) -> bool:
@@ -216,8 +218,9 @@ class UavFamilyOptions:
     ----------
     random_seed : int or None, default=4
         Seed of the random streams of the run. ``None`` draws fresh operating-system entropy.
-        Each product of step 2 draws from its own stream, derived from this seed and the
-        product index (:func:`unit_stream`). The other randomized steps draw from one study
+        Each product of step 2 and each genetic algorithm run of step 6 draws from its own
+        stream, derived from this seed and the product index or the component and run indices
+        (:func:`unit_stream`). The seed and A-space searches of step 4 draw from one study
         stream of this seed in step order.
     create_figures : bool, default=True
         Draw the summary figures after the run: for each component, the solution spaces and
@@ -1141,7 +1144,9 @@ def unit_stream(entropy: int, *key: int) -> np.random.Generator:
         Nonnegative entropy of the run: ``random_seed``, or the operating-system entropy that
         :class:`numpy.random.SeedSequence` drew for ``random_seed=None``.
     *key : int
-        Nonnegative identity of the unit. Step 2 uses ``(SOLUTION_SPACE_STREAM, product)``.
+        Nonnegative identity of the unit. Step 2 uses ``(SOLUTION_SPACE_STREAM, product)``,
+        and step 6 uses ``(METAHEURISTIC_STREAM, component, run)``. The stream of a run does
+        not depend on the number of runs per component.
 
     Returns
     -------
@@ -2585,7 +2590,7 @@ def metaheuristic_study(
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     exhaustive: FamilySearch,
     settings: UavFamilyOptions,
-    rng: np.random.Generator,
+    entropy: int,
 ) -> tuple[ComponentMetaheuristic, ...]:
     """Repeat the genetic algorithm family search of each component type (step 6).
 
@@ -2599,8 +2604,9 @@ def metaheuristic_study(
         Exhaustive component family (step 3), the reference of the comparison.
     settings : UavFamilyOptions
         Study settings: runs, population, generations, allowances, and tolerance.
-    rng : numpy.random.Generator
-        Generator of the run; the runs draw from it in order.
+    entropy : int
+        Entropy of the study (:func:`unit_stream`). Run ``r`` of component ``c`` draws from
+        ``unit_stream(entropy, METAHEURISTIC_STREAM, c, r)``.
 
     Returns
     -------
@@ -2612,7 +2618,10 @@ def metaheuristic_study(
     A genetic algorithm evolves a population of assignments over generations, so it searches
     the assignments without enumerating them. Each proposed assignment gets a commonality
     check and the cost search of step 3 (:func:`hybrid_family_optimizer`). Repeated runs show
-    how reproducible the random search is; they prove no global optimum. The family check of
+    how reproducible the random search is; they prove no global optimum. Each run has its own
+    stream, so no run depends on the draws of another run. The runs still run one after
+    another: a run result holds local functions of the cost search, so a worker process
+    could not return it. The family check of
     these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
     default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
     hull rows to the linear-program test. With ``share_metaheuristic_answers``, the runs of one
@@ -2625,8 +2634,8 @@ def metaheuristic_study(
         population_size=settings.metaheuristic_population_size,
         generations=settings.metaheuristic_generations,
     )
-    for name, regions, family in zip(
-        COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True
+    for component, (name, regions, family) in enumerate(
+        zip(COMPONENT_NAMES, regions_by_component, exhaustive.components, strict=True)
     ):
         runs: list[MetaheuristicFamilyResult] = []
         elapsed = np.zeros(settings.number_metaheuristic_runs)
@@ -2665,7 +2674,7 @@ def metaheuristic_study(
                         name, data_folder=settings.feasibility_data_folder
                     ),
                     common_design=common_design,
-                    rng=rng,
+                    rng=unit_stream(entropy, METAHEURISTIC_STREAM, component, index),
                     feasibility_tolerance=settings.constraint_tolerance,
                 )
             )
@@ -3563,8 +3572,9 @@ def run(
 
     Notes
     -----
-    Each product of step 2 draws from its own stream of ``random_seed``; the other randomized
-    steps draw from one study stream of ``random_seed`` in step order (:func:`unit_stream`).
+    Each product of step 2 and each genetic run of step 6 draws from its own stream of
+    ``random_seed``; the seed and A-space searches of step 4 draw from one study stream of
+    ``random_seed`` in step order (:func:`unit_stream`).
     With a run folder, every figure is saved there and closed. Without one, the summary
     figures stay open (``keep_figures``) and the caller shows them with ``plt.show()``.
     The case figures (one per assignment and the convergence figures of every search) are
@@ -3675,7 +3685,9 @@ def run(
         metaheuristic: tuple[ComponentMetaheuristic, ...] | None = None
         if settings.run_metaheuristic:
             step_started = time.perf_counter()
-            metaheuristic = metaheuristic_study(problem, regions, component_family, settings, rng)
+            metaheuristic = metaheuristic_study(
+                problem, regions, component_family, settings, entropy
+            )
             steps["metaheuristic"] = time.perf_counter() - step_started
 
         # Step 7: independent designs from several valid starts, the cost reference.

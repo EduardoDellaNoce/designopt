@@ -31,6 +31,8 @@ from examples.application_examples.quadrotor_uav import (
 )
 from examples.application_examples.uav_product_family import (
     FAST_FIRST_RUN,
+    METAHEURISTIC_STREAM,
+    SOLUTION_SPACE_STREAM,
     UavFamilyOptions,
     UavFamilyResult,
     assignment_cost,
@@ -39,6 +41,7 @@ from examples.application_examples.uav_product_family import (
     hybrid_family_optimizer,
     memoized_common_design,
     run,
+    unit_stream,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
 from examples.application_examples.uav_seed_search import uav_problem, uav_variant_evaluator
@@ -295,6 +298,39 @@ def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
                 (search.total - summary.individual_total) / summary.individual_total * 100.0,
                 rtol=1e-12,
             )
+
+
+def test_unit_streams_are_reproducible_and_distinct_for_each_unit() -> None:
+    """Each study unit gets a reproducible stream that no other unit shares.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    A product of step 2 has the key ``(SOLUTION_SPACE_STREAM, product)`` and a genetic run of
+    step 6 the key ``(METAHEURISTIC_STREAM, component, run)``. The same key must give the same
+    draws, so the worker count and the number of runs cannot change a unit's stream. Different
+    keys, including the empty key of the study stream, must give different draws.
+
+    Regression: two units, or a unit and the study stream, that draw the same random numbers.
+    """
+    keys = (
+        (SOLUTION_SPACE_STREAM, 0),
+        (SOLUTION_SPACE_STREAM, 1),
+        (METAHEURISTIC_STREAM, 0, 0),
+        (METAHEURISTIC_STREAM, 0, 1),
+        (METAHEURISTIC_STREAM, 1, 0),
+        (),
+    )
+    draws = [unit_stream(4, *key).random(4) for key in keys]
+    for key, values in zip(keys, draws, strict=True):
+        np.testing.assert_array_equal(unit_stream(4, *key).random(4), values)
+    assert len({values.tobytes() for values in draws}) == len(keys)
 
 
 def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:

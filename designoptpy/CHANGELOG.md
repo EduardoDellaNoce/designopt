@@ -118,9 +118,13 @@ Each component distribution and the X-Ray application has its own changelog:
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
 
 - **Result-signal change:** in `application_examples.uav_product_family`, each product of step 2 draws from its own random stream,
-  derived from `random_seed` and the product index (`unit_stream`). Before, the ten searches of step 2 drew from the one generator of the run
-  in product order, and the later steps continued that generator. The seeded regions, family costs, and cost percentages of the study change once,
-  within sampling variation; the search budgets are the same. Reason: independent streams make the products independent units.
+  derived from `random_seed` and the product index, and each genetic algorithm run of step 6 draws from its own stream,
+  derived from `random_seed`, the component index, and the run index (`unit_stream`).
+  Before, the searches of steps 2 and 6 drew from the one generator of the run in order, and each search continued the draws of the one before it.
+  The seeded regions, assignments of the genetic runs, family costs, and cost percentages of the study change once,
+  within sampling variation; the search budgets are the same. Reason: independent streams make the products and the runs independent units.
+  The stream of a genetic run does not depend on the number of runs per component.
+  The step 6 runs still run one after another: a run result holds local functions of the cost search, so a worker process could not return it.
 - Add `UavFamilyOptions.workers` (default 1) to the product-family study. More workers grow the step 2 solution spaces of the products
   in a process pool. The results do not depend on the worker count. The progress block of a product prints when that product ends,
   and the search times include the contention of the other processes. With 3 iterations of 40 samples per phase,
