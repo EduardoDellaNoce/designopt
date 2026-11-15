@@ -1180,10 +1180,20 @@ def make_box_lean(
                     upper[dimension] = new_bound
                 if np.any(lower > upper):
                     continue
-                trial = Box(lower, upper)
-                trial_inside = trial.contains(points)
+                trial: Box | None = None
+                if lean.lower[dimension] <= new_bound <= lean.upper[dimension]:
+                    # The face moves inward in one coordinate, so only that column can drop
+                    # rows. Bounds are inclusive, as in Box.contains.
+                    trial_inside = inside & (
+                        coordinate >= new_bound if boundary == 0 else coordinate <= new_bound
+                    )
+                else:
+                    # Rounding of the interpolation moved the face outward: test every row.
+                    trial = Box(lower, upper)
+                    trial_inside = trial.contains(points)
                 if np.array_equal(trial_inside & keep, keep_reference):
-                    lean, inside = trial, trial_inside
+                    lean = Box(lower, upper) if trial is None else trial
+                    inside = trial_inside
     return lean
 
 
