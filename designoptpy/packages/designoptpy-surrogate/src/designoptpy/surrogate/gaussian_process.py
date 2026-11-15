@@ -1016,6 +1016,16 @@ class GaussianProcessSurrogate:
     optimizer_options : mapping, optional
         Method-specific options passed through the optimizer's ``options`` argument.
         An empty mapping retains SciPy defaults.
+    skip_unused_gradient : bool, default=False
+        True skips the analytic likelihood gradient of a native kernel when the
+        optimizer method uses no gradient (``"Nelder-Mead"``, ``"Powell"``, ``"COBYLA"``,
+        and ``"COBYQA"``). Each likelihood evaluation then keeps the covariance, the
+        factorization, and the profile fit, but drops the covariance inverse and the
+        gradient passes over all coordinates. False (default) computes the gradient for
+        every method and rejects a setting whose gradient is not finite with an infinite
+        value. Tradeoff: without the gradient that rejection does not occur, so in extreme
+        settings the search path, the fitted settings, and the convergence result can
+        change. Gradient-based methods and callable kernels are not affected.
     optimizer_starts : int, default=1
         Positive number of marginal-likelihood optimizations per single-output fit. The
         first start uses the configured or data-based initial values. Each further start
@@ -1191,7 +1201,7 @@ class GaussianProcessSurrogate:
         If ``optimizer_method`` is not a string. If ``optimizer_options`` or
         ``fallback_options`` is not a mapping with string keys. If ``rng`` has an
         unsupported type. If an integer option has a non-integer type. If
-        ``update_warm_start`` is not a bool.
+        ``update_warm_start`` or ``skip_unused_gradient`` is not a bool.
 
     Notes
     -----
@@ -1280,6 +1290,7 @@ class GaussianProcessSurrogate:
     optimize_hyperparameters: bool | str | Sequence[str] = True
     optimizer_method: str = "L-BFGS-B"
     optimizer_options: Mapping[str, Any] = field(default_factory=dict)
+    skip_unused_gradient: bool = False
     optimizer_starts: int = 1
     rng: np.random.Generator | int | None = 0
     fit_failure_action: Literal["fallback", "error"] = "fallback"
@@ -1363,6 +1374,8 @@ class GaussianProcessSurrogate:
             )
         if not isinstance(self.update_warm_start, bool):
             raise TypeError("update_warm_start must be a bool")
+        if not isinstance(self.skip_unused_gradient, bool):
+            raise TypeError("skip_unused_gradient must be a bool")
         if self.uncertainty_kind not in {"response", "latent"}:
             raise ValueError("uncertainty_kind must be response or latent")
         for name in (
@@ -2225,11 +2238,21 @@ class GaussianProcessSurrogate:
                 return None
             return length, alpha, signal, noise
 
+        # A native kernel has an analytic gradient. A callable kernel, or a gradient-free
+        # method, gets no gradient callable: SciPy then uses finite differences or no
+        # gradient. evaluate still computes the gradient of a native kernel, to reject a
+        # setting with a nonfinite gradient, unless skip_unused_gradient is set.
+        uses_gradient = (
+            not callable(kernel) and self.optimizer_method.casefold() not in _GRADIENT_FREE_METHODS
+        )
+        computes_gradient = not callable(kernel) and (
+            uses_gradient or not self.skip_unused_gradient
+        )
         # The raw coordinate differences of the fixed training designs, once per fit, for
         # the length-scale and shape gradient of a native kernel.
         differences: FloatArray | None = None
         if (
-            not callable(kernel)
+            computes_gradient
             and (optimize_length or optimize_shape)
             and 8 * n_dimensions * n_samples**2 <= _GRADIENT_DIFFERENCE_BYTES
         ):
@@ -2257,8 +2280,9 @@ class GaussianProcessSurrogate:
                 floating-point range, the covariance factorization fails, or the value
                 or the gradient is not finite.
             gradient : ndarray of the shape of ``parameters``
-                Analytic gradient for a native kernel. Zeros with an infinite value, and
-                zeros for a callable kernel, whose optimizer uses finite differences.
+                Analytic gradient for a native kernel. Zeros with an infinite value, zeros
+                for a callable kernel, whose optimizer uses finite differences, and zeros
+                when ``skip_unused_gradient`` skips the gradient of a gradient-free method.
 
             Notes
             -----
@@ -2302,7 +2326,7 @@ class GaussianProcessSurrogate:
             if not np.isfinite(value):
                 return last_evaluation
             gradient = np.zeros(parameters.shape)
-            if not callable(kernel):
+            if not callable(kernel) and computes_gradient:
                 assert signal is not None
                 weight_matrix = cho_solve((factor, True), np.eye(n_samples), check_finite=False)
                 weight_matrix -= np.outer(weights, weights)
@@ -2324,8 +2348,8 @@ class GaussianProcessSurrogate:
                 gradient = np.concatenate(parts)
                 if not np.all(np.isfinite(gradient)):
                     return last_evaluation
-                if best_profile is None or value < best_profile[1]:
-                    best_profile = (last_parameters, value, factor, coefficients, weights)
+            if not callable(kernel) and (best_profile is None or value < best_profile[1]):
+                best_profile = (last_parameters, value, factor, coefficients, weights)
             last_evaluation = (value, gradient)
             return last_evaluation
 
@@ -2365,14 +2389,7 @@ class GaussianProcessSurrogate:
             """
             return evaluate(parameters)[1].copy()
 
-        # A native kernel has an analytic gradient. A callable kernel, or a gradient-free
-        # method, gets None: SciPy then uses finite differences or no gradient.
-        gradient_callable = (
-            likelihood_gradient
-            if not callable(kernel)
-            and self.optimizer_method.casefold() not in _GRADIENT_FREE_METHODS
-            else None
-        )
+        gradient_callable = likelihood_gradient if uses_gradient else None
 
         def draw_start() -> FloatArray:
             """Draw one additional start from the documented search ranges.

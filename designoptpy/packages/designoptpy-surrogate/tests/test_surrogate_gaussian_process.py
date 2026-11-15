@@ -997,6 +997,44 @@ def test_native_kernel_optimizer_gets_the_likelihood_gradient(kernel: str) -> No
     assert checked == [5 if kernel == "rational_quadratic" else 4]
 
 
+def test_gradient_free_fit_without_the_unused_gradient_keeps_ordinary_fits() -> None:
+    """Skipping the unused gradient of a gradient-free method keeps an ordinary fit unchanged.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Nelder-Mead reads only likelihood values. The analytic gradient matters for it only through
+    the rejection of a setting with a finite value and a nonfinite gradient, which does not occur
+    for these ordinary data. Both fits therefore see the same values and end with the same bits.
+
+    Regression: Prevent ``skip_unused_gradient`` from changing the likelihood values that a
+    gradient-free optimizer sees.
+    """
+    x = np.linspace(-1.0, 1.0, 12)[:, None]
+    y = np.sin(3.0 * x[:, 0])
+    fits = [
+        GaussianProcessSurrogate(
+            kernel="matern52",
+            kernel_candidates=None,
+            basis_candidates=None,
+            optimizer_method="Nelder-Mead",
+            skip_unused_gradient=skip,
+        ).fit(x, y)
+        for skip in (False, True)
+    ]
+    np.testing.assert_array_equal(
+        cast(np.ndarray, fits[1].fitted_length_scale), cast(np.ndarray, fits[0].fitted_length_scale)
+    )
+    query = np.array([[-0.2], [0.35]])
+    np.testing.assert_array_equal(fits[1].predict(query).mean, fits[0].predict(query).mean)
+
+
 @pytest.mark.parametrize("improved", [True, False])
 def test_line_search_stop_converges_only_after_an_improvement(improved: bool) -> None:
     """An L-BFGS-B ``ABNORMAL`` line-search stop keeps its iterate only if it improved.
