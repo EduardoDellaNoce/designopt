@@ -267,6 +267,13 @@ def polynomial_features(
     value is the same product over dimensions in the same order. The returned matrix
     stores ``8 * n_samples * n_terms`` bytes.
 
+    For each dimension, only the terms with a nonzero exponent receive a factor, because
+    a zero power contributes exactly 1. The function evaluates each distinct exponent of
+    the dimension once per sample and gathers the powers into the terms that use it. A
+    term of total degree ``k`` uses at most ``k`` dimensions, so this evaluates about
+    ``n_samples * degree`` powers per dimension instead of ``n_samples * n_terms``. Each
+    feature is still the same product of the same powers in the same order.
+
     A monomial multiplies coordinates raised to the powers in one exponent row.
     Each feature column evaluates one monomial. A tile is a small block calculated with
     bounded temporary storage. Array operations evaluate many samples and terms
@@ -297,12 +304,16 @@ def polynomial_features(
             feature_tile = features[sample_start:sample_stop, term_start:term_stop]
             exponent_tile = powers[term_start:term_stop]
             for dimension in range(x.shape[1]):
-                if not np.any(exponent_tile[:, dimension]):
+                # Only the terms that use this dimension get a factor (x**0 = 1).
+                used = np.flatnonzero(exponent_tile[:, dimension])
+                if used.size == 0:
                     continue
-                feature_tile *= np.power(
-                    x[sample_start:sample_stop, dimension, None],
-                    exponent_tile[None, :, dimension],
+                # Each distinct power of the coordinate once, gathered into its terms.
+                distinct, position = np.unique(exponent_tile[used, dimension], return_inverse=True)
+                coordinate_powers = np.power(
+                    x[sample_start:sample_stop, dimension, None], distinct[None, :]
                 )
+                feature_tile[:, used] *= coordinate_powers[:, position]
     return features
 
 
