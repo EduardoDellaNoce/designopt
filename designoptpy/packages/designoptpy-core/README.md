@@ -31,6 +31,9 @@ See the [workspace documentation](../../README.md) for development and release p
 - A supplied function that another function invokes is a callback.
   An adapter changes the calling or result convention of a callback to match an interface.
 - Unavailable or unprocessed information is `None`. Numeric zero is a processed value.
+- Importing `designoptpy.core`, its geometry, or its region search loads no SciPy module.
+  A function that needs SciPy, such as a hull, a distance, or the default interpolator, imports it on its first call.
+  SciPy is a required dependency, so this changes only when its import cost is paid.
 
 ## Requirements, deficits, and scores
 

@@ -18,7 +18,6 @@ from typing import Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.interpolate import PchipInterpolator
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -99,6 +98,9 @@ def _default_interpolator_factory(
             return np.full(query_array.shape, constant, dtype=np.float64)
 
         return evaluate
+    # SciPy interpolation loads only for this default; it is slow to import.
+    from scipy.interpolate import PchipInterpolator
+
     return cast(Interpolator, PchipInterpolator(x, y, **options))
 
 

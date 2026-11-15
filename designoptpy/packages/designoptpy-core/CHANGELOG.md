@@ -76,3 +76,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (`import designoptpy.sso.xray`) imports no Matplotlib, and its import falls from about 1.7 s to 1.1 s on the development
   machine (`python -X importtime`). Tradeoff: an import error of Matplotlib or SciPy now appears at the first use of a name
   that needs it, not at import. Names and results do not change.
+- `designoptpy.core`, `designoptpy.core.geometry`, and `designoptpy.core.regions` import SciPy inside the functions that use it:
+  `convex_hull` imports Qhull, `is_in_convex_hull_linear_programming` imports `linprog`, the distance functions import
+  `cdist`, and the default interpolator of `designoptpy.core.mapping` imports `PchipInterpolator`. Before, `import designoptpy.core`
+  and `from designoptpy.core.geometry import Box` loaded `scipy.interpolate`, `scipy.optimize`, and `scipy.spatial`.
+  Now they load no SciPy module, and the import falls from about 0.87 s to 0.20 s on the development machine
+  (`python -X importtime`). Tradeoff: an import error of SciPy now appears at the first call of a function that needs it.
+  Results do not change.

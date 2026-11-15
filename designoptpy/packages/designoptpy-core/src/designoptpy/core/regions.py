@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.spatial.distance import cdist
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -256,6 +255,9 @@ def _distances(
     DistanceMetricError
         If the implementation yields NaN, infinity, or a negative distance.
     """
+    # SciPy loads on the first distance, so importing this module stays light.
+    from scipy.spatial.distance import cdist
+
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):

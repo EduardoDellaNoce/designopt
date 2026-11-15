@@ -16,9 +16,6 @@ from typing import overload
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import linprog
-from scipy.spatial import ConvexHull as ScipyConvexHull
-from scipy.spatial import QhullError
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -780,6 +777,11 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
         facets = np.asarray([[lower_index], [upper_index]], dtype=np.int64)
         equations = np.asarray([[-1.0, lower], [1.0, -upper]], dtype=np.float64)
         return ConvexPolytope(samples, facets, equations, float(upper - lower))
+    # SciPy loads on the first hull, so importing the geometry package stays light. The
+    # except clause below needs QhullError in this scope.
+    from scipy.spatial import ConvexHull as ScipyConvexHull
+    from scipy.spatial import QhullError
+
     try:
         # Differences from the first point keep the Qhull arithmetic local to the hull.
         hull = ScipyConvexHull(samples - samples[0])
@@ -1204,6 +1206,9 @@ def is_in_convex_hull_linear_programming(
     tolerance is bounded below by 1e-10. A supplied ``primal_feasibility_tolerance`` option
     takes precedence over ``tolerance``.
     """
+
+    # SciPy optimization loads on the first linear-programming test.
+    from scipy.optimize import linprog
 
     generators = as_samples(hull_points, name="hull_points")
     queries = as_samples(query_points, name="query_points")
