@@ -361,6 +361,17 @@ class LocalOptions(ImmutableArrayRecord):
         moves that trial to another design and can change the selected step.
     line_search : GoldenSectionOptions
         Controls for the golden-section line search along the descent direction.
+    adaptive_initial_step : bool
+        False (default) starts every golden-section search of steepest descent and conjugate
+        gradient at the fixed ``line_search.initial_step``. True starts each search after the
+        first at ``t0 = t_previous * slope_previous / slope``, which keeps the first-order
+        change of the objective of the previous accepted step (Nocedal and Wright, section
+        3.5). A search then needs about ``log2(initial_step / accepted_step)`` fewer contraction
+        rows when the fixed start is too long. Quasi-Newton and modified Newton keep the unit
+        start, because their directions reach the model minimum at step one. Tradeoff: the
+        sampled steps, the bracket, and the selected step change, so the path, the counts, and
+        possibly the status change; on a line with several minima a shorter start can select a
+        nearer minimum, and a start that is too short costs expansion rows.
     evaluation : EvaluationOptions
         Scalarization, constraint penalties, barriers, and merit weights.
     stop_callback : StopCallback | None
@@ -384,6 +395,7 @@ class LocalOptions(ImmutableArrayRecord):
     retain_line_search: bool = True
     retain_derivatives: bool = True
     normalize_direction: bool = False
+    adaptive_initial_step: bool = False
     line_search: GoldenSectionOptions = field(default_factory=GoldenSectionOptions)
     evaluation: EvaluationOptions = field(default_factory=EvaluationOptions)
     stop_callback: StopCallback | None = None
@@ -432,6 +444,7 @@ class LocalOptions(ImmutableArrayRecord):
             "retain_derivatives",
             "batch_derivative_probes",
             "two_probe_mixed_derivatives",
+            "adaptive_initial_step",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")

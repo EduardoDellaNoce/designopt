@@ -44,6 +44,7 @@ from designoptpy.point.differentiation import (
     finite_difference_gradient,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.line_search import GoldenSectionOptions
 from designoptpy.point.problem import Bounds, OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
@@ -562,6 +563,47 @@ def _bounded_step_point(
         endpoint[reached_lower] = bounds.lower[reached_lower]
         endpoint[reached_upper] = bounds.upper[reached_upper]
     return endpoint
+
+
+def _first_trial_options(
+    options: GoldenSectionOptions,
+    adaptive: bool,
+    previous: tuple[float, float] | None,
+    slope: float,
+) -> GoldenSectionOptions:
+    """Return the golden-section options, with a first trial from the previous step on request.
+
+    With ``adaptive`` and a previous accepted step, the first trial ``t0`` keeps the first-order
+    change of the objective of that step: ``t0 * slope = t_previous * slope_previous``, so
+    ``t0 = t_previous * slope_previous / slope`` (Nocedal and Wright, Numerical Optimization,
+    section 3.5). A gradient direction has no natural unit step, so this start avoids the
+    contraction trials of a fixed first trial that is too long. The function keeps the fixed
+    ``initial_step`` without a previous step, or when the estimate is not positive and finite.
+
+    Parameters
+    ----------
+    options : GoldenSectionOptions
+        Configured line-search options.
+    adaptive : bool
+        True applies the rule (``LocalOptions.adaptive_initial_step``).
+    previous : tuple[float, float] | None
+        Accepted step and slope ``gradient @ direction`` of the previous iteration, or None.
+    slope : float
+        Slope ``gradient @ direction`` of the current direction, negative for descent.
+
+    Returns
+    -------
+    GoldenSectionOptions
+        ``options`` itself, or a copy with ``initial_step = t0``.
+    """
+    if not adaptive or previous is None:
+        return options
+    previous_step, previous_slope = previous
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        estimate = previous_step * (previous_slope / slope)
+    if not np.isfinite(estimate) or estimate <= 0.0:
+        return options
+    return replace(options, initial_step=float(estimate))
 
 
 def _evaluate_design(

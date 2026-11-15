@@ -157,3 +157,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `"two-point"` uses a one-sided difference with one probe per free variable. The final stationarity checks and the Hessians keep three-point stencils.
   With the matching step, SLP on a three-variable problem with a sphere constraint fell from 129 to 81 objective rows and from 130 to 82 constraint rows, with the same 16 iterations and status.
   Tradeoff: the truncation error grows from `O(h**2)` to `O(h)`, so iterates, counts, and statuses near a tolerance can change.
+- New option `adaptive_initial_step` (default False) in `LocalOptions` (steepest descent and conjugate gradient) and `LimitedMemoryBFGSOptions`.
+  Before, every line search started at the fixed `initial_step`, so a search along an unscaled gradient spent contraction rows until the trial was short enough.
+  With the option, steepest descent and conjugate gradient start each later search at `t_previous * slope_previous / slope`, and L-BFGS starts a search with an empty memory at `min(1, 1 / ||d||_2)`.
+  On a three-variable scaled quadratic with a quartic term, 300 steepest-descent iterations fell from 6325 to 4814 objective rows and conjugate gradient from 221 to 207, with the same final values; L-BFGS rose from 72 to 98 rows on the same problem.
+  Tradeoff: the sampled steps and the selected steps change, so paths, counts, and statuses can change, and a start that is too short can cost rows.

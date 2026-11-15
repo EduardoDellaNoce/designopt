@@ -81,6 +81,7 @@ from designoptpy.point.methods._gradient import (
     _bounded_step_point,
     _budget_message,
     _evaluate_design,
+    _first_trial_options,
     _gradient,
     _has_converged,
     _normalize_if_requested,
@@ -287,6 +288,8 @@ def conjugate_gradient(
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
     stagnant = False
+    # Accepted step and slope of the previous iteration, for the adaptive first trial.
+    previous_trial: tuple[float, float] | None = None
     try:
         current_value, current_record = _evaluate_design(
             evaluator, current, options.retain_evaluations
@@ -358,13 +361,16 @@ def conjugate_gradient(
             direction = _normalize_if_requested(direction, options.normalize_direction)
             maximum_step = float(problem.bounds.maximum_step(current, direction)[0])
             trials = _TrialRecorder(evaluator, options.retain_evaluations)
+            slope = float(gradient @ direction)
             search = (
                 golden_section_search(
                     trials,
                     current,
                     direction,
                     maximum_step,
-                    options=options.line_search,
+                    options=_first_trial_options(
+                        options.line_search, options.adaptive_initial_step, previous_trial, slope
+                    ),
                     starting_value=current_value,
                     bounds=problem.bounds,
                 )
@@ -375,7 +381,7 @@ def conjugate_gradient(
                     direction,
                     maximum_step,
                     starting_value=current_value,
-                    directional_derivative=float(gradient @ direction),
+                    directional_derivative=slope,
                 )
             )
             search = _validated_line_search(search, maximum_step)
@@ -417,6 +423,8 @@ def conjugate_gradient(
             )
             _retain_history(history, options.history_stride, options.history_limit)
             completed_iterations = iteration
+            if step_size > 0.0:
+                previous_trial = (step_size, slope)
             # Keep the projected gradient, the blocked set, and the unnormalized direction.
             previous_projected_gradient = projected_gradient
             previous_blocked = blocked

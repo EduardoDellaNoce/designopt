@@ -64,7 +64,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -165,6 +165,14 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     max_line_search_iterations : int
         Maximum trials per Armijo search, at least one. A failed search with
         stored curvature pairs permits one restarted steepest-descent search.
+    adaptive_initial_step : bool
+        False (default) starts every Armijo search at the unit step. True starts a search with
+        an empty curvature memory (the first step, and each step after a memory reset) at
+        ``min(1, 1 / ||d||_2)`` for the projected negative gradient d, so the first trial moves
+        at most one design unit. The scaled directions of a filled memory keep the unit start.
+        Tradeoff: the sampled steps change, so the path, the counts, and possibly the status
+        change; a start that is shorter than the accepted step makes the step shorter, because
+        backtracking only contracts.
     retain_derivatives : bool
         Whether each iteration record keeps the gradient, the search direction, the discarded
         direction of a retry, and a copy of the stored curvature pairs; default True. False
@@ -201,6 +209,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
     sufficient_decrease_fraction: float = 1e-4
     step_contraction_factor: float = 0.5
     max_line_search_iterations: int = 40
+    adaptive_initial_step: bool = False
     retain_derivatives: bool = True
     retain_line_search: bool = True
     retain_evaluations: bool = True
@@ -253,6 +262,7 @@ class LimitedMemoryBFGSOptions(ImmutableArrayRecord):
             raise TypeError("evaluation must be EvaluationOptions.")
         for name in (
             "batch_derivative_probes",
+            "adaptive_initial_step",
             "retain_derivatives",
             "retain_line_search",
             "retain_evaluations",
@@ -372,6 +382,27 @@ def limited_memory_bfgs(
         curvatures.clear()
         change_norms.clear()
 
+    def first_trial(direction: FloatArray) -> BacktrackingOptions:
+        """Return the Armijo options, with a shorter first trial for an empty memory on request.
+
+        Parameters
+        ----------
+        direction : FloatArray
+            Search direction of the next search.
+
+        Returns
+        -------
+        BacktrackingOptions
+            ``search_options``, or a copy with ``initial_step = min(1, 1 / ||d||_2)`` when
+            ``adaptive_initial_step`` is on and the memory is empty.
+        """
+        if not options.adaptive_initial_step or steps:
+            return search_options
+        norm = float(np.linalg.norm(direction))
+        if not np.isfinite(norm) or norm <= 1.0:
+            return search_options
+        return replace(search_options, initial_step=1.0 / norm)
+
     history: list[LimitedMemoryBFGSIteration] = []
     gradient_count = 0
     completed_iterations = 0
@@ -475,7 +506,7 @@ def limited_memory_bfgs(
                 gradient,
                 direction,
                 problem,
-                search_options,
+                first_trial(direction),
                 options.retain_evaluations,
             )
             discarded_direction: FloatArray | None = None
@@ -500,7 +531,7 @@ def limited_memory_bfgs(
                     gradient,
                     direction,
                     problem,
-                    search_options,
+                    first_trial(direction),
                     options.retain_evaluations,
                 )
             accepted = search.converged

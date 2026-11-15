@@ -1693,3 +1693,53 @@ def test_custom_line_search_receives_the_known_start_value_and_slope() -> None:
         if record.line_search is not None
     )
     assert result.counts.objective == 1 + trials
+
+
+def test_adaptive_initial_step_starts_from_the_previous_first_order_change() -> None:
+    """Steepest descent starts each later search where the last step's slope predicts.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The quadratic 50 (x0**2 + 30 x1**2) has a steep gradient, so the fixed unit first trial is
+    far too long and each default search contracts many times. With the option, the first
+    trial of the second search is ``t_1 * (g_1 @ d_1) / (g_2 @ d_2)``, with the accepted step
+    and the slopes of the retained records. The box is unbounded, so no step limit replaces the
+    trial. Both runs reach the minimizer at the origin, and the adaptive run needs fewer
+    objective rows.
+
+    Regression: Prevent the adaptive first trial from using another rule, or from leaving the
+    default fixed start unchanged.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: 50.0 * (x[:, 0] ** 2 + 30.0 * x[:, 1] ** 2),
+        initial_design=[2.0, 1.0],
+        lower=[-np.inf, -np.inf],
+        upper=[np.inf, np.inf],
+    )
+    gradient = lambda _scalar, x: np.array([100.0 * x[0], 3000.0 * x[1]])  # noqa: E731
+    fixed = steepest_descent(
+        problem, options=LocalOptions(objective_tolerance=1e-12), gradient_function=gradient
+    )
+    adaptive = steepest_descent(
+        problem,
+        options=LocalOptions(objective_tolerance=1e-12, adaptive_initial_step=True),
+        gradient_function=gradient,
+    )
+    assert fixed.success and adaptive.success
+    assert_allclose(adaptive.point, [0.0, 0.0], atol=1e-4)
+    assert adaptive.counts.objective < fixed.counts.objective
+    first, second = adaptive.history[0], adaptive.history[1]
+    assert second.line_search is not None
+    expected = (
+        first.step_size
+        * float(first.gradient @ first.search_direction)
+        / float(second.gradient @ second.search_direction)
+    )
+    assert second.line_search.iterations[1].step_size == pytest.approx(expected, rel=1e-12)

@@ -1302,6 +1302,11 @@ Starting step:
 - Both searches start at `initial_step`, default `1`, the natural Newton step.
 - Golden-section search falls back to `initial_step_relative_factor * maximum_step` when the unit step exceeds a finite limit.
 - Backtracking starts at `min(initial_step, maximum_step)`.
+- `LocalOptions.adaptive_initial_step=True` (default False) starts each later golden-section search of steepest descent and conjugate gradient at
+  `t_previous * slope_previous / slope`, the step that repeats the first-order change of the previous accepted step (Nocedal and Wright, section 3.5).
+  `LimitedMemoryBFGSOptions.adaptive_initial_step=True` starts an Armijo search with an empty memory at `min(1, 1 / ||d||_2)`.
+  Quasi-Newton, modified Newton, and a filled L-BFGS memory keep the unit start, because their directions reach the model minimum at step one.
+  Tradeoff: the sampled steps change, so paths, counts, and statuses can change; a start that is too short costs expansion rows or, for backtracking, a shorter step.
 
 Acceptance rules:
 
