@@ -399,6 +399,31 @@ def test_eager_enumerations_have_no_item_cap() -> None:
     assert all_binary_vectors(20, 10).shape == (184756, 20)
 
 
+@pytest.mark.parametrize("n_variants", [60, 20_000])
+def test_unrepresentable_pattern_counts_raise_memory_error(n_variants: int) -> None:
+    """A pattern matrix that no array can hold raises the documented ``MemoryError``.
+
+    Parameters
+    ----------
+    n_variants : int
+        Variant count selected by pytest: 60 gives more bytes than the largest array index,
+        and 20,000 gives a count with more than 4,300 decimal digits.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevents NumPy's ``ValueError`` for an array larger than the largest index, or
+    the ``ValueError`` of a decimal conversion of a huge count in the error message, from
+    replacing the documented ``MemoryError``.
+    """
+    with pytest.raises(MemoryError, match="do not fit in memory"):
+        all_commonality_patterns(n_variants)
+
+
 @pytest.mark.parametrize("order", ["by_groups", "rgs"])
 def test_overlapping_pairs_require_an_allowed_remaining_singleton(order: str) -> None:
     """Pairs 01 and 12 each give one partition when their remaining singleton is allowed.

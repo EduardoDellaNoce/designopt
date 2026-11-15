@@ -955,9 +955,12 @@ def all_commonality_patterns(
     n_variants = validate_integer(n_variants, "n_variants", minimum=0)
     if n_variants == 0:
         return np.empty((0, 0), dtype=np.bool_)
-    if n_variants >= 63:
-        # 2**63 rows of 63 bytes exceed every memory, and the row index needs 64 bits.
-        raise MemoryError(f"the {2**n_variants} commonality patterns do not fit in memory")
+    # Each of the 2**n rows needs n bytes for its Booleans and 8 bytes for its uint64 row index,
+    # its row sum, and its sort position. NumPy raises ValueError, not MemoryError, for an array
+    # larger than the largest index, so this size check comes before every allocation. The
+    # first test avoids the integer arithmetic of a huge count.
+    if n_variants >= 63 or 2**n_variants * max(n_variants, 8) > np.iinfo(np.intp).max:
+        raise MemoryError(f"the 2**{n_variants} commonality patterns do not fit in memory")
     rows = np.arange(2**n_variants, dtype=np.uint64)
     patterns = np.empty((rows.size, n_variants), dtype=np.bool_)
     # Bit n - 1 - j of the row index selects variant j. This is the Boolean-product order of
