@@ -426,7 +426,9 @@ def augmented_lagrangian(
             # The memo starts with the accepted design, the start of the inner solve.
             memo: _ObservationMemo | None = None
             if controls.reuse_observations:
-                memo = _ObservationMemo()
+                memo = _ObservationMemo(
+                    (residuals.inequality_tolerance, residuals.equality_tolerance)
+                )
                 memo.store(current_point, current_value, residuals)
             augmented_objective = _BudgetDenialRecorder(
                 _AugmentedObjective(
@@ -606,13 +608,18 @@ class _ObservationMemo:
 
     Attributes
     ----------
-    entries : dict[bytes, tuple[float, ConstraintValues]]
-        Objective value and one-row residuals of each observed design.
+    tolerances : tuple[FloatArray | float | None, FloatArray | float | None]
+        Tolerances of the inequality and equality residuals, as ``ConstraintValues`` keeps them;
+        they belong to the
+        constraint sources, so every observation shares them.
+    entries : dict[bytes, tuple[float, FloatArray, FloatArray]]
+        Objective value, inequality row, and equality row of each observed design.
     reused_rows : int
         Design rows that the memo answered without a callback.
     """
 
-    entries: dict[bytes, tuple[float, ConstraintValues]] = field(default_factory=dict)
+    tolerances: tuple[FloatArray | float | None, FloatArray | float | None]
+    entries: dict[bytes, tuple[float, FloatArray, FloatArray]] = field(default_factory=dict)
     reused_rows: int = 0
 
     @staticmethod
@@ -648,7 +655,7 @@ class _ObservationMemo:
         None
             The entry is added or replaced in place.
         """
-        self.entries[self.key(point)] = (value, residuals)
+        self.entries[self.key(point)] = (value, residuals.inequality[0], residuals.equality[0])
 
     def lookup(self, point: FloatArray) -> tuple[float, ConstraintValues] | None:
         """Return the kept observation of exactly ``point``, counting it as reused, or None.
@@ -661,12 +668,17 @@ class _ObservationMemo:
         Returns
         -------
         tuple[float, ConstraintValues] | None
-            Objective value and one-row residuals, or None for an unknown design.
+            Objective value and one-row residuals with the source tolerances, or None for an
+            unknown design.
         """
         entry = self.entries.get(self.key(point))
-        if entry is not None:
-            self.reused_rows += 1
-        return entry
+        if entry is None:
+            return None
+        self.reused_rows += 1
+        value, inequality, equality = entry
+        return value, ConstraintValues(
+            inequality.reshape(1, -1), equality.reshape(1, -1), *self.tolerances
+        )
 
     def evaluate(
         self,
@@ -695,18 +707,29 @@ class _ObservationMemo:
         keys = [self.key(row) for row in rows]
         unknown = [index for index, key in enumerate(keys) if key not in self.entries]
         self.reused_rows += len(keys) - len(unknown)
-        if unknown:
+        if not unknown:
+            fresh_values = np.empty(0)
+            fresh_residuals = None
+        else:
             fresh_values = evaluator.values(rows[unknown])
             fresh_residuals = constraints(rows[unknown])
             for position, index in enumerate(unknown):
                 self.entries[keys[index]] = (
                     float(fresh_values[position]),
-                    fresh_residuals.row(position),
+                    fresh_residuals.inequality[position].copy(),
+                    fresh_residuals.equality[position].copy(),
                 )
+        if fresh_residuals is not None and len(unknown) == len(keys):
+            # No known row: the fresh batch is the answer, in the request order.
+            return fresh_values, fresh_residuals.inequality, fresh_residuals.equality
         observations = [self.entries[key] for key in keys]
-        values = np.array([value for value, _ in observations], dtype=np.float64)
-        inequality = np.vstack([residuals.inequality for _, residuals in observations])
-        equality = np.vstack([residuals.equality for _, residuals in observations])
+        values = np.array([value for value, _, _ in observations], dtype=np.float64)
+        inequality = np.array([row for _, row, _ in observations], dtype=np.float64).reshape(
+            len(keys), -1
+        )
+        equality = np.array([row for _, _, row in observations], dtype=np.float64).reshape(
+            len(keys), -1
+        )
         return values, inequality, equality
 
 
