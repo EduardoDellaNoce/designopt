@@ -468,7 +468,9 @@ class SurrogateModel(Protocol):
 
     The solver, the built-in acquisitions, and the plots call only ``predict``. Any object with
     this method can serve as a model; it need not inherit from :class:`GaussianProcess`. Matching
-    a type by its methods instead of its class is structural typing, expressed by a Protocol.
+    a type by its methods instead of its class is structural typing, expressed by a Protocol. For a
+    model of type :class:`GaussianProcess`, the solver computes surrogate-constraint means with a
+    private mean-only path that gives the same means as ``predict`` without the variance solve.
     """
 
     def predict(
@@ -701,7 +703,7 @@ def bayesian_optimization(
                     {
                         "type": "ineq",
                         "fun": lambda candidate_point, model=model: (
-                            -float(model.predict(candidate_point).mean[0])
+                            -_surrogate_constraint_mean(candidate_point, model=model)
                         ),
                     }
                     for model in inequality_models
@@ -709,8 +711,8 @@ def bayesian_optimization(
                 scipy_constraints.extend(
                     {
                         "type": "eq",
-                        "fun": lambda candidate_point, model=model: float(
-                            model.predict(candidate_point).mean[0]
+                        "fun": lambda candidate_point, model=model: _surrogate_constraint_mean(
+                            candidate_point, model=model
                         ),
                     }
                     for model in equality_models
@@ -1346,6 +1348,53 @@ class GaussianProcess(ImmutableArrayRecord):
             standard_deviation=self._response_scale * np.sqrt(variance),
             uncertainty_kind=uncertainty_kind,
         )
+
+    def _predict_mean(self, point: ArrayLike) -> float:
+        """Return the predictive mean at one design without the deviation.
+
+        The method validates the query and computes the mean with the operations of
+        :meth:`predict`, so the value equals ``predict(point).mean[0]``. It skips the
+        triangular solves of the variance, which cost ``O(n**2)`` for ``n`` training rows.
+        Surrogate constraints read only this mean.
+
+        Parameters
+        ----------
+        point : array_like
+            One finite design vector or one design row with the training width.
+
+        Returns
+        -------
+        float
+            Predictive mean in response units.
+
+        Raises
+        ------
+        ValueError
+            The point is not one finite design with the training width, or the mean is not
+            finite.
+        """
+        query = as_float_array(point, name="points")
+        if query.ndim == 1:
+            query = query.reshape(1, -1)
+        if (
+            query.ndim != 2
+            or query.shape != (1, self.training_points.shape[1])
+            or not np.all(np.isfinite(query))
+        ):
+            raise ValueError("points must be one finite design with the training_points width.")
+        standardized_query = (query - self._input_center) / self._input_scale
+        cross = self.signal_variance * _squared_exponential(
+            self._standardized_points, standardized_query, self.length_scale
+        )
+        standardized_mean = self._beta + cross.T @ self._alpha
+        mean = float(
+            np.asarray(
+                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+            )[0]
+        )
+        if not np.isfinite(mean):
+            raise ValueError("mean and standard_deviation must be aligned finite vectors")
+        return mean
 
     def _latent_prediction_and_gradient(
         self, point: FloatArray
@@ -2426,6 +2475,30 @@ def _direct_constraint(
 
     values = constraints(point)
     return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
+
+
+def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> float:
+    """Return the predicted mean of one surrogate constraint model at one design.
+
+    The function uses the mean-only path of a :class:`GaussianProcess`, which gives the same
+    value as ``predict`` without the variance solve. Any other model answers through its
+    ``predict`` method, as the :class:`SurrogateModel` contract states.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    model : SurrogateModel
+        Fitted model of one constraint residual column.
+
+    Returns
+    -------
+    float
+        Predicted residual mean in residual units.
+    """
+    if type(model) is GaussianProcess:
+        return model._predict_mean(point)
+    return float(model.predict(point).mean[0])
 
 
 def _negative_custom_acquisition(
