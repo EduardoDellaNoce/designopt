@@ -408,7 +408,7 @@ def _current_next_panels(
     next_artists: list[PathCollection] = []
     for axis, (row, column) in zip(axes, pairs, strict=True):
         if show_contour and dimension == 2:
-            x_grid, y_grid, objective_grid = _objective_grid(
+            x_grid, y_grid, objective_grid, _ = _objective_grid(
                 result,
                 column,
                 row,

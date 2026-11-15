@@ -34,7 +34,12 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import ImmutableArrayRecord, as_float_array
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.point.problem import _as_real_scalar, normalize_constraint_matrix
+from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.problem import (
+    ConstraintValues,
+    _as_real_scalar,
+    normalize_constraint_matrix,
+)
 from designoptpy.point.results import (
     OptimizationResult,
     PopulationIteration,
@@ -690,8 +695,9 @@ def _objective_grid(
     resolution: int,
     use_design_space_limits: bool,
     evaluate_objective: bool = True,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate a scalar objective on a two-dimensional Cartesian grid.
+    include_constraints: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, ConstraintValues | None]:
+    """Evaluate a scalar objective, and optionally the constraints, on a two-dimensional grid.
 
     The function varies the two selected coordinates and holds all others at the initial design.
     It uses ``resolution`` positions per coordinate; at least two are required.
@@ -701,6 +707,13 @@ def _objective_grid(
     objective.
     Merit values combine objectives into one scalar and apply the saved constraint penalty policy.
     These later callback evaluations do not alter completed solver counts.
+
+    With ``include_constraints``, the function also returns the constraint values of the grid
+    rows, for constraint boundaries. The merit already evaluates every constraint source of the
+    problem on the grid, so the function returns the values of that same batch. The constraint
+    callbacks then run once per grid row instead of twice. Without a merit (no saved
+    ``evaluation_options``, or ``evaluate_objective`` False), the function evaluates the
+    constraints once on the grid after the objective.
 
     The grid is a fixed coordinate slice. A projected path instead represents full recorded designs.
     When omitted coordinates change, a path point's recorded scalar can differ from its background
@@ -717,7 +730,9 @@ def _objective_grid(
     use_design_space_limits : bool
         True spans the display limits from the bounds; False spans the recorded history.
     evaluate_objective : bool
-        False skips all callback calls and returns zeros.
+        False skips the objective callbacks and returns zeros.
+    include_constraints : bool
+        True also returns the values of every constraint source of the problem on the grid.
 
     Returns
     -------
@@ -725,6 +740,9 @@ def _objective_grid(
         Coordinate grids inside the bounds, shape (resolution, resolution).
     values : np.ndarray
         Finite scalar values on the grid, shape (resolution, resolution).
+    constraints : ConstraintValues | None
+        Constraint values with one row per grid point in NumPy row order of ``x_grid``, or None
+        when ``include_constraints`` is False.
 
     Raises
     ------
@@ -753,14 +771,22 @@ def _objective_grid(
     grid = np.repeat(result.initial_point.reshape(1, -1), x_grid.size, axis=0)
     grid[:, first] = x_grid.reshape(-1)
     grid[:, second] = y_grid.reshape(-1)
-    values = (
-        as_float_array(_plot_objective(result)(grid), name="objective").reshape(-1)
-        if evaluate_objective
-        else np.zeros(grid.shape[0])
-    )
+    constraints: ConstraintValues | None = None
+    if not evaluate_objective:
+        values = np.zeros(grid.shape[0])
+    elif include_constraints and result.evaluation_options is not None:
+        # The merit batch observes the constraints too, so the boundaries reuse that observation.
+        merit, constraints = ObjectiveEvaluator(
+            result.problem, result.evaluation_options
+        ).values_and_constraints(grid)
+        values = as_float_array(merit, name="objective").reshape(-1)
+    else:
+        values = as_float_array(_plot_objective(result)(grid), name="objective").reshape(-1)
     if values.size != grid.shape[0] or not np.all(np.isfinite(values)):
         raise ValueError("objective must return one finite scalar per contour point.")
-    return x_grid, y_grid, values.reshape(x_grid.shape)
+    if include_constraints and constraints is None:
+        constraints = result.problem.evaluate_constraints(grid)
+    return x_grid, y_grid, values.reshape(x_grid.shape), constraints
 
 
 def _plot_contour(
@@ -795,25 +821,21 @@ def _plot_contour(
 
 
 def _constraint_grids(
-    result: OptimizationResult,
     points: np.ndarray,
-    constraints: Callable[[np.ndarray], object] | None,
+    constraints: Callable[[np.ndarray], object],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Evaluate inequality and equality constraints on a contour grid.
+    """Evaluate an explicit constraint callback on a contour grid.
 
-    The function uses an explicit callback or the problem's constraint evaluator.
-    It normalizes inequalities and equalities into separate matrices with one row per sample.
-    It represents an absent constraint kind with zero columns.
+    The function normalizes inequalities and equalities into separate matrices with one row per
+    sample. It represents an absent constraint kind with zero columns. The constraint sources of
+    the problem come from :func:`_objective_grid` with ``include_constraints`` instead.
 
     Parameters
     ----------
-    result : OptimizationResult
-        Result whose problem supplies the default constraint evaluator.
     points : np.ndarray
         Grid designs, shape (n_points, n_variables).
-    constraints : Callable[[np.ndarray], object] | None
-        Callback returning inequalities or an ``(inequality, equality)`` pair, or None to use
-        every constraint source of the problem.
+    constraints : Callable[[np.ndarray], object]
+        Callback returning inequalities or an ``(inequality, equality)`` pair.
 
     Returns
     -------
@@ -826,9 +848,6 @@ def _constraint_grids(
         The callback returns a tuple of another length or a residual group that cannot align
         with the grid rows.
     """
-    if constraints is None:
-        values = result.problem.evaluate_constraints(points)
-        return values.inequality, values.equality
     raw = constraints(points)
     if isinstance(raw, tuple):
         if len(raw) != 2:

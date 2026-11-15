@@ -38,7 +38,6 @@ from .base import (
     ProgressStyleOptions,
     _artist_options,
     _close_new_figures_on_error,
-    _constraint_grids,
     _design_limits,
     _finalize_plot,
     _history_renderer,
@@ -235,7 +234,7 @@ def plot_objective_value_progress_nd(
     arrow_artists: list[Artist | None] = []
     for axis, (first, second) in zip(axes, pairs, strict=False):
         if show_contour:
-            x_grid, y_grid, values = _objective_grid(
+            x_grid, y_grid, values, _ = _objective_grid(
                 result,
                 first,
                 second,
@@ -465,6 +464,8 @@ def plot_constraint_optimization_progress(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    The constraint boundaries use one constraint evaluation of the grid; with a merit background,
+    it is the evaluation of the merit batch. Each constraint callback runs once per grid row.
     The reference arrow starts at ten percent of each coordinate span above the lower display
     corner. Let ``d`` run from that corner to the second retained path point and let ``s`` contain
     the display spans. The arrow displacement is ``arrow_scale * s * d / ||d||``; a zero direction
@@ -488,13 +489,15 @@ def plot_constraint_optimization_progress(
     axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
     spatial_axis, history_axis = axes
     if show_contour or show_constraint_boundaries:
-        x_grid, y_grid, objective_grid = _objective_grid(
+        # The boundaries use the constraint values that the merit batch of the grid observes.
+        x_grid, y_grid, objective_grid, grid_constraints = _objective_grid(
             result,
             0,
             1,
             resolution=contour_resolution,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour,
+            include_constraints=show_constraint_boundaries and result.problem.has_constraints,
         )
     if show_contour:
         _plot_contour(
@@ -507,12 +510,13 @@ def plot_constraint_optimization_progress(
         )
     boundary_handles: tuple[QuadContourSet, ...] = ()
     if show_constraint_boundaries and result.problem.has_constraints:
-        points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+        assert grid_constraints is not None
         inequality_handles, equality_handles = plot_constraint_boundaries_2d(
             spatial_axis,
             x_grid,
             y_grid,
-            *_constraint_grids(result, points, None),
+            grid_constraints.inequality,
+            grid_constraints.equality,
             inequality_options=styles.inequality_constraint,
             equality_options=styles.equality_constraint,
         )

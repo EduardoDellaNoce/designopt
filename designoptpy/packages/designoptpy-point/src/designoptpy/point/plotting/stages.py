@@ -366,7 +366,7 @@ def _create_stage_axes(
                     second,
                     resolution=contour_resolution,
                     use_design_space_limits=True,
-                )
+                )[:3]
             x_grid, y_grid, objective_grid = contour_cache[pair]
             _plot_contour(
                 axis, x_grid, y_grid, objective_grid, **_artist_options({}, styles.contour)

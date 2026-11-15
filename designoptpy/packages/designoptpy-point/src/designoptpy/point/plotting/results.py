@@ -22,6 +22,7 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
 from designoptpy.point.differentiation import finite_difference_gradient
+from designoptpy.point.problem import ConstraintValues
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 
 from .base import (
@@ -86,6 +87,8 @@ def plot_results(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    The constraint boundaries use one constraint evaluation of the grid; with a merit background,
+    it is the evaluation of the merit batch. Each constraint callback runs once per grid row.
     """
 
     dimension = result.problem.bounds.dimension
@@ -109,18 +112,23 @@ def plot_results(
     axes[1].grid(True)
     if panel_count == 3:
         axis = axes[2]
-        x_grid, y_grid, values = _objective_grid(
-            result, 0, 1, resolution=100, use_design_space_limits=True
+        x_grid, y_grid, values, grid_constraints = _objective_grid(
+            result,
+            0,
+            1,
+            resolution=100,
+            use_design_space_limits=True,
+            include_constraints=result.problem.has_constraints,
         )
         axis.contour(x_grid, y_grid, values, levels=12)
         axis.plot(history[:, 0], history[:, 1], marker="o")
-        if result.problem.has_constraints:
-            points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+        if grid_constraints is not None:
             plot_constraint_boundaries_2d(
                 axis,
                 x_grid,
                 y_grid,
-                *_constraint_grids(result, points, None),
+                grid_constraints.inequality,
+                grid_constraints.equality,
             )
         axis.set_xlabel(names[0])
         axis.set_ylabel(names[1])
@@ -220,6 +228,9 @@ def plot_point_optimization_results(
     :class:`~designoptpy.point.results.OptimizationResult` for the ``evaluation_options`` contract.
     Recorded scalar histories follow the method's evaluation policy at the full recorded designs.
     Background evaluations can call user callbacks again; they do not alter completed solver counts.
+    Without ``constraint_function``, the constraint boundaries use one constraint evaluation of the
+    grid; with a merit background, it is the evaluation of the merit batch. Each constraint
+    callback runs once per grid row.
     The arrow starts at the lower grid corner plus ten percent of each clipped coordinate span. Let
     ``g`` be the finite-difference gradient there and ``s`` contain the coordinate grid spans. The
     arrow displacement is ``gradient_arrow_scale * s * g / ||g||``. A zero gradient produces a zero
@@ -276,8 +287,10 @@ def plot_point_optimization_results(
                 normalized_names[coordinate] += " (history range)"
             if upper > lower:
                 normalized[:, coordinate] = (history[:, coordinate] - lower) / (upper - lower)
-    contour_data: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+    contour_data: tuple[np.ndarray, np.ndarray, np.ndarray, ConstraintValues | None] | None = None
     if dimension == 2 and (show_contour or show_surface or has_constraints):
+        # Without an explicit constraint function, the boundaries use the constraint values that
+        # the merit batch of the grid observes.
         contour_data = _objective_grid(
             result,
             0,
@@ -285,6 +298,7 @@ def plot_point_optimization_results(
             resolution=contour_resolution,
             use_design_space_limits=contour_use_design_space_limits,
             evaluate_objective=show_contour or show_surface,
+            include_constraints=has_constraints and constraint_function is None,
         )
 
     axes_list: list[Axes] = []
@@ -341,7 +355,7 @@ def plot_point_optimization_results(
             _plot_history(axis, iterations, values, line_type=renderer, options=line_options)
         elif panel == "contour":
             assert contour_data is not None
-            x_grid, y_grid, objective_grid = contour_data
+            x_grid, y_grid, objective_grid, grid_constraints = contour_data
             if show_contour:
                 contour = _plot_contour(
                     axis,
@@ -353,12 +367,21 @@ def plot_point_optimization_results(
                 )
                 figure.colorbar(contour, ax=axis, label="Objective")
             if has_constraints:
-                grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+                if grid_constraints is not None:
+                    inequality_grid = grid_constraints.inequality
+                    equality_grid = grid_constraints.equality
+                else:
+                    assert constraint_function is not None
+                    grid_points = np.column_stack((x_grid.reshape(-1), y_grid.reshape(-1)))
+                    inequality_grid, equality_grid = _constraint_grids(
+                        grid_points, constraint_function
+                    )
                 plot_constraint_boundaries_2d(
                     axis,
                     x_grid,
                     y_grid,
-                    *_constraint_grids(result, grid_points, constraint_function),
+                    inequality_grid,
+                    equality_grid,
                     inequality_options=_artist_options(
                         {"colors": "tab:red", "linewidths": 2.0}, styles.inequality_constraint
                     ),
@@ -395,7 +418,7 @@ def plot_point_optimization_results(
                 _set_design_axis_limits(axis, result, 0, 1)
         else:
             assert contour_data is not None and isinstance(axis, Axes3D)
-            x_grid, y_grid, objective_grid = contour_data
+            x_grid, y_grid, objective_grid, _ = contour_data
             axis.plot_surface(
                 x_grid,
                 y_grid,

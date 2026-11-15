@@ -131,3 +131,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Playback and exports also no longer request an extra canvas redraw per frame, and the slider synchronization no longer requests its own redraw.
   On the Agg canvas, an eight-frame six-panel animation rendered 11 instead of 27 times for the still images and 19 instead of 36 times for the GIF.
   The exported files were byte-identical. With the pause on, the GIF export took 2.9 s instead of 8.1 s.
+- Plots: `plot_results`, `plot_point_optimization_results` (without `constraint_function`), and `plot_constraint_optimization_progress`
+  draw the constraint boundaries from the constraint values of the merit batch of the contour grid. Before, the merit evaluated the
+  constraint callbacks on the grid, and the boundaries evaluated them again on the same rows. Each constraint callback now runs once
+  per grid row: 10,000 instead of 20,000 rows at the default resolution of 100. The figures are identical for deterministic callbacks.
+  A noisy or stateful constraint callback now shows the observation that entered the merit. Solver counts do not change.

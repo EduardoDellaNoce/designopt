@@ -387,7 +387,7 @@ def plot_point_gradient_progress(
     progress_axis = figure.add_subplot(122, projection="3d" if dimension == 3 else None)
     axes = (iteration_axis, progress_axis)
     if show_contour and dimension == 2:
-        x_grid, y_grid, objective_grid = _objective_grid(
+        x_grid, y_grid, objective_grid, _ = _objective_grid(
             result,
             0,
             1,
