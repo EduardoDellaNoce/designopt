@@ -41,7 +41,12 @@ from designoptpy.point.methods._gradient import (
 )
 from designoptpy.point.methods.constrained import StationarityOptions, _is_stationary
 from designoptpy.point.options import _validate_rng
-from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
+from designoptpy.point.problem import (
+    ConstraintValues,
+    OptimizationProblem,
+    _as_real_scalar,
+    as_points,
+)
 from designoptpy.point.results import (
     EvaluationBudgetExceededError,
     EvaluationCounts,
@@ -115,6 +120,12 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
         tolerances of :class:`~designoptpy.point.methods.constrained.StationarityOptions`.
         ``StationarityOptions(verify=False)`` reports every SciPy success as CONVERGED without
         the check: faster, but a stall can then pass as convergence.
+    reuse_constraint_residuals : bool
+        True (default) answers a constraint request at a recently evaluated design from the
+        stored residuals of that design; see :func:`_scipy_constraints`. A ``combined``
+        callback then runs once per design instead of once per residual group. The reuse
+        assumes a deterministic model. Set False for a model whose residuals can change between
+        calls at the same design: every request then runs its callbacks again.
     """
 
     method: str = "SLSQP"
@@ -124,6 +135,7 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
     history_limit: int | None = None
     retain_backend_result: bool = True
     stationarity: StationarityOptions = field(default_factory=StationarityOptions)
+    reuse_constraint_residuals: bool = True
 
     def __post_init__(self) -> None:
         """Validate the method name, SciPy controls, derivatives, and retention settings.
@@ -156,6 +168,8 @@ class ScipyMinimizeOptions(ImmutableArrayRecord):
             raise TypeError("retain_backend_result must be a boolean.")
         if not isinstance(self.stationarity, StationarityOptions):
             raise TypeError("stationarity must be StationarityOptions.")
+        if not isinstance(self.reuse_constraint_residuals, bool):
+            raise TypeError("reuse_constraint_residuals must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -182,27 +196,34 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
         ``{"maxiter": 50, "popsize": 15, "polish": False}``. ``maxiter`` limits the generations;
         an explicit ``polish`` can add local evaluations after that limit. The adapter sets
         ``x0``, ``seed``, ``callback``, ``constraints``, and ``integrality`` itself, so these keys
-        are rejected. Only serial callbacks are supported: ``vectorized=True`` and
-        ``workers != 1`` are rejected, because the callback inputs and work counts use one sample
-        per row.
+        are rejected. ``workers != 1`` is rejected, because the callbacks run on the calling
+        thread and the work counters count their rows there. ``vectorized=True`` (default
+        False) sends each generation to the objective and to each constraint group as one batch
+        of design rows instead of one call per member; see :func:`scipy_differential_evolution`.
+        SciPy then updates the population once per generation (``updating="deferred"``), so the
+        search path and the result differ from the default serial run.
     history_limit : int | None
         Nonnegative cap on the retained generation records. None keeps every record; zero keeps
         none. Counters and ``n_iterations`` include all completed generations.
     retain_backend_result : bool
         Whether to keep the SciPy ``OptimizeResult`` in ``backend_result``. Default True.
+    reuse_constraint_residuals : bool
+        True (default) answers a constraint request at a recently evaluated design from the
+        stored residuals of that design, as in :class:`ScipyMinimizeOptions`. The reuse assumes
+        a deterministic model. False runs the callbacks again for every request.
     """
 
     rng: Generator | int | None = None
     scipy_options: Mapping[str, object] = field(default_factory=dict)
     history_limit: int | None = None
     retain_backend_result: bool = True
+    reuse_constraint_residuals: bool = True
 
     def __post_init__(self) -> None:
-        """Validate the random generator, serial-callback controls, and retention settings.
+        """Validate the random generator, callback controls, and retention settings.
 
-        The method rejects parallel or vectorized callback modes here, before any model
-        evaluation, because the adapter counts rows at a serial interface with one sample per
-        row.
+        The method rejects parallel workers here, before any model evaluation, because the
+        adapter counts callback rows on the calling thread.
 
         The method has no explicit inputs. It reads the initialized fields documented on
         :class:`ScipyDifferentialEvolutionOptions`.
@@ -215,8 +236,6 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
         """
         _validate_rng(self.rng)
         _validate_scipy_options(self.scipy_options, _ADAPTER_DE_KEYWORDS)
-        if self.scipy_options.get("vectorized", False):
-            raise ValueError("vectorized=True is not supported by the sample-major SciPy adapter.")
         workers = self.scipy_options.get("workers", 1)
         if not isinstance(workers, int) or isinstance(workers, bool) or workers != 1:
             raise ValueError("workers must be 1; parallel callback accounting is unsupported.")
@@ -228,6 +247,8 @@ class ScipyDifferentialEvolutionOptions(ImmutableArrayRecord):
             )
         if not isinstance(self.retain_backend_result, bool):
             raise TypeError("retain_backend_result must be a boolean.")
+        if not isinstance(self.reuse_constraint_residuals, bool):
+            raise TypeError("reuse_constraint_residuals must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -297,8 +318,11 @@ def scipy_minimize(
     ``tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` the projected gradient at the start.
     Otherwise the status is STALLED. A budget that denies the check gives MAX_EVALUATIONS.
 
-    The check costs one constraint row at the returned design, two objective gradients (at the
-    start and at the returned design), and one constraint Jacobian. The bound-aware finite
+    The check needs the constraint residuals at the returned design, two objective gradients (at
+    the start and at the returned design), and one constraint Jacobian. The residuals cost no
+    row when SciPy requested both groups of that design recently and
+    ``reuse_constraint_residuals`` is on; otherwise they cost one constraint row. The bound-aware
+    finite
     differences evaluate two probe rows per coordinate for each of them (central differences,
     one-sided near a bound). The analytic ``gradient`` replaces the objective probes. For a short
     run, the check can cost as many rows as the solve itself; ``StationarityOptions(verify=False)``
@@ -338,11 +362,14 @@ def scipy_minimize(
     initial_objective_value = float("nan")
     try:
         initial_objective_value = _single_objective(problem, initial)
-        scipy_constraints = _scipy_constraints(problem, initial)
+        residuals = _ConstraintResidualMemo(
+            problem, initial, reuse=controls.reuse_constraint_residuals
+        )
     except EvaluationBudgetExceededError as error:
         return _budget_stop_result(
             problem, error, None, initial, initial_objective_value, 0, [], EvaluationCounts()
         )
+    scipy_constraints = _scipy_constraints(residuals)
     if method.casefold() == "cobyla" and "equality" in scipy_constraints:
         raise ValueError("method COBYLA does not support equality constraints.")
     derivative_calls = {"gradient": 0, "hessian": 0}
@@ -479,6 +506,7 @@ def scipy_minimize(
         analytic_gradient = derivative(controls.gradient, "gradient")
         status, message, check_gradients = _verify_scipy_stationarity(
             problem,
+            residuals,
             point,
             float(result.fun),
             initial,
@@ -523,7 +551,8 @@ def scipy_differential_evolution(
 
     Differential evolution (DE) is a population method. Each generation mixes the differences
     of population members into trial designs and keeps a trial when it improves its member.
-    The adapter runs serial sample-row callbacks and retains optional generation records.
+    The adapter runs one callback call per member by default, or one batch per generation in
+    vectorized mode, and retains optional generation records.
 
     The adapter projects the initial design into the bounds and integer domain, evaluates the
     objective there once for ``initial_objective_value``, and passes it to SciPy as ``x0``.
@@ -532,10 +561,22 @@ def scipy_differential_evolution(
     member that violates the constraints; its ``fun`` is positive infinity. A record of a
     generation whose best member is infeasible keeps that infinite value.
 
-    Serial callbacks run one call at a time. Vectorized mode combines evaluations differently,
-    while workers distribute calls across processes. The counters require the supported
-    row-oriented interface. This function converts problem inputs and result fields between
-    SciPy and DesignOptPy; it is an adapter.
+    By default, SciPy calls the objective once per population member, with one design row, and
+    each constraint group once per member. With ``scipy_options["vectorized"] = True``, SciPy
+    passes all members of one step as the columns of one array. The adapter transposes that
+    array into design rows and sends them to the objective and to each constraint group as one
+    batch, so the callback and accounting overhead occur once per generation. A batch that
+    holds no member (all trials of a generation violate the constraints) calls no callback.
+    The counters keep their meaning: one row per member, and one batch per call. SciPy then
+    updates the population once per generation (``updating="deferred"``) instead of after each
+    trial; the adapter passes this value unless ``scipy_options`` sets ``updating``. All trials
+    of a generation then use the population of the previous generation. This is a
+    solution-quality tradeoff: the search path, the result, and the number of generations
+    differ from the default serial run with the same seed. Under an evaluation budget, the
+    budget admits or denies a whole generation batch. The polishing step after the generations
+    still sends single designs. ``workers != 1`` is rejected, because the callbacks run on the
+    calling thread. This function converts problem inputs and result fields between SciPy and
+    DesignOptPy; it is an adapter.
 
     The result records the bit-generator state of the converted generator before SciPy draws
     from it, in ``initial_rng_state``. The default ``"latinhypercube"`` initial population and
@@ -614,11 +655,14 @@ def scipy_differential_evolution(
     initial_objective_value = float("nan")
     try:
         initial_objective_value = _single_objective(problem, initial)
-        scipy_constraints = _scipy_constraints(problem, initial)
+        residuals = _ConstraintResidualMemo(
+            problem, initial, reuse=controls.reuse_constraint_residuals
+        )
     except EvaluationBudgetExceededError as error:
         return _budget_stop_result(
             problem, error, None, initial, initial_objective_value, 0, [], EvaluationCounts()
         )
+    scipy_constraints = _scipy_constraints(residuals)
     history: list[IterationRecord] = []
     generations = 0
     # Best member of the last completed generation with its value: the design of a budget stop.
@@ -661,16 +705,20 @@ def scipy_differential_evolution(
     # 1.12 names this keyword seed; a Generator passed as seed is used directly.
     generator = np.random.default_rng(controls.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
+    scipy_options = dict(controls.scipy_options)
+    if scipy_options.get("vectorized", False):
+        # SciPy uses deferred updating in vectorized mode; passing it avoids SciPy's warning.
+        scipy_options.setdefault("updating", "deferred")
     try:
         result = scipy_de(
-            lambda point: _single_objective(problem, point),
+            lambda point: _population_objective(problem, point),
             list(zip(problem.bounds.lower, problem.bounds.upper, strict=True)),
             x0=initial,
             seed=generator,
             callback=record_generation,
             constraints=tuple(scipy_constraints.values()),
             integrality=integrality,
-            **dict(controls.scipy_options),
+            **scipy_options,
         )
     except EvaluationBudgetExceededError as error:
         return _budget_stop_result(
@@ -749,25 +797,216 @@ def _validate_scipy_options(values: object, reserved: frozenset[str]) -> None:
         raise ValueError(f"scipy_options must not set {', '.join(conflicts)}; the adapter sets it.")
 
 
+class _ConstraintResidualMemo:
+    """Keep the constraint residuals of the designs that a SciPy run evaluated last.
+
+    SciPy requests the inequality group and the equality group of a design in two separate
+    calls, and it requests some designs again. SLSQP and trust-constr request one group at an
+    iterate and at its finite-difference probes, then the other group at the same designs.
+    COBYQA requests its interpolation points again in later iterations. The memo stores the
+    residuals of the last ``2 * n_variables + 2`` designs, keyed by the exact bits of the design
+    vector, and answers a repeated request from them. This window covers the repeats above:
+    a repeat follows at most ``2 * n_variables + 1`` other designs. A vectorized
+    differential-evolution request holds a whole population; the memo then keeps every design
+    of that request, so the request for the other group of the population is answered too.
+
+    A ``combined`` callback returns both groups, so one call stores both groups of its design.
+    A separate ``inequality`` or ``equality`` callback stores only its own group, so a request
+    still runs only the callback of its group. The memo calls the counted callbacks of the
+    problem, so the work counters and the evaluation budget see only the calls that ran.
+
+    This is exact reuse of an observation at the same design, so it assumes a deterministic
+    model. With ``reuse=False`` the memo stores nothing, and every request runs its callbacks
+    again. Then a combined callback runs once for each group request, as without the memo.
+    The memo is mutable working state of one adapter run.
+    """
+
+    def __init__(self, problem: OptimizationProblem, initial: FloatArray, *, reuse: bool) -> None:
+        """Evaluate all constraint sources at the start design to learn the group widths.
+
+        Parameters
+        ----------
+        problem : OptimizationProblem
+            Problem with counted callbacks. Its ``linear_constraints`` and ``constraints``
+            define the residual groups.
+        initial : FloatArray
+            Start design vector, shape (n_variables,), of the width probe. With reuse on, the
+            memo keeps its residuals, so a SciPy request at the start costs no row.
+        reuse : bool
+            True stores and reuses residuals. False stores nothing.
+
+        Returns
+        -------
+        None
+            The constructor evaluates the start residuals once (one counted row per nonlinear
+            callback) and initializes the memo.
+
+        Raises
+        ------
+        EvaluationBudgetExceededError
+            The evaluation budget denies the width probe.
+        """
+        self.problem = problem
+        self.capacity = 2 * problem.bounds.dimension + 2 if reuse else 0
+        start = problem.evaluate_constraints(initial)
+        self.widths = {"inequality": start.inequality.shape[1], "equality": start.equality.shape[1]}
+        self.inequality_tolerance = start.inequality_tolerance
+        self.equality_tolerance = start.equality_tolerance
+        source = problem.constraints
+        # One evaluation gives both groups without an extra callback when the nonlinear source is
+        # absent or combined. A group runs no callback when only linear rows can define it.
+        self.one_call_gives_both = source is None or source.combined is not None
+        self.callback_free = {
+            group: source is None or (source.combined is None and getattr(source, group) is None)
+            for group in ("inequality", "equality")
+        }
+        self.entries: dict[bytes, dict[str, FloatArray]] = {}
+        key = as_points(initial, dimension=problem.bounds.dimension).tobytes()
+        self._remember([key], {"inequality": start.inequality, "equality": start.equality})
+
+    def group(self, points: FloatArray, group: Literal["inequality", "equality"]) -> FloatArray:
+        """Return the residuals of one group at design rows, from the memo where it holds them.
+
+        The rows that the memo cannot answer are evaluated together in one batch.
+
+        Parameters
+        ----------
+        points : FloatArray
+            One design vector or design rows, shape (n_samples, n_variables).
+        group : {"inequality", "equality"}
+            Residual group.
+
+        Returns
+        -------
+        FloatArray
+            Finite residuals of the group, shape (n_samples, n_group_columns): the linear rows
+            first, then the nonlinear residuals. The array is new, so a caller cannot change a
+            stored value.
+        """
+        samples = as_points(points, dimension=self.problem.bounds.dimension)
+        if self.capacity == 0 or samples.shape[0] == 0:
+            return self.problem.evaluate_constraint_group(samples, group)
+        keys = [row.tobytes() for row in samples]
+        missing = [
+            index for index, key in enumerate(keys) if group not in self.entries.get(key, {})
+        ]
+        if missing:
+            rows = samples[missing]
+            if self.one_call_gives_both:
+                values = self.problem.evaluate_constraints(rows)
+                found = {"inequality": values.inequality, "equality": values.equality}
+            else:
+                found = {group: self.problem.evaluate_constraint_group(rows, group)}
+            self._remember([keys[index] for index in missing], found)
+        result = np.vstack([self.entries[key][group].reshape(1, -1) for key in keys])
+        self._keep_recent(keys)
+        return result
+
+    def values(self, point: FloatArray) -> ConstraintValues:
+        """Return the residuals of every constraint source at one design with their tolerances.
+
+        A group that the memo holds for this design costs no callback. So does a group that
+        only linear rows define. When a group needs a callback that the memo cannot answer, the
+        method evaluates all constraint sources at the design, as ``evaluate_constraints`` does.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Design vector, shape (n_variables,).
+
+        Returns
+        -------
+        ConstraintValues
+            One-row residuals with the per-column tolerances of the problem sources.
+        """
+        samples = as_points(point, dimension=self.problem.bounds.dimension)
+        if self.capacity == 0:
+            return self.problem.evaluate_constraints(samples)
+        key = samples.tobytes()
+        entry = self.entries.get(key, {})
+        groups: dict[str, FloatArray] = {}
+        for group in ("inequality", "equality"):
+            if group in entry:
+                groups[group] = entry[group].reshape(1, -1)
+            elif self.callback_free[group]:
+                groups[group] = self.problem.evaluate_constraint_group(samples, group)
+            else:
+                fresh = self.problem.evaluate_constraints(samples)
+                self._remember([key], {"inequality": fresh.inequality, "equality": fresh.equality})
+                self._keep_recent([key])
+                return fresh
+        return ConstraintValues(
+            groups["inequality"],
+            groups["equality"],
+            self.inequality_tolerance,
+            self.equality_tolerance,
+        )
+
+    def _remember(self, keys: list[bytes], found: dict[str, FloatArray]) -> None:
+        """Store evaluated residual groups, one row per design key.
+
+        Parameters
+        ----------
+        keys : list[bytes]
+            Exact bits of each evaluated design vector, in row order.
+        found : dict[str, FloatArray]
+            Evaluated groups, ``"inequality"`` and/or ``"equality"``, each shape
+            (len(keys), n_group_columns).
+
+        Returns
+        -------
+        None
+            The memo keeps a copy of each row under its design key.
+        """
+        if self.capacity == 0:
+            return
+        for position, key in enumerate(keys):
+            entry = self.entries.setdefault(key, {})
+            for group, residuals in found.items():
+                entry[group] = np.array(residuals[position], dtype=np.float64)
+
+    def _keep_recent(self, keys: list[bytes]) -> None:
+        """Mark the designs of a request as the newest and drop the oldest designs.
+
+        The memo keeps at most ``capacity`` designs, or all designs of the current request when
+        the request is larger. A vectorized population request is then still stored when SciPy
+        requests its other residual group.
+
+        Parameters
+        ----------
+        keys : list[bytes]
+            Exact bits of the design vectors of the current request.
+
+        Returns
+        -------
+        None
+            The memo reorders and trims its entries in place.
+        """
+        for key in keys:
+            if key in self.entries:
+                self.entries[key] = self.entries.pop(key)
+        limit = max(self.capacity, len(set(keys)))
+        while len(self.entries) > limit:
+            del self.entries[next(iter(self.entries))]
+
+
 def _scipy_constraints(
-    problem: OptimizationProblem, initial: FloatArray
+    residuals: _ConstraintResidualMemo,
 ) -> dict[Literal["inequality", "equality"], NonlinearConstraint]:
     """Convert the residual groups of a problem into SciPy nonlinear constraints.
 
-    The function evaluates both groups once at the initial design to learn their widths. Then it
-    builds one SciPy constraint for each nonempty group: inequality residuals in ``(-inf, 0]``
-    and equality residuals equal to zero. Each group holds the linear rows of the problem first,
-    then the nonlinear residuals. SciPy requests each group separately, so each SciPy constraint
-    runs
-    only the callbacks of its own group. A combined callback returns both groups, so it runs
-    once for each group request.
+    The function builds one SciPy constraint for each nonempty group: inequality residuals in
+    ``(-inf, 0]`` and equality residuals equal to zero. The widths come from the start
+    evaluation of the memo. Each group holds the linear rows of the problem first, then the
+    nonlinear residuals. SciPy requests each group separately. Each request reads the memo
+    first, so a repeated design costs no callback row; see :class:`_ConstraintResidualMemo`. A
+    request that the memo cannot answer runs only the callbacks of its own group, or the
+    ``combined`` callback once for both groups.
 
     Parameters
     ----------
-    problem : OptimizationProblem
-        Problem whose ``linear_constraints`` and ``constraints`` define the residual groups.
-    initial : FloatArray
-        Initial design vector used for the width probe.
+    residuals : _ConstraintResidualMemo
+        Residual memo of the run, which holds the problem and the group widths.
 
     Returns
     -------
@@ -775,21 +1014,37 @@ def _scipy_constraints(
         One SciPy constraint for each nonempty group, inequality group first. Empty without
         constraints.
     """
-    if not problem.has_constraints:
-        return {}
-    widths = problem.evaluate_constraints(initial)
+
+    def scipy_group(point: FloatArray, group: Literal["inequality", "equality"]) -> FloatArray:
+        """Return one residual group in the orientation that SciPy uses.
+
+        Parameters
+        ----------
+        point : FloatArray
+            One design vector, shape (n_variables,), or, in vectorized differential evolution,
+            one design per column, shape (n_variables, n_designs).
+        group : {"inequality", "equality"}
+            Residual group.
+
+        Returns
+        -------
+        FloatArray
+            Shape (n_group_columns,) for one design vector, or (n_group_columns, n_designs) for
+            designs in columns.
+        """
+        designs = np.asarray(point)
+        if designs.ndim == 2:
+            return residuals.group(designs.T, group).T
+        return residuals.group(designs, group).reshape(-1)
+
     entries: dict[Literal["inequality", "equality"], NonlinearConstraint] = {}
-    if widths.inequality.shape[1]:
+    if residuals.widths["inequality"]:
         entries["inequality"] = NonlinearConstraint(
-            lambda point: problem.evaluate_constraint_group(point, "inequality").reshape(-1),
-            -np.inf,
-            0.0,
+            lambda point: scipy_group(point, "inequality"), -np.inf, 0.0
         )
-    if widths.equality.shape[1]:
+    if residuals.widths["equality"]:
         entries["equality"] = NonlinearConstraint(
-            lambda point: problem.evaluate_constraint_group(point, "equality").reshape(-1),
-            0.0,
-            0.0,
+            lambda point: scipy_group(point, "equality"), 0.0, 0.0
         )
     return entries
 
@@ -969,6 +1224,50 @@ def _single_objective(problem: OptimizationProblem, point: FloatArray) -> float:
     return float(value.reshape(-1)[0])
 
 
+def _population_objective(problem: OptimizationProblem, point: FloatArray) -> float | FloatArray:
+    """Return the scalar objective of one design or of designs stored as columns.
+
+    SciPy differential evolution passes one design vector in serial mode and in its polishing
+    step. In vectorized mode it passes the designs of one step as the columns of one array. The
+    function sends those columns to the objective as one batch of design rows. An empty batch
+    (no column) returns an empty vector without a callback.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective is evaluated.
+    point : FloatArray
+        One design vector, shape (n_variables,), or designs as columns, shape
+        (n_variables, n_designs).
+
+    Returns
+    -------
+    float | FloatArray
+        Finite objective value of one design vector, or the finite values of the columns, shape
+        (n_designs,).
+
+    Raises
+    ------
+    ValueError
+        The objective returns another number of values than one per design, or a value that
+        is not finite.
+    """
+    designs = as_float_array(point, name="point")
+    if designs.ndim != 2:
+        return _single_objective(problem, designs)
+    rows = designs.T
+    if rows.shape[0] == 0:
+        return np.empty(0, dtype=np.float64)
+    values = as_float_array(problem.objective(rows), name="objective")
+    if values.ndim == 2 and values.shape[1] == 1:
+        values = values.reshape(-1)
+    if values.shape != (rows.shape[0],):
+        raise ValueError("SciPy adapters require a scalar objective.")
+    if not np.all(np.isfinite(values)):
+        raise ValueError("objective must return a finite scalar.")
+    return values
+
+
 def _work_limit(scipy_options: Mapping[str, object], name: str, default: float) -> float:
     """Return a SciPy work limit from the supplied controls or the SciPy default.
 
@@ -1095,6 +1394,7 @@ def _scipy_status(
 
 def _verify_scipy_stationarity(
     problem: OptimizationProblem,
+    residuals: _ConstraintResidualMemo,
     point: FloatArray,
     objective_value: float,
     initial: FloatArray,
@@ -1114,6 +1414,9 @@ def _verify_scipy_stationarity(
     ----------
     problem : OptimizationProblem
         Problem with counted callbacks.
+    residuals : _ConstraintResidualMemo
+        Residual memo of the run. It supplies the residuals at ``point``, the base values of the
+        constraint Jacobian stencil, without a callback row when it holds that design.
     point : FloatArray
         Design returned by SciPy, shape (n_variables,).
     objective_value : float
@@ -1164,7 +1467,7 @@ def _verify_scipy_stationarity(
         return _single_objective(problem, design)
 
     try:
-        values = problem.evaluate_constraints(point.reshape(1, -1))
+        values = residuals.values(point)
         if not bool(values.feasible()[0]):
             return OptimizationStatus.CONVERGED, message, 0
         initial_gradient = _gradient(

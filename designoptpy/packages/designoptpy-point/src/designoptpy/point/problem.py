@@ -1013,19 +1013,48 @@ class LinearConstraints(ImmutableArrayRecord):
             ``points @ Aeq.T - beq``, retaining one row per point.
         """
 
-        samples = as_points(points, dimension=self.dimension)
-        inequality_matrix = np.asarray(self.inequality_matrix, dtype=np.float64)
-        inequality_rhs = np.asarray(self.inequality_rhs, dtype=np.float64)
-        equality_matrix = np.asarray(self.equality_matrix, dtype=np.float64)
-        equality_rhs = np.asarray(self.equality_rhs, dtype=np.float64)
-        inequality = samples @ inequality_matrix.T - inequality_rhs
-        equality = samples @ equality_matrix.T - equality_rhs
+        inequality, equality = self._residuals(as_points(points, dimension=self.dimension))
         return ConstraintValues(
             inequality=inequality,
             equality=equality,
             inequality_tolerance=self.tolerance,
             equality_tolerance=self.tolerance,
         )
+
+    def _residuals(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Return ``samples @ A.T - b`` and ``samples @ Aeq.T - beq`` for validated design rows.
+
+        The public :meth:`evaluate` validates the rows and then calls this function.
+        :class:`OptimizationProblem` calls it directly after its own validation, so the rows are
+        checked once per evaluation.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite design rows, shape (n_samples, dimension), already validated by
+            :func:`as_points`.
+
+        Returns
+        -------
+        inequality, equality : FloatArray
+            Residual matrices, shapes (n_samples, n_inequality_rows) and
+            (n_samples, n_equality_rows); zero columns for an absent family.
+
+        Raises
+        ------
+        ValueError
+            A residual overflows to an infinite value. The check runs here, so a problem with
+            nonlinear constraints raises before their callbacks run.
+        """
+        inequality_matrix = np.asarray(self.inequality_matrix, dtype=np.float64)
+        inequality_rhs = np.asarray(self.inequality_rhs, dtype=np.float64)
+        equality_matrix = np.asarray(self.equality_matrix, dtype=np.float64)
+        equality_rhs = np.asarray(self.equality_rhs, dtype=np.float64)
+        inequality = samples @ inequality_matrix.T - inequality_rhs
+        equality = samples @ equality_matrix.T - equality_rhs
+        if not np.all(np.isfinite(inequality)) or not np.all(np.isfinite(equality)):
+            raise ValueError("constraint residuals must be finite.")
+        return inequality, equality
 
 
 @dataclass(frozen=True, slots=True)
@@ -1113,7 +1142,37 @@ class NonlinearConstraints:
             Normalized finite inequality and equality matrices with one row per point.
         """
 
-        samples = as_points(points)
+        inequality, equality = self._residuals(as_points(points))
+        return ConstraintValues(
+            inequality=inequality,
+            equality=equality,
+            inequality_tolerance=self.tolerance,
+            equality_tolerance=self.tolerance,
+        )
+
+    def _residuals(self, samples: FloatArray) -> tuple[FloatArray, FloatArray]:
+        """Run the callbacks once for validated design rows and normalize both residual groups.
+
+        The public :meth:`evaluate` validates the rows and then calls this function.
+        :class:`OptimizationProblem` calls it directly after its own validation, so the rows are
+        checked once per evaluation. The callbacks still receive the same rows.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite design rows, shape (n_samples, n_variables), already validated by
+            :func:`as_points`.
+
+        Returns
+        -------
+        inequality, equality : FloatArray
+            Finite residual matrices with ``n_samples`` rows; zero columns for an absent group.
+
+        Raises
+        ------
+        ValueError
+            A callback output is not finite or cannot align with the design rows.
+        """
         sample_count = samples.shape[0]
         if self.combined is not None:
             inequality_raw, equality_raw = self.combined(samples)
@@ -1134,12 +1193,7 @@ class NonlinearConstraints:
         equality = _normalize_constraint_output(
             equality_raw, sample_count=sample_count, name="equality"
         )
-        return ConstraintValues(
-            inequality=inequality,
-            equality=equality,
-            inequality_tolerance=self.tolerance,
-            equality_tolerance=self.tolerance,
-        )
+        return inequality, equality
 
     def evaluate_group(
         self, points: ArrayLike, group: Literal["inequality", "equality"]
@@ -1178,7 +1232,31 @@ class NonlinearConstraints:
 
         if group not in ("inequality", "equality"):
             raise ValueError("group must be 'inequality' or 'equality'.")
-        samples = as_points(points)
+        return self._group_residuals(as_points(points), group)
+
+    def _group_residuals(
+        self, samples: FloatArray, group: Literal["inequality", "equality"]
+    ) -> FloatArray:
+        """Run only the callbacks of one group for validated design rows and normalize them.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite design rows, shape (n_samples, n_variables), already validated by
+            :func:`as_points`.
+        group : {"inequality", "equality"}
+            Residual group to return.
+
+        Returns
+        -------
+        FloatArray
+            Finite residuals of the group, shape (n_samples, n_group_constraints).
+
+        Raises
+        ------
+        ValueError
+            The callback output violates the residual format.
+        """
         raw: object | None
         if self.combined is not None:
             inequality_raw, equality_raw = self.combined(samples)
@@ -1472,56 +1550,50 @@ class OptimizationProblem(ImmutableArrayRecord):
         """
 
         samples = as_points(points, dimension=self.bounds.dimension)
-        sample_count = samples.shape[0]
-        if self.linear_constraints is None and self.constraints is None:
-            return ConstraintValues.empty(sample_count)
-        parts = [
-            source.evaluate(samples)
-            for source in (self.linear_constraints, self.constraints)
-            if source is not None
+        return self._evaluate_validated_constraints(samples)
+
+    def _evaluate_validated_constraints(self, samples: FloatArray) -> ConstraintValues:
+        """Evaluate every constraint source at validated design rows and build one record.
+
+        :meth:`evaluate_constraints` validates the rows and then calls this function. The
+        evaluator of :mod:`designoptpy.point.evaluation` calls it directly after its own
+        validation, so the rows are checked once per evaluation. The function stacks the residual
+        columns of the sources, linear first, and gives each column the tolerance of its source.
+        It builds one record, so the stacked residuals are checked and copied once.
+
+        Parameters
+        ----------
+        samples : FloatArray
+            Finite design rows, shape (n_samples, n_variables), already validated by
+            :func:`as_points` with the problem dimension.
+
+        Returns
+        -------
+        ConstraintValues
+            Residuals of all sources with per-column tolerances, one row per design; zero-column
+            groups without a constraint source.
+        """
+        sources = [
+            source for source in (self.linear_constraints, self.constraints) if source is not None
         ]
-        if len(parts) == 1:
-            return parts[0]
-        linear, nonlinear = parts
-
-        def column_tolerances(values: ConstraintValues, group: str) -> FloatArray:
-            """Return one tolerance per column of one residual group of one source.
-
-            A source without a stored tolerance uses ``DEFAULT_CONSTRAINT_TOLERANCE``. Expanding
-            the tolerance to every column keeps the acceptance rule of each source after the two
-            sources are stacked.
-
-            Parameters
-            ----------
-            values : ConstraintValues
-                Residuals of one source.
-            group : str
-                ``"inequality"`` or ``"equality"``.
-
-            Returns
-            -------
-            FloatArray
-                Nonnegative tolerance per column of the group, shape (n_columns,).
-            """
-            residuals = values.inequality if group == "inequality" else values.equality
-            tolerance = getattr(values, f"{group}_tolerance")
-            return np.broadcast_to(
-                DEFAULT_CONSTRAINT_TOLERANCE if tolerance is None else tolerance,
-                (residuals.shape[1],),
-            )
-
+        if not sources:
+            return ConstraintValues.empty(samples.shape[0])
+        inequality_parts: list[FloatArray] = []
+        equality_parts: list[FloatArray] = []
+        inequality_tolerances: list[FloatArray] = []
+        equality_tolerances: list[FloatArray] = []
+        for source in sources:
+            inequality, equality = source._residuals(samples)
+            inequality_parts.append(inequality)
+            equality_parts.append(equality)
+            # One tolerance per column keeps the acceptance rule of each source after stacking.
+            inequality_tolerances.append(np.full(inequality.shape[1], source.tolerance))
+            equality_tolerances.append(np.full(equality.shape[1], source.tolerance))
         return ConstraintValues(
-            np.hstack((linear.inequality, nonlinear.inequality)),
-            np.hstack((linear.equality, nonlinear.equality)),
-            np.concatenate(
-                (
-                    column_tolerances(linear, "inequality"),
-                    column_tolerances(nonlinear, "inequality"),
-                )
-            ),
-            np.concatenate(
-                (column_tolerances(linear, "equality"), column_tolerances(nonlinear, "equality"))
-            ),
+            np.hstack(inequality_parts),
+            np.hstack(equality_parts),
+            np.concatenate(inequality_tolerances),
+            np.concatenate(equality_tolerances),
         )
 
     def evaluate_constraint_group(
@@ -1558,10 +1630,10 @@ class OptimizationProblem(ImmutableArrayRecord):
         samples = as_points(points, dimension=self.bounds.dimension)
         columns = [np.empty((samples.shape[0], 0), dtype=np.float64)]
         if self.linear_constraints is not None:
-            linear = self.linear_constraints.evaluate(samples)
-            columns.append(linear.inequality if group == "inequality" else linear.equality)
+            inequality, equality = self.linear_constraints._residuals(samples)
+            columns.append(inequality if group == "inequality" else equality)
         if self.constraints is not None:
-            columns.append(self.constraints.evaluate_group(samples, group))
+            columns.append(self.constraints._group_residuals(samples, group))
         return np.hstack(columns)
 
     @property

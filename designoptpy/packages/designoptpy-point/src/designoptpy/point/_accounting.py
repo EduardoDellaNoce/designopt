@@ -191,6 +191,19 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         verified_evidence: list[tuple[FloatArray, BoolArray]] = []
         last_objective: tuple[FloatArray, object] | None = None
         last_constraints: dict[str, tuple[FloatArray, object]] = {}
+        # Evidence slots of the nonlinear callbacks. Every slot must hold the rows of the last
+        # objective batch before that batch becomes verified evidence.
+        source = problem.constraints
+        callback_kinds: tuple[str, ...]
+        if source is None:
+            callback_kinds = ()
+        elif source.combined is not None:
+            callback_kinds = ("combined",)
+        else:
+            callback_kinds = tuple(
+                name for name in ("inequality", "equality") if getattr(source, name) is not None
+            )
+        nonlinear_tolerance = 0.0 if source is None else source.tolerance
 
         def capture_incumbent() -> None:
             """Reuse matched callback evidence without spending final-check rows.
@@ -217,6 +230,15 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
             if last_objective is None:
                 return
             points, raw = last_objective
+            # Match the nonlinear constraint rows first. The evaluator calls the objective before
+            # the constraints, so after an objective call the match usually fails, and the
+            # capture then ends before any feasibility arithmetic.
+            observed = [last_constraints.get(callback_kind) for callback_kind in callback_kinds]
+            if any(
+                evidence is None or not np.array_equal(points, evidence[0]) for evidence in observed
+            ):
+                return
+            matched = cast(list[tuple[FloatArray, object]], observed)
             try:
                 values = as_float_array(raw, name="objective")
                 count = points.shape[0]
@@ -234,34 +256,20 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 if problem.linear_constraints is not None:
                     # Linear rows need no callback evidence; coefficient arithmetic checks them.
                     feasible &= problem.linear_constraints.evaluate(points).feasible()
-                source = problem.constraints
-                if source is not None:
-                    callback_kinds = (
-                        ("combined",)
-                        if source.combined is not None
-                        else tuple(
-                            name
-                            for name in ("inequality", "equality")
-                            if getattr(source, name) is not None
+                for callback_kind, evidence in zip(callback_kinds, matched, strict=True):
+                    residuals: tuple[tuple[str, object], ...]
+                    if callback_kind == "combined":
+                        inequality, equality = cast(tuple[object, object], evidence[1])
+                        residuals = (("inequality", inequality), ("equality", equality))
+                    else:
+                        residuals = ((callback_kind, evidence[1]),)
+                    for name, output in residuals:
+                        residual = normalize_constraint_matrix(output, len(points), name=name)
+                        feasible &= np.all(
+                            (np.abs(residual) if name == "equality" else residual)
+                            <= nonlinear_tolerance,
+                            axis=1,
                         )
-                    )
-                    for callback_kind in callback_kinds:
-                        evidence = last_constraints.get(callback_kind)
-                        if evidence is None or not np.array_equal(points, evidence[0]):
-                            return
-                        residuals: tuple[tuple[str, object], ...]
-                        if callback_kind == "combined":
-                            inequality, equality = cast(tuple[object, object], evidence[1])
-                            residuals = (("inequality", inequality), ("equality", equality))
-                        else:
-                            residuals = ((callback_kind, evidence[1]),)
-                        for name, output in residuals:
-                            residual = normalize_constraint_matrix(output, len(points), name=name)
-                            feasible &= np.all(
-                                (np.abs(residual) if name == "equality" else residual)
-                                <= source.tolerance,
-                                axis=1,
-                            )
                 verified_evidence.append((points.copy(), feasible.copy()))
                 # The incumbent ranks raw objective values, so it needs one scalar per row. The
                 # boundary does not scalarize, so a vector objective gives no incumbent.
@@ -334,7 +342,8 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     invoked and not counted.
                 """
                 nonlocal last_objective
-                sample_count = as_points(points).shape[0]
+                validated = as_points(points)
+                sample_count = validated.shape[0]
                 budget = problem.evaluation_budget
                 limit = None if budget is None else budget.total
                 used = rows["objective"] + rows["constraints"]
@@ -346,7 +355,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 batches[kind] += 1
                 output = callback(points)
                 if budget is not None:
-                    evidence = (as_points(points).copy(), output)
+                    evidence = (validated.copy(), output)
                     if kind == "objective":
                         last_objective = evidence
                     else:
@@ -400,6 +409,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         )
         started = perf_counter()
         result = solver(instrumented, *args, **kwargs)
+        returned_problem = problem if result.problem is instrumented else result.problem
         if isinstance(result, OptimizationResult):
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
@@ -472,50 +482,54 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 evaluation if result.evaluation_options is None else result.evaluation_options
             )
 
+            # Decide the verdict fields first and apply them with the counts in one replace, so
+            # the result arrays are copied once. The decision order stays as written.
+            verdict: bool | None = None
+            success = False
+            status, solver_status, message = result.status, result.solver_status, result.message
             if evidence_unavailable:
-                # The solver set the budget status; a Bayesian solver also kept its loop status.
-                result = replace(
-                    result, feasible=None, success=False, evaluation_options=evaluation_options
-                )
+                # Feasibility stays unavailable and success False. The solver set the budget
+                # status; a Bayesian solver also kept its loop status.
+                pass
             elif qualification_denied:
                 # A denied required query is a budget stop: the design stays, its feasibility is
                 # unavailable, and solver_status keeps the nominal termination of the solver.
-                result = replace(
-                    result,
-                    feasible=None,
-                    success=False,
-                    status=OptimizationStatus.MAX_EVALUATIONS,
-                    solver_status=result.solver_status,
-                    message=result.message
-                    + " The evaluation budget denied the final feasibility check.",
-                    evaluation_options=evaluation_options,
-                )
+                status = OptimizationStatus.MAX_EVALUATIONS
+                message += " The evaluation budget denied the final feasibility check."
             else:
                 # This decorator owns the final feasibility verdict for every point method.
                 # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
-                becomes_infeasible = result.converged and not feasible
-                result = replace(
-                    result,
-                    feasible=feasible,
-                    success=result.success and feasible,
-                    status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
-                    solver_status=OptimizationStatus.INFEASIBLE
-                    if becomes_infeasible
-                    else result.solver_status,
-                    message="The final design violates constraints."
-                    if becomes_infeasible
-                    else result.message,
-                    evaluation_options=evaluation_options,
-                )
+                verdict, success = feasible, result.success and feasible
+                if result.converged and not feasible:
+                    status = solver_status = OptimizationStatus.INFEASIBLE
+                    message = "The final design violates constraints."
             if isinstance(result, BayesianOptimizationResult):
                 # A Bayesian result adds useful-completion evidence; it requires feasibility too.
                 result = replace(
-                    result,
-                    useful_completion=bool(result.useful_completion) and result.feasible is True,
+                    result, useful_completion=bool(result.useful_completion) and verdict is True
                 )
+            # The final check above was the last counted work of this invocation.
+            return replace(
+                result,
+                feasible=verdict,
+                success=success,
+                status=status,
+                solver_status=solver_status,
+                message=message,
+                evaluation_options=evaluation_options,
+                problem=returned_problem,
+                counts=replace(
+                    result.counts,
+                    objective=rows["objective"],
+                    constraints=rows["constraints"],
+                    objective_batches=batches["objective"],
+                    constraint_batches=batches["constraints"],
+                ),
+                elapsed_seconds=perf_counter() - started,
+            )
         return replace(
             result,
-            problem=problem if result.problem is instrumented else result.problem,
+            problem=returned_problem,
             counts=replace(
                 result.counts,
                 objective=rows["objective"],

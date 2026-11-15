@@ -190,6 +190,10 @@ class ScalarizationOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
+# The scalarization functions share this default record. It is immutable, so sharing is safe.
+_DEFAULT_SCALARIZATION = ScalarizationOptions()
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class EvaluationOptions(ImmutableArrayRecord):
     """Policies for converting raw objective and constraint values to a merit value.
@@ -450,7 +454,7 @@ def objective_base_terms(
         Outward infinite limits produce zero violations, rather than omitted terms.
     """
 
-    options = ScalarizationOptions() if options is None else options
+    options = _DEFAULT_SCALARIZATION if options is None else options
     base = as_float_array(values, name="values")
     if base.ndim == 1:
         base = base.reshape(-1, 1)
@@ -460,12 +464,17 @@ def objective_base_terms(
         raise ValueError("objective must contain at least one column.")
     objective_count = base.shape[1]
     weights = _vector_option(options.weights, objective_count, 1.0)
-    normalization = _normalization_factors(options, objective_count)
-    if np.any(normalization <= 0.0) or not np.all(np.isfinite(normalization)):
-        raise ValueError("normalization factors must be positive finite values.")
+    supplied = (
+        None
+        if options.normalization is None
+        else _vector_option(options.normalization, objective_count, 1.0)
+    )
     nominal = _vector_option(options.nominal, objective_count, np.nan)
     lower = _vector_option(options.lower, objective_count, np.nan)
     upper = _vector_option(options.upper, objective_count, np.nan)
+    normalization = _normalization_factors(nominal, lower, upper) if supplied is None else supplied
+    if np.any(normalization <= 0.0) or not np.all(np.isfinite(normalization)):
+        raise ValueError("normalization factors must be positive finite values.")
     paired = np.isfinite(lower) & np.isfinite(upper)
     if np.any(lower[paired] > upper[paired]):
         raise ValueError("lower targets must not exceed upper targets.")
@@ -478,12 +487,12 @@ def objective_base_terms(
     return raw, nominal_term, lower_term, upper_term
 
 
-def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArray:
-    """Build safe per-objective divisors from configured normalization values.
+def _normalization_factors(nominal: FloatArray, lower: FloatArray, upper: FloatArray) -> FloatArray:
+    """Derive safe per-objective divisors from the target widths and magnitudes.
 
-    The function uses supplied normalization divisors, or derives divisors from target widths and
-    magnitudes. It replaces unusable derived divisors with 1 so normalization does not divide by
-    zero or a NaN or infinite value.
+    :func:`objective_base_terms` calls this function when no normalization divisors are
+    supplied. The function replaces unusable derived divisors with 1 so normalization does not
+    divide by zero or a NaN or infinite value.
 
     A derived divisor is the first finite nonzero value of ``upper - lower``, ``abs(upper)``,
     ``abs(lower)``, and ``abs(nominal)``, in that order. A missing target is NaN and therefore
@@ -491,23 +500,16 @@ def _normalization_factors(options: ScalarizationOptions, size: int) -> FloatArr
 
     Parameters
     ----------
-    options : ScalarizationOptions
-        Supplied divisors and the nominal, lower, and upper targets.
-    size : int
-        Number of objective columns.
+    nominal, lower, upper : FloatArray
+        Expanded nominal, lower, and upper targets, one per objective column, shape
+        (n_objectives,). NaN marks a missing target.
 
     Returns
     -------
     FloatArray
-        One divisor per objective column, shape (size,). Derived divisors are finite and
-        nonzero. The caller checks that supplied divisors are positive and finite.
+        One finite nonzero divisor per objective column, shape (n_objectives,).
     """
-    if options.normalization is not None:
-        return _vector_option(options.normalization, size, 1.0)
-    nominal = _vector_option(options.nominal, size, np.nan)
-    lower = _vector_option(options.lower, size, np.nan)
-    upper = _vector_option(options.upper, size, np.nan)
-    result = np.full(size, np.nan, dtype=np.float64)
+    result = np.full(nominal.size, np.nan, dtype=np.float64)
     for candidate in (upper - lower, np.abs(upper), np.abs(lower), np.abs(nominal)):
         unsuitable = ~np.isfinite(result) | (result == 0.0)
         result[unsuitable] = candidate[unsuitable]
@@ -546,7 +548,7 @@ def scalarize_linear(values: FloatArray, options: ScalarizationOptions | None = 
     ScalarizationOptions for derived divisors and NaN versus outward-infinity markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.sum(terms, axis=1)
 
@@ -582,7 +584,7 @@ def scalarize_quadratic(
     squaring. See ScalarizationOptions for limit selection, derived divisors, and inactive markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.sum(terms**2, axis=1)
 
@@ -617,7 +619,7 @@ def scalarize_worst_case(
     for limit selection, derived divisors, and inactive markers.
     """
 
-    effective_options = ScalarizationOptions() if options is None else options
+    effective_options = _DEFAULT_SCALARIZATION if options is None else options
     terms = _select_objective_terms(values, effective_options)
     return np.max(terms, axis=1)
 
@@ -820,11 +822,13 @@ class ObjectiveEvaluator:
             Callback shapes, scalarization outputs, or raw numerical values are invalid.
         """
         values, constraints, _ = self._evaluate(points, include_records=False)
+        if constraints is None:
+            constraints = ConstraintValues.empty(values.shape[0])
         return values, constraints
 
     def _evaluate(
         self, points: object, *, include_records: bool
-    ) -> tuple[FloatArray, ConstraintValues, tuple[ObjectiveEvaluation, ...]]:
+    ) -> tuple[FloatArray, ConstraintValues | None, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
         The method validates callback output groups and applies the same scalar merit formula
@@ -839,7 +843,12 @@ class ObjectiveEvaluator:
         nonlinear constraint callbacks, the callback rows to ``constraint_evaluations``. The penalty
         and barrier policies run only when r is positive or records are requested; otherwise their
         terms are zero. Penalty and barrier values may be positive infinity, and finite terms that
-        overflow saturate to positive infinity without a warning.
+        overflow saturate to positive infinity without a warning. A problem without a constraint
+        source has only zero constraint terms. Then, without penalty terms and records, the merit is
+        the scalarized objective, and the method builds no constraint record.
+
+        The method validates the design rows once. The constraint sources then evaluate the
+        validated rows without a second check; the counted callbacks keep their own checks.
 
         Parameters
         ----------
@@ -855,8 +864,10 @@ class ObjectiveEvaluator:
             comes from a barrier, from a saturated penalty, from a penalized objective value, or
             from floating-point overflow of finite terms, so it does not by itself prove barrier
             rejection.
-        constraints : ConstraintValues
-            Linear and nonlinear constraint values of this batch, one row per sample.
+        constraints : ConstraintValues | None
+            Linear and nonlinear constraint values of this batch, one row per sample. None for a
+            problem without a constraint source when neither penalty terms nor records need
+            the zero-column record.
         records : tuple[ObjectiveEvaluation, ...]
             Per-row decomposition, or an empty tuple when ``include_records`` is False.
 
@@ -893,7 +904,13 @@ class ObjectiveEvaluator:
         if base.shape[1] == 1:
             unconstrained = base[:, 0].copy()
         elif self.options.scalarizer is None:
-            unconstrained = scalarize_linear(base)
+            # Default ScalarizationOptions select the unit-weight raw term of every column, so
+            # scalarize_linear(base) is the row sum. The sum runs over a C-ordered array, as in
+            # scalarize_linear, so the rounding is the same. A penalized infinite value stays an
+            # error there and here.
+            if not np.all(np.isfinite(base)):
+                raise ValueError("values must be a finite sample-major objective matrix.")
+            unconstrained = np.sum(np.ascontiguousarray(base), axis=1)
         else:
             unconstrained = as_float_array(
                 self.options.scalarizer(base), name="scalarizer"
@@ -902,22 +919,30 @@ class ObjectiveEvaluator:
         if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
             raise ValueError("scalarizer must return one finite scalar per sample.")
 
-        # Linear rows come from coefficient arithmetic and add no callback rows.
-        constraints = self.problem.evaluate_constraints(samples)
+        # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
+        # their policy callbacks otherwise, unless records request the full decomposition.
+        # A disabled penalty then costs no work and cannot stop a solve.
+        penalty_terms = self.options.penalty_constant > 0.0 or include_records
+        if not self.problem.has_constraints and not penalty_terms:
+            # Without a constraint source every constraint term is zero, so the merit is the
+            # scalarized objective. No empty constraint record is needed.
+            return unconstrained.copy(), None, ()
+
+        # Linear rows come from coefficient arithmetic and add no callback rows. The samples are
+        # validated above, so the problem evaluates them without a second validation.
+        constraints = self.problem._evaluate_validated_constraints(samples)
         if self.problem.constraints is not None:
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
 
-        # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
-        # their policy callbacks otherwise, unless records request the full decomposition.
-        # A disabled penalty then costs no work and cannot stop a solve.
-        inequality_penalty_values = np.zeros_like(constraints.inequality)
-        equality_penalty_values = np.zeros_like(constraints.equality)
-        barrier_values = np.zeros_like(constraints.inequality)
-        if self.options.penalty_constant > 0.0 or include_records:
+        # The row sums of the penalty and barrier terms stay zero unless this branch computes them.
+        inequality_penalty = equality_penalty = barrier = np.zeros(samples.shape[0])
+        if penalty_terms:
             # A saturated +inf penalty or barrier is valid: it ranks the row after every finite
             # merit. NaN, -inf, and wrong shapes remain errors.
+            inequality_penalty_values = np.zeros_like(constraints.inequality)
+            barrier_values = np.zeros_like(constraints.inequality)
             if (
                 self.options.inequality_penalty is None
                 and self.options.inequality_barrier is not None
@@ -941,11 +966,10 @@ class ObjectiveEvaluator:
                 "equality_penalty",
                 allow_positive_infinity=True,
             )
-
-        with np.errstate(over="ignore"):
-            inequality_penalty = np.sum(inequality_penalty_values, axis=1)
-            equality_penalty = np.sum(equality_penalty_values, axis=1)
-            barrier = np.sum(barrier_values, axis=1)
+            with np.errstate(over="ignore"):
+                inequality_penalty = np.sum(inequality_penalty_values, axis=1)
+                equality_penalty = np.sum(equality_penalty_values, axis=1)
+                barrier = np.sum(barrier_values, axis=1)
         objective = unconstrained.copy()
         if constraints.inequality.shape[1]:
             objective += np.sum(
@@ -975,18 +999,15 @@ class ObjectiveEvaluator:
         if not include_records:
             return objective, constraints, ()
 
+        # The record stores independent read-only snapshots of its arrays, so the row views
+        # need no copy here.
         records = tuple(
             ObjectiveEvaluation(
-                point=samples[index].copy(),
-                base_objectives=base[index].copy(),
+                point=samples[index],
+                base_objectives=base[index],
                 unconstrained_objective=float(unconstrained[index]),
                 objective=float(objective[index]),
-                constraints=ConstraintValues(
-                    constraints.inequality[index : index + 1],
-                    constraints.equality[index : index + 1],
-                    constraints.inequality_tolerance,
-                    constraints.equality_tolerance,
-                ),
+                constraints=constraints.row(index),
                 inequality_penalty=float(inequality_penalty[index]),
                 equality_penalty=float(equality_penalty[index]),
                 barrier=float(barrier[index]),
