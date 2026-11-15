@@ -1255,3 +1255,93 @@ def test_active_set_stationarity_allows_the_rounding_floor_of_the_largest_scale(
             )
             is expected
         )
+
+
+@pytest.mark.parametrize(
+    "reuse_working_set_svd,cholesky_tangent_step",
+    [(False, False), (True, False), (False, True), (True, True)],
+)
+def test_tangent_factorization_options_keep_the_kkt_solution(
+    reuse_working_set_svd: bool, cholesky_tangent_step: bool
+) -> None:
+    """Every tangent-step factorization option returns the analytic optimum and multipliers.
+
+    Regression: A shared working-set SVD or a Cholesky tangent step changed the optimum or the
+    minimum-norm multipliers of dependent working rows.
+
+    Parameters
+    ----------
+    reuse_working_set_svd : bool
+        Value of ``ActiveSetOptions.reuse_working_set_svd``. Cases: ``False``, ``True``.
+    cholesky_tangent_step : bool
+        Value of ``ActiveSetOptions.cholesky_tangent_step``. Cases: ``False``, ``True``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objective is ``||x - (3, 1, 0, 0)||**2`` with ``x1 <= 1`` and the dependent equalities
+    ``x3 + x4 = 1`` and ``2 x3 + 2 x4 = 2`` on the box [-10, 10]. The optimum is (1, 1, 0.5, 0.5)
+    with objective 4.5. The gradient at the optimum is (-4, 0, 1, 1), so the inequality multiplier
+    is 4. Row scaling makes both equality rows (0, 0, 1, 1) in units of the width 20, with equal
+    minimum-norm scaled multipliers -10; in caller units they are -10 / 20 and -10 / 40.
+    """
+    program = QuadraticProgram(
+        np.eye(4),
+        np.array([-6.0, -2.0, 0.0, 0.0]),
+        10.0,
+        Bounds(np.full(4, -10.0), np.full(4, 10.0)),
+        inequality_matrix=np.array([[1.0, 0.0, 0.0, 0.0]]),
+        inequality_rhs=np.array([1.0]),
+        equality_matrix=np.array([[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 2.0, 2.0]]),
+        equality_rhs=np.array([1.0, 2.0]),
+    )
+    options = ActiveSetOptions(
+        reuse_working_set_svd=reuse_working_set_svd, cholesky_tangent_step=cholesky_tangent_step
+    )
+    result = solve_quadratic_program(program, np.zeros(4), options=options)
+    assert result.status is OptimizationStatus.OPTIMAL and result.success
+    np.testing.assert_allclose(result.point, [1.0, 1.0, 0.5, 0.5], atol=1e-12)
+    assert result.objective_value == pytest.approx(4.5, abs=1e-12)
+    assert result.inequality_multipliers[0] == pytest.approx(4.0, abs=1e-12)
+    np.testing.assert_allclose(result.equality_multipliers, [-0.5, -0.25], atol=1e-12)
+
+
+def test_cholesky_tangent_step_leaves_flat_and_tiny_curvature_to_the_eigenvalue_path() -> None:
+    """The Cholesky option keeps the unbounded ray, the tiny-curvature optimum, and a flat optimum.
+
+    Regression: The Cholesky fast path accepted a singular or nearly singular reduced Hessian and
+    lost a flat-direction descent ray or a finite tiny-curvature minimizer.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    ``diag(0, 1)`` with the slope -1e-20 on the flat coordinate has no minimum (unbounded ray).
+    ``diag(1e-20, 1)`` with linear (-1e-20, -1) has the finite minimizer (0.5, 0.5); its condition
+    number 1e20 fails the certificate. ``ones((2, 2))`` with linear (-1, -1) is flat along
+    ``x - y`` without slope there; the solver keeps x = y and reaches x + y = 0.5. All three need
+    the eigenvalue path.
+    """
+    options = ActiveSetOptions(cholesky_tangent_step=True)
+    free = Bounds([-np.inf, -np.inf], [np.inf, np.inf])
+    flat = QuadraticProgram(np.diag([0.0, 1.0]), np.array([-1e-20, 0.0]), 0.0, free)
+    assert solve_quadratic_program(flat, [0.0, 0.0], options=options).status is (
+        OptimizationStatus.UNBOUNDED
+    )
+    tiny = QuadraticProgram(np.diag([1e-20, 1.0]), np.array([-1e-20, -1.0]), 0.0, free)
+    result = solve_quadratic_program(tiny, [0.0, 0.0], options=options)
+    assert result.status is OptimizationStatus.OPTIMAL
+    np.testing.assert_allclose(result.point, [0.5, 0.5], rtol=1e-9, atol=1e-10)
+    semidefinite = QuadraticProgram(np.ones((2, 2)), np.array([-1.0, -1.0]), 0.0, free)
+    result = solve_quadratic_program(semidefinite, [0.0, 0.0], options=options)
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert np.sum(result.point) == pytest.approx(0.5, abs=1e-9)

@@ -34,7 +34,9 @@ This is the l1 exact penalty function. Inequalities use ``c(x) <= 0``, equalitie
    largest possible reduction.
    The multiplication also continues until the predicted merit decrease is at least
    ``0.05 * nu`` times that violation reduction. A second LP without the objective gives the
-   largest possible reduction.
+   largest possible reduction. The method solves it only when a step keeps a linearized
+   violation above the constraint tolerance, because a step that removes the violation passes
+   the feasibility test for every largest possible reduction.
 4. The predicted decrease is the decrease of the linearized merit. If it is zero within
    rounding, or the step is negligible, the design is stationary for the linear model. The
    method then takes a zero step and lets the stopping rule decide at the unchanged design.
@@ -432,10 +434,12 @@ def sequential_linear_programming(
     -------
     SlpResult
         Final design, objective, constraint residuals, status, evaluation counts, and the
-        retained :class:`SlpIteration` records. ``counts.subproblems`` counts every LP, including
-        steering LPs. The status is CONVERGED when the stopping rule and feasibility hold and the
-        final stationarity check passes. It is STALLED when that check fails. NO_FEASIBLE_STEP
-        means no descent at the smallest move limit, or a non-converging zero step. INFEASIBLE
+        retained :class:`SlpIteration` records. ``counts.subproblems`` counts every solved LP,
+        including steering LPs; the violation-only LP of a trial is solved only when a step keeps
+        a linearized violation above the constraint tolerance. The status is CONVERGED when the
+        stopping rule and feasibility hold and the final stationarity check passes. It is
+        STALLED when that check fails. NO_FEASIBLE_STEP means no descent at the smallest move
+        limit, or a non-converging zero step. INFEASIBLE
         means that the stopping rule passed at an infeasible design. NUMERICAL_ERROR means that an
         LP subproblem failed; its result is in ``subproblem_failure``. The other statuses are
         STOPPED and MAX_ITERATIONS. MAX_EVALUATIONS means that the evaluation budget denied a
@@ -951,13 +955,24 @@ def _solve_merit_subproblem(
 ) -> _MeritStep:
     """Minimize the linearized l1 merit function in a move box and steer its weight.
 
-    The function solves the elastic LP for the penalty weight. If the current design is infeasible,
-    it also solves the LP of the violation alone, which gives the largest possible linearized
-    violation reduction. Then it multiplies the weight by ten, at most ten times, until the step
-    removes the linearized violation when a feasible linearization exists in the move box (or
-    removes at least 0.1 of the largest possible reduction otherwise). The multiplication also
-    continues until the predicted merit decrease is at least ``0.05 * nu`` times that violation
-    reduction. This is the steering rule of Byrd, Nocedal, and Waltz (2008).
+    The function solves the elastic LP for the penalty weight. If the current design is
+    infeasible, it multiplies the weight by ten, at most ten times, until the step removes the
+    linearized violation when a feasible linearization exists in the move box (or removes at
+    least 0.1 of the largest possible reduction otherwise). The multiplication also continues
+    until the predicted merit decrease is at least ``0.05 * nu`` times that violation reduction.
+    This is the steering rule of Byrd, Nocedal, and Waltz (2008). The LP of the violation alone
+    gives the largest possible linearized violation reduction.
+
+    The function solves the violation-only LP lazily: only in the first steering pass whose step
+    keeps a linearized violation above ``constraint_tolerance``, and then keeps its value. A step
+    with linearized violation ``v`` at most that tolerance passes the feasibility test for every
+    largest possible reduction. Here ``v0`` is the violation of the current design and
+    ``v_best`` that of the violation-only step. If ``v_best <= tolerance``, the test asks for
+    ``v <= tolerance``. Otherwise ``v <= tolerance < v_best``, so the step reduction ``v0 - v``
+    exceeds ``v0 - v_best`` and therefore 0.1 of it; it is also positive, because
+    ``v0 > tolerance``. Rounding keeps these inequalities. The steps, weights, and iterates are
+    therefore the same as with an eager solve. Only the LP count is smaller, and a failure of an
+    LP whose result would not be used cannot stop the run.
 
     Parameters
     ----------
@@ -986,18 +1001,24 @@ def _solve_merit_subproblem(
     if step is None:
         return _MeritStep(None, penalty_weight, 0.0, 0.0, result)
     if steer:
-        # The violation-only program gives the largest linearized violation reduction.
-        best_step, best_result = _elastic_step(model, step_bounds, np.inf, solve)
-        if best_step is None:
-            return _MeritStep(None, penalty_weight, 0.0, 0.0, best_result)
-        best_violation = _linearized_violation(model, best_step)
+        # The violation-only program gives the largest linearized violation reduction. It is
+        # solved only when a step keeps a violation above the tolerance (see the docstring).
+        best_violation: float | None = None
         for _ in range(10):
             violation = _linearized_violation(model, step)
-            if best_violation <= constraint_tolerance:
-                enough_feasibility = violation <= constraint_tolerance
+            if violation <= constraint_tolerance:
+                # The step removes the linearized violation: enough for every largest reduction.
+                enough_feasibility = True
             else:
-                enough_feasibility = current_violation - violation >= 0.1 * (
-                    current_violation - best_violation
+                if best_violation is None:
+                    best_step, best_result = _elastic_step(model, step_bounds, np.inf, solve)
+                    if best_step is None:
+                        return _MeritStep(None, penalty_weight, 0.0, 0.0, best_result)
+                    best_violation = _linearized_violation(model, best_step)
+                # When a feasible linearization exists in the move box, the step must reach it.
+                # Otherwise it must remove at least 0.1 of the largest possible reduction.
+                enough_feasibility = best_violation > constraint_tolerance and (
+                    current_violation - violation >= 0.1 * (current_violation - best_violation)
                 )
             reduction = penalty_weight * current_violation - (
                 float(model.gradient @ step) + penalty_weight * violation

@@ -390,6 +390,7 @@ Each SLP iteration:
 - Solves the elastic linear program of the linearized merit inside a move box, with the Python `simplex` (`SlpOptions.simplex_options`, default `SimplexOptions(tolerance=1e-6)`).
 - Uses elastic variables, so the linear program is always feasible. The method therefore restores feasibility from infeasible starts and moves through infeasible designs.
 - At an infeasible design, multiplies the penalty weight `nu` (initial value `initial_penalty_weight=1`) by ten, at most ten times per subproblem, until the step makes enough linearized feasibility progress.
+  A second LP without the objective gives the largest possible violation reduction. SLP solves it only when a step keeps a linearized violation above the constraint tolerance, because a step that removes the violation already makes enough progress.
 - Accepts a trial when the ratio of actual to predicted merit decrease is at least 0.1.
 - Updates the move limit. The move limit is dimensionless, and its initial and largest value is `move_limit=0.5`.
   The method multiplies it by `move_limit_update=0.5` when the ratio is below 0.25 and divides it by that factor when the ratio is at least 0.75.
@@ -1013,6 +1014,17 @@ Curvature and unbounded directions:
 - A flat slope counts only when it exceeds its rounding bound, which uses the full gradient.
   Rounding left after a rotated active row cancels a large gradient therefore does not create a false unbounded ray.
 - `save_tableau` retains accepted iterates, and `print_tableau` prints active-set diagnostics. Neither is a simplex tableau.
+
+Linear algebra of one iteration:
+
+- One singular value decomposition (SVD) of the working-set rows gives the tangent basis, with the rank rule of `scipy.linalg.null_space`.
+  The eigendecomposition of the reduced Hessian gives the step, and a least-squares solve gives the minimum-norm multipliers.
+- `reuse_working_set_svd` (default `False`) computes the multipliers from the factors of the first SVD, with the same rank cutoff.
+  It saves one factorization per iteration. The multipliers and steps then differ in the last digits.
+- `cholesky_tangent_step` (default `False`) first solves the reduced system by Cholesky factorization.
+  It accepts the factor only when the LAPACK reciprocal condition estimate exceeds `1024 * d * eps` for tangent dimension `d`, so the matrix is clearly positive definite. Every other matrix uses the eigendecomposition, which keeps the flat-direction rules above.
+  For a tangent dimension of 40 or more, the Cholesky solve costs a small fraction of the eigendecomposition.
+- Tradeoff of both options: other rounding, so iteration counts and a borderline stationarity, multiplier-sign, or `OPTIMAL` versus `NUMERICAL_ERROR` decision can change.
 
 Convexity validation preserves representable subnormal coefficients when forming the symmetric matrix part.
 Subnormal coefficients are floating-point values smaller than the smallest normal positive value.

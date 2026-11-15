@@ -179,8 +179,11 @@ class QuadraticProgram(ImmutableArrayRecord):
     balancing its diagonal units. Only the symmetric part affects x.T @ Q @ x, so all solver
     paths use that stored effective model. The supplied raw matrix and its stored symmetric
     coefficients can differ. Convexity checks allow floating-point roundoff in scaled
-    eigenvalues; they are numerical qualification. Solvers still evaluate the stored matrix in
-    the original design coordinates.
+    eigenvalues; they are numerical qualification. The balanced matrix N passes when its
+    smallest eigenvalue is at least ``-32 * eps * n * ||N||_2``. One symmetric eigendecomposition
+    gives both numbers, because the spectral norm of a symmetric matrix is its largest
+    eigenvalue magnitude. Solvers still evaluate the stored matrix in the original design
+    coordinates.
 
     Positive semidefinite means nonnegative quadratic curvature in every direction.
     Subnormal coefficients are representable floating-point values below the smallest normal
@@ -324,13 +327,12 @@ class QuadraticProgram(ImmutableArrayRecord):
             correlation_roundoff = 32.0 * np.finfo(np.float64).eps * normalized.shape[0]
             if np.any(np.abs(normalized) > 1.0 + correlation_roundoff):
                 raise ValueError("quadratic symmetric part must be positive semidefinite.")
-            roundoff = (
-                32.0
-                * np.finfo(np.float64).eps
-                * normalized.shape[0]
-                * np.linalg.norm(normalized, ord=2)
-            )
-            if np.min(np.linalg.eigvalsh(normalized)) < -roundoff:
+            # One symmetric eigendecomposition gives both numbers of the test: the spectral norm
+            # (2-norm) of a symmetric matrix is its largest eigenvalue magnitude.
+            eigenvalues = np.linalg.eigvalsh(normalized)
+            spectral_norm = max(abs(float(eigenvalues[0])), abs(float(eigenvalues[-1])))
+            roundoff = 32.0 * np.finfo(np.float64).eps * normalized.shape[0] * spectral_norm
+            if eigenvalues[0] < -roundoff:
                 raise ValueError("quadratic symmetric part must be positive semidefinite.")
         symmetric = _symmetric_part(quadratic)
         subnormal = np.abs(symmetric) < np.finfo(np.float64).tiny

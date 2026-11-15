@@ -62,7 +62,7 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
     SqpOptions,
     sequential_quadratic_programming,
 )
-from designoptpy.point.methods.simplex import SimplexOptions
+from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.options import LocalOptions
 from designoptpy.point.problem import (
@@ -71,7 +71,7 @@ from designoptpy.point.problem import (
     NonlinearConstraints,
     OptimizationProblem,
 )
-from designoptpy.point.program_models import QuadraticProgram
+from designoptpy.point.program_models import LinearProgram, QuadraticProgram
 from designoptpy.point.results import (
     ConstrainedOptimizationResult,
     EvaluationCounts,
@@ -1909,6 +1909,85 @@ def test_slp_restores_an_equality_outside_the_first_move_box() -> None:
     assert result.success
     assert_allclose(result.point, [2.0], atol=1e-8)
     assert max(record.penalty_weight for record in result.history) > 1.0
+
+
+@pytest.mark.parametrize(
+    "slope,violation_only_lps,elastic_lps,weight",
+    [(1.0, 0, 1, 1.0), (-10.0, 1, 4, 100.0)],
+)
+def test_slp_solves_the_violation_only_lp_only_when_a_step_keeps_a_violation(
+    slope: float, violation_only_lps: int, elastic_lps: int, weight: float
+) -> None:
+    """Steering solves the violation-only LP only for a step that keeps a linearized violation.
+
+    Parameters
+    ----------
+    slope : float
+        Objective slope of ``slope * x``. Cases: ``1.0``, ``-10.0``.
+    violation_only_lps : int
+        Expected number of violation-only LPs in the first iteration. Cases: ``0``, ``1``.
+    elastic_lps : int
+        Expected number of all elastic LPs in the first iteration. Cases: ``1``, ``4``.
+    weight : float
+        Expected steered penalty weight. Cases: ``1.0``, ``100.0``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start x = 1 violates ``x <= 0.5`` by 0.5, and the move box is [0.5, 1.5]. With slope 1,
+    the first LP (weight 1) steps to x = 0.5 and removes the linearized violation, so steering
+    needs no largest possible reduction. With slope -10, the weight-1 step goes to x = 1.5 and
+    keeps a violation; the violation-only LP shows that x = 0.5 removes it, and the weight rises to
+    100 (weights 10 and 100 need one LP each) before the step reaches x = 0.5.
+
+    Regression: SLP solved an unneeded violation-only LP in every steered trial.
+    """
+    programs: list[LinearProgram] = []
+
+    def recording_solver(program: LinearProgram) -> OptimizationResult:
+        """Record one elastic LP and solve it with the default simplex.
+
+        Parameters
+        ----------
+        program : LinearProgram
+            Elastic LP in the variables ``[d, t]``.
+
+        Returns
+        -------
+        OptimizationResult
+            The simplex result.
+        """
+        programs.append(program)
+        return simplex(
+            program.linear,
+            program.constant,
+            program.inequality_matrix,
+            program.inequality_rhs,
+            program.equality_matrix,
+            program.equality_rhs,
+            program.bounds.lower,
+            program.bounds.upper,
+        )
+
+    problem = OptimizationProblem.from_bounds(
+        lambda points: slope * points[:, 0],
+        [1.0],
+        [-3.0],
+        [3.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 0.5),
+    )
+    result = sequential_linear_programming(
+        problem, options=SlpOptions(max_iterations=1), linear_solver=recording_solver
+    )
+    # The violation-only program has no objective cost on the step variable.
+    assert sum(program.linear[0] == 0.0 for program in programs) == violation_only_lps
+    assert len(programs) == elastic_lps == result.counts.subproblems
+    assert result.history[0].penalty_weight == weight
+    assert_allclose(result.point, [0.5], atol=1e-12)
 
 
 def test_slp_impossible_constraint_stops_infeasible_at_a_zero_step() -> None:
