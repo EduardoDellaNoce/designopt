@@ -162,3 +162,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With the option, steepest descent and conjugate gradient start each later search at `t_previous * slope_previous / slope`, and L-BFGS starts a search with an empty memory at `min(1, 1 / ||d||_2)`.
   On a three-variable scaled quadratic with a quartic term, 300 steepest-descent iterations fell from 6325 to 4814 objective rows and conjugate gradient from 221 to 207, with the same final values; L-BFGS rose from 72 to 98 rows on the same problem.
   Tradeoff: the sampled steps and the selected steps change, so paths, counts, and statuses can change, and a start that is too short can cost rows.
+- New option `LevenbergMarquardtOptions.spectral_steps` (default False).
+  Before, every trial stacked `[J_F; sqrt(damping) I]` and solved it with `lstsq`, also after a rejected trial with the same Jacobian.
+  With the option, one singular-value decomposition per linearization gives every damped step through the filter factors `s / (s**2 + damping)`,
+  formed as `(s / t) / t` with `t = hypot(s, sqrt(damping))`, with the rank rule of `lstsq`.
+  For a 400-by-60 Jacobian a trial after a rejection took 0.02 ms instead of 2.3 ms; the decomposition costs about 5 ms, two augmented solves.
+  Tradeoff: the step is the same in exact arithmetic only, so a borderline acceptance or damping update can change, and results at extreme scales can differ beyond rounding.

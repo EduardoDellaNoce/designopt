@@ -22,6 +22,15 @@ compares the actual cost reduction with the reduction predicted by the undamped 
 Poor agreement increases damping, and good agreement decreases it. Isotropic damping applies one
 scale to all coordinates, so callers must choose suitable variable units.
 
+With ``spectral_steps`` the method factors the free Jacobian once per linearization,
+``J_F = U diag(s) V.T``, and forms each damped step in closed form,
+``p_F = V diag(s / (s**2 + damping)) U.T (-r)``. This is the minimizer of the same augmented
+model, because ``[J_F; sqrt(damping) I]`` has the right singular vectors V and the singular
+values ``sqrt(s**2 + damping)``. The factors ``s / (s**2 + damping)`` are filter factors: they
+show the limits toward Gauss-Newton (``1 / s`` for small damping) and gradient descent
+(``s / damping`` for large damping). A trial after a rejection then needs only matrix-vector
+products, not a new decomposition.
+
 Rank deficiency means fewer independent rows or columns than the smaller matrix dimension.
 Normal equations multiply by J.T and can worsen numerical conditioning. Ill-conditioning means
 small input errors can cause large solution changes.
@@ -102,6 +111,18 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
 
     Damping penalizes squared step length in the residual linearization.
     Larger damping restricts movement when the local model predicts the true cost poorly.
+
+    ``spectral_steps`` (default False) selects how a damped step is solved. False solves the
+    augmented least-squares model ``[J_F; sqrt(damping) I] p ≈ [-r; 0]`` with ``lstsq`` for every
+    trial. True decomposes the free Jacobian once per linearization and forms each trial step
+    with the filter factors ``s / (s**2 + damping)``, so a trial after a rejection costs
+    matrix-vector products instead of a new decomposition. The filters use
+    ``(s / t) / t`` with ``t = hypot(s, sqrt(damping))``, so no square of a singular value is
+    formed. A component is zero when ``t <= eps * (n_residuals + n_free) * max(t)``, the rank
+    rule of ``lstsq`` on the augmented matrix. Tradeoff: the step is the same in exact
+    arithmetic, but its rounding differs, so a borderline acceptance or damping update can
+    change; at extreme scales or nearly dependent columns the results can differ beyond
+    rounding.
     """
 
     initial_damping: float = 1e-3
@@ -110,6 +131,7 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
     damping_increase: float = 4.0
     damping_decrease: float = 0.5
     acceptance_threshold: float = 1e-4
+    spectral_steps: bool = False
 
     def __post_init__(self) -> None:
         """Validate inherited residual controls and the adaptive damping settings.
@@ -150,6 +172,8 @@ class LevenbergMarquardtOptions(LeastSquaresOptions):
             raise ValueError("damping_decrease must lie strictly between zero and one.")
         if not 0.0 <= self.acceptance_threshold < 0.25:
             raise ValueError("acceptance_threshold must lie in [0, 0.25).")
+        if not isinstance(self.spectral_steps, bool):
+            raise TypeError("spectral_steps must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -251,6 +275,9 @@ def levenberg_marquardt(
     message = "Maximum iterations reached."
     completed_iterations = 0
     linearized_jacobian: FloatArray | None = None
+    # Singular values, right singular vectors, and U.T @ (-r) of the free Jacobian of the
+    # current linearization, used by the spectral steps.
+    factorization: tuple[FloatArray, FloatArray, FloatArray] | None = None
     gradient = np.zeros(current.size)
     blocked = np.zeros(current.size, dtype=bool)
     gradient_norm = np.inf
@@ -290,12 +317,20 @@ def levenberg_marquardt(
             # The added identity rows penalize step length without forming J.T @ J.
             free = ~blocked & movable
             free_count = int(np.count_nonzero(free))
-            augmented_jacobian = np.vstack(
-                (jacobian[:, free], np.sqrt(damping) * np.eye(free_count))
-            )
-            augmented_target = np.concatenate((-residuals, np.zeros(free_count)))
             step = np.zeros_like(current)
-            step[free] = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]
+            if options.spectral_steps:
+                # The free set belongs to the linearization, so one decomposition serves every
+                # trial until a step is accepted.
+                if factorization is None:
+                    left, singular, right_t = np.linalg.svd(jacobian[:, free], full_matrices=False)
+                    factorization = (singular, right_t, left.T @ (-residuals))
+                step[free] = _spectral_step(*factorization, damping, jacobian.shape[0])
+            else:
+                augmented_jacobian = np.vstack(
+                    (jacobian[:, free], np.sqrt(damping) * np.eye(free_count))
+                )
+                augmented_target = np.concatenate((-residuals, np.zeros(free_count)))
+                step[free] = np.linalg.lstsq(augmented_jacobian, augmented_target, rcond=None)[0]
             if not np.all(np.isfinite(step)):
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = "The damped residual model produced a nonfinite step."
@@ -361,6 +396,7 @@ def levenberg_marquardt(
                 # The new design needs a new linearization and stationarity test.
                 residuals = trial_residuals
                 linearized_jacobian = None
+                factorization = None
             if options.stop_callback is not None and options.stop_callback(history[-1]):
                 status, message = OptimizationStatus.STOPPED, "Stopped by callback."
                 break
@@ -393,3 +429,47 @@ def levenberg_marquardt(
         history=tuple(history),
         elapsed_seconds=perf_counter() - started,
     )
+
+
+def _spectral_step(
+    singular: FloatArray,
+    right_vectors: FloatArray,
+    projected_target: FloatArray,
+    damping: float,
+    row_count: int,
+) -> FloatArray:
+    """Return the damped least-squares step from the singular-value decomposition of J_F.
+
+    The step ``p = V diag(s / (s**2 + damping)) U.T (-r)`` minimizes
+    ``||J_F p + r||**2 + damping ||p||**2``. The singular values of the augmented matrix
+    ``[J_F; sqrt(damping) I]`` are ``t = hypot(s, sqrt(damping))``, so each filter factor is
+    ``(s / t) / t``: two divisions with quotients at most one in size, without a square that
+    can overflow or underflow. A component whose ``t`` is at most
+    ``eps * (row_count + n_free) * max(t)`` is set to zero, as ``numpy.linalg.lstsq`` with
+    ``rcond=None`` does for the augmented matrix.
+
+    Parameters
+    ----------
+    singular : FloatArray
+        Singular values s of the free Jacobian, shape (k,), with k = min(row_count, n_free).
+    right_vectors : FloatArray
+        Right singular vectors V.T, shape (k, n_free).
+    projected_target : FloatArray
+        ``U.T @ (-r)``, shape (k,).
+    damping : float
+        Positive finite damping.
+    row_count : int
+        Number of residuals, the row count of J_F.
+
+    Returns
+    -------
+    FloatArray
+        Step on the free coordinates, shape (n_free,).
+    """
+    augmented = np.hypot(singular, np.sqrt(damping))
+    free_count = right_vectors.shape[1]
+    cutoff = np.finfo(np.float64).eps * (row_count + free_count) * np.max(augmented, initial=0.0)
+    filters = np.zeros_like(singular)
+    kept = augmented > cutoff
+    filters[kept] = (singular[kept] / augmented[kept]) / augmented[kept]
+    return np.asarray(right_vectors.T @ (filters * projected_target), dtype=np.float64)

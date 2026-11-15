@@ -10,6 +10,7 @@ Rejected trials, sparse histories, and derivative probes must keep values, statu
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -1127,3 +1128,47 @@ def test_batched_jacobian_probes_keep_the_fit_with_one_call_per_sweep(
     assert batched.counts.objective == one_probe.counts.objective == sum(observed_rows)
     assert batched.counts.objective_batches == len(observed_rows) < one_probe_calls
     assert 4 in observed_rows
+
+
+def test_spectral_lm_steps_solve_the_augmented_model_of_every_trial() -> None:
+    """Closed-form damped steps equal the augmented least-squares steps of the default.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The Rosenbrock residuals ``(10 (x1 - x0**2), 1 - x0)`` from (-1.2, 1) reject several trials,
+    so several trials share one linearization. The spectral form
+    ``V diag(s / (s**2 + damping)) U.T (-r)`` minimizes the same model as ``lstsq`` on
+    ``[J; sqrt(damping) I]``, so each trial step agrees to rounding. A rank-one Jacobian with
+    identical columns gives the symmetric minimum-norm step in both forms.
+
+    Regression: Prevent the spectral option from changing the damped step, the reuse of one
+    decomposition after a rejection, or the minimum-norm rule of rank-deficient Jacobians.
+    """
+    problem = LeastSquaresProblem(
+        lambda x: np.column_stack((10.0 * (x[:, 1] - x[:, 0] ** 2), 1.0 - x[:, 0])),
+        np.array([-1.2, 1.0]),
+    )
+    options = LevenbergMarquardtOptions()
+    default = levenberg_marquardt(problem, options=options)
+    spectral = levenberg_marquardt(problem, options=replace(options, spectral_steps=True))
+    assert default.success and spectral.success
+    assert any(not record.step_accepted for record in default.history)
+    assert len(default.history) == len(spectral.history)
+    for left, right in zip(default.history, spectral.history, strict=True):
+        assert_allclose(right.search_direction, left.search_direction, rtol=1e-9, atol=1e-12)
+        assert left.step_accepted == right.step_accepted
+    rank_one = LeastSquaresProblem(
+        lambda points: points.sum(axis=1, keepdims=True) - 2.0,
+        np.array([0.0, 0.0]),
+        jacobian=lambda point: np.ones((1, 2)),
+    )
+    result = levenberg_marquardt(rank_one, options=LevenbergMarquardtOptions(spectral_steps=True))
+    assert result.success
+    assert_allclose(result.point, [1.0, 1.0], atol=1e-8)

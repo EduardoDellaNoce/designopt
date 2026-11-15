@@ -641,6 +641,11 @@ Bounds in the steps:
 - At active bounds both methods use an active-set step. Blocked coordinates keep a zero step, and the linear model is solved on the free Jacobian columns.
 - Gauss-Newton then projects the direction and runs `backtracking_search` inside the box. A non-descent direction falls back to the projected negative gradient and sets `descent_fallback`.
 - Levenberg-Marquardt removes outward step components, shortens the trial to the box along its ray, and computes the predicted reduction from the evaluated trial step.
+- `LevenbergMarquardtOptions.spectral_steps=True` (default False) decomposes the free Jacobian once per linearization, `J_F = U diag(s) V.T`,
+  and forms each damped step as `V diag(s / (s**2 + damping)) U.T (-r)` with the overflow-safe filters `(s / t) / t`, `t = hypot(s, sqrt(damping))`.
+  A trial after a rejection then costs matrix-vector products instead of a new `lstsq` solve. The rank rule of `lstsq` on `[J_F; sqrt(damping) I]` is kept.
+  The step is the same in exact arithmetic; rounding differs, so a borderline acceptance can change, and at extreme scales results can differ beyond rounding.
+  For a 400-by-60 Jacobian the decomposition costs about two augmented `lstsq` solves, so the option pays when linearizations see rejected trials.
 
 Budget and cost:
 
@@ -747,7 +752,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Least-squares derivatives | `LeastSquaresProblem(jacobian=...)`, `jacobian_step` (default the central step `eps^(1/3)`) |
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
-| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold` |
+| Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
 | Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`) |
 | CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
