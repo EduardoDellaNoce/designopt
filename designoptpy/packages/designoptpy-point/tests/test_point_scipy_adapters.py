@@ -934,6 +934,58 @@ def test_scipy_success_without_stationarity_reports_a_stall() -> None:
     assert unchecked.status is OptimizationStatus.CONVERGED
 
 
+def test_scipy_stationarity_check_estimates_the_start_gradient_only_for_the_scale() -> None:
+    """A rate within the unscaled tolerance passes without the start gradient.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    SLSQP with ``ftol=1e3`` reports success at its start (-4, -4) for the bowl
+    ``(x - 3)**2 + (y - 3)**2`` on [-5, 5]**2. The gradient there is (-14, -14), so the
+    descent rate and the scale ``max(1, ||pg_0||_inf)`` are both 14. Each interior central
+    gradient costs two objective rows per coordinate, four rows here. With tolerance 20, the
+    rate passes the unscaled threshold, so the check costs one gradient. With tolerance 1, the
+    rate passes only the scaled threshold 14, so the check also needs the start gradient. With
+    the default tolerance 1e-3 the check fails, and the message reports the scaled threshold
+    0.014.
+
+    Regression: Prevent the check from estimating an unused start gradient, or from losing the
+    scale of its threshold.
+    """
+    problem = OptimizationProblem(
+        lambda points: np.sum((points - 3.0) ** 2, axis=1),
+        [[-4.0, -4.0]],
+        Bounds([-5.0, -5.0], [5.0, 5.0]),
+    )
+    loose = {"ftol": 1e3}
+    unchecked = scipy_minimize(
+        problem,
+        options=ScipyMinimizeOptions(
+            scipy_options=loose, stationarity=StationarityOptions(verify=False)
+        ),
+    )
+    rows: dict[float | None, int] = {}
+    for tolerance in (20.0, 1.0, None):
+        result = scipy_minimize(
+            problem,
+            options=ScipyMinimizeOptions(
+                scipy_options=loose, stationarity=StationarityOptions(tolerance=tolerance)
+            ),
+        )
+        assert_allclose(result.point, [-4.0, -4.0], atol=0.0)
+        rows[tolerance] = result.counts.objective - unchecked.counts.objective
+        expected = OptimizationStatus.STALLED if tolerance is None else OptimizationStatus.CONVERGED
+        assert result.status is expected
+    assert rows == {20.0: 4, 1.0: 8, None: 8}
+    assert "threshold 0.014" in result.message
+
+
 def test_scipy_success_at_a_stationary_design_reports_converged() -> None:
     """A SciPy success at a first-order stationary design keeps CONVERGED.
 

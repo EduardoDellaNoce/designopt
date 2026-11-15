@@ -327,12 +327,15 @@ def scipy_minimize(
     ``tolerance * max(1, ||pg_0||_inf)``, with ``pg_0`` the projected gradient at the start.
     Otherwise the status is STALLED. A budget that denies the check gives MAX_EVALUATIONS.
 
-    The check needs the constraint residuals at the returned design, two objective gradients (at
-    the start and at the returned design), and one constraint Jacobian. The residuals cost no
+    The check needs the constraint residuals at the returned design, the objective gradient and
+    the constraint Jacobian there, and the linear program. The scale is at least 1, so a rate
+    within the unscaled threshold ``tolerance`` passes for every start gradient. Only a rate
+    above it needs the objective gradient at the start for the scale ``max(1, ||pg_0||_inf)``.
+    The residuals cost no
     row when SciPy requested both groups of that design recently and
     ``reuse_constraint_residuals`` is on; otherwise they cost one constraint row. The bound-aware
     finite
-    differences evaluate two probe rows per coordinate for each of them (central differences,
+    differences evaluate two probe rows per coordinate for each derivative (central differences,
     one-sided near a bound). The analytic ``gradient`` replaces the objective probes. For a short
     run, the check can cost as many rows as the solve itself; ``StationarityOptions(verify=False)``
     removes this cost and the guarantee. Nelder-Mead, COBYLA, and COBYQA stop on the size
@@ -1421,6 +1424,16 @@ def _verify_scipy_stationarity(
     coordinate is free, or when the returned design is outside the bounds or violates a
     constraint; the final feasibility check of the accounting boundary then judges that design.
 
+    The check runs in two steps. Step 1 tests the returned design with the scale 1: one
+    objective gradient, one constraint Jacobian, and the linear program. The acceptance scale
+    ``max(1, ||pg_0||_inf)`` is at least 1, and the descent rate does not depend on it, so a
+    rate within the unscaled threshold passes for every start gradient. Step 2 runs only when
+    the linear program is optimal and the rate is above the unscaled threshold: it estimates
+    the gradient at the start design and compares the rate with the scaled threshold. The
+    verdict, the rate, and the reported threshold are the same as with the start gradient
+    first. A passing check makes no start-gradient evaluation, so an error of that gradient
+    does not occur. A budget that denies a batch of either step gives MAX_EVALUATIONS.
+
     Parameters
     ----------
     problem : OptimizationProblem
@@ -1454,8 +1467,9 @@ def _verify_scipy_stationarity(
     message : str
         SciPy message, extended with the reason for a changed status.
     gradients : int
-        Number of completed finite-difference gradients of the check (0, 1, or 2). Analytic
-        gradient calls are counted by their own counter.
+        Number of completed finite-difference gradients of the check: 0, 1 (the returned
+        design), or 2 (also the start design). Analytic gradient calls are counted by their own
+        counter.
     """
     if not stationarity.verify or not np.any(problem.bounds.lower < problem.bounds.upper):
         return OptimizationStatus.CONVERGED, message, 0
@@ -1508,25 +1522,16 @@ def _verify_scipy_stationarity(
         values = residuals.values(point)
         if not bool(values.feasible()[0]):
             return OptimizationStatus.CONVERGED, message, 0
-        initial_gradient = _gradient(
-            scalar,
-            initial,
-            policy.gradient_relative_step,
-            gradient_function,
-            problem.bounds,
-            value_at_point=initial_objective_value,
-            objective_rows=objective_rows,
-        )
-        gradients += int(gradient_function is None)
-        initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)
-        scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
+        # Step 1: test the returned design with the scale 1. The acceptance scale
+        # max(1, ||pg_0||_inf) is at least 1, and the descent rate does not depend on it, so a
+        # rate within the unscaled threshold passes for every start gradient.
         stationary, measure, threshold, lp_status = _is_stationary(
             problem,
             point,
             values,
             problem.constraint_tolerance,
             scalar,
-            scale,
+            1.0,
             objective_value=objective_value,
             gradient_function=gradient_function,
             policy=policy,
@@ -1534,6 +1539,24 @@ def _verify_scipy_stationarity(
             objective_rows=objective_rows,
         )
         gradients += int(gradient_function is None)
+        # Step 2: only an optimal LP with a rate above the unscaled threshold needs the scale,
+        # so only then estimate the projected gradient pg_0 at the start design.
+        if not stationary and lp_status is OptimizationStatus.OPTIMAL:
+            initial_gradient = _gradient(
+                scalar,
+                initial,
+                policy.gradient_relative_step,
+                gradient_function,
+                problem.bounds,
+                value_at_point=initial_objective_value,
+                objective_rows=objective_rows,
+            )
+            gradients += int(gradient_function is None)
+            initial_projected, _ = _projected_gradient(initial_gradient, initial, problem.bounds)
+            scale = max(1.0, float(np.max(np.abs(initial_projected), initial=0.0)))
+            # _is_stationary gives threshold = tolerance * 1, so this is its scaled threshold.
+            threshold = threshold * scale
+            stationary = bool(np.isfinite(measure)) and measure <= threshold
     except EvaluationBudgetExceededError as error:
         return (
             OptimizationStatus.MAX_EVALUATIONS,

@@ -203,9 +203,11 @@ class FeasibleStartOptions(ImmutableArrayRecord):
         ``ScipyMinimizeOptions.stationarity``. The default verifies, as ``scipy_minimize`` does.
         Its verdict only labels ``feasibility_result``: a failed check reports STALLED instead
         of CONVERGED. The recovered design and the main solve do not depend on it.
-        ``StationarityOptions(verify=False)`` skips the check and saves its work: two gradient
-        estimates of the recovery objective, about ``4 * n_free`` rows of each nonlinear
-        constraint callback for ``n_free`` free coordinates. Then every SLSQP success reports
+        ``StationarityOptions(verify=False)`` skips the check and saves its work: one gradient
+        estimate of the recovery objective at the returned design, about ``2 * n_free`` rows of
+        each nonlinear constraint callback for ``n_free`` free coordinates, and a second one at
+        the start when the descent rate is above the unscaled tolerance (see
+        :func:`~designoptpy.point.adapters.scipy_minimize`). Then every SLSQP success reports
         CONVERGED in ``feasibility_result``, so a stall can pass as convergence in that record.
         Under a recovery or workflow budget, the saved rows stay available, so a budget stop can
         occur later. Integer recovery does not use this field.

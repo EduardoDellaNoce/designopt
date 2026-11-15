@@ -1524,9 +1524,11 @@ After a SciPy success of SLSQP, L-BFGS-B, TNC, trust-constr, BFGS, CG, Newton-CG
 The check is the one of the native constrained methods ([`StationarityOptions`](src/designoptpy/point/methods/constrained.py)):
 a linear program finds the steepest descent rate over the directions that keep the active linearized constraints and the active bounds.
 The success stays `CONVERGED` when that rate is at most `tolerance * max(1, ||pg_0||_inf)`; otherwise the status is `STALLED` with `success=False`.
-The check costs the residuals at the returned design, two objective gradients (at the start and at the returned design), and one constraint Jacobian.
+The check costs the residuals at the returned design, the objective gradient and one constraint Jacobian there, and one linear program.
+The scale `max(1, ||pg_0||_inf)` is at least one, so a rate within `tolerance` passes for every start gradient.
+Only a rate above `tolerance` needs a second objective gradient, at the start, to compute the scale; the verdict is the same as with the start gradient first.
 The residuals cost one constraint row per nonlinear callback, or none when the residual store of the adapter holds the returned design (see [Callback accounting and budgets](#callback-accounting-and-budgets)).
-The bound-aware finite differences evaluate two probe rows per coordinate for each of them; an analytic `gradient` replaces the objective probes.
+The bound-aware finite differences evaluate two probe rows per coordinate for each derivative; an analytic `gradient` replaces the objective probes.
 `StationarityOptions(verify=False)` turns it off: faster, but a stall can then pass as convergence.
 Nelder-Mead, COBYLA, and COBYQA stop on the size of their simplex or trust region, the analog of a mesh-size test, so their success stays `CONVERGED` without the check.
 SciPy differential evolution ends its generations by the population-spread test (the standard deviation of the population objectives is at most `atol + tol * |mean|`) or by the `maxiter` limit.

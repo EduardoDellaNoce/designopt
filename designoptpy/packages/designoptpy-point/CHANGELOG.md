@@ -342,3 +342,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Values, counts, statuses, and retained records do not change. Measured on a ten-variable quadratic under machine load:
   one retained trial 375 us -> 320 us (unconstrained) and 624 us -> 518 us (one constraint callback); the policies of the
   decomposition still run on every trial, as decided.
+- The stationarity check of `scipy_minimize` estimates the objective gradient at the start only when it needs the scale.
+  Before, every check after a checked SciPy success first estimated the start gradient, whose only use is the scale
+  `max(1, ||pg_0||_inf)` of the threshold `tolerance * scale`. Now the check first tests the returned design with the scale 1.
+  The scale is at least 1, so a descent rate within `tolerance` passes for every start gradient.
+  Only an optimal linear program with a larger rate estimates the start gradient and compares the rate with the scaled threshold.
+  Without a budget, the verdict, the status, the message, and the reported threshold do not change for a deterministic objective.
+  Result-signal change: `counts.objective`, `counts.objective_batches`, and `counts.gradient` decrease by one gradient
+  (2 objective rows per free coordinate, or one analytic gradient call) for each passing check; the saving of
+  `FeasibleStartOptions(stationarity=StationarityOptions(verify=False))` falls by the same amount.
+  A validation error of the start gradient, for example a non-finite analytic gradient at the start, no longer occurs when the check passes.
+  Under an evaluation budget that admits the check at the returned design but not the start gradient, a passing check now gives
+  `CONVERGED` instead of `MAX_EVALUATIONS`. With SLSQP and one constraint callback, the objective rows fell from 54 to 46
+  (four variables) and from 205 to 185 (ten variables); trust-constr on ten variables, from 1141 to 1121.
