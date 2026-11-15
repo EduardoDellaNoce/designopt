@@ -67,6 +67,39 @@ The generic `iter_batch` can run custom native workflows or create an evaluator 
 Collect either SSO stream when all results are needed together.
 Process and release each yielded record when only summaries are needed.
 
+## Parallel collecting runners
+
+Three collecting runners can run the cases on several threads:
+`run_batch_parallel` (generic), `run_batch_box_parallel`, and `run_batch_components_parallel`.
+Each takes `workers: WorkerCount` from `designopt_core::parallel`. Use `WorkerCount::ONE` for the serial loop.
+With one worker, the cases run on the calling thread in input order, and the batch stops at the first failure.
+With more workers, several cases run at the same time.
+Each runner returns every completed run in case order, or the first case failure in case order.
+`run_batch_parallel` returns the answer of `run_batch`.
+The SSO runners return `CollectedBatchRuns`, which holds the same `limit_diagnostics` as `BatchRuns`.
+
+The runners take models that threads can share.
+The generic runner takes an `Fn + Sync` runner.
+The SSO runners take an evaluator factory, `Fn() -> E + Sync`, and call it once for each case.
+Each case then owns its evaluator and its clone of the baseline generator.
+No case reads the state of another case, so the thread schedule changes no value, label, status, or counter.
+The runs equal those of the streams when each new evaluator answers as the shared evaluator of the stream does.
+This holds for a deterministic evaluator that keeps no state between cases.
+An evaluator with state across cases gives other results, because each case starts with a new instance.
+A compensation evaluator with `append_new_closest` is an example.
+Elapsed times and stage timings can change, because the threads compete for processors.
+After a failure, cases above the failed case can also have run. Their outputs are dropped.
+Memory holds the runs of all cases at the same time.
+
+`run_batch_components_parallel` has two limits.
+A dynamic initial region is an input error, because its provider handles (`Rc`) cannot move to another thread.
+Every run is metrics-only: it holds the final regions, the metrics, and the executed options,
+and `optimization_result` is `None`. A complete result holds many region records that cannot move between threads.
+Use `iter_batch_components` for dynamic regions and for complete results.
+
+The Python and bridge batch functions take Python or host callbacks, which run on the calling thread only.
+They therefore use the serial streams.
+
 ## Common case limits and executed options
 
 `BatchCaseLimits` applies optional common limits to every case before model work.
@@ -341,4 +374,4 @@ The module does not resolve executable callbacks from arbitrary text.
 Plotting and measured-result workbook export use their respective native components.
 It does not create independent repeated-run seeds automatically.
 Supply each replicate's explicit baseline generator and retain its pairing when comparing repeated runs.
-The behavior fixtures are in `tests/batch_behavior.rs` and `tests/batch_tables.rs`.
+The behavior fixtures are in `tests/batch_behavior.rs`, `tests/batch_tables.rs`, and `tests/batch_parallel_runners.rs`.

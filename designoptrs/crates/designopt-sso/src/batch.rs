@@ -3,6 +3,12 @@
 //! Each case receives a fresh clone of one caller-supplied random-generator state.
 //! Matched starts control initial sampling variation. Different algorithms can consume later draws differently.
 //! Missing retained evidence stays unavailable. It is never replaced by a fabricated zero.
+//!
+//! The streaming runners (`iter_batch`, `iter_batch_box`, `iter_batch_components`) run the cases one after
+//! another on the calling thread. The collecting runners (`run_batch_parallel`, `run_batch_box_parallel`,
+//! `run_batch_components_parallel`) can run the cases on several threads. The cases are independent:
+//! each one starts from its own generator clone and its own evaluator, and no case reads the output of another.
+//! So the thread schedule changes no value, label, status, or counter.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -15,13 +21,17 @@ use crate::{
     BoxOptimizationResult, BoxSsoOptions, GrowthAdaptation, OptimizationPhase,
     SsoTerminationReason, optimize_box,
 };
+use designopt_core::parallel::{WorkerCount, try_map_ordered};
 use designopt_core::{DesignBox, DesignEvaluator, DesignOptError, Result};
 use designopt_io::csv::{CsvOptions, read_csv, write_csv};
 use designopt_io::literals::{LiteralLimits, SpreadsheetValue, parse_spreadsheet_value};
 use designopt_io::workbook::{
     CellValue, Sheet, SheetSelection, WorkbookData, WorkbookLimits, read_xlsx_sheet, write_xlsx,
 };
-use designopt_regions::{GeometryStatus, MeasureEstimate, Region};
+use designopt_regions::{
+    BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, GeometryStatus, MeasureEstimate,
+    PlanarRegion, Region,
+};
 use ndarray::Array1;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -29,6 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
 
 mod limits;
 pub use limits::*;
@@ -1569,20 +1580,32 @@ where
             return None;
         }
         let case = self.cases.next()?;
-        let mut rng = self.baseline.clone();
-        Some(match (self.runner)(case, &mut rng) {
-            Ok(result) => Ok(BatchRun {
-                case: case.clone(),
-                result,
-            }),
-            Err(source) => {
-                self.failed = true;
-                Err(BatchFailure {
-                    case_id: case.id.clone(),
-                    source,
-                })
-            }
-        })
+        let run = run_case(case, &self.baseline, |case, rng| (self.runner)(case, rng));
+        self.failed = run.is_err();
+        Some(run)
+    }
+}
+
+/// Run one case from a fresh clone of the common generator start.
+///
+/// Inputs: the case, the common generator start `baseline`, and the `runner` of the case.
+/// Output: the completed record with a copy of the case, or the runner error with the case identifier.
+/// The clone gives every case the same first draws, so the cases use common random numbers.
+fn run_case<O: Clone, T, R: Clone>(
+    case: &BatchCase<O>,
+    baseline: &R,
+    runner: impl FnOnce(&BatchCase<O>, &mut R) -> Result<T>,
+) -> std::result::Result<BatchRun<O, T>, BatchFailure> {
+    let mut rng = baseline.clone();
+    match runner(case, &mut rng) {
+        Ok(result) => Ok(BatchRun {
+            case: case.clone(),
+            result,
+        }),
+        Err(source) => Err(BatchFailure {
+            case_id: case.id.clone(),
+            source,
+        }),
     }
 }
 
@@ -1600,6 +1623,41 @@ pub fn run_batch<O: Clone, T, R: Rng + Clone>(
             source,
         })?;
     stream.collect()
+}
+
+/// Collect a generic batch on up to `workers` threads, with the same answer as `run_batch`.
+///
+/// Inputs: `cases`, `baseline`, and `validate_options` as for `run_batch`; `workers`, the largest number
+/// of threads (default choice `WorkerCount::ONE`); and a `runner` that threads can share (`Fn + Sync`).
+/// Output: the completed records in input order, or the first case failure in input order.
+/// A validation error uses the case identifier `<validation>`, as in `run_batch`.
+///
+/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
+/// first failure, exactly as `run_batch` does. With more workers, several cases run at the same time.
+///
+/// Theory: each case starts from its own clone of `baseline` and reads no output of another case.
+/// The cases are therefore independent, and the order in which threads finish them changes no record.
+/// A runner that keeps state between cases breaks this independence, for example a shared counter.
+/// After a failure, cases above the failed case can also have run; their outputs are dropped.
+/// Elapsed times can change, because the threads compete for processors.
+pub fn run_batch_parallel<O, T, R>(
+    cases: &[BatchCase<O>],
+    baseline: &R,
+    validate_options: impl FnMut(&O) -> Result<()>,
+    workers: WorkerCount,
+    runner: impl Fn(&BatchCase<O>, &mut R) -> Result<T> + Sync,
+) -> std::result::Result<Vec<BatchRun<O, T>>, BatchFailure>
+where
+    O: Clone + Send + Sync,
+    T: Send,
+    R: Rng + Clone + Sync,
+{
+    validate_batch_cases(cases, validate_options).map_err(|source| BatchFailure {
+        case_id: "<validation>".into(),
+        source,
+    })?;
+    // Each case clones the common start and reads no other case, so the cases are independent.
+    try_map_ordered(workers, cases, |_, case| run_case(case, baseline, &runner))
 }
 
 /// One retained iteration's scientific summary. Counts describe evaluated samples only.
@@ -1865,6 +1923,16 @@ impl<I: Iterator> Iterator for BatchRuns<I> {
     }
 }
 
+/// Completed batch runs of a collecting runner, together with what the common case limits changed.
+/// `limit_diagnostics` has the meaning of `BatchRuns::limit_diagnostics`.
+#[derive(Debug)]
+pub struct CollectedBatchRuns<T> {
+    /// Cases that the limits changed, and declared cases that the limits made equal.
+    pub limit_diagnostics: BatchCaseLimitDiagnostics,
+    /// Every completed run in case order, or the first case failure in case order.
+    pub runs: std::result::Result<Vec<T>, BatchFailure>,
+}
+
 /// Final box and metrics, with an optional complete optimization trace.
 #[derive(Debug, Clone, Serialize)]
 pub struct BatchBoxRun {
@@ -1882,6 +1950,7 @@ pub struct BatchBoxRun {
 /// Validate every options record and the common initial box before any model evaluation.
 /// `retain_optimization_results=false` changes retention only. It does not change search work or options.
 /// Use generic `iter_batch` to create isolated evaluators or run component SSO cases.
+/// Use `run_batch_box_parallel` to run the cases on several threads with one evaluator per case.
 /// The returned value iterates the runs and holds the limit diagnostics.
 pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
     cases: &[BatchCase<BoxSsoOptions>],
@@ -1897,6 +1966,45 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
         + 'a,
     >,
 > {
+    validate_batch_box(initial, domain)?;
+    let prepared = prepare_box_case_limits(cases, case_limits)?;
+    let limit_diagnostics = prepared.diagnostics;
+    let declared = cases.to_vec();
+    let baseline = baseline.clone();
+    let runs = declared.into_iter().zip(prepared.executed_options).scan(
+        false,
+        move |failed, (case, executed_options)| {
+            if *failed {
+                return None;
+            }
+            let result = run_box_case(
+                evaluator,
+                initial,
+                domain,
+                executed_options,
+                &baseline,
+                retain_optimization_results,
+            );
+            Some(match result {
+                Ok(result) => Ok(BatchRun { case, result }),
+                Err(source) => {
+                    *failed = true;
+                    Err(BatchFailure {
+                        case_id: case.id,
+                        source,
+                    })
+                }
+            })
+        },
+    );
+    Ok(BatchRuns {
+        limit_diagnostics,
+        runs,
+    })
+}
+
+/// Require a batch initial box inside its domain, with the same dimension.
+fn validate_batch_box(initial: &DesignBox, domain: &DesignBox) -> Result<()> {
     if initial.dimension() != domain.dimension()
         || initial
             .lower()
@@ -1913,41 +2021,95 @@ pub fn iter_batch_box<'a, E: DesignEvaluator + ?Sized, R: Rng + Clone + 'a>(
             "batch initial box must lie inside its same-dimensional domain".into(),
         ));
     }
+    Ok(())
+}
+
+/// Run one box SSO case from a fresh clone of `baseline` and summarize it.
+///
+/// Inputs: the case evaluator, the common initial box and domain, the executed options of the case,
+/// the common generator start, and the retention choice. Output: the final box, the metrics, the
+/// executed options, and the complete result when `retain_optimization_results` is true.
+fn run_box_case<E: DesignEvaluator + ?Sized, R: Rng + Clone>(
+    evaluator: &mut E,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    executed_options: BoxSsoOptions,
+    baseline: &R,
+    retain_optimization_results: bool,
+) -> Result<BatchBoxRun> {
+    let mut rng = baseline.clone();
+    let result = optimize_box(evaluator, initial, domain, &executed_options, &mut rng)?;
+    let metrics = postprocess_box(&result)?;
+    Ok(BatchBoxRun {
+        solution_space: result.candidate_box.clone(),
+        metrics,
+        optimization_result: retain_optimization_results.then_some(result),
+        executed_options,
+    })
+}
+
+/// Run native box SSO cases on up to `workers` threads, with one new evaluator for each case.
+///
+/// Inputs: as for `iter_batch_box`, except two. `evaluator` is a factory that threads can share; it
+/// returns a new evaluator for each case. `workers` is the largest number of threads; the default
+/// choice is `WorkerCount::ONE`. Output: the limit diagnostics, and the completed runs in case order or
+/// the first case failure in case order. Every options record and the initial box are checked before
+/// any model evaluation.
+///
+/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
+/// first failure. The runs then equal those of `iter_batch_box` when each new evaluator answers as the
+/// shared evaluator of the stream does, that is, when the evaluator is deterministic and keeps no
+/// state between cases. With more workers, several cases run at the same time.
+///
+/// Theory: each case owns its evaluator and its clone of `baseline`, so the cases share no mutable
+/// state. The thread schedule therefore changes no box, metric, status, or counter. Elapsed times and
+/// stage timings can change, because the threads compete for processors. An evaluator that keeps state
+/// across cases, for example a compensation evaluator with `append_new_closest`, can give other
+/// results here than in the stream, because each case starts with a new instance. After a failure,
+/// cases above the failed case can also have run; their outputs are dropped. Memory holds the runs of
+/// all cases at the same time.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The stream inputs and the thread count are independent public controls."
+)]
+pub fn run_batch_box_parallel<E, R>(
+    cases: &[BatchCase<BoxSsoOptions>],
+    evaluator: impl Fn() -> E + Sync,
+    initial: &DesignBox,
+    domain: &DesignBox,
+    baseline: &R,
+    retain_optimization_results: bool,
+    case_limits: Option<&BatchCaseLimits>,
+    workers: WorkerCount,
+) -> Result<CollectedBatchRuns<BatchRun<BoxSsoOptions, BatchBoxRun>>>
+where
+    E: DesignEvaluator,
+    R: Rng + Clone + Sync,
+{
+    validate_batch_box(initial, domain)?;
     let prepared = prepare_box_case_limits(cases, case_limits)?;
-    let limit_diagnostics = prepared.diagnostics;
-    let declared = cases.to_vec();
-    let baseline = baseline.clone();
-    let runs = declared.into_iter().zip(prepared.executed_options).scan(
-        false,
-        move |failed, (case, executed_options)| {
-            if *failed {
-                return None;
-            }
-            let result = (|| {
-                let mut rng = baseline.clone();
-                let result = optimize_box(evaluator, initial, domain, &executed_options, &mut rng)?;
-                let metrics = postprocess_box(&result)?;
-                Ok(BatchBoxRun {
-                    solution_space: result.candidate_box.clone(),
-                    metrics,
-                    optimization_result: retain_optimization_results.then_some(result),
-                    executed_options,
-                })
-            })();
-            Some(match result {
-                Ok(result) => Ok(BatchRun { case, result }),
-                Err(source) => {
-                    *failed = true;
-                    Err(BatchFailure {
-                        case_id: case.id,
-                        source,
-                    })
-                }
-            })
-        },
-    );
-    Ok(BatchRuns {
-        limit_diagnostics,
+    let work: Vec<_> = cases.iter().zip(prepared.executed_options).collect();
+    // Each case owns its evaluator and its generator clone, so no case reads the state of another.
+    let runs = try_map_ordered(workers, &work, |_, (case, executed_options)| {
+        run_box_case(
+            &mut evaluator(),
+            initial,
+            domain,
+            executed_options.clone(),
+            baseline,
+            retain_optimization_results,
+        )
+        .map(|result| BatchRun {
+            case: (*case).clone(),
+            result,
+        })
+        .map_err(|source| BatchFailure {
+            case_id: case.id.clone(),
+            source,
+        })
+    });
+    Ok(CollectedBatchRuns {
+        limit_diagnostics: prepared.diagnostics,
         runs,
     })
 }
@@ -2228,6 +2390,7 @@ pub fn component_solution_metadata(regions: &[Region]) -> Result<serde_json::Val
 /// Stream component SSO cases with matched generator starts and fully typed options.
 /// Validate all case options before model work. The component optimizer validates common geometry before its first sample.
 /// Metrics-only retention changes stored evidence only. It preserves actual search settings and measurement diagnostics.
+/// Use `run_batch_components_parallel` to run metrics-only cases of native regions on several threads.
 #[allow(
     clippy::too_many_arguments,
     reason = "Cases, evaluator, geometry, generator, retention, and case limits are independent public controls."
@@ -2261,24 +2424,15 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
             if *failed {
                 return None;
             }
-            let result = (|| {
-                let mut rng = baseline.clone();
-                let result = optimize_components(
-                    evaluator,
-                    initial_regions,
-                    domain,
-                    layout,
-                    &executed_options,
-                    &mut rng,
-                )?;
-                let metrics = postprocess_components(&result)?;
-                Ok(BatchComponentRun {
-                    solution_space: result.candidate_regions.clone(),
-                    metrics,
-                    optimization_result: retain_optimization_results.then_some(result),
-                    executed_options,
-                })
-            })();
+            let result = run_component_case(
+                evaluator,
+                initial_regions,
+                domain,
+                layout,
+                executed_options,
+                &baseline,
+                retain_optimization_results,
+            );
             Some(match result {
                 Ok(result) => Ok(BatchRun { case, result }),
                 Err(source) => {
@@ -2293,6 +2447,208 @@ pub fn iter_batch_components<'a, E: DesignEvaluator, R: Rng + Clone + 'a>(
     );
     Ok(BatchRuns {
         limit_diagnostics,
+        runs,
+    })
+}
+
+/// Run one component SSO case from a fresh clone of `baseline` and summarize it.
+///
+/// Inputs: the case evaluator, the common initial regions, domain, and layout, the executed options of
+/// the case, the common generator start, and the retention choice. Output: the final regions, the
+/// metrics, the executed options, and the complete result when `retain_optimization_results` is true.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The case evaluator, geometry, options, generator, and retention are independent inputs."
+)]
+fn run_component_case<E: DesignEvaluator, R: Rng + Clone>(
+    evaluator: &mut E,
+    initial_regions: &[Region],
+    domain: &DesignBox,
+    layout: &ComponentLayout,
+    executed_options: ComponentSsoOptions,
+    baseline: &R,
+    retain_optimization_results: bool,
+) -> Result<BatchComponentRun> {
+    let mut rng = baseline.clone();
+    let result = optimize_components(
+        evaluator,
+        initial_regions,
+        domain,
+        layout,
+        &executed_options,
+        &mut rng,
+    )?;
+    let metrics = postprocess_components(&result)?;
+    Ok(BatchComponentRun {
+        solution_space: result.candidate_regions.clone(),
+        metrics,
+        optimization_result: retain_optimization_results.then_some(result),
+        executed_options,
+    })
+}
+
+/// A native region that can move to another thread.
+///
+/// `Region` cannot move between threads (it is not `Send`), because its dynamic variant holds
+/// reference-counted provider handles (`Rc`). The four native variants hold owned data and
+/// single-thread caches only, so they can move. They cannot be shared between threads (they are not
+/// `Sync`), because their caches are `RefCell` values.
+#[derive(Clone)]
+enum NativeRegion {
+    BoundingBox(BoundingBoxRegion),
+    ConvexHull(ConvexHullRegion),
+    Planar(PlanarRegion),
+    CornerRemoval(CornerRemovalRegion),
+}
+
+impl NativeRegion {
+    /// Return the native region, or `None` for a dynamic region.
+    fn from_region(region: Region) -> Option<Self> {
+        match region {
+            Region::BoundingBox(region) => Some(Self::BoundingBox(region)),
+            Region::ConvexHull(region) => Some(Self::ConvexHull(region)),
+            Region::Planar(region) => Some(Self::Planar(region)),
+            Region::CornerRemoval(region) => Some(Self::CornerRemoval(region)),
+            Region::Dynamic(_) => None,
+        }
+    }
+
+    /// Return the same region as a `Region` value.
+    fn into_region(self) -> Region {
+        match self {
+            Self::BoundingBox(region) => Region::BoundingBox(region),
+            Self::ConvexHull(region) => Region::ConvexHull(region),
+            Self::Planar(region) => Region::Planar(region),
+            Self::CornerRemoval(region) => Region::CornerRemoval(region),
+        }
+    }
+}
+
+/// The parts of a metrics-only component run that can move between threads.
+struct TransferableComponentRun {
+    solution_space: Vec<NativeRegion>,
+    metrics: ComponentRunMetrics,
+    executed_options: ComponentSsoOptions,
+}
+
+/// Run native component SSO cases on up to `workers` threads, with one new evaluator for each case.
+///
+/// Inputs: as for `iter_batch_components`, except three. `evaluator` is a factory that threads can
+/// share; it returns a new evaluator for each case. `workers` is the largest number of threads; the
+/// default choice is `WorkerCount::ONE`. There is no retention choice: every run is metrics-only, as
+/// `retain_optimization_results = false` gives in the stream. Output: the limit diagnostics, and the
+/// completed runs in case order or the first case failure in case order. Each run holds the final
+/// regions, the metrics, and the executed options; `optimization_result` is always `None`.
+/// Every options record is checked before any model evaluation.
+///
+/// Errors: a dynamic initial region is an input error, because its provider handles cannot move to
+/// another thread. Use `iter_batch_components` for dynamic regions and for complete results.
+///
+/// With one worker, the cases run on the calling thread in input order, and the batch stops at the
+/// first failure. The runs then equal the metrics-only runs of `iter_batch_components` when each new
+/// evaluator answers as the shared evaluator of the stream does, that is, when the evaluator is
+/// deterministic and keeps no state between cases. With more workers, several cases run at the same time.
+///
+/// Theory: each case owns its evaluator, its clone of `baseline`, and its copy of the initial regions,
+/// so the cases share no mutable state. The stream copies the initial regions at the start of each
+/// case too, so the copies change no result. The thread schedule therefore changes no region, metric,
+/// status, or counter. Elapsed times and stage timings can change, because the threads compete for
+/// processors. A complete result holds many regions and region-dependent records, which cannot move
+/// between threads as `Region` values, so this runner keeps the metrics only. Memory holds the runs of
+/// all cases at the same time.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The stream inputs and the thread count are independent public controls."
+)]
+pub fn run_batch_components_parallel<E, R>(
+    cases: &[BatchCase<ComponentSsoOptions>],
+    evaluator: impl Fn() -> E + Sync,
+    initial_regions: &[Region],
+    domain: &DesignBox,
+    layout: &ComponentLayout,
+    baseline: &R,
+    case_limits: Option<&BatchCaseLimits>,
+    workers: WorkerCount,
+) -> Result<CollectedBatchRuns<BatchRun<ComponentSsoOptions, BatchComponentRun>>>
+where
+    E: DesignEvaluator,
+    R: Rng + Clone + Sync,
+{
+    let prepared = prepare_component_case_limits(cases, case_limits)?;
+    let native = initial_regions
+        .iter()
+        .cloned()
+        .map(NativeRegion::from_region)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| {
+            DesignOptError::InvalidInput(
+                "the parallel component batch needs native regions; dynamic regions hold single-thread provider handles, so use iter_batch_components".into(),
+            )
+        })?;
+    // The threads take their region copies from behind a lock, because region caches cannot be shared.
+    let initial = Mutex::new(native);
+    let work: Vec<_> = cases.iter().zip(prepared.executed_options).collect();
+    // Each case owns its evaluator, its generator clone, and its region copy, so no case reads another.
+    let runs = try_map_ordered(workers, &work, |_, (case, executed_options)| {
+        let regions: Vec<Region> = initial
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .map(NativeRegion::into_region)
+            .collect();
+        run_component_case(
+            &mut evaluator(),
+            &regions,
+            domain,
+            layout,
+            executed_options.clone(),
+            baseline,
+            false,
+        )
+        .and_then(|run| {
+            let solution_space = run
+                .solution_space
+                .into_iter()
+                .map(NativeRegion::from_region)
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| {
+                    DesignOptError::Numerical(
+                        "a component run of native regions returned a dynamic region".into(),
+                    )
+                })?;
+            Ok(TransferableComponentRun {
+                solution_space,
+                metrics: run.metrics,
+                executed_options: run.executed_options,
+            })
+        })
+        .map_err(|source| BatchFailure {
+            case_id: case.id.clone(),
+            source,
+        })
+    });
+    // Rebuild the `Region` values on the calling thread, in case order.
+    let runs = runs.map(|runs| {
+        runs.into_iter()
+            .zip(cases)
+            .map(|(run, case)| BatchRun {
+                case: case.clone(),
+                result: BatchComponentRun {
+                    solution_space: run
+                        .solution_space
+                        .into_iter()
+                        .map(NativeRegion::into_region)
+                        .collect(),
+                    metrics: run.metrics,
+                    optimization_result: None,
+                    executed_options: run.executed_options,
+                },
+            })
+            .collect()
+    });
+    Ok(CollectedBatchRuns {
+        limit_diagnostics: prepared.diagnostics,
         runs,
     })
 }

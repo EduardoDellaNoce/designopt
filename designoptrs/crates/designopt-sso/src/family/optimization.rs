@@ -7,8 +7,12 @@ use super::common::classify_common_rows;
 use super::grouping::{SearchMemo, SubsetSearch};
 use super::verification::{VerificationModel, solve_subproblem, validate_residuals};
 use super::*;
+use designopt_core::parallel::{WorkerCount, item_stream};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+
+mod parallel;
+pub use parallel::*;
 
 /// Physical geometry for one independent component type.
 pub enum FamilyGeometry<'a> {
@@ -133,6 +137,36 @@ pub struct FamilyOptimizationOptions {
     /// `classification_cells` and `constraint_evaluations` change. Set false for a physical constraint whose
     /// repeated calls at the same design can differ. The whole-family constraint runs at every point.
     pub reuse_group_evaluations: bool,
+    /// Threads for the assignment solves of `optimize_box_product_family_parallel`. Default one worker.
+    ///
+    /// The other family functions take mutable callbacks, which run on the calling thread only, so they
+    /// require one worker. A larger count there is an input error, never a silent serial run.
+    pub workers: WorkerCount,
+    /// Random generator of each assignment solve. Default `AssignmentStreams::Shared`.
+    pub assignment_streams: AssignmentStreams,
+}
+
+/// Random generator that each assignment solve receives.
+///
+/// Only some solves draw random numbers: differential evolution, a custom optimizer, and, in component
+/// geometry, the group searches. Sequential quadratic programming and coordinate polling draw nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AssignmentStreams {
+    /// One caller generator serves all solves in traversal order. A solve that draws changes the draws
+    /// of every later solve. This is the default.
+    #[default]
+    Shared,
+    /// Each requested entry gets its own ChaCha8 stream: entry `k` (zero-based, in the order that
+    /// `processed_assignments` counts) receives `designopt_core::parallel::item_stream(seed, k)`.
+    ///
+    /// The draws of one solve then depend on its position only, not on the draws of earlier solves,
+    /// so the solves can run in any order or on several threads with the same results. The caller
+    /// generator still serves the genetic selection and mutation, but no solve. The streams differ from
+    /// the shared stream, so seeded results of a drawing method differ from `Shared` results.
+    PerAssignment {
+        /// Seed of the per-entry streams.
+        seed: u64,
+    },
 }
 
 impl Default for FamilyOptimizationOptions {
@@ -151,6 +185,8 @@ impl Default for FamilyOptimizationOptions {
             retain_candidates: true,
             reuse_search_misses: false,
             reuse_group_evaluations: true,
+            workers: WorkerCount::ONE,
+            assignment_streams: AssignmentStreams::Shared,
         }
     }
 }
@@ -708,6 +744,154 @@ fn candidate_cost(candidate: &FamilyOptimizationCandidate) -> f64 {
         .unwrap_or(f64::INFINITY)
 }
 
+/// Answers of earlier assignment requests in one family call, and the conclusive summaries.
+///
+/// The lazy exhaustive stream yields each assignment once, so it keeps no complete answers
+/// (`repeats_possible` is false). Explicit lists and the genetic search can repeat an assignment, so
+/// they keep the complete answer of each conclusive solve, and of each search miss when misses are reused.
+struct AssignmentAnswers {
+    repeats_possible: bool,
+    reuse_search_misses: bool,
+    conclusive: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate>,
+    missed: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate>,
+    /// Conclusive cost summaries in first-insertion order.
+    results: Vec<AssignmentResult>,
+}
+
+impl AssignmentAnswers {
+    /// Return empty answers for a traversal that can or cannot repeat an assignment.
+    fn new(repeats_possible: bool, reuse_search_misses: bool) -> Self {
+        Self {
+            repeats_possible,
+            reuse_search_misses,
+            conclusive: BTreeMap::new(),
+            missed: BTreeMap::new(),
+            results: Vec::new(),
+        }
+    }
+
+    /// Return true when an earlier request of `assignment` left an answer to reuse.
+    fn answered(&self, assignment: &AssignmentScheme) -> bool {
+        self.conclusive.contains_key(assignment) || self.missed.contains_key(assignment)
+    }
+
+    /// Return the answer of an earlier request of `assignment` as a new entry with no new work, or None.
+    /// The entry keeps the original solve counts in `cached_solve_diagnostics` and counts one cache hit.
+    fn reuse(&self, assignment: &AssignmentScheme) -> Option<FamilyOptimizationCandidate> {
+        let previous = self
+            .conclusive
+            .get(assignment)
+            .or_else(|| self.missed.get(assignment))?;
+        let mut reused = previous.clone();
+        reused.cached_solve_diagnostics = Some(previous.diagnostics.clone());
+        reused.diagnostics = FamilyDiagnostics {
+            cache_hits: 1,
+            ..Default::default()
+        };
+        Some(reused)
+    }
+
+    /// Keep the answer of a new solve of `assignment`. A cancelled solve is not an answer.
+    /// A conclusive solve joins the summaries; a search miss is kept only when misses are reused.
+    fn store(&mut self, assignment: &AssignmentScheme, candidate: &FamilyOptimizationCandidate) {
+        if candidate.termination == FamilyTermination::Cancelled {
+            return;
+        }
+        if candidate.outcome != SearchOutcome::SearchMiss {
+            self.results.push(AssignmentResult {
+                assignment: assignment.clone(),
+                cost: candidate.cost,
+                status: candidate.outcome,
+            });
+            if self.repeats_possible {
+                self.conclusive
+                    .insert(assignment.clone(), candidate.clone());
+            }
+        } else if self.repeats_possible && self.reuse_search_misses {
+            self.missed.insert(assignment.clone(), candidate.clone());
+        }
+    }
+}
+
+/// Add the work of one requested entry to the family totals and keep the cheapest verified candidate.
+/// Only a strictly lower cost replaces the best candidate, so a cost tie keeps the earlier entry.
+fn account_entry(
+    result: &mut FamilyOptimizationResult,
+    candidate: &FamilyOptimizationCandidate,
+) -> Result<()> {
+    merge_diagnostics(&mut result.diagnostics, &candidate.diagnostics)?;
+    if candidate.outcome == SearchOutcome::Feasible
+        && result
+            .best
+            .as_ref()
+            .is_none_or(|best| candidate_cost(candidate) < candidate_cost(best))
+    {
+        result.best = Some(candidate.clone());
+    }
+    if candidate.termination == FamilyTermination::Cancelled {
+        result.termination = candidate.termination;
+    }
+    Ok(())
+}
+
+/// Return the family result before the first requested entry: no candidate, no work, complete termination.
+fn new_family_result(options: &FamilyOptimizationOptions) -> FamilyOptimizationResult {
+    FamilyOptimizationResult {
+        best: None,
+        candidates: options.retain_candidates.then(Vec::new),
+        traversal_complete: false,
+        assignment_search: options.assignment_search.clone(),
+        termination: FamilyTermination::Complete,
+        stop_reason: FamilyStopReason::Completed,
+        processed_assignments: 0,
+        diagnostics: FamilyDiagnostics::default(),
+        subset_results: Vec::new(),
+        assignment_results: Vec::new(),
+    }
+}
+
+/// Check explicit assignments and prepared bounds and starts against `variants` products and
+/// components of `width` coordinates. Explicit assignments require exhaustive traversal.
+fn validate_assignment_inputs(
+    assignments: Option<&[AssignmentScheme]>,
+    options: &FamilyOptimizationOptions,
+    prepared_assignments: &BTreeMap<AssignmentScheme, PreparedFamilyAssignment>,
+    variants: usize,
+    width: usize,
+) -> Result<()> {
+    if let Some(assignments) = assignments
+        && (!matches!(
+            options.assignment_search,
+            FamilyAssignmentSearch::Exhaustive
+        ) || assignments
+            .iter()
+            .any(|assignment| assignment.groups().len() != variants))
+    {
+        return Err(DesignOptError::InvalidInput(
+            "explicit assignments require exhaustive traversal and matching product width".into(),
+        ));
+    }
+    for (assignment, prepared) in prepared_assignments {
+        let expected = width
+            .checked_mul(assignment.number_of_groups())
+            .ok_or_else(|| DesignOptError::InvalidInput("prepared width overflow".into()))?;
+        if assignment.groups().len() != variants
+            || prepared
+                .bounds
+                .as_ref()
+                .is_some_and(|bounds| bounds.dimension() != expected)
+            || prepared.initial_design.as_ref().is_some_and(|point| {
+                point.len() != expected || point.iter().any(|value| !value.is_finite())
+            })
+        {
+            return Err(DesignOptError::InvalidInput(
+                "prepared assignment bounds and starts must have matching finite widths".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Optimize one independent component type with standard runtime collaborators.
 /// Cost receives the complete packed design and canonical assignment. Constraints are inequality-only per group.
 pub fn optimize_product_family<R: Rng>(
@@ -733,6 +917,11 @@ pub fn optimize_product_family<R: Rng>(
 
 /// Optimize prepared family assignments with call-local conclusive reuse and fresh final verification.
 /// Exhaustive budgets count requested entries; actual assignment counts exclude memo hits.
+///
+/// `options.assignment_streams` selects the generator of each solve: `rng` for all solves in traversal
+/// order (the default), or one stream per requested entry. `options.workers` must be one, because the
+/// callbacks are mutable and run on the calling thread; `optimize_box_product_family_parallel` takes
+/// thread-safe models for several workers.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, traversal, numerical controls, generator, callbacks, and execution state are distinct inputs."
@@ -748,56 +937,27 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     execution: &mut FamilyExecution<'_>,
 ) -> Result<FamilyOptimizationResult> {
     options.validate()?;
+    if !options.workers.is_serial() {
+        return Err(DesignOptError::InvalidInput(
+            "workers above one need optimize_box_product_family_parallel, because these family callbacks are mutable and run on the calling thread only".into(),
+        ));
+    }
     let (variants, width) = geometry.dimensions()?;
     if execution.common.common.constraint.is_some() {
         return Err(DesignOptError::InvalidInput(
             "set constraint_function on the family; common-design preparation inherits it".into(),
         ));
     }
-    if let Some(assignments) = assignments
-        && (!matches!(
-            options.assignment_search,
-            FamilyAssignmentSearch::Exhaustive
-        ) || assignments
-            .iter()
-            .any(|assignment| assignment.groups().len() != variants))
-    {
-        return Err(DesignOptError::InvalidInput(
-            "explicit assignments require exhaustive traversal and matching product width".into(),
-        ));
-    }
-    for (assignment, prepared) in &execution.prepared_assignments {
-        let expected = width
-            .checked_mul(assignment.number_of_groups())
-            .ok_or_else(|| DesignOptError::InvalidInput("prepared width overflow".into()))?;
-        if assignment.groups().len() != variants
-            || prepared
-                .bounds
-                .as_ref()
-                .is_some_and(|bounds| bounds.dimension() != expected)
-            || prepared.initial_design.as_ref().is_some_and(|point| {
-                point.len() != expected || point.iter().any(|value| !value.is_finite())
-            })
-        {
-            return Err(DesignOptError::InvalidInput(
-                "prepared assignment bounds and starts must have matching finite widths".into(),
-            ));
-        }
-    }
+    validate_assignment_inputs(
+        assignments,
+        options,
+        &execution.prepared_assignments,
+        variants,
+        width,
+    )?;
     let started = Instant::now();
     let physical = RefCell::new(constraint);
-    let mut result = FamilyOptimizationResult {
-        best: None,
-        candidates: options.retain_candidates.then(Vec::new),
-        traversal_complete: false,
-        assignment_search: options.assignment_search.clone(),
-        termination: FamilyTermination::Complete,
-        stop_reason: FamilyStopReason::Completed,
-        processed_assignments: 0,
-        diagnostics: FamilyDiagnostics::default(),
-        subset_results: Vec::new(),
-        assignment_results: Vec::new(),
-    };
+    let mut result = new_family_result(options);
     let mut memo = SearchMemo::default();
     // The lazy exhaustive stream yields each assignment once, so its solves never repeat. It keeps only
     // the summary of each conclusive answer, and the candidate list takes each solved candidate itself.
@@ -807,11 +967,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             options.assignment_search,
             FamilyAssignmentSearch::Genetic(_)
         );
-    let mut assignments_memo: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate> =
-        BTreeMap::new();
-    let mut missed_assignments: BTreeMap<AssignmentScheme, FamilyOptimizationCandidate> =
-        BTreeMap::new();
-    let mut assignment_results = Vec::new();
+    let mut answers = AssignmentAnswers::new(repeats_possible, options.reuse_search_misses);
     let mut candidates = options.retain_candidates.then(Vec::new);
     let mut evaluate = |assignment: &AssignmentScheme,
                         rng: &mut R|
@@ -830,58 +986,36 @@ pub fn optimize_product_family_with_execution<R: Rng>(
             result.termination = FamilyTermination::AssignmentLimit;
             return Ok(None);
         }
+        let position = result.processed_assignments;
         add_count(&mut result.processed_assignments, 1)?;
-        let candidate = if let Some(previous) = assignments_memo
-            .get(assignment)
-            .or_else(|| missed_assignments.get(assignment))
-        {
-            let mut reused = previous.clone();
-            reused.cached_solve_diagnostics = Some(previous.diagnostics.clone());
-            reused.diagnostics = FamilyDiagnostics {
-                cache_hits: 1,
-                ..Default::default()
-            };
+        let candidate = if let Some(reused) = answers.reuse(assignment) {
             reused
         } else {
+            // The shared generator serves the solves in traversal order. A per-assignment stream
+            // depends on the position of the entry only.
+            let mut entry_stream;
+            let solve_rng: &mut dyn RngCore = match options.assignment_streams {
+                AssignmentStreams::Shared => rng,
+                AssignmentStreams::PerAssignment { seed } => {
+                    entry_stream = item_stream(seed, position as u64);
+                    &mut entry_stream
+                }
+            };
             let candidate = solve_assignment(
                 &geometry,
                 assignment,
                 options,
-                rng,
+                &mut &mut *solve_rng,
                 &mut cost,
                 &physical,
                 &mut cancellation,
                 &mut memo,
                 execution,
             )?;
-            if candidate.termination != FamilyTermination::Cancelled {
-                if candidate.outcome != SearchOutcome::SearchMiss {
-                    assignment_results.push(AssignmentResult {
-                        assignment: assignment.clone(),
-                        cost: candidate.cost,
-                        status: candidate.outcome,
-                    });
-                    if repeats_possible {
-                        assignments_memo.insert(assignment.clone(), candidate.clone());
-                    }
-                } else if repeats_possible && options.reuse_search_misses {
-                    missed_assignments.insert(assignment.clone(), candidate.clone());
-                }
-            }
+            answers.store(assignment, &candidate);
             candidate
         };
-        merge_diagnostics(&mut result.diagnostics, &candidate.diagnostics)?;
-        if candidate.outcome == SearchOutcome::Feasible
-            && result
-                .best
-                .as_ref()
-                .is_none_or(|best| candidate_cost(&candidate) < candidate_cost(best))
-        {
-            result.best = Some(candidate.clone());
-        }
-        if candidate.termination == FamilyTermination::Cancelled {
-            result.termination = candidate.termination;
-        }
+        account_entry(&mut result, &candidate)?;
         Ok(Some(candidate))
     };
     match &options.assignment_search {
@@ -1009,7 +1143,7 @@ pub fn optimize_product_family_with_execution<R: Rng>(
     result.stop_reason = stop_reason(result.termination);
     result.candidates = candidates;
     result.subset_results = memo.results();
-    result.assignment_results = assignment_results;
+    result.assignment_results = answers.results;
     result.diagnostics.cache_entries =
         result.subset_results.len() + result.assignment_results.len();
     result.diagnostics.elapsed_seconds = started.elapsed().as_secs_f64();

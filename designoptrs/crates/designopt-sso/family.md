@@ -275,6 +275,41 @@ Conclusive assignment and subset summaries preserve insertion order.
 `optimize_box_product_family_exhaustive` shares the requested-entry budget across component types.
 Native objective and classification caps count actual callback work.
 
+`FamilyOptimizationOptions::assignment_streams` selects the generator of each assignment solve.
+`Shared` (the default) passes the caller generator to every solve in traversal order.
+A solve that draws then changes the draws of every later solve.
+`PerAssignment { seed }` gives requested entry `k` the stream `item_stream(seed, k)` of `designopt_core::parallel`.
+The draws of a solve then depend on its position only. The genetic selection and mutation still use the caller generator.
+Only differential evolution, a custom optimizer, and component group searches draw.
+Sequential quadratic programming and coordinate polling draw nothing, so both choices give the same result for them.
+For a drawing method, the per-assignment streams give other seeded results than the shared stream.
+
+## Parallel box-family traversal
+
+`optimize_box_product_family_parallel` runs the exhaustive traversal of one box-family component
+on up to `FamilyOptimizationOptions::workers` threads (default one).
+It takes thread-safe models: `Fn + Sync` cost and constraints, and a `ParallelFamilyExecution`
+with prepared assignments, an optional optimizer factory, and an optional whole-family constraint.
+The other family functions take mutable callbacks, which run on the calling thread only.
+They reject `workers` above one with an input error.
+
+In box geometry, the bounds of each group come from exact box intersections.
+So one assignment solve reads only the boxes, its assignment, the options, its own generator, and the models.
+The solves are independent. The function reads the traversal in chunks.
+It solves the first request of each admitted assignment of a chunk on the threads.
+Then it records the entries of the chunk in traversal order, with the bookkeeping of the serial traversal.
+The budget counts requested entries, so it admits a fixed prefix of the traversal and stops at the same entry.
+The result equals that of `optimize_product_family_with_execution` with box geometry and the same options and models,
+for any worker count, when the models are deterministic. Elapsed times can change.
+Each solve receives a new optimizer from the factory. An optimizer that keeps state between solves breaks the equality.
+
+The traversal must be exhaustive. The function has no shared generator and no cancellation.
+With `AssignmentStreams::Shared`, the native method must draw nothing (sequential quadratic programming or
+coordinate polling) and there must be no optimizer factory. Otherwise select `AssignmentStreams::PerAssignment`.
+Component geometry is not supported. Its group searches share a call-local memo and a generator,
+and its regions hold single-thread caches.
+The Python and bridge family functions take Python or host callbacks, so they keep one worker.
+
 `stop_reason` uses `completed`, `evaluation-budget`, or `cancelled`.
 Detailed native termination and adapter output remain available separately.
 `traversal_complete` means every requested discrete entry was processed.
