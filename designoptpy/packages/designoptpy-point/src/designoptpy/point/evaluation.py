@@ -820,11 +820,13 @@ class ObjectiveEvaluator:
             Callback shapes, scalarization outputs, or raw numerical values are invalid.
         """
         values, constraints, _ = self._evaluate(points, include_records=False)
+        if constraints is None:
+            constraints = ConstraintValues.empty(values.shape[0])
         return values, constraints
 
     def _evaluate(
         self, points: object, *, include_records: bool
-    ) -> tuple[FloatArray, ConstraintValues, tuple[ObjectiveEvaluation, ...]]:
+    ) -> tuple[FloatArray, ConstraintValues | None, tuple[ObjectiveEvaluation, ...]]:
         """Share merit validation while allocating records only for retained evaluations.
 
         The method validates callback output groups and applies the same scalar merit formula
@@ -839,7 +841,12 @@ class ObjectiveEvaluator:
         nonlinear constraint callbacks, the callback rows to ``constraint_evaluations``. The penalty
         and barrier policies run only when r is positive or records are requested; otherwise their
         terms are zero. Penalty and barrier values may be positive infinity, and finite terms that
-        overflow saturate to positive infinity without a warning.
+        overflow saturate to positive infinity without a warning. A problem without a constraint
+        source has only zero constraint terms. Then, without penalty terms and records, the merit is
+        the scalarized objective, and the method builds no constraint record.
+
+        The method validates the design rows once. The constraint sources then evaluate the
+        validated rows without a second check; the counted callbacks keep their own checks.
 
         Parameters
         ----------
@@ -855,8 +862,10 @@ class ObjectiveEvaluator:
             comes from a barrier, from a saturated penalty, from a penalized objective value, or
             from floating-point overflow of finite terms, so it does not by itself prove barrier
             rejection.
-        constraints : ConstraintValues
-            Linear and nonlinear constraint values of this batch, one row per sample.
+        constraints : ConstraintValues | None
+            Linear and nonlinear constraint values of this batch, one row per sample. None for a
+            problem without a constraint source when neither penalty terms nor records need
+            the zero-column record.
         records : tuple[ObjectiveEvaluation, ...]
             Per-row decomposition, or an empty tuple when ``include_records`` is False.
 
@@ -902,22 +911,30 @@ class ObjectiveEvaluator:
         if unconstrained.shape != (samples.shape[0],) or not np.all(valid):
             raise ValueError("scalarizer must return one finite scalar per sample.")
 
-        # Linear rows come from coefficient arithmetic and add no callback rows.
-        constraints = self.problem.evaluate_constraints(samples)
+        # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
+        # their policy callbacks otherwise, unless records request the full decomposition.
+        # A disabled penalty then costs no work and cannot stop a solve.
+        penalty_terms = self.options.penalty_constant > 0.0 or include_records
+        if not self.problem.has_constraints and not penalty_terms:
+            # Without a constraint source every constraint term is zero, so the merit is the
+            # scalarized objective. No empty constraint record is needed.
+            return unconstrained.copy(), None, ()
+
+        # Linear rows come from coefficient arithmetic and add no callback rows. The samples are
+        # validated above, so the problem evaluates them without a second validation.
+        constraints = self.problem._evaluate_validated_constraints(samples)
         if self.problem.constraints is not None:
             self.constraint_evaluations += (
                 samples.shape[0] * self.problem.constraints.callback_count
             )
 
-        # Penalty and barrier terms enter the merit only for a positive penalty_constant. Skip
-        # their policy callbacks otherwise, unless records request the full decomposition.
-        # A disabled penalty then costs no work and cannot stop a solve.
-        inequality_penalty_values = np.zeros_like(constraints.inequality)
-        equality_penalty_values = np.zeros_like(constraints.equality)
-        barrier_values = np.zeros_like(constraints.inequality)
-        if self.options.penalty_constant > 0.0 or include_records:
+        # The row sums of the penalty and barrier terms stay zero unless this branch computes them.
+        inequality_penalty = equality_penalty = barrier = np.zeros(samples.shape[0])
+        if penalty_terms:
             # A saturated +inf penalty or barrier is valid: it ranks the row after every finite
             # merit. NaN, -inf, and wrong shapes remain errors.
+            inequality_penalty_values = np.zeros_like(constraints.inequality)
+            barrier_values = np.zeros_like(constraints.inequality)
             if (
                 self.options.inequality_penalty is None
                 and self.options.inequality_barrier is not None
@@ -941,11 +958,10 @@ class ObjectiveEvaluator:
                 "equality_penalty",
                 allow_positive_infinity=True,
             )
-
-        with np.errstate(over="ignore"):
-            inequality_penalty = np.sum(inequality_penalty_values, axis=1)
-            equality_penalty = np.sum(equality_penalty_values, axis=1)
-            barrier = np.sum(barrier_values, axis=1)
+            with np.errstate(over="ignore"):
+                inequality_penalty = np.sum(inequality_penalty_values, axis=1)
+                equality_penalty = np.sum(equality_penalty_values, axis=1)
+                barrier = np.sum(barrier_values, axis=1)
         objective = unconstrained.copy()
         if constraints.inequality.shape[1]:
             objective += np.sum(
