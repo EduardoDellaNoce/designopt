@@ -1255,7 +1255,8 @@ A measure beyond the float64 range is unavailable (`None`). Integer inputs beyon
 
 `ParetoSearchOptions(hypervolume_reference_point=..., hypervolume_target=...)` sets a target; both default to `None` (no target).
 After each archive update, including the initial archive, a hypervolume at least the target stops the run.
-The final archive check then recomputes the hypervolume:
+The final archive check then decides the hypervolume of the checked archive.
+When the check removes no row, the solver reuses the last value, because the hypervolume depends only on the archive rows:
 
 | Final archive | Status | `success` |
 | --- | --- | --- |
