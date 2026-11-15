@@ -40,9 +40,12 @@ class XRaySampleData(ImmutableArrayRecord):
     Arrays are independent read-only copies. This record states observations only; rows
     between stored designs have no evaluated response.
 
-    Construction also computes one SHA-256 digest of the exact bits and shapes of the three
-    matrices. :meth:`configuration_snapshot` declares this digest, so a freshness check of a
-    stored-data domain does not hash the stored rows again.
+    Each array keeps its elements in an immutable Python ``bytes`` object. NumPy then refuses
+    to enable writes on the array or on any view of it (``ValueError``), so ordinary code
+    cannot change a stored value in place. Construction also computes one SHA-256 digest of
+    the exact bits and shapes of the three matrices. :meth:`configuration_snapshot` declares
+    this digest, so a freshness check of a stored-data domain does not hash the stored rows
+    again. The immutable buffer is the contract that keeps this digest equal to the values.
     """
 
     design_samples: FloatArray
@@ -59,7 +62,8 @@ class XRaySampleData(ImmutableArrayRecord):
 
         No call-time inputs or return value. Invalid row counts, names, or NaN measures
         raise ``ValueError`` before any configuration can retain these observations.
-        The digest is computed after the copy, so it describes the stored read-only arrays.
+        The arrays move into immutable byte buffers before the digest is computed, so the
+        digest describes the values that the record keeps for its lifetime.
         """
         designs = as_float_array(self.design_samples, name="design_samples")
         performance = as_float_array(self.performance_measures, name="performance_measures")
@@ -95,6 +99,10 @@ class XRaySampleData(ImmutableArrayRecord):
             self, "quantity_names", _column_names(self.quantity_names, performance.shape[1])
         )
         ImmutableArrayRecord.__post_init__(self)
+        for name in ("design_samples", "performance_measures", "physical_measures"):
+            array = getattr(self, name)
+            if array is not None:
+                object.__setattr__(self, name, _bytes_backed_copy(array))
         object.__setattr__(self, "_digest", self._array_digest())
 
     @property
@@ -119,15 +127,18 @@ class XRaySampleData(ImmutableArrayRecord):
         -----
         :func:`designoptpy.core.configuration.capture_configuration` reads this declaration
         instead of the record fields. A capture therefore costs a few values, not a pass
-        over every stored row. The digest is computed once at construction, because the
-        arrays are independent read-only copies that ordinary code cannot change. An array
-        whose write flag a caller enabled again is hashed again at each call, so an edit
-        through that array is still detected. An edit made while the flag was enabled and
-        then disabled again is not detected. Two different arrays have an equal SHA-256
-        digest only by an accidental collision, whose probability is negligible.
+        over every stored row. The digest is computed once at construction. It stays equal
+        to the stored values because each array keeps its elements in an immutable ``bytes``
+        object, and NumPy refuses to enable writes on such an array. A read-only flag alone
+        is not enough: a caller could enable writes, edit, and disable writes again. A copy
+        made by ``pickle`` or ``copy.deepcopy`` holds ordinary read-only arrays, so this
+        method hashes the arrays of such a copy again at each call. Changes through Python
+        internals, such as raw memory writes, are outside this contract. Two different
+        arrays have an equal SHA-256 digest only by an accidental collision, whose
+        probability is negligible.
         """
         arrays = (self.design_samples, self.performance_measures, self.physical_measures)
-        writable = any(array is not None and array.flags.writeable for array in arrays)
+        immutable = all(array is None or _has_immutable_buffer(array) for array in arrays)
         return {
             "number_rows": self.number_rows,
             "design_columns": self.design_samples.shape[1],
@@ -137,7 +148,7 @@ class XRaySampleData(ImmutableArrayRecord):
             ),
             "variable_names": self.variable_names,
             "quantity_names": self.quantity_names,
-            "sha256": self._array_digest() if writable else self._digest,
+            "sha256": self._digest if immutable else self._array_digest(),
         }, type(self) is XRaySampleData
 
     def _array_digest(self) -> str:
@@ -209,6 +220,50 @@ class XRaySampleData(ImmutableArrayRecord):
             variables,
             quantities,
         )
+
+
+def _bytes_backed_copy(array: FloatArray) -> FloatArray:
+    """Return a read-only copy of a float matrix whose elements live in a ``bytes`` object.
+
+    Parameters
+    ----------
+    array : FloatArray
+        Matrix of float64 values, of any shape and memory layout.
+
+    Returns
+    -------
+    FloatArray
+        Matrix with the same shape and the exact same bits, stored in row-major order.
+
+    Notes
+    -----
+    A Python ``bytes`` object is immutable, and its buffer is read-only. NumPy therefore
+    raises ``ValueError`` when code tries to enable writes on an array over this buffer, or
+    on any view of it. A plain read-only flag gives no such guarantee, because the owner of
+    ordinary array memory can enable writes again.
+    """
+    return np.frombuffer(array.tobytes(order="C"), dtype=array.dtype).reshape(array.shape)
+
+
+def _has_immutable_buffer(array: FloatArray) -> bool:
+    """Return True when ``array`` keeps its elements in an immutable ``bytes`` object.
+
+    Parameters
+    ----------
+    array : FloatArray
+        Stored matrix to inspect.
+
+    Returns
+    -------
+    bool
+        True when the last owner in the chain of array bases is a ``bytes`` object, as for
+        the arrays that :func:`_bytes_backed_copy` returns. False for an array that owns its
+        memory, such as a copy restored by ``pickle``.
+    """
+    owner: object = array
+    while isinstance(owner, np.ndarray):
+        owner = owner.base
+    return isinstance(owner, bytes)
 
 
 def _column_names(names: Sequence[str], width: int, *, required: bool = False) -> tuple[str, ...]:
