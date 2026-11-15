@@ -99,6 +99,7 @@ def integrate_runge_kutta(
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
     evaluate_auxiliary_outputs: bool | None = None,
+    reuse_first_stage_outputs: bool = False,
 ) -> OdeResult:
     """Integrate an ordinary differential equation (ODE) at the supplied times.
 
@@ -130,6 +131,12 @@ def integrate_runge_kutta(
         state-only single-time trajectory. True requests and validates auxiliary outputs at
         every stored time, including a single time; False returns states without a separate
         output evaluation.
+    reuse_first_stage_outputs : bool, default=False
+        If True, the auxiliary output at each stored time except the last comes from the
+        first stage call of the interval that starts there. Only the last time gets a separate
+        output call. False (the default) calls the function once more at every stored time.
+        The option has no effect when no auxiliary output is evaluated. It assumes a
+        deterministic function of ``(state, input_value, time)``; see the notes.
 
     Returns
     -------
@@ -145,7 +152,8 @@ def integrate_runge_kutta(
         If times, state, external input, derivatives, or auxiliary outputs have invalid
         shapes or contain nonfinite (NaN or infinite) values. Also if auxiliary output is
         returned inconsistently. Also if ``evaluate_auxiliary_outputs`` is neither Boolean nor
-        None, or if ``method`` names no supported method.
+        None, if ``reuse_first_stage_outputs`` is not Boolean, or if ``method`` names no
+        supported method.
 
     Notes
     -----
@@ -167,6 +175,19 @@ def integrate_runge_kutta(
     before it weights a stage derivative. Every partial sum then stays near the size of the
     state change. A sum of unscaled terms such as ``-k_1 + 2 * k_2`` can overflow for large
     derivatives over a short interval, although the state change is finite.
+
+    Auxiliary outputs are evaluated at the stored states, not at the intermediate stage
+    states. By default, a separate pass after the integration calls the function once per
+    stored time, so a trajectory with ``n`` times and ``s`` stages costs
+    ``(n - 1) * s + n`` calls. Every supported tableau has ``c[0] = 0`` and a zero first row
+    of ``A``, so the first stage of each interval already evaluates the function at the stored
+    state, input row, and time of the interval start. ``reuse_first_stage_outputs=True`` keeps
+    the auxiliary output of that call. The count then falls to ``(n - 1) * s + 1``. This
+    reuse gives the same outputs only for a deterministic function. Three differences remain
+    for other functions. First, the number and order of the calls change. Second, the first
+    stage passes the state ``y_i + 0.0``, so a stored ``-0.0`` arrives as ``+0.0``, and the time
+    arrives as a NumPy float. Third, a nonreal auxiliary output raises ``ValueError`` during the
+    integration, so it can take precedence over a later divergence error.
     """
 
     times = as_vector(time_values, name="time_values")
@@ -190,9 +211,14 @@ def integrate_runge_kutta(
     a, b, c = _tableau(RungeKuttaMethod.parse(method))
     if evaluate_auxiliary_outputs is not None and not isinstance(evaluate_auxiliary_outputs, bool):
         raise ValueError("evaluate_auxiliary_outputs must be bool or None")
+    if not isinstance(reuse_first_stage_outputs, bool):
+        raise ValueError("reuse_first_stage_outputs must be bool")
     request_outputs = (
         times.size > 1 if evaluate_auxiliary_outputs is None else evaluate_auxiliary_outputs
     )
+    keep_first_stage = request_outputs and reuse_first_stage_outputs
+    # Auxiliary part of the first stage call of each interval, kept only on request.
+    first_stage_results: list[object] = []
     states = np.empty((times.size, initial.size), dtype=np.float64)
     states[0] = initial
     for time_index in range(1, times.size):
@@ -207,9 +233,11 @@ def integrate_runge_kutta(
             if not np.all(np.isfinite(temporary)):
                 raise ValueError("ODE state overflow or divergence during integration")
             temporary_time = times[previous_index] + step * c[stage_index]
-            stages[stage_index] = _derivative(
-                ode_function, temporary, held_input, temporary_time, initial.size
-            )
+            value = _invoke(ode_function, temporary, held_input, temporary_time)
+            stages[stage_index] = _derivative(value, initial.size)
+            if keep_first_stage and stage_index == 0:
+                # c[0] = 0 and A[0, :] = 0, so this call used the stored state and time.
+                first_stage_results.append(_owned_auxiliary_result(value))
         states[time_index] = previous + (step * b) @ stages
         if not np.all(np.isfinite(states[time_index])):
             raise ValueError("ODE state overflow or divergence during integration")
@@ -220,6 +248,7 @@ def integrate_runge_kutta(
             inputs,
             times,
             required=evaluate_auxiliary_outputs is True,
+            known_results=first_stage_results,
         )
         if request_outputs
         else None
@@ -254,26 +283,14 @@ def _invoke(
     return function(state, time) if input_value is None else function(state, input_value, time)
 
 
-def _derivative(
-    function: OdeFunction,
-    state: FloatArray,
-    input_value: FloatArray | None,
-    time: float,
-    n_state: int,
-) -> FloatArray:
-    """Extract one finite derivative value per state from a Runge--Kutta stage call.
+def _derivative(value: object, n_state: int) -> FloatArray:
+    """Extract one finite derivative value per state from a Runge--Kutta stage result.
 
     Parameters
     ----------
-    function : callable
-        Ordinary differential equation (ODE) called with ``(state, time)`` or
-        ``(state, input_value, time)``. A tuple result stores the derivative first.
-    state : numpy.ndarray
-        Stage state vector with ``n_state`` entries.
-    input_value : numpy.ndarray or None
-        External input held for this integration interval, or an omitted argument.
-    time : float
-        Stage evaluation time.
+    value : object
+        Raw result of one ordinary differential equation (ODE) call at a stage state. A tuple
+        result stores the derivative first.
     n_state : int
         Required derivative width.
 
@@ -292,7 +309,6 @@ def _derivative(
     Each stage estimates the rate of change of the complete state vector. Matching its
     width to the state prevents partial updates or unintended array broadcasting.
     """
-    value = _invoke(function, state, input_value, time)
     if isinstance(value, tuple) and not value:
         raise ValueError("ODE derivative tuple must contain a derivative")
     derivative = value[0] if isinstance(value, tuple) else value
@@ -302,6 +318,38 @@ def _derivative(
     return result
 
 
+def _owned_auxiliary_result(value: object) -> object:
+    """Keep the auxiliary part of a first-stage result for the later output pass.
+
+    Parameters
+    ----------
+    value : object
+        Raw result of the first stage call of one interval.
+
+    Returns
+    -------
+    object
+        ``(None, output)`` with an owned ``float64`` copy of the auxiliary output when the
+        result is a tuple with at least two entries. Otherwise ``None``, which states that the
+        call returned no auxiliary output. :func:`_auxiliary_trajectory` reads only the second
+        entry, so the derivative is not kept.
+
+    Raises
+    ------
+    ValueError
+        If the auxiliary output is not real.
+
+    Notes
+    -----
+    The copy keeps the output even when the function returns the same buffer from every call
+    and overwrites it in a later stage.
+    """
+    if isinstance(value, tuple) and len(value) >= 2:
+        output = as_float_array(value[1], name="ODE auxiliary output").reshape(-1)
+        return (None, output.copy())
+    return None
+
+
 def _auxiliary_trajectory(
     function: OdeFunction,
     states: FloatArray,
@@ -309,6 +357,7 @@ def _auxiliary_trajectory(
     times: FloatArray,
     *,
     required: bool,
+    known_results: list[object],
 ) -> FloatArray | None:
     """Evaluate finite auxiliary output rows at every stored state and time.
 
@@ -325,6 +374,10 @@ def _auxiliary_trajectory(
         Nonempty vector of stored evaluation times.
     required : bool
         If True, absent auxiliary output at the first time is rejected.
+    known_results : list of object
+        Results already known for the first ``len(known_results)`` stored times, from
+        :func:`_owned_auxiliary_result`. The function is called only for the other times. An
+        empty list calls it at every stored time.
 
     Returns
     -------
@@ -341,9 +394,29 @@ def _auxiliary_trajectory(
     -----
     The function re-evaluates stored states, because integration stages are intermediate
     estimates. Their outputs do not generally equal the outputs at the completed trajectory
-    states.
+    states. Only the first stage of an interval uses the stored state itself, which is why its
+    result can serve as a known result. Known and new results pass the same checks.
     """
-    first = _invoke(function, states[0], None if inputs is None else inputs[0], float(times[0]))
+
+    def result_at(index: int) -> object:
+        """Return the known result at a stored time, or call the function there.
+
+        Parameters
+        ----------
+        index : int
+            Stored-time index.
+
+        Returns
+        -------
+        object
+            Known or new raw result of the function at that stored state and time.
+        """
+        if index < len(known_results):
+            return known_results[index]
+        input_value = None if inputs is None else inputs[index]
+        return _invoke(function, states[index], input_value, float(times[index]))
+
+    first = result_at(0)
     has_output = isinstance(first, tuple) and len(first) >= 2
     if required and not has_output:
         raise ValueError("ODE auxiliary output was requested but not returned")
@@ -358,12 +431,7 @@ def _auxiliary_trajectory(
     if outputs is not None:
         outputs[0] = initial_output
     for index in range(1, times.size):
-        value = _invoke(
-            function,
-            states[index],
-            None if inputs is None else inputs[index],
-            float(times[index]),
-        )
+        value = result_at(index)
         current_has_output = isinstance(value, tuple) and len(value) >= 2
         if current_has_output != has_output:
             raise ValueError("ODE auxiliary output must be returned consistently")

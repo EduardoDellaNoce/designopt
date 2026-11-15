@@ -68,3 +68,26 @@ The [README](README.md) states each contract, its theory, and its limits.
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `evaluate_samples` has a new keyword `executor` (a `concurrent.futures.Executor`, default `None`).
+  Before, per-row evaluation (`vectorized=False`) always called the function once per row on the calling thread.
+  With an executor, `executor.map` runs the per-row calls and returns the results in row order. `None` keeps the serial loop.
+  The rows are independent, so a model that waits for an external program or releases the global interpreter lock gains from a pool.
+  For 100 rows of a model that waits 2 ms, the evaluation took 299 ms serially and 74 ms with four threads.
+  Tradeoff: the values equal the serial values only for a deterministic function without state between calls that is safe to call
+  concurrently. A process pool needs a picklable function. After a failing row, later rows can already have run.
+- `integrate_runge_kutta` has a new keyword `reuse_first_stage_outputs` (default `False`).
+  Before, the auxiliary outputs always came from a separate pass that called the ODE function once more at every stored time.
+  With `True`, the output at each stored time except the last comes from the first stage call of the interval that starts there.
+  That call already uses the stored state, input row, and time, because every supported tableau has `c[0] = 0` and a zero first row of `A`.
+  With `n` times and `s` stages, the callback count falls from `(n - 1) * s + n` to `(n - 1) * s + 1`.
+  For 1001 times, forward Euler makes 1001 calls instead of 2001, and the fourth-order method makes 4001 instead of 5001.
+  Tradeoff: the outputs equal the separate pass only for a deterministic function. The call order changes, the first stage passes
+  `y + 0.0` (a stored `-0.0` arrives as `+0.0`) and a NumPy float time, and a nonreal output raises during the integration.
+  The default keeps the separate pass.
+- `FixedVariableMapping` is frozen. Before, a caller could reassign `mapping`, `n_dimension`, `fixed_indices`, or `fixed_values`
+  after construction without a new check, and a later write into the caller's index or value array changed the mapping.
+  Now a reassignment raises `dataclasses.FrozenInstanceError`, and the mapping stores read-only copies of the index and value vectors.
+  The free indices depend only on these fields, so the mapping computes them once at construction instead of twice per batch.
+  `free_indices` still returns a new array. For a one-row batch, `expand` takes 8 us instead of 67 us.
+  Results do not change. Create a new mapping to change the fixed variables.

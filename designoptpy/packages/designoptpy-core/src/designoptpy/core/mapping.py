@@ -18,7 +18,7 @@ from typing import Protocol, cast
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.interpolate import PchipInterpolator
+from scipy.interpolate import PchipInterpolator, PPoly
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -1051,12 +1051,14 @@ class FixedVariableDesignData(ImmutableArrayRecord):
     component_indices: tuple[IntArray, ...]
 
 
-@dataclass(slots=True)
+@dataclass(frozen=True, slots=True)
 class FixedVariableMapping:
     """Expose free design variables and restore fixed values before calling the underlying mapping.
 
     The full design preserves original column positions while callers supply only the free
-    columns.
+    columns. The mapping is frozen: a field cannot be reassigned after construction, and the
+    stored index and value vectors are read-only copies. The construction checks and the free
+    indices computed from them therefore hold for every call.
 
     Parameters
     ----------
@@ -1082,6 +1084,7 @@ class FixedVariableMapping:
     n_dimension: int
     fixed_indices: ArrayLike
     fixed_values: ArrayLike
+    _free_indices: IntArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate the full design width and the fixed-variable indices and values.
@@ -1092,15 +1095,16 @@ class FixedVariableMapping:
         Returns
         -------
         None
-            The method stores integer index and real value vectors of equal length. Invalid
-            widths, repeated or out-of-range indices, and nonfinite values raise
-            ``ValueError``.
+            The method stores read-only copies of the integer index and real value vectors,
+            and the sorted free indices. Invalid widths, repeated or out-of-range indices, and
+            nonfinite values raise ``ValueError``.
 
         Notes
         -----
         ``n_dimension`` must be a positive non-Boolean integer. Distinct indices start at zero.
-        Each fixed value restores one full-design column before evaluation. Validators can
-        reuse input storage; this method does not make immutable snapshots.
+        Each fixed value restores one full-design column before evaluation. The copies keep a
+        later write into the caller's input arrays from changing the mapping. The free indices
+        depend only on these fields, so they are computed once here instead of in each batch.
         """
         if (
             isinstance(self.n_dimension, (bool, np.bool_))
@@ -1114,8 +1118,13 @@ class FixedVariableMapping:
             raise ValueError("fixed indices are outside the full design dimension")
         if np.unique(indices).size != indices.size:
             raise ValueError("fixed indices must be unique")
-        self.fixed_indices = indices
-        self.fixed_values = values
+        free = np.asarray(
+            np.setdiff1d(np.arange(self.n_dimension, dtype=np.int64), indices, assume_unique=True),
+            dtype=np.int64,
+        )
+        object.__setattr__(self, "fixed_indices", read_only_array(indices))
+        object.__setattr__(self, "fixed_values", read_only_array(values))
+        object.__setattr__(self, "_free_indices", read_only_array(free))
 
     @property
     def free_indices(self) -> IntArray:
@@ -1126,19 +1135,11 @@ class FixedVariableMapping:
         Returns
         -------
         numpy.ndarray
-            One-dimensional integer array containing every non-fixed index in ascending
-            order.
+            New one-dimensional integer array containing every non-fixed index in ascending
+            order. Writes into it do not change the mapping.
         """
 
-        fixed_indices = cast(IntArray, self.fixed_indices)
-        return np.asarray(
-            np.setdiff1d(
-                np.arange(self.n_dimension, dtype=np.int64),
-                fixed_indices,
-                assume_unique=True,
-            ),
-            dtype=np.int64,
-        )
+        return self._free_indices.copy()
 
     def expand(self, design_sample: FloatArray) -> FloatArray:
         """Insert fixed values into the free-variable samples to reconstruct complete designs.
@@ -1161,10 +1162,10 @@ class FixedVariableMapping:
         """
 
         samples = as_samples(design_sample)
-        if samples.shape[1] != self.free_indices.size:
+        if samples.shape[1] != self._free_indices.size:
             raise ValueError("sample width does not match the number of free variables")
         full = np.empty((samples.shape[0], self.n_dimension), dtype=np.float64)
-        full[:, self.free_indices] = samples
+        full[:, self._free_indices] = samples
         full[:, cast(IntArray, self.fixed_indices)] = np.asarray(self.fixed_values)
         return full
 
@@ -1214,7 +1215,7 @@ class FixedVariableMapping:
 
         lower_array = as_vector(lower, name="lower", size=self.n_dimension)
         upper_array = as_vector(upper, name="upper", size=self.n_dimension)
-        return lower_array[self.free_indices], upper_array[self.free_indices]
+        return lower_array[self._free_indices], upper_array[self._free_indices]
 
     @classmethod
     def from_mask(
@@ -1299,10 +1300,10 @@ class FixedVariableMapping:
             """
             if value is None or np.asarray(value).size == 0:
                 return None
-            return as_vector(value, name=name, size=self.n_dimension)[self.free_indices]
+            return as_vector(value, name=name, size=self.n_dimension)[self._free_indices]
 
         forward = np.full(self.n_dimension, -1, dtype=np.int64)
-        forward[self.free_indices] = np.arange(self.free_indices.size, dtype=np.int64)
+        forward[self._free_indices] = np.arange(self._free_indices.size, dtype=np.int64)
         transformed_components: list[IntArray] = []
         for component in component_indices:
             indices = _index_vector(component, "component_indices")
@@ -1536,6 +1537,11 @@ class ContinuousVariableMapping:
         columns holds the free values of the first variable, and so on. Fixed and free points
         are sorted by location before the interpolator is built. Stable sorting keeps input
         order for equal sorting values.
+
+        The default factory with no option other than ``extrapolate`` builds the PCHIP curves
+        of all rows of one variable in one SciPy construction. The curves are bit-identical to
+        separate constructions, as :func:`_pchip_curves_by_row` explains. Any other factory or
+        option is called once per row and variable, in row order.
         """
         samples = as_samples(design_sample)
         if samples.shape[1] != self.n_discrete_values:
@@ -1553,22 +1559,38 @@ class ContinuousVariableMapping:
             prepared.append((points.size, x, as_vector(fixed_y, name="fixed_y"), order))
         interpolation_options = dict(self.interpolation_options)
         functional_samples: list[tuple[Callable[[object], FloatArray], ...]] = []
-        for row in samples:
-            functions: list[Callable[[object], FloatArray]] = []
+        if self.interpolator_factory is _default_interpolator_factory and set(
+            interpolation_options
+        ) <= {"extrapolate"}:
+            curves_by_variable: list[list[Interpolator]] = []
             start = 0
             for count, x, fixed_y, order in prepared:
-                values = row[start : start + count]
+                # Node values of this variable for every row: free values, then the fixed
+                # values, reordered by location.
+                values = samples[:, start : start + count]
                 start += count
-                y = np.concatenate((values, fixed_y))[order]
-                interpolator = self.interpolator_factory(
-                    x.copy(),
-                    y,
-                    **interpolation_options,
-                )
-                if not callable(interpolator):
-                    raise TypeError("interpolator_factory must return a callable")
-                functions.append(_wrap_interpolator(interpolator))
-            functional_samples.append(tuple(functions))
+                fixed = np.broadcast_to(fixed_y, (samples.shape[0], fixed_y.size))
+                y = np.concatenate((values, fixed), axis=1)[:, order]
+                curves_by_variable.append(_pchip_curves_by_row(x, y, interpolation_options))
+            for row_curves in zip(*curves_by_variable, strict=True):
+                functional_samples.append(tuple(_wrap_interpolator(curve) for curve in row_curves))
+        else:
+            for row in samples:
+                functions: list[Callable[[object], FloatArray]] = []
+                start = 0
+                for count, x, fixed_y, order in prepared:
+                    values = row[start : start + count]
+                    start += count
+                    y = np.concatenate((values, fixed_y))[order]
+                    interpolator = self.interpolator_factory(
+                        x.copy(),
+                        y,
+                        **interpolation_options,
+                    )
+                    if not callable(interpolator):
+                        raise TypeError("interpolator_factory must return a callable")
+                    functions.append(_wrap_interpolator(interpolator))
+                functional_samples.append(tuple(functions))
         raw: object
         if hasattr(self.system_function, "response"):
             raw = cast(FunctionalDesignMapping, self.system_function).response(functional_samples)
@@ -1718,6 +1740,51 @@ class ContinuousVariableMapping:
             expanded_initial,
             tuple(expanded_components),
         )
+
+
+def _pchip_curves_by_row(
+    x: FloatArray,
+    y: FloatArray,
+    options: Mapping[str, object],
+) -> list[Interpolator]:
+    """Build the default interpolator of every row of a node-value matrix at once.
+
+    Parameters
+    ----------
+    x : numpy.ndarray
+        Strictly increasing finite support locations, at least one, shared by all rows.
+    y : numpy.ndarray
+        Finite support values with shape ``(n_rows, x.size)``, one curve per row.
+    options : mapping
+        Options of the default factory. Only ``extrapolate`` is supported.
+
+    Returns
+    -------
+    list of callable
+        One interpolator per row. Row ``i`` gives the same values as
+        ``_default_interpolator_factory(x, y[i], **options)``.
+
+    Notes
+    -----
+    The piecewise cubic Hermite interpolating polynomial (PCHIP) computes each node slope and
+    each cubic coefficient of one curve from that curve's node values only, with elementwise
+    operations. One :class:`scipy.interpolate.PchipInterpolator` over the node-by-row matrix
+    ``y.T`` therefore holds the coefficients of every row, with shape
+    ``(4, n_intervals, n_rows)``. They equal the coefficients of separate constructions bit
+    for bit. Each row then gets a light piecewise polynomial (PPoly) over its own coefficient
+    slice. This skips a second input validation and slope computation per row. One support
+    point keeps the constant curve of the default factory.
+    """
+
+    if x.size == 1 or y.shape[0] == 0:
+        return [_default_interpolator_factory(x, row, **options) for row in y]
+    batch = PchipInterpolator(x, y.T, axis=0, **options)
+    # Move the row axis first and copy once, so that each row's coefficients are contiguous.
+    coefficients = np.ascontiguousarray(np.moveaxis(batch.c, 2, 0))
+    return [
+        cast(Interpolator, PPoly.construct_fast(row_coefficients, batch.x, batch.extrapolate))
+        for row_coefficients in coefficients
+    ]
 
 
 def _wrap_interpolator(

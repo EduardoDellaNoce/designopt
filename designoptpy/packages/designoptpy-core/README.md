@@ -194,6 +194,11 @@ Caller-supplied objects can therefore name that parameter freely.
 An empty per-row batch requires an explicit `output_shape`; without one it raises `ValueError`, because no output layout has been observed.
 The declared trailing dimensions are preserved. `output_shape=()` declares a scalar result stored as one column.
 A response vector becomes one output column for multiple samples, or one output row for a single sample.
+`executor=pool` (default `None`, serial) runs the per-row calls through a `concurrent.futures.Executor` and keeps the row order.
+The rows are independent, so the calls can run at the same time.
+A thread pool helps only a function that waits for an external program or releases the global interpreter lock (GIL).
+A process pool needs a picklable function.
+Both give the serial values only for a deterministic function without state between calls.
 
 ### Mapping adapters
 
@@ -209,8 +214,9 @@ Each function has its own parameter payload, and metadata from both calls is ret
 - The class documentation gives the recipe for the box of the training rows that meet every requirement.
 - The box screens the prediction range. It does not certify accuracy.
 
-`CallableMapping` and `SurrogateMapping` are frozen.
+`CallableMapping`, `FixedVariableMapping`, and `SurrogateMapping` are frozen.
 A field cannot be reassigned after construction, so the construction checks hold for every call.
+`FixedVariableMapping` stores read-only copies of its index and value vectors and computes its free indices once.
 They do not copy supplied functions, models, or parameter objects.
 A change to such a mutable object changes later responses.
 
@@ -574,6 +580,11 @@ The Dormand-Prince method therefore uses its fifth-order weights on the supplied
   To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
 - For multiple times, the default `None` collects available auxiliary outputs and requires consistent output presence and shape.
   The value `False` returns states alone.
+- By default, the auxiliary outputs come from a separate pass that calls the function once per stored time.
+  Every supported tableau starts each interval with a stage at the stored state and time (`c[0] = 0`, zero first row of `A`).
+  `reuse_first_stage_outputs=True` (default `False`) keeps the output of that stage and calls the function only once more, at the last time.
+  With `n` times and `s` stages, the calls fall from `(n - 1) * s + n` to `(n - 1) * s + 1`.
+  The outputs are the same only for a deterministic function; the call order and the error order can change.
 - Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
   Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 

@@ -828,6 +828,10 @@ class _DeficitSettings:
         measures, which happens only with ``normalize_with_measure``.
     lower_weight, upper_weight : numpy.ndarray
         Positive finite weights of the lower and upper limits.
+    active_lower, active_upper : numpy.ndarray
+        Boolean masks of the finite (active) lower and upper limits.
+    automatic : numpy.ndarray
+        Boolean mask of the NaN entries of ``factor``.
     width : int or None
         Required measure column count, or ``None`` when every setting is a scalar.
     vector_name : str or None
@@ -844,6 +848,9 @@ class _DeficitSettings:
     factor: FloatArray
     lower_weight: FloatArray
     upper_weight: FloatArray
+    active_lower: BoolArray
+    active_upper: BoolArray
+    automatic: BoolArray
     width: int | None
     vector_name: str | None
     normalize_with_measure: bool
@@ -876,17 +883,25 @@ class _DeficitSettings:
         -----
         The arithmetic is that of :func:`measure_to_deficit`: elementwise, so a setting that
         applies to every column gives the same values as its repeated row.
+
+        A limit direction without an active limit gives ``-inf`` in every column. For
+        measures without NaN, ``-inf`` is the identity of ``np.maximum``, so the method skips
+        that direction. The default upper-only limits therefore compute one direction only. A
+        group without columns returns at once.
         """
         n_measure = values.shape[1]
         if self.width is not None and self.width != n_measure:
             raise ValueError(f"{self.vector_name} must be scalar or contain {n_measure} entries")
+        if n_measure == 0:
+            # A group without columns has no requirement and needs no factor.
+            return np.empty(values.shape, dtype=np.float64), np.empty(0, dtype=np.float64)
         shape = (n_measure,)
         lower = np.broadcast_to(self.lower, shape)
         upper = np.broadcast_to(self.upper, shape)
-        lower_weight = np.broadcast_to(self.lower_weight, shape)
-        upper_weight = np.broadcast_to(self.upper_weight, shape)
+        active_lower = np.broadcast_to(self.active_lower, shape)
+        active_upper = np.broadcast_to(self.active_upper, shape)
         factor = np.array(np.broadcast_to(self.factor, shape))
-        automatic = np.isnan(factor)
+        automatic = np.broadcast_to(self.automatic, shape)
         if np.any(automatic):
             factor[automatic] = measure_normalization_factor(
                 values[:, automatic],
@@ -894,29 +909,97 @@ class _DeficitSettings:
                 upper[automatic],
                 normalize_with_measure=self.normalize_with_measure,
             )
-        lower_deficit = np.full(values.shape, -np.inf)
-        upper_deficit = np.full(values.shape, -np.inf)
-        active_lower = np.isfinite(lower)
-        active_upper = np.isfinite(upper)
-        # Out-of-range differences give infinity; the finiteness check below reports them.
-        with np.errstate(over="ignore", invalid="ignore"):
-            below_lower = lower[active_lower] - values[:, active_lower]
-            lower_deficit[:, active_lower] = below_lower / factor[active_lower]
-            above_upper = values[:, active_upper] - upper[active_upper]
-            upper_deficit[:, active_upper] = above_upper / factor[active_upper]
-        with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            weighted_lower = lower_deficit / lower_weight
-            weighted_upper = upper_deficit / upper_weight
-            np.multiply(lower_deficit, lower_weight, out=weighted_lower, where=lower_deficit > 0.0)
-            np.multiply(upper_deficit, upper_weight, out=weighted_upper, where=upper_deficit > 0.0)
+        lower_weight = np.broadcast_to(self.lower_weight, shape)
+        upper_weight = np.broadcast_to(self.upper_weight, shape)
+        weighted_lower = (
+            _weighted_limit_deficit(
+                values, lower, factor, lower_weight, active_lower, is_lower=True
+            )
+            if np.any(active_lower)
+            else None
+        )
+        weighted_upper = (
+            _weighted_limit_deficit(
+                values, upper, factor, upper_weight, active_upper, is_lower=False
+            )
+            if np.any(active_upper)
+            else None
+        )
+        # The deficit is the larger weighted difference of the two limit directions. A skipped
+        # direction would give -inf in every column, so the other direction is the deficit.
+        if weighted_lower is not None and weighted_upper is not None:
             deficit = np.maximum(weighted_lower, weighted_upper)
+        elif weighted_lower is not None:
+            deficit = weighted_lower
+        elif weighted_upper is not None:
+            deficit = weighted_upper
+        else:
+            deficit = np.full(values.shape, -np.inf)
         if reject_positive_infinity:
             # A +inf measure is the model's rejection signal, so it overrides every limit.
             deficit[values == np.inf] = np.inf
-        finite_response = np.isfinite(values) & (active_lower | active_upper)
-        if np.any(np.isinf(deficit[finite_response])) or np.any(np.isnan(deficit)):
-            raise ValueError("normalized deficit is not representable as finite float64")
+        # An all-finite deficit matrix passes the detailed check, so it runs only otherwise.
+        if not np.all(np.isfinite(deficit)):
+            finite_response = np.isfinite(values) & (active_lower | active_upper)
+            if np.any(np.isinf(deficit[finite_response])) or np.any(np.isnan(deficit)):
+                raise ValueError("normalized deficit is not representable as finite float64")
         return deficit, factor
+
+
+def _weighted_limit_deficit(
+    values: FloatArray,
+    limit: FloatArray,
+    factor: FloatArray,
+    weight: FloatArray,
+    active: BoolArray,
+    *,
+    is_lower: bool,
+) -> FloatArray:
+    """Normalize and weight the limit differences of one direction, lower or upper.
+
+    Parameters
+    ----------
+    values : numpy.ndarray
+        Real measure matrix without NaN, of shape ``(n_samples, n_measures)``.
+    limit, factor, weight : numpy.ndarray
+        Limits, positive finite normalization factors, and positive finite weights of this
+        direction, one entry per measure column.
+    active : numpy.ndarray
+        Boolean mask of the columns with a finite limit in this direction.
+    is_lower : bool
+        True for the lower direction, with difference ``limit - values``. False for the upper
+        direction, with difference ``values - limit``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Weighted normalized differences with the shape of ``values``. A normalized difference
+        ``d`` becomes ``w*d`` when ``d > 0`` and ``d/w`` otherwise. A column without an active
+        limit holds ``-inf``. Out-of-range differences give signed infinities, which the
+        caller's finiteness check reports.
+
+    Notes
+    -----
+    The method selects the active columns before the subtraction, so matching infinities
+    cannot create NaN. When every column is active, the plain array expression gives the same
+    elementwise values without the selection.
+    """
+    every_column = bool(np.all(active))
+    if every_column:
+        used_values, used_limit, used_factor, used_weight = values, limit, factor, weight
+    else:
+        used_values, used_limit = values[:, active], limit[active]
+        used_factor, used_weight = factor[active], weight[active]
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
+        difference = used_limit - used_values if is_lower else used_values - used_limit
+        normalized = difference / used_factor
+        weighted = normalized / used_weight
+        np.multiply(normalized, used_weight, out=weighted, where=normalized > 0.0)
+    if every_column:
+        return weighted
+    deficit = np.full(values.shape, -np.inf)
+    deficit[:, active] = weighted
+    return deficit
 
 
 def _validate_factors_and_weights(
@@ -1050,6 +1133,9 @@ def _deficit_settings(
         factor,
         lower_weight,
         upper_weight,
+        np.isfinite(lower),
+        np.isfinite(upper),
+        np.isnan(factor),
         None if width is None and vector_name is None else size,
         vector_name,
         normalize_with_measure,

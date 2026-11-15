@@ -10,12 +10,14 @@ controls the supplied function and checks the returned row-aligned outputs.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import FrozenInstanceError, dataclass
 from typing import Never, cast
 
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose, assert_array_equal
+from scipy.interpolate import PchipInterpolator
 
 from designoptpy.core import (
     CallableMapping,
@@ -376,6 +378,37 @@ def test_fixed_mapping_reconstructs_columns() -> None:
     assert_allclose(result.performance, [[1.0, 10.0, 2.0, 20.0], [3.0, 10.0, 4.0, 20.0]])
 
 
+def test_fixed_mapping_keeps_its_validated_columns_after_input_changes() -> None:
+    """Check that a fixed-variable mapping cannot change after its construction checks.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The caller later writes into its own index and value arrays. The mapping holds copies, so
+    the free columns stay ``[0, 2]`` and the fixed values stay 10 and 20. Field reassignment
+    raises, so the computed free indices cannot become stale.
+
+    Regression: The free indices and fixed values must stay those checked at construction.
+    """
+    indices = np.array([1, 3])
+    values = np.array([10.0, 20.0])
+    fixed = FixedVariableMapping(
+        CallableMapping(lambda sample: sample, parameter_mode="omit"), 4, indices, values
+    )
+    indices[0] = 0
+    values[0] = -1.0
+    assert_array_equal(fixed.free_indices, [0, 2])
+    assert_allclose(fixed.expand(np.array([[1.0, 2.0]])), [[1.0, 10.0, 2.0, 20.0]])
+    with pytest.raises(FrozenInstanceError):
+        fixed.n_dimension = 3  # type: ignore[misc]
+
+
 def test_fixed_mapping_validates_underlying_response_rows() -> None:
     """Check fixed mapping validates underlying response rows.
 
@@ -550,6 +583,77 @@ def test_continuous_mapping_interpolates_each_design_row_independently(
     mapping = ContinuousVariableMapping(consumer, (np.array([0.0, 1.0]),))
     result = mapping.response(np.array([[0.0, 2.0], [2.0, 6.0]]))
     assert_allclose(result.performance, [[1.0], [4.0]], rtol=1e-12, atol=1e-14)
+
+
+def test_default_pchip_curves_equal_separate_constructions_bit_for_bit() -> None:
+    """Check that the default PCHIP curves equal one SciPy construction per design row.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The reference factory builds one ``PchipInterpolator`` per row and variable. The variables
+    have five free nodes with a fixed point inside, two free nodes with a fixed point outside,
+    and one free node. The queries include extrapolation on both sides.
+
+    Regression: The default interpolator must give the same curve values as separate per-row
+    PCHIP constructions.
+    """
+    query = np.linspace(-0.5, 1.5, 33)
+
+    def curve_values(designs: FunctionalDesignBatch) -> FloatArray:
+        """Return every curve of every design at the query locations.
+
+        Parameters
+        ----------
+        designs : FunctionalDesignBatch
+            Designs with one interpolation callable per functional variable.
+
+        Returns
+        -------
+        FloatArray
+            One row per design with the concatenated curve values at ``query``.
+        """
+        return np.array([np.concatenate([curve(query) for curve in design]) for design in designs])
+
+    def separate_pchip(
+        x: FloatArray, y: FloatArray, **options: object
+    ) -> Callable[[object], object]:
+        """Build one PCHIP curve or one constant curve, as the default factory does.
+
+        Parameters
+        ----------
+        x, y : FloatArray
+            Strictly increasing support locations and their values.
+        **options : object
+            PCHIP keyword options.
+
+        Returns
+        -------
+        Callable[[object], object]
+            PCHIP curve for two or more points, or a constant curve for one point.
+        """
+        if x.size == 1:
+            return lambda location: np.full(np.shape(location), float(y[0]))
+        return cast(Callable[[object], object], PchipInterpolator(x, y, **options))
+
+    points = (np.linspace(0.0, 1.0, 5), np.array([0.0, 1.0]), np.array([0.5]))
+    fixed = (
+        (np.array([0.3]), np.array([2.0])),
+        (np.array([1.2]), np.array([-1.0])),
+        (np.empty(0), np.empty(0)),
+    )
+    samples = np.random.default_rng(5).normal(size=(12, 8))
+    batch = ContinuousVariableMapping(curve_values, points, fixed).response(samples)
+    reference = ContinuousVariableMapping(
+        curve_values, points, fixed, interpolator_factory=separate_pchip
+    ).response(samples)
+    assert_array_equal(batch.performance, reference.performance)
 
 
 def test_continuous_mapping_setup_expands_nodes_and_components() -> None:
@@ -1068,6 +1172,38 @@ def test_sample_evaluation_normalizes_vectorized_and_scalar_callables() -> None:
     scalar = evaluate_samples(lambda value: np.sum(value), samples, vectorized=False)
     assert_allclose(vectorized, [[3.0], [7.0]])
     assert_allclose(scalar, vectorized)
+
+
+def test_per_row_evaluation_with_executor_keeps_row_order() -> None:
+    """Check that per-row evaluation through a thread pool keeps each result in its row.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Each call returns its row index and the row sum. Row ``i`` holds ``(i, 2 i)``, so a
+    result in the wrong row changes the first column. A plain object is not an executor.
+
+    Regression: Executor results must stay paired with their input rows.
+    """
+    samples = np.array([[float(index), float(index)] for index in range(20)])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        result = evaluate_samples(
+            lambda row: [row[0], np.sum(row)], samples, vectorized=False, executor=pool
+        )
+    assert_array_equal(
+        result, evaluate_samples(lambda row: [row[0], np.sum(row)], samples, vectorized=False)
+    )
+    assert_array_equal(result[:, 0], np.arange(20.0))
+    with pytest.raises(TypeError, match="executor"):
+        evaluate_samples(
+            np.sum, samples, vectorized=False, executor=cast(ThreadPoolExecutor, object())
+        )
 
 
 @pytest.mark.parametrize("vectorized", [True, False])

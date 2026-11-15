@@ -465,7 +465,43 @@ class WorksheetXMLInfo:
     formula_coordinates: frozenset[str] = frozenset()
 
 
-def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
+# An Excel cell coordinate: column letters, then a row number without a leading zero.
+_CELL_COORDINATE = re.compile(r"([A-Za-z]+)([1-9][0-9]*)")
+# Upper bound of the local-name cache of one XML part. A valid part has a few distinct tags,
+# so the bound only limits the memory that a crafted part with many distinct tags can use.
+_MAXIMUM_CACHED_TAGS = 256
+
+
+def _local_name(tag: str, cache: dict[str, str]) -> str:
+    """Return the XML element name without its namespace, with a cache per XML part.
+
+    Parameters
+    ----------
+    tag : str
+        Element tag as the parser reports it, such as ``{namespace}row``.
+    cache : dict of str to str
+        Local names already found in this part. The function adds new names until the cache
+        holds ``_MAXIMUM_CACHED_TAGS`` entries.
+
+    Returns
+    -------
+    str
+        The part after the last ``}``, such as ``row``.
+
+    Notes
+    -----
+    A worksheet repeats a few tags, such as ``row``, ``c``, and ``v``, for every cell. The
+    cache replaces the string split of each repeated tag by one dictionary lookup.
+    """
+    name = cache.get(tag)
+    if name is None:
+        name = tag.rsplit("}", 1)[-1]
+        if len(cache) < _MAXIMUM_CACHED_TAGS:
+            cache[tag] = name
+    return name
+
+
+def _xml_coordinate(value: str, limits: InputLimits, row_digits: int) -> tuple[int, int]:
     """Decode a bounded Excel Open XML (XLSX) cell coordinate without allocating a grid.
 
     XML means Extensible Markup Language.
@@ -478,6 +514,8 @@ def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
     limits : InputLimits
         Hard row and column limits, enforced while decoding to avoid creating arbitrarily
         large integers from malicious coordinate attributes.
+    row_digits : int
+        Digit count of ``limits.maximum_rows``. The caller computes it once per worksheet.
 
     Returns
     -------
@@ -494,11 +532,11 @@ def _xml_coordinate(value: str, limits: InputLimits) -> tuple[int, int]:
     The function decodes column letters as a base-26 positional value. It checks bounds during
     decoding, before constructing a rectangular worksheet or an arbitrarily large row integer.
     """
-    match = re.fullmatch(r"([A-Za-z]+)([1-9][0-9]*)", value)
+    match = _CELL_COORDINATE.fullmatch(value)
     if match is None:
         raise ValueError("worksheet contains an invalid cell coordinate")
     row_text = match.group(2)
-    if len(row_text) > len(str(limits.maximum_rows)):
+    if len(row_text) > row_digits:
         raise ValueError("worksheet exceeds maximum_rows")
     row = int(row_text)
     if row > limits.maximum_rows:
@@ -636,23 +674,25 @@ def preflight_workbook_worksheets(
                 with archive.open(shared_member) as stream:
                     entry_length = phonetic_depth = 0
                     table = None
+                    local_names: dict[str, str] = {}
                     for event, node in iterparse(stream, events=("start", "end")):
-                        tag = node.tag.rsplit("}", 1)[-1]
-                        if event == "start" and table is None:
-                            table = node
-                        if event == "start" and tag == "si":
-                            entry_length = 0
-                        elif event == "start" and tag == "rPh":
-                            phonetic_depth += 1
-                        elif event == "end" and tag == "rPh":
+                        tag = _local_name(node.tag, local_names)
+                        if event == "start":
+                            if table is None:
+                                table = node
+                            if tag == "si":
+                                entry_length = 0
+                            elif tag == "rPh":
+                                phonetic_depth += 1
+                        elif tag == "rPh":
                             phonetic_depth -= 1
-                        elif event == "end" and tag == "t":
+                        elif tag == "t":
                             if not phonetic_depth:
                                 entry_length += len(node.text or "")
                                 if entry_length > limits.maximum_string_length:
                                     raise ValueError("workbook cell exceeds maximum_string_length")
                             node.clear()
-                        elif event == "end" and tag == "si" and table is not None:
+                        elif tag == "si" and table is not None:
                             table.clear()
             with archive.open("xl/_rels/workbook.xml.rels") as stream:
                 relations = {
@@ -683,50 +723,62 @@ def preflight_workbook_worksheets(
                 cell_text_length = phonetic_depth = 0
                 uncached: set[str] = set()
                 formulas: set[str] = set()
+                row_digits = len(str(limits.maximum_rows))
+                local_names = {}
+                # Every change of the extent is checked at once, so an unchanged extent has
+                # already passed _check_sheet_extent and needs no second check.
                 with archive.open(member) as stream:
                     for event, node in iterparse(stream, events=("start", "end")):
-                        tag = node.tag.rsplit("}", 1)[-1]
-                        if event == "start" and tag == "dimension":
-                            reference = node.attrib.get("ref", "")
-                            if reference:
-                                end_row, end_column = _xml_coordinate(
-                                    reference.split(":")[-1], limits
-                                )
-                                rows, columns = max(rows, end_row), max(columns, end_column)
-                                _check_sheet_extent(rows, columns, limits)
-                        elif event == "start" and tag == "c":
-                            cell_text_length = 0
-                        elif event == "start" and tag == "rPh":
-                            phonetic_depth += 1
-                        elif event == "end" and tag == "rPh":
+                        tag = _local_name(node.tag, local_names)
+                        if event == "start":
+                            if tag == "dimension":
+                                reference = node.attrib.get("ref", "")
+                                if reference:
+                                    end_row, end_column = _xml_coordinate(
+                                        reference.split(":")[-1], limits, row_digits
+                                    )
+                                    if end_row > rows or end_column > columns:
+                                        rows, columns = max(rows, end_row), max(columns, end_column)
+                                        _check_sheet_extent(rows, columns, limits)
+                            elif tag == "c":
+                                cell_text_length = 0
+                            elif tag == "rPh":
+                                phonetic_depth += 1
+                            elif tag == "row":
+                                try:
+                                    row_index = int(node.attrib.get("r", row_index + 1))
+                                except ValueError as error:
+                                    raise ValueError(
+                                        "worksheet contains an invalid row coordinate"
+                                    ) from error
+                                if row_index < 1:
+                                    raise ValueError("worksheet contains an invalid row coordinate")
+                                column_index = 0
+                                if row_index > rows:
+                                    rows = row_index
+                                    _check_sheet_extent(rows, columns, limits)
+                        elif tag == "rPh":
                             phonetic_depth -= 1
-                        elif event == "start" and tag == "row":
-                            try:
-                                row_index = int(node.attrib.get("r", row_index + 1))
-                            except ValueError as error:
-                                raise ValueError(
-                                    "worksheet contains an invalid row coordinate"
-                                ) from error
-                            if row_index < 1:
-                                raise ValueError("worksheet contains an invalid row coordinate")
-                            column_index = 0
-                            rows = max(rows, row_index)
-                            _check_sheet_extent(rows, columns, limits)
-                        elif event == "end" and tag == "c":
+                        elif tag == "c":
                             coordinate = node.attrib.get("r")
                             if coordinate is not None:
-                                cell_row, column_index = _xml_coordinate(coordinate, limits)
+                                cell_row, column_index = _xml_coordinate(
+                                    coordinate, limits, row_digits
+                                )
                             else:
                                 cell_row, column_index = row_index, column_index + 1
                                 if cell_row < 1:
                                     raise ValueError("worksheet contains a cell outside a row")
                                 coordinate = _xml_cell_coordinate(cell_row, column_index)
-                            rows, columns = max(rows, cell_row), max(columns, column_index)
                             produced += 1
-                            _check_sheet_extent(rows, columns, limits)
+                            if cell_row > rows or column_index > columns:
+                                rows, columns = max(rows, cell_row), max(columns, column_index)
+                                _check_sheet_extent(rows, columns, limits)
                             if produced > limits.maximum_cells:
                                 raise ValueError("worksheet exceeds maximum_cells")
-                            children = {child.tag.rsplit("}", 1)[-1]: child for child in node}
+                            children = {
+                                _local_name(child.tag, local_names): child for child in node
+                            }
                             if "f" in children:
                                 formulas.add(coordinate.upper())
                             cached = children.get("v")
@@ -747,12 +799,12 @@ def preflight_workbook_worksheets(
                             ):
                                 uncached.add(coordinate.upper())
                             node.clear()
-                        elif event == "end" and tag == "t":
+                        elif tag == "t":
                             if not phonetic_depth:
                                 cell_text_length += len(node.text or "")
                             if cell_text_length > limits.maximum_string_length:
                                 raise ValueError("workbook cell exceeds maximum_string_length")
-                        elif event == "end" and tag == "row":
+                        elif tag == "row":
                             node.clear()
                 result.append(
                     WorksheetXMLInfo(
@@ -876,6 +928,11 @@ def _validate_quantity_columns(value: object) -> tuple[int, ...]:
     return tuple(validated)
 
 
+# Cell types that _cell_to_float converts with float() or to NaN, without other rules. Booleans,
+# text, NumPy numbers, and other types keep the per-cell conversion.
+_PLAIN_NUMERIC_CELL_TYPES: frozenset[type] = frozenset((int, float, type(None)))
+
+
 def _read_numeric_sheet(
     worksheet: _Worksheet,
     *,
@@ -915,7 +972,8 @@ def _read_numeric_sheet(
     -----
     Retain bounded rows, remove wholly blank trailing rows, then allocate one rectangular array.
     Padding short rows with NaN preserves column alignment. Parse each cell independently so an
-    unparseable cell does not discard another column's numeric values.
+    unparseable cell does not discard another column's numeric values. A row of only Python
+    ``int``, ``float``, and empty cells converts in one array call with the same values.
     """
     rows = list(iter_bounded_worksheet_rows(worksheet, limits=limits, info=info))
     while rows and all(value is None for value in rows[-1]):
@@ -934,12 +992,7 @@ def _read_numeric_sheet(
             f"{limits.maximum_cells:,}"
         )
     if has_header:
-        for value in rows[0]:
-            if isinstance(value, str) and len(value) > limits.maximum_string_length:
-                raise ValueError(
-                    f"workbook cell contains {len(value):,} characters; the configured limit "
-                    f"is {limits.maximum_string_length:,}"
-                )
+        # iter_bounded_worksheet_rows already rejected every text cell above the length limit.
         names = tuple(
             str(value) if value is not None and str(value) else f"Column{index + 1}"
             for index, value in enumerate(rows[0] + (None,) * (width - len(rows[0])))
@@ -950,6 +1003,12 @@ def _read_numeric_sheet(
         data_rows = rows
     data = np.full((len(data_rows), width), np.nan, dtype=np.float64)
     for row_index, row in enumerate(data_rows):
+        if all(type(value) in _PLAIN_NUMERIC_CELL_TYPES for value in row):
+            # A row of exact int, float, and None cells converts in one call. NumPy gives the
+            # values of float(value), NaN for None, and the same OverflowError for an integer
+            # above the float64 range.
+            data[row_index, : len(row)] = np.array(row, dtype=np.float64)
+            continue
         for column_index, value in enumerate(row):
             data[row_index, column_index] = _cell_to_float(
                 value,
