@@ -1404,10 +1404,12 @@ class ConvexHullRegion(ImmutableArrayRecord):
         if prior.definition is None or prior.definition.samples.shape[0] == 0:
             # Without prior evidence, the full trial is one fit already: no shortcut applies.
             return None
-        for row in prior.definition.samples[prior.definition.is_inside]:
-            if not np.any(np.all(points == row, axis=1)):
-                return None
         _, last = np.unique(points[::-1], axis=0, return_index=True)
+        # Every prior inside row occurs in the trial rows exactly when adding those rows adds no
+        # unique row. np.unique compares rows numerically, as ``points == row`` does.
+        prior_inside = prior.definition.samples[prior.definition.is_inside]
+        if np.unique(np.vstack((points, prior_inside)), axis=0).shape[0] != last.size:
+            return None
         indices = points.shape[0] - 1 - last
         merged_points, merged_labels = points[indices], labels[indices]
         fit_scale = (
