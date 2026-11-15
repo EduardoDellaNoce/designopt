@@ -18,7 +18,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.geometry import Box
@@ -312,6 +311,10 @@ def run_region(
         )
         acceptable = np.sum(samples**2, axis=1) <= 1.0
         if figure_path is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            from matplotlib.figure import Figure
+
             figure = Figure()
             try:
                 axes = figure.subplots()

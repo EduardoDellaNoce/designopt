@@ -132,3 +132,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   had already fitted. After an early stop, budgets with one observed count share one error-rate computation.
   The error rates do not change, because the fit is deterministic for equal rows. The `active-fit` progress stage now starts a
   checkpoint, which can be a reuse. With two benchmarks, budgets (10, 12, 14), and 20,000 test designs, the sweep took 54 s instead of 78 s.
+- Tutorials 02, 03, 06, and 09, `starting_recipes.py`, `visualize_benchmark_functions.py`, and `inspect_optimization_decisions.py`
+  import Matplotlib and the plotting views only when a figure is requested. Before, every import of these scripts loaded them.
+  An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
+  an environment without a working Matplotlib now fails at the first figure request, not at import.

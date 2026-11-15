@@ -23,7 +23,6 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import cast
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
@@ -59,11 +58,6 @@ from designoptpy.point.methods.limited_memory_bfgs import (
 )
 from designoptpy.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
 from designoptpy.point.methods.trust_region import TrustRegionIteration, trust_region
-from designoptpy.point.plotting import (
-    PlotResult,
-    plot_bayesian_progress_1d,
-    plot_population_progress,
-)
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import OptimizationResult
 
@@ -378,6 +372,16 @@ def run(
             damped_step.next_damping,
         )
         if figure_folder is not None:
+            # Matplotlib and the plotting views load only when a figure is requested, so a run
+            # without figures does not pay their import time.
+            import matplotlib.pyplot as plt
+
+            from designoptpy.point.plotting import (
+                PlotResult,
+                plot_bayesian_progress_1d,
+                plot_population_progress,
+            )
+
             folder = Path(figure_folder)
             stages = plot_population_progress(evolution_stages, stage="differential_evolution")
             if not isinstance(stages, PlotResult):

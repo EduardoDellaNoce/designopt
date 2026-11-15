@@ -16,13 +16,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 import numpy as np
-from matplotlib.figure import Figure
-from mpl_toolkits.mplot3d import Axes3D  # noqa: F401  (Registers the three-dimensional projection.)
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array, as_samples
 from designoptpy.point.benchmarks import BENCHMARK_REGISTRY, BenchmarkDefinition
+
+if TYPE_CHECKING:
+    from matplotlib.figure import Figure
 
 #: Four two-variable benchmarks from the stored benchmark list.
 DEFAULT_BENCHMARK_KEYS: tuple[str, ...] = (
@@ -428,6 +430,10 @@ def plot_benchmark_1d(statistics: BenchmarkStatistics, *, figure: Figure | None 
     """
 
     entry = _plot_entry(statistics, 1)
+    # Matplotlib loads only when a figure is drawn, so the statistics functions and the
+    # table of the script run without its import time.
+    from matplotlib.figure import Figure
+
     figure = Figure(figsize=(6.5, 5.0)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
     axes.plot(statistics.design_samples[:, 0], statistics.output_values[:, 0], "b-", linewidth=1.5)
@@ -505,6 +511,10 @@ def plot_benchmark_2d_surface(
         raise ValueError("surface requires a structured grid")
     if len(np.unique(x1_grid)) != n_levels or len(np.unique(x2_grid)) != n_levels:
         raise ValueError("surface requires distinct levels per axis")
+    # Matplotlib loads only when a figure is drawn, so the statistics functions and the
+    # table of the script run without its import time.
+    from matplotlib.figure import Figure
+
     figure = Figure(figsize=(6.5, 5.5)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1, projection="3d")
     axes.plot_surface(x1_grid, x2_grid, output_grid, cmap="viridis", edgecolor="none")
@@ -588,6 +598,10 @@ def plot_benchmark_2d_projection(
         indices = np.arange(n_samples)
     samples = statistics.design_samples[indices]
     within = statistics.is_within_desired_limits[indices]
+
+    # Matplotlib loads only when a figure is drawn, so the statistics functions and the
+    # table of the script run without its import time.
+    from matplotlib.figure import Figure
 
     figure = Figure(figsize=(6.0, 5.5)) if figure is None else figure
     axes = figure.add_subplot(1, 1, 1)
