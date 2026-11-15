@@ -2879,9 +2879,7 @@ class CompensationEvaluator:
                     start_results.append(row_result)
             for start_index, start in enumerate(unique_starts):
                 result = (
-                    evaluate_current(start)
-                    if start_results is None
-                    else start_results[start_index]
+                    evaluate_current(start) if start_results is None else start_results[start_index]
                 )
                 candidate = CompensationOptimizationStep(
                     start.copy(), result, self.scoring.score(result)
