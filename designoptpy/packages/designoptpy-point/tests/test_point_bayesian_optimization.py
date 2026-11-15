@@ -1935,3 +1935,62 @@ def test_analytic_likelihood_gradient_reaches_the_finite_difference_fit() -> Non
     assert analytic.log_marginal_likelihood() == pytest.approx(
         default.log_marginal_likelihood(), rel=1e-6
     )
+
+
+def test_direct_acquisition_constraints_evaluate_only_the_requested_group() -> None:
+    """Separate constraint callbacks cost the rows of one combined callback in the acquisition.
+
+    Regression: each SciPy constraint dictionary of the direct acquisition search must run only
+    the callback of its own residual group, so a separate inequality callback does not run
+    again for an equality request at the same point.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    Both problems have the same residuals, so the seeded runs follow the same SLSQP path and
+    make the same group requests. A combined callback runs once per request and counts one
+    row. Two separate callbacks also count one row per request when each request runs only its
+    own group; evaluating both groups for each request would double the count. An evaluated
+    design runs every callback once, so its rows are removed before the comparison.
+    """
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Return the half-plane residual ``x0 + x1 - 1`` of each row, shape (n_rows, 1)."""
+        return (points[:, 0] + points[:, 1] - 1.0).reshape(-1, 1)
+
+    def equality(points: FloatArray) -> FloatArray:
+        """Return the line residual ``x0 - 0.5 * x1`` of each row, shape (n_rows, 1)."""
+        return (points[:, 0] - 0.5 * points[:, 1]).reshape(-1, 1)
+
+    results = [
+        bayesian_optimization(
+            OptimizationProblem.from_bounds(
+                lambda points: np.sum((points - 0.7) ** 2, axis=1),
+                np.zeros((0, 2)),
+                [-1.0, -1.0],
+                [1.0, 1.0],
+                constraints=constraints,
+            ),
+            options=BayesianOptions(
+                initial_evaluations=4, max_iterations=2, trial_batch_size=5, rng=0
+            ),
+        )
+        for constraints in (
+            NonlinearConstraints(inequality=inequality, equality=equality),
+            NonlinearConstraints(combined=lambda points: (inequality(points), equality(points))),
+        )
+    ]
+    separate, combined = results
+    assert_allclose(separate.point, combined.point, rtol=0.0, atol=0.0)
+    # Each evaluated design runs both separate callbacks (two rows) but the combined one once.
+    acquisition_rows = [
+        result.counts.constraints - callbacks * result.counts.objective
+        for result, callbacks in ((separate, 2), (combined, 1))
+    ]
+    assert acquisition_rows[0] == acquisition_rows[1] > 0

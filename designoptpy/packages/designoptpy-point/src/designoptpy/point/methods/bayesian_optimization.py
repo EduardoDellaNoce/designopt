@@ -75,10 +75,12 @@ constraints do not provide a probabilistic feasibility guarantee. BayesianIterat
 pre-evaluation model for its scores and the refitted model for its retained surrogate.
 
 The evaluation budget of the problem counts every objective and constraint row, including direct
-acquisition constraint queries and the fresh final observation. A denied batch ends the run with
-status MAX_EVALUATIONS; an interrupted acquisition iteration keeps no record. A denied initial
-batch leaves no observation: the result holds the first planned design with a NaN objective and
-``selected_observation_index=None``.
+acquisition constraint queries and the fresh final observation. Each direct query evaluates only
+the residual group that SciPy requests, so a separate inequality or equality callback runs once per
+request of its own group, and a combined callback runs once per request. A denied batch ends the
+run with status MAX_EVALUATIONS; an interrupted acquisition iteration keeps no record. A denied
+initial batch leaves no observation: the result holds the first planned design with a NaN
+objective and ``selected_observation_index=None``.
 
 Examples
 --------
@@ -236,8 +238,9 @@ class BayesianOptions(ImmutableArrayRecord):
         noisier model than a near-interpolating start, and acquisition choices change.
     use_surrogate_constraints : bool
         If true, acquisition uses predicted constraint means as constraints.
-        Otherwise, it evaluates constraints directly. Actual residuals determine final
-        feasibility. Predicted means do not establish a feasibility probability.
+        Otherwise, it evaluates constraints directly, one requested residual group per SciPy
+        constraint query. Actual residuals determine final feasibility. Predicted means do not
+        establish a feasibility probability.
     fit_hyperparameters : bool
         Whether the length scale, signal variance, and noise variance are refit by maximizing
         the marginal likelihood after each batch of evaluations. Default True. The length scale
@@ -728,26 +731,20 @@ def bayesian_optimization(
                     for model in equality_models
                 )
             else:
+                # Each dictionary evaluates only its own residual group, so a separate
+                # inequality or equality callback runs once per SciPy request.
                 if constraints.inequality.shape[1]:
                     scipy_constraints.append(
                         {
                             "type": "ineq",
-                            "fun": partial(
-                                _direct_constraint,
-                                constraints=problem.evaluate_constraints,
-                                equality=False,
-                            ),
+                            "fun": partial(_direct_constraint, problem=problem, group="inequality"),
                         }
                     )
                 if constraints.equality.shape[1]:
                     scipy_constraints.append(
                         {
                             "type": "eq",
-                            "fun": partial(
-                                _direct_constraint,
-                                constraints=problem.evaluate_constraints,
-                                equality=True,
-                            ),
+                            "fun": partial(_direct_constraint, problem=problem, group="equality"),
                         }
                     )
         acquisition_objective = partial(
@@ -2625,23 +2622,27 @@ def _bayesian_samples(
 def _direct_constraint(
     point: FloatArray,
     *,
-    constraints: Callable[[ArrayLike], ConstraintValues],
-    equality: bool,
+    problem: OptimizationProblem,
+    group: Literal["inequality", "equality"],
 ) -> FloatArray:
-    """Adapt one design's residuals to SciPy dictionary-constraint signs.
+    """Adapt one design's residuals of one group to SciPy dictionary-constraint signs.
 
     The function returns equality residuals unchanged and negates inequalities.
     DesignOptPy uses c<=0, while SciPy expects nonnegative inequality values.
-    ``constraints`` evaluates every constraint source of the problem.
+    It evaluates only the requested group with
+    :meth:`~designoptpy.point.problem.OptimizationProblem.evaluate_constraint_group`: the
+    linear rows of the group and the nonlinear callbacks of the group. A separate callback of
+    the other group does not run; a combined callback runs once per group request.
 
     Parameters
     ----------
     point : FloatArray
         Design vector, shape (n_variables,).
-    constraints : Callable[[ArrayLike], ConstraintValues]
-        Evaluator of all constraint sources.
-    equality : bool
-        True returns equality residuals; False returns negated inequality residuals.
+    problem : OptimizationProblem
+        Problem whose constraint sources are evaluated.
+    group : {"inequality", "equality"}
+        ``"equality"`` returns equality residuals; ``"inequality"`` returns negated inequality
+        residuals.
 
     Returns
     -------
@@ -2650,8 +2651,8 @@ def _direct_constraint(
         nonnegative for satisfied inequalities. Source tolerances do not apply here.
     """
 
-    values = constraints(point)
-    return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
+    values = problem.evaluate_constraint_group(point, group).reshape(-1)
+    return values if group == "equality" else -values
 
 
 def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> float:

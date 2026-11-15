@@ -347,3 +347,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `best_objective_change`, and the default genetic fitness; other combinations raise `ValueError`. Under a finite evaluation budget,
   the final check can need a new constraint query. Contract: a row-independent objective callback. In the mapped workflows the
   option adds model rows; keep it off there. The default keeps the present behavior.
+- `bayesian_optimization`: the direct acquisition constraints (default `use_surrogate_constraints=False`) evaluate only the residual group
+  that each SciPy constraint dictionary requests, through `OptimizationProblem.evaluate_constraint_group`. Before, each dictionary
+  evaluated every constraint source and kept one group, so with separate inequality and equality callbacks each callback ran twice per
+  SLSQP point. Result-signal change: `counts.constraints` and `constraint_batches` drop, so a run under a finite evaluation budget can
+  continue further and return another design or status, and a stateful constraint callback sees fewer calls. The residual values are
+  the same. A combined callback still runs once per group request. In a two-variable run with both groups (6 initial designs,
+  6 iterations, 30 trial starts), the constraint rows fell from 4952 to 2488 and the run time from 1.60 s to 0.82 s, with the same design.
