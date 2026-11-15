@@ -117,8 +117,8 @@ def plot_data_scatter_full(
         row counts. Vectors are promoted to one-column matrices. NaN and infinite
         values pass validation and reach Matplotlib unchanged.
     skip_lower_triangle : bool, default=True
-        Hide self-comparisons and the redundant lower half when true; when
-        false, hide only self-comparisons.
+        Leave out self-comparisons and the redundant lower half when true; when
+        false, leave out only self-comparisons.
     design_variable_names, measure_names : sequence of str, optional
         Display labels with one entry per corresponding data column. Indexed
         default labels are generated when omitted.
@@ -129,8 +129,8 @@ def plot_data_scatter_full(
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created square subplot grid. Unused axes are hidden rather than
-        removed.
+        Newly created figure with a square grid layout. ``figure.axes`` holds one axes
+        per plotted pair, in row-major grid order. The unused grid cells hold no axes.
 
     Raises
     ------
@@ -140,12 +140,19 @@ def plot_data_scatter_full(
 
     Notes
     -----
-    Combine design and measure columns in one scatter grid. Hide self-comparisons and
-    the configured redundant triangle to reduce repeated views.
+    Combine design and measure columns in one scatter grid. Leave out self-comparisons
+    and the configured redundant triangle to reduce repeated views.
 
     A scatter matrix shows pairs of data columns as point plots. Opacity controls how
     transparent the markers appear.
     The caller receives the new figure and is responsible for closing it.
+
+    A grid specification (GridSpec) defines the cells, and the function adds an axes only
+    to a used cell. With ``k`` data columns and the default upper triangle, the grid has
+    ``(k - 1)**2`` cells and ``k * (k - 1) / 2`` used cells. An empty cell draws nothing,
+    so the picture is the same as with hidden axes in every cell, while the figure
+    creates and lays out fewer axes. With 9 columns, the default grid creates 36 axes
+    instead of 64.
     """
 
     designs = _matrix(design_samples, "design_samples")
@@ -157,13 +164,9 @@ def plot_data_scatter_full(
     data = np.column_stack((designs, outputs))
     names = (*x_names, *y_names)
     grid_size = data.shape[1] - int(skip_lower_triangle)
-    figure, axes = plt.subplots(
-        grid_size,
-        grid_size,
-        squeeze=False,
-        layout="constrained",
-    )
+    figure = plt.figure(layout="constrained")
     try:
+        grid = figure.add_gridspec(grid_size, grid_size)
         options: dict[str, object] = {"s": 18, "alpha": 0.75}
         options.update(scatter_options or {})
         for y_index in range(data.shape[1]):
@@ -174,14 +177,12 @@ def plot_data_scatter_full(
                 column = x_index - int(skip_lower_triangle)
                 if row >= grid_size or column < 0 or column >= grid_size:
                     continue
-                axis = axes[row, column]
-                axis.scatter(data[:, x_index], data[:, y_index], **options)
+                axis = figure.add_subplot(grid[row, column])
+                # Matplotlib types each scatter keyword; the caller options are untyped.
+                axis.scatter(data[:, x_index], data[:, y_index], **cast(dict[str, Any], options))
                 axis.set_xlabel(names[x_index])
                 axis.set_ylabel(names[y_index])
                 axis.grid(True, alpha=0.2)
-        for axis in axes.flat:
-            if not axis.has_data():
-                axis.set_visible(False)
         return figure
     except BaseException:
         plt.close(figure)

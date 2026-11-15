@@ -211,3 +211,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   grid predictions, and their isosurface extractions are skipped. The figures keep the order by output, then by
   iteration. An iteration number without a record, an output index outside the outputs, or a selection without any
   model snapshot raises `ValueError`.
+- Interface change: the figure of `plot_data_scatter_full` holds only the axes of the plotted pairs. Before, the function
+  created the complete square grid of axes and hid the unused ones, so `figure.axes` also held hidden axes. Now a
+  GridSpec defines the grid and only the used cells get an axes, in row-major grid order. The rendered picture is the
+  same pixel for pixel. Reason: the hidden axes were created and laid out but never drawn. With 9 data columns, the
+  default grid creates 36 instead of 64 axes, and creation plus drawing of a 12 x 12 inch figure took 3.3 s instead of
+  3.9 s.

@@ -1113,6 +1113,38 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
     assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
+def test_scatter_matrix_holds_one_axes_per_plotted_pair(
+    skip_lower_triangle: bool, pairs: int
+) -> None:
+    """Three data columns give 3 upper-triangle pairs, or 6 off-diagonal pairs.
+
+    Parameters
+    ----------
+    skip_lower_triangle : bool
+        Case value: ``True`` or ``False``.
+    pairs : int
+        Expected number of plotted column pairs: ``3 * 2 / 2`` or ``3 * 2``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent the scatter matrix from adding empty axes to its figure or from
+    losing a plotted pair.
+    """
+    figure = plot_data_scatter_full(
+        np.array([[0.0, 1.0], [1.0, 0.0]]),
+        np.array([2.0, 3.0]),
+        skip_lower_triangle=skip_lower_triangle,
+    )
+    assert len(figure.axes) == pairs
+    assert all(axis.has_data() for axis in figure.axes)
+
+
 def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     """Scatter, held-out prediction, and section plots all reproduce y = 2x + 3.
 
