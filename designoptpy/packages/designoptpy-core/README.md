@@ -358,6 +358,8 @@ Linear-programming (LP) membership also supports segments, planes, and single-po
 It tests whether nonnegative weights that sum to one can express each query as a convex combination.
 LP membership scores are `-1` for feasible, `1` for infeasible, and `NaN` for another solver status.
 A false membership label with `NaN` is inconclusive. It does not prove that the query is outside the hull.
+With `hull_vertices_only=True`, each program uses only the hull vertices of full-dimensional generators, which describe the same convex set with fewer columns.
+This option is off by default: it is faster, but a query within the solver tolerance of the boundary can change its label or its inconclusive status.
 
 ### Distances, boundary searches, and growth
 

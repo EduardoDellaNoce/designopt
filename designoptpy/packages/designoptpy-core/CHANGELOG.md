@@ -83,3 +83,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Now they load no SciPy module, and the import falls from about 0.87 s to 0.20 s on the development machine
   (`python -X importtime`). Tradeoff: an import error of SciPy now appears at the first call of a function that needs it.
   Results do not change.
+- New option `hull_vertices_only` (default `False`) of `is_in_convex_hull_linear_programming` and
+  `ConvexPolytope.classify_linear_programming`. With it, each feasibility program uses only the vertices of the convex hull
+  of the generators instead of every generator. The vertices describe the same convex set with fewer columns: 200 queries
+  against 2000 generators in five dimensions take about 0.57 s instead of 2.0 s on the development machine. Tradeoff: the
+  solver works on another program, so a query within the feasibility tolerance of the boundary can change its label, and an
+  inconclusive status (NaN score) can appear or disappear. The free function then needs generators that span their ambient
+  dimension, and it raises the `ValueError` of `convex_hull` otherwise. The default keeps every generator and its results.
