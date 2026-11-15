@@ -8,8 +8,8 @@ from typing import cast
 import numpy as np
 from numpy.typing import NDArray
 
-from designoptrs import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
-from designoptrs.contracts import CompensationDiagnostics, CompensationOptions, FastForwardDiagnostics, MultiFidelityDiagnostics, TrimOptions, TrimResult
+from designoptrs import DesignBox, DesignEvaluation, NativeEvaluator, box_sso_defaults, component_phase_iterations, component_sso_defaults, optimize_box, prediction_range_from_training, trim_box
+from designoptrs.contracts import BoxSsoOptions, CompensationDiagnostics, CompensationOptions, ComponentSsoOptions, FastForwardDiagnostics, MultiFidelityDiagnostics, PerformanceScorerCallbacks, TrimOptions, TrimResult
 
 FloatArray = NDArray[np.float64]
 BooleanArray = NDArray[np.bool_]
@@ -96,6 +96,42 @@ class NativeEvaluatorBehavior(unittest.TestCase):
         components = component_sso_defaults()
         self.assertEqual(components["trimming"]["passes"], "reduced")
         self.assertEqual(components["trimming"]["order"], "score-ascending-then-descending")
+
+    def test_box_and_component_runs_reject_physical_scoring_keys(self) -> None:
+        """Protect the PSF-02 follow-up: box and component runs keep no physical score.
+
+        The physical scoring policy, the physical weights, and the physical scorers would change no output,
+        so they are not options. Each such key raises ValueError before any model call, without an alias,
+        and the default records do not list it.
+        """
+        calls: list[int] = []
+
+        def counted_model(samples: FloatArray) -> DesignEvaluation:
+            """Record the batch size and return satisfied deficits."""
+            calls.append(len(samples))
+            return negative_model(samples)
+
+        def zero_score(deficits: FloatArray, weights: FloatArray) -> FloatArray:
+            """Return one zero rank per deficit row."""
+            del weights
+            return np.zeros(len(deficits))
+
+        bounds = DesignBox([0.0], [1.0])
+        run: BoxSsoOptions = {"number_samples": 2, "maximum_iterations": 1}
+        for key, value in (("physical_scoring", {"good": "worst-case"}), ("physical_weights", 1.0)):
+            with self.subTest(option=key):
+                self.assertNotIn(key, box_sso_defaults())
+                self.assertNotIn(key, component_sso_defaults())
+                with self.assertRaises(ValueError):
+                    optimize_box(counted_model, bounds, bounds, options=cast(BoxSsoOptions, {**run, key: value}))
+                with self.assertRaises(ValueError):
+                    component_phase_iterations(options=cast(ComponentSsoOptions, {key: value}))
+        for key in ("physical_good", "physical_bad"):
+            with self.subTest(scorer=key):
+                with self.assertRaises(ValueError):
+                    optimize_box(counted_model, bounds, bounds, options=run,
+                                 scorers=cast(PerformanceScorerCallbacks, {key: zero_score}))
+        self.assertEqual(calls, [])
 
     def test_compensation_retention_keeps_native_infinity_and_unrequested_fields_absent(self) -> None:
         """A valid start needs one model row, and inactive deficits remain negative infinity."""

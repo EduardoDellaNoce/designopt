@@ -344,7 +344,14 @@ class FamilyExecutionBehavior(unittest.TestCase):
         self.assertEqual(adapter["detail"], "Prepared Solver V1")
 
     def test_generator_closes_when_native_request_budget_stops_work(self) -> None:
-        """An exhausted request budget closes the generator and does not fabricate a verified incumbent."""
+        """An exhausted request budget closes the generator, and the result keeps only the checked start.
+
+        A subproblem search stops two evaluations before its allowance, so the start check always runs
+        (designopt-sso CHANGELOG, commit 32320ee5a). With an allowance of one, the search admits no row,
+        the start check evaluates the box midpoint, and the result keeps that checked start.
+        Regression: an unadmitted optimizer row or an unchecked reported proposal must never become the
+        verified best design, and the generator must be closed.
+        """
         closed: list[bool] = []
 
         def optimizer(request: FamilyOptimizerRequest, seed: int) -> Generator[FloatArray, list[FamilyTrial], FamilyOptimizerReport | None]:
@@ -360,7 +367,13 @@ class FamilyExecutionBehavior(unittest.TestCase):
         result = optimize_product_family(lambda point, sharing: float(point[0] ** 2),
             boxes=[DesignBox([0.0], [1.0])], optimizer=optimizer,
             options={"continuous": {"maximum_evaluations": 1}})
-        self.assertIsNone(result["best"])
+        best = result["best"]
+        assert best is not None
+        # The checked start (the box midpoint), not the unadmitted row 0.6 or the unchecked proposal 0.55.
+        np.testing.assert_array_equal(best["design"], [0.5])
+        self.assertEqual(best["evidence"]["source"], "incumbent")
+        self.assertFalse(best["evidence"]["candidate"]["accepted"])
+        self.assertEqual(best["continuous"]["evaluations"], 1)
         candidates = result["candidates"]
         assert candidates is not None
         self.assertEqual(candidates[0]["termination"], "evaluation-limit")

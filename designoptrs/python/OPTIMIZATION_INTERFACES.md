@@ -869,6 +869,8 @@ The helper is pure Python and changes no native record. The dictionary form stay
 `points` has shape (n, d), and the residual families `inequality` and `equality` have shapes (n, p) and (n, q).
 Scalar candidates give `objective_values` (n,); vector candidates give `objectives` (n, m).
 An unavailable objective becomes NaN (a NaN row for vectors). `objective_available` is the reliable signal.
+`objective_skipped` copies the flag of each candidate. It tells a skipped objective (True, no objective call)
+from an evaluated objective that was rejected (False with `objective_available` False).
 The width m is the length of the first available vector, or zero when no vector is available.
 An empty list, mixed kinds, or candidates with different point, residual, or objective lengths raise `ValueError`.
 
@@ -876,6 +878,7 @@ An empty list, mixed kinds, or candidates with different point, residual, or obj
 class StackedCandidateEvidence(TypedDict):
     points: FloatArray
     objective_available: BoolArray
+    objective_skipped: BoolArray
     inequality: FloatArray
     equality: FloatArray
     domain_feasible: BoolArray

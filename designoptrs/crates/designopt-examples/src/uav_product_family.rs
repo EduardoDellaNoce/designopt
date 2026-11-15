@@ -223,9 +223,10 @@ pub struct UavStudyOptions {
     ///
     /// With sharing, the runs of one component run in order in one library call
     /// (`optimize_product_family_runs`), and a later run reuses each assignment that an earlier run
-    /// solved instead of solving it again. The quadrotor cost and constraints are deterministic and the
-    /// cost searches draw no random numbers, so the GA decisions, the best designs, and the costs stay
-    /// the same. The later runs then do less work and end sooner, so the run times of step 6 no longer
+    /// solved instead of solving it again. The quadrotor cost and constraints are deterministic, and the
+    /// cost search draws no random numbers (`AssignmentCostSearch` declares
+    /// `FamilyContinuousOptimizer::is_repeatable`, which the library call requires), so the GA decisions,
+    /// the best designs, and the costs stay the same. The later runs then do less work and end sooner, so the run times of step 6 no longer
     /// describe independent runs. Keep this off to report the run-time distribution of independent runs.
     /// Sharing needs the runs in order, so it requires one worker.
     pub share_metaheuristic_assignments: bool,
@@ -1307,6 +1308,13 @@ impl FamilyContinuousOptimizer for AssignmentCostSearch {
             ),
             detail: Some(detail),
         })
+    }
+
+    /// Return true: the search is repeatable. Pattern search and SQP draw no random number, and each
+    /// call builds its own observation state, so the same request with the same family answers gives
+    /// the same output. Shared GA runs (`optimize_product_family_runs`) need this declaration.
+    fn is_repeatable(&self) -> bool {
+        true
     }
 }
 

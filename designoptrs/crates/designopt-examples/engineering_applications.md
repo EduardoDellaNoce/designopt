@@ -252,7 +252,9 @@ The study itself makes planar regions.
 Shared GA assignments. `UavStudyOptions::share_metaheuristic_assignments` (`--share-ga-assignments`, default off) runs the
 GA runs of one component in order in one call of `optimize_product_family_runs`. A later run then reuses each assignment
 that an earlier run solved instead of solving it again. The cost and hull constraints are deterministic and the cost
-searches draw no random numbers, so the GA choices, designs, and costs stay those of independent runs. The later runs do
+searches draw no random numbers, so the GA choices, designs, and costs stay those of independent runs. The library call
+admits only such solves: `AssignmentCostSearch` declares `FamilyContinuousOptimizer::is_repeatable`, and the study's
+commonality searches use SQP, which draws nothing. The later runs do
 less work and end sooner, so the step 6 run times no longer describe independent runs; keep the option off to report
 that distribution. Sharing needs the runs in order, so it requires one worker (`--threads 1`).
 

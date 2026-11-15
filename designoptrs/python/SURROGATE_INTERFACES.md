@@ -1779,7 +1779,7 @@ One-sided random and two-ray exploration uses the strict exterior of the supplie
 Two-ray search probes both directions. It can miss narrow or earlier crossings.
 An omitted `ray_count` uses `max(1, floor(default_candidate_count(d) / 85))` limit rays or the same rule with 84 for exploration.
 A default call then predicts about as many rows as one default random pool. Pass a count for another budget.
-Each distinct ray start is predicted once for both directions. `predictor_calls` and `predictor_rows` count that query once.
+Each distinct ray start row (the clamped start coordinates, equal bit for bit) is predicted once for both directions. `predictor_calls` and `predictor_rows` count that query once.
 The shared start query is the first entry of the positive ray history; the negative history starts with its first probe.
 Distance metrics use original design coordinates. Supplied variance and covariance stay fixed.
 Random pool growth uses the observed regional box, clipped to the full design domain.

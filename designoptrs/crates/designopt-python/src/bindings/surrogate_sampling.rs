@@ -666,7 +666,7 @@ fn sample_limit_line_search<'py>(
 
 /// Select up to one novel design using native exploration line search and retain independent diagnostic evidence.
 /// Optional target sides keep native interval/exterior semantics. Collaborators receive copied values; original Python failures propagate.
-/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 85)` rays: about the predicted rows of one default pool.
+/// An omitted `ray_count` uses `max(1, default_candidate_count(d) / 84)` rays: about the predicted rows of one default pool.
 #[pyfunction]
 #[pyo3(signature=(model, bounds, output, ray_count=None, *, lower=None, upper=None, evaluation_ledger=None, allow_repeated_evaluations=false, requested_count=1, options=None, seed=0, start_selector=None, direction_sampler=None))]
 #[allow(

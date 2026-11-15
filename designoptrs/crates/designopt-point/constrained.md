@@ -185,8 +185,10 @@ These probes stay inside the barrier domain.
 Each outer iteration starts its inner solve at the accepted design.
 `PenaltyOptions::reuse_observations` and `AugmentedLagrangianOptions::reuse_observations` default to true.
 A one-row inner request at the accepted design then reuses the accepted observation, without a model call.
+This holds for the native inner solvers and for a custom inner optimizer.
 The inner merit boundary still counts that row, so inner results do not change.
 After the inner solve, an endpoint equal to the accepted design, the latest observation, or the lowest-merit inner row reuses that observation.
+A custom inner optimizer has no tracked lowest-merit row, so its endpoint is matched against the accepted design and the latest observation.
 This saves up to two objective and two residual rows per outer iteration.
 The reuse assumes a deterministic model. A caller with a model that can change between calls sets the option to false.
 

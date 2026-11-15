@@ -265,10 +265,10 @@ Mapped evaluator instances are thread-affine. Use each instance on its creating 
 The defaults retain geometric-margin and Euclidean-violation rankings.
 `worst-case` multiplies positive deficits by their weights and divides nonpositive margins by their weights.
 Feasibility labels always come from deficit signs.
-Box options expose separate `performance_scoring`, `physical_scoring`, and corresponding ranking weights.
+Box and component options expose `performance_scoring` and `performance_weights` for the performance ranking.
 A box or component run labels physical rows by deficit signs only and keeps no physical score.
-There, `physical_scoring`, `physical_weights`, and the `physical_good` and `physical_bad` scorers change no output.
-Compensation evaluators still rank physical rows with them.
+Their options therefore take no physical scoring policy or weights, and the box `scorers` take only `performance_good` and `performance_bad`.
+Any other key raises `ValueError`. Compensation evaluators rank physical rows and keep the physical keys.
 
 `sample_latin_hypercube` uses every equal-width interval once in each free coordinate.
 It permutes intervals independently and applies uniform jitter. It performs no maximin refinement.

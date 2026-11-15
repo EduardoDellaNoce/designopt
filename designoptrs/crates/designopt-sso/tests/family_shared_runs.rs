@@ -3,11 +3,11 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, Result};
+use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_regions::{BoundingBoxRegion, CandidateRegion};
 use designopt_sso::family::*;
 use ndarray::{ArrayView1, array};
-use rand::SeedableRng;
+use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 /// Return genetic family options whose solves draw no random numbers (coordinate polls only).
@@ -121,5 +121,92 @@ fn shared_runs_keep_independent_results_and_solve_fewer_assignments()
         shared[1].diagnostics.assignment_evaluations + 2
             <= independent[1].diagnostics.assignment_evaluations
     );
+    Ok(())
+}
+
+/// Custom solver that proposes its start and declares itself repeatable or not.
+struct StartProposal {
+    repeatable: bool,
+}
+
+impl FamilyContinuousOptimizer for StartProposal {
+    /// Observe the start once and propose it. The solver draws nothing.
+    fn optimize(
+        &mut self,
+        request: ContinuousOptimizerRequest<'_>,
+        _rng: &mut dyn RngCore,
+        evaluate: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<Option<FamilyTrial>>,
+    ) -> Result<ContinuousOptimizerOutput> {
+        let start = request.initial_designs[0].clone();
+        evaluate(start.view())?;
+        Ok(ContinuousOptimizerOutput {
+            proposal: Some(start),
+            ..Default::default()
+        })
+    }
+
+    /// Return the declaration that the test selects.
+    fn is_repeatable(&self) -> bool {
+        self.repeatable
+    }
+}
+
+/// Protects the condition of shared runs: every solve must draw no random number and repeat its answer.
+/// Regression: shared runs that accept differential evolution, a differential-evolution group score
+/// search, or a custom optimizer without the `is_repeatable` declaration. A reused answer of such a solve
+/// skips its draws or depends on its entry position, so the GA decisions of later runs could change.
+#[test]
+fn shared_runs_reject_solves_that_draw_random_numbers()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    let mut regions = Vec::new();
+    for [lower, upper] in [[0.0, 1.0], [0.5, 1.5]] {
+        regions.push(BoundingBoxRegion::new(DesignBox::new(
+            array![lower],
+            array![upper],
+        )?)?);
+    }
+    let queries: Vec<&dyn CandidateRegion> = regions
+        .iter()
+        .map(|region| region as &dyn CandidateRegion)
+        .collect();
+    let run = |options: &FamilyOptimizationOptions, execution: &mut FamilyExecution<'_>| {
+        let mut generators = vec![ChaCha8Rng::seed_from_u64(1), ChaCha8Rng::seed_from_u64(2)];
+        optimize_product_family_runs(
+            FamilyGeometry::Components { regions: &queries },
+            options,
+            &mut generators,
+            family_cost,
+            None,
+            None,
+            execution,
+            None,
+        )
+    };
+    let rejected = |outcome: Result<Vec<FamilyOptimizationResult>>| matches!(outcome, Err(DesignOptError::InvalidInput(message)) if message.contains("repeatable"));
+    let mut drawing_solve = genetic_options();
+    drawing_solve.continuous.method = ContinuousSearchMethod::DifferentialEvolution;
+    assert!(rejected(run(
+        &drawing_solve,
+        &mut FamilyExecution::default()
+    )));
+    let mut drawing_groups = genetic_options();
+    drawing_groups.common_design.search.method = ContinuousSearchMethod::DifferentialEvolution;
+    assert!(rejected(run(
+        &drawing_groups,
+        &mut FamilyExecution::default()
+    )));
+    let mut undeclared = StartProposal { repeatable: false };
+    let mut execution = FamilyExecution {
+        optimizer: Some(&mut undeclared),
+        ..Default::default()
+    };
+    assert!(rejected(run(&genetic_options(), &mut execution)));
+    // The declaration admits the same custom solver.
+    let mut declared = StartProposal { repeatable: true };
+    let mut execution = FamilyExecution {
+        optimizer: Some(&mut declared),
+        ..Default::default()
+    };
+    assert_eq!(run(&genetic_options(), &mut execution)?.len(), 2);
     Ok(())
 }

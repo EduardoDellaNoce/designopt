@@ -31,13 +31,15 @@ class DeficitScoringOptions(TypedDict, total=False):
     bad: Literal['euclidean-norm', 'worst-case']
 
 class BoxSsoOptions(TypedDict, total=False):
-    """Override native sampled box controls. Omitted fields keep native defaults."""
+    """Override native sampled box controls. Omitted fields keep native defaults.
+
+    Only performance rows get a ranking score. Physical rows get only labels from their deficit
+    signs, so there are no physical scoring keys, and an unknown key raises ValueError.
+    """
     requirement_space: Literal['Omega0', 'Omega1', 'Omega2', 'Omega3']
     number_samples: int
     performance_scoring: DeficitScoringOptions
-    physical_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
-    physical_weights: ArrayLike | None
     exploration_samples: list[int]
     consolidation_samples: list[int]
     maximum_iterations: int | None
@@ -1818,9 +1820,11 @@ class StackedCandidateEvidence(TypedDict):
 
     points has shape (n, d). inequality (n, p) and equality (n, q) hold the original residuals.
     objective_available is the reliable signal of an available objective; the objective arrays hold NaN otherwise.
+    objective_skipped is True where the search did not call the objective, and False where it was called.
     """
     points: FloatArray
     objective_available: BoolArray
+    objective_skipped: BoolArray
     inequality: FloatArray
     equality: FloatArray
     domain_feasible: BoolArray
@@ -2458,7 +2462,11 @@ class ComponentTrimmingOptions(TypedDict, total=False):
     workers: int
 
 class ComponentSsoOptions(TypedDict, total=False):
-    """Describe checked native fields for ComponentSsoOptions."""
+    """Describe checked native fields for ComponentSsoOptions.
+
+    Only performance rows get a ranking score. Physical rows get only labels from their deficit
+    signs, so there are no physical scoring keys, and an unknown key raises ValueError.
+    """
     sample_schedule: CountSchedule | None
     exploration_samples: CountSchedule | None
     consolidation_samples: CountSchedule | None
@@ -2511,9 +2519,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_trimming: bool
     save_geometry_change: bool
     performance_scoring: DeficitScoringOptions
-    physical_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
-    physical_weights: ArrayLike | None
 
 class ComponentCutRecord(TypedDict):
     """Describe checked native fields for ComponentCutRecord."""
@@ -2718,11 +2724,20 @@ class BoxOptimizationResult(TypedDict):
     has_useful_retained_evidence: bool
 
 class ScorerCallbacks(TypedDict, total=False):
-    """Describe checked native fields for ScorerCallbacks."""
+    """Rank both deficit groups in compensation scoring. Labels still come from deficit signs."""
     performance_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
     performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
     physical_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
     physical_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
+
+class PerformanceScorerCallbacks(TypedDict, total=False):
+    """Rank the performance rows of a box run. Labels still come from deficit signs.
+
+    A box run keeps no physical score, so there are no physical scorer keys,
+    and any other key raises ValueError.
+    """
+    performance_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
+    performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
 
 class MinkowskiParameters(TypedDict):
     """Describe checked native fields for MinkowskiParameters."""

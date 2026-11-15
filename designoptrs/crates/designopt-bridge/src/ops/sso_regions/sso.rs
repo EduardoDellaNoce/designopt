@@ -71,6 +71,7 @@ fn trim_options(dictionary: Option<&Value>) -> BridgeResult<TrimOptions> {
 }
 
 /// Read sso_options inputs with strict typed values and unchanged native defaults.
+/// A box run keeps no physical score, so the record has no physical scoring keys. An unknown key is an input error.
 pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOptions> {
     let mut options = BoxSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -84,16 +85,8 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<BoxSsoOpti
                 }
                 "number_samples" => options.number_samples = read(value)?,
                 "performance_scoring" => options.performance_scoring = scoring_from_value(value)?,
-                "physical_scoring" => options.physical_scoring = scoring_from_value(value)?,
                 "performance_weights" => {
                     options.performance_weights = if matches!(value, Value::None) {
-                        None
-                    } else {
-                        scalar_vector(value)?
-                    }
-                }
-                "physical_weights" => {
-                    options.physical_weights = if matches!(value, Value::None) {
                         None
                     } else {
                         scalar_vector(value)?
@@ -476,7 +469,7 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .and_then(|value| read::<Vec<Vec<usize>>>(&value))
         .map_err(native_callback)
     };
-    let mut scorers = CallbackSet::parse(args.optional("scorers"), &slot)?;
+    let mut scorers = CallbackSet::parse(args.optional("scorers"), &slot, false)?;
     let mut callbacks = BoxSsoCallbacks {
         progress: progress
             .as_ref()
@@ -492,7 +485,7 @@ fn optimize(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         geometry_change: geometry
             .as_ref()
             .map(|_| &mut geometry_callback as &mut BoxGeometryChange<'_>),
-        scorers: scorers.scorers(),
+        scorers: scorers.performance_scorers(),
         ordering: ordering
             .as_ref()
             .map(|_| &mut order_callback as &mut dyn BoxOrdering),

@@ -439,6 +439,30 @@ fn simplex_pivot_tolerance_keeps_the_unbounded_ray() {
     );
 }
 
+/// Protects against a lost optimum when the pivot tolerance hides a true small blocking entry.
+/// Input is `min -x` with `x, y >= 0`, `2^-40 x + y <= 1`, and `-x + y <= 0`. The optimum is `x = 2^40`, `y = 0`.
+/// The column of `x` is `[2^-40, -1]`, so the pivot floor `1e-11` hides its only blocking row, and the guarded
+/// tableau proposes a ray that the first row refuses. The plain fallback tableau must still reach the optimum.
+#[test]
+fn simplex_pivot_tolerance_keeps_a_true_small_blocking_entry() {
+    let bounds = ProgramBounds::new(Array1::zeros(2), Array1::from_elem(2, f64::INFINITY)).unwrap();
+    let mut program = LinearProgram::new(array![-1.0, 0.0], bounds).unwrap();
+    let small = 2.0_f64.powi(-40);
+    program.constraints = LinearConstraints::new(
+        array![[small, 1.0], [-1.0, 1.0]],
+        array![1.0, 0.0],
+        ndarray::Array2::zeros((0, 2)),
+        array![],
+    )
+    .unwrap();
+    let result = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    assert_eq!(result.status, OptimizationStatus::Optimal, "{result:?}");
+    assert!(result.success);
+    assert_eq!(result.point, array![2.0_f64.powi(40), 0.0]);
+    assert_eq!(result.objective_value, Some(-(2.0_f64.powi(40))));
+    assert_eq!(result.evidence.dual_lower_bound, Some(-(2.0_f64.powi(40))));
+}
+
 /// Protects against a false `NumericalError` from a dual solve that dropped the wrong model row after artificial-basis cleanup.
 /// Input has a third row that is twice the first row. The optimum is `x = [0, 4, 5/3]` with objective -12.
 /// The tableau position of the deleted row does not name the redundant model row, so the solve must keep all model rows.

@@ -12,9 +12,9 @@ use designopt_core::{
 };
 use designopt_sso::{
     BoxIterationRecord, BoxOptimizationResult, BoxSampler, BoxSsoCallbacks, BoxSsoOptions,
-    BoxTrimmer, DesignLabels, GrowthAdaptation, LabelScorers, LeannessPolicy, OptimizationPhase,
-    RandomProvenance, RequirementSpace, TrimOptions, TrimResult, TrimmingOrderMode, TrimmingPasses,
-    optimize_box_with, trim_box,
+    BoxTrimmer, DesignLabels, GrowthAdaptation, LeannessPolicy, OptimizationPhase,
+    PerformanceScorers, RandomProvenance, RequirementSpace, TrimOptions, TrimResult,
+    TrimmingOrderMode, TrimmingPasses, optimize_box_with, trim_box,
 };
 use ndarray::{ArrayView1, ArrayView2};
 use numpy::IntoPyArray;
@@ -104,6 +104,7 @@ fn trim_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<TrimOptions>
 }
 
 /// Read box controls and nested trimming controls, retaining omitted native defaults.
+/// A box run keeps no physical score, so the dictionary has no physical scoring keys. An unknown key raises `ValueError`.
 pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<BoxSsoOptions> {
     let mut options = BoxSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -121,18 +122,8 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Bo
                 "performance_scoring" => {
                     options.performance_scoring = scoring_from_python(value.cast::<PyDict>()?)?
                 }
-                "physical_scoring" => {
-                    options.physical_scoring = scoring_from_python(value.cast::<PyDict>()?)?
-                }
                 "performance_weights" => {
                     options.performance_weights = if value.is_none() {
-                        None
-                    } else {
-                        scalar_or_vector(Some(value.extract::<RealArrayDyn>()?), &name)?
-                    }
-                }
-                "physical_weights" => {
-                    options.physical_weights = if value.is_none() {
                         None
                     } else {
                         scalar_or_vector(Some(value.extract::<RealArrayDyn>()?), &name)?
@@ -270,20 +261,9 @@ pub(super) fn options_to_python<'py>(
         scoring_to_python(py, &options.performance_scoring)?,
     )?;
     item.set_item(
-        "physical_scoring",
-        scoring_to_python(py, &options.physical_scoring)?,
-    )?;
-    item.set_item(
         "performance_weights",
         options
             .performance_weights
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "physical_weights",
-        options
-            .physical_weights
             .as_ref()
             .map(|array| array.to_owned().into_pyarray(py)),
     )?;
@@ -750,6 +730,8 @@ impl BoxTrimmer for PythonTrimmer<'_, '_> {
 /// certify feasibility between samples. A stop reason is not a global optimum.
 /// The geometry_change callback receives copied prior/current boxes and returns finite nonnegative change.
 /// Retain that optional exploration observation with save_geometry_change; no disabled diagnostic is fabricated.
+/// The scorers dictionary takes only performance_good and performance_bad. A box run keeps no physical
+/// score, so any other key raises ValueError.
 #[pyfunction(name = "optimize_box", signature = (evaluator, initial, domain, *, options=None, seed=0, progress=None, measure=None, sampler=None, trimmer=None, growth_adaptation=None, geometry_change=None, scorers=None, ordering=None, leanness_ordering=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -878,8 +860,8 @@ fn py_optimize_box<'py>(
         Ok(value) => Ok(value),
         Err(error) => callback_failure(&errors, error),
     };
-    let (mut performance_good, mut performance_bad, mut physical_good, mut physical_bad) =
-        (None, None, None, None);
+    // A box run keeps no physical score, so only the performance scorer keys exist here.
+    let (mut performance_good, mut performance_bad) = (None, None);
     if let Some(scorers) = scorers {
         for (key, value) in scorers {
             let callback = if value.is_none() {
@@ -893,8 +875,6 @@ fn py_optimize_box<'py>(
             match key.extract::<String>()?.as_str() {
                 "performance_good" => performance_good = callback,
                 "performance_bad" => performance_bad = callback,
-                "physical_good" => physical_good = callback,
-                "physical_bad" => physical_bad = callback,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown scorer callback: {name}"
@@ -926,17 +906,11 @@ fn py_optimize_box<'py>(
         } else {
             None
         },
-        scorers: LabelScorers {
+        scorers: PerformanceScorers {
             performance_good: performance_good
                 .as_mut()
                 .map(|value| value as &mut dyn designopt_core::DeficitScore),
             performance_bad: performance_bad
-                .as_mut()
-                .map(|value| value as &mut dyn designopt_core::DeficitScore),
-            physical_good: physical_good
-                .as_mut()
-                .map(|value| value as &mut dyn designopt_core::DeficitScore),
-            physical_bad: physical_bad
                 .as_mut()
                 .map(|value| value as &mut dyn designopt_core::DeficitScore),
         },

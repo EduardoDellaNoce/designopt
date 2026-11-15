@@ -490,7 +490,9 @@ fn swept_measure(distances: &[f64], width: usize, sorted: &[usize]) -> Option<f6
 /// distances `x` and `y` of the entering row. The bit patterns of positive doubles sort like their
 /// values. In the staircase, `y_i` falls strictly as `x_i` grows, so no row dominates another.
 /// Output: the area of the union with the new box, or `None` when a positive added or removed area
-/// term falls below the normal range.
+/// term falls below the normal range. A removed term is positive when its height difference is
+/// positive. The test reads that difference, because the product of a positive width and a positive
+/// difference can round to zero.
 ///
 /// Behavior: a row with `x_i >= x` and `y_i >= y` dominates the box, and the area does not change.
 /// Otherwise the staircase in decreasing `x_i` reads: the rows with `x_i > x`, whose last height is
@@ -529,14 +531,16 @@ fn enter_staircase(
     // The rows with x_i <= x, in decreasing x_i, have increasing heights.
     for (&other, &top) in staircase.range(..=key).rev() {
         let width = f64::from_bits(other);
-        let term = if top <= y {
+        // The height difference is zero when a removed row had the height y. Only a positive term can be lost.
+        let rise = if top <= y {
             removed.push(other);
-            width * (top - height)
+            top - height
         } else {
-            // Zero when a removed row had the height y. Only a positive term can be lost.
-            width * (y - height)
+            y - height
         };
-        if term > 0.0 && term < f64::MIN_POSITIVE {
+        let term = width * rise;
+        // The positive rise decides, because a positive term below the normal range can round to zero.
+        if rise > 0.0 && term < f64::MIN_POSITIVE {
             return None;
         }
         change -= term;

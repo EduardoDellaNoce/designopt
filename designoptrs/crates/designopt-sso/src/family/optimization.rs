@@ -270,6 +270,20 @@ pub trait FamilyContinuousOptimizer {
         rng: &mut dyn RngCore,
         evaluate: &mut dyn FnMut(ArrayView1<'_, f64>) -> Result<Option<FamilyTrial>>,
     ) -> Result<ContinuousOptimizerOutput>;
+
+    /// Declare whether this optimizer is repeatable. Default false.
+    ///
+    /// A repeatable optimizer draws nothing from `rng`, and it keeps no state between calls that
+    /// changes its output. The same request with the same model answers then gives the same output.
+    /// Return true only when both conditions hold.
+    ///
+    /// `optimize_product_family_runs` admits only a repeatable custom optimizer. It serves a repeated
+    /// assignment from the answer of an earlier run and does not call the optimizer again. For a
+    /// repeatable optimizer, that answer equals a new call. A skipped call of an optimizer that draws
+    /// would also skip its draws, so the later draws of the run would change.
+    fn is_repeatable(&self) -> bool {
+        false
+    }
 }
 
 /// Call-local execution collaborators. No persistent cache or caller revision is accepted.
@@ -1011,7 +1025,21 @@ pub fn optimize_product_family_with_execution<R: Rng>(
 /// `generators`, and an optional `run_started` callback. `run_started` receives the zero-based run index
 /// before each run starts, so a caller can report each run as it occurs.
 /// Output: one family result per run, in run order. A cancelled run ends the call, so the output then
-/// ends with that run. The search must be genetic, and `options.workers` must be one.
+/// ends with that run.
+///
+/// Conditions, checked as input errors before any model work: the search must be genetic,
+/// `options.workers` must be one, and every solve must be repeatable. A repeatable solve draws no random
+/// number and gives the same answer in every run. So:
+/// - the assignment solve uses sequential quadratic programming or coordinate polling
+///   (`options.continuous.method`), or a custom `execution.optimizer` that declares
+///   `FamilyContinuousOptimizer::is_repeatable`;
+/// - with component geometry and `common_design.check_score_optimization`, the score search of each
+///   group follows the same rule with `common_design.search.method` and
+///   `execution.common.common.optimizer`.
+///
+/// Differential evolution and a custom optimizer without the declaration are input errors with both
+/// choices of `options.assignment_streams`. The caller's models (cost, constraints, scores, and finder)
+/// must be deterministic: the same inputs give the same values.
 ///
 /// Each run is the genetic search of `optimize_product_family_with_execution` with its own generator, its
 /// own `evaluation_budget`, its own subset memo, and its own result. The memo of solved assignments is
@@ -1022,13 +1050,23 @@ pub fn optimize_product_family_with_execution<R: Rng>(
 /// requested. The memo lives only during this call, so no caller can pass it with other regions, costs,
 /// or options.
 ///
-/// Theory and tradeoff: a solve of one assignment depends on the geometry, the cost, the constraint, and the
-/// options, which are fixed during the call. A deterministic solve therefore gives the same answer in every
-/// run, and the genetic decisions, the best designs, and the costs are those of independent runs. A solve that
-/// draws random numbers (differential evolution, a custom optimizer that draws, or drawing group searches)
-/// skips its draws on a reused answer. With `AssignmentStreams::Shared`, the later draws of that run then
-/// differ from an independent run. The work records of later runs show fewer solves, more cache hits, fewer
-/// `subset_results`, and a smaller `elapsed_seconds`, so the run times no longer describe independent runs.
+/// Theory: a solve of one assignment depends on the geometry, the models, and the options, which are fixed
+/// during the call. A repeatable solve of deterministic models therefore gives the same design and cost in
+/// every run. The genetic search reads only these costs and its own generator, and a repeatable solve draws
+/// nothing from that generator. A reused answer then changes no draw and no cost, so the genetic decisions,
+/// the best designs, and the costs are those of independent runs. A solve that draws breaks this. With
+/// `AssignmentStreams::Shared`, a reused answer skips the draws of its solve and shifts every later draw of
+/// the run. With `AssignmentStreams::PerAssignment`, the answer depends on the entry position in the run
+/// that solved it. That is why such solves are input errors.
+///
+/// Tradeoff: the work records of later runs show fewer solves, more cache hits, fewer `subset_results`, and
+/// a smaller `elapsed_seconds`, so the run times no longer describe independent runs. A run that reuses
+/// answers also searches fewer subsets, so its subset memo can hold another set of certified-infeasible
+/// subsets than an independent run. A superset of such a subset is pruned as `CertifiedInfeasible` when
+/// the memo holds the subset, and is searched otherwise, which can end as a search miss when no test can
+/// certify it (for example with a hull region). An assignment with an empty group can therefore end as
+/// `SearchMiss` in one form and `CertifiedInfeasible` in the other. Its cost is unavailable in both, so the
+/// genetic decisions do not change, but its entry in `assignment_results` can differ.
 #[allow(
     clippy::too_many_arguments,
     reason = "Geometry, numerical controls, generators, callbacks, execution state, and progress are distinct inputs."
@@ -1057,6 +1095,7 @@ pub fn optimize_product_family_runs<R: Rng>(
             "shared family runs need the genetic assignment search".into(),
         ));
     }
+    validate_repeatable_solves(&geometry, options, execution)?;
     let (variants, width) = geometry.dimensions()?;
     if execution.common.common.constraint.is_some() {
         return Err(DesignOptError::InvalidInput(
@@ -1098,6 +1137,54 @@ pub fn optimize_product_family_runs<R: Rng>(
         }
     }
     Ok(results)
+}
+
+/// Return an input error unless every solve of shared family runs is repeatable.
+///
+/// Inputs: the geometry, the options, and the execution collaborators of `optimize_product_family_runs`.
+/// Output: `Ok(())` when each solver role draws no random number, or an input error that names the role.
+/// A role is repeatable when its custom optimizer declares `FamilyContinuousOptimizer::is_repeatable`, or,
+/// without a custom optimizer, when its native method is not differential evolution. Sequential quadratic
+/// programming and coordinate polling draw nothing. The group score search is a role only with component
+/// geometry and `check_score_optimization`, because box geometry and the other group-search steps draw nothing.
+fn validate_repeatable_solves(
+    geometry: &FamilyGeometry<'_>,
+    options: &FamilyOptimizationOptions,
+    execution: &FamilyExecution<'_>,
+) -> Result<()> {
+    let check = |role: &str,
+                 method: ContinuousSearchMethod,
+                 optimizer: Option<&dyn FamilyContinuousOptimizer>|
+     -> Result<()> {
+        match optimizer {
+            Some(optimizer) if !optimizer.is_repeatable() => {
+                Err(DesignOptError::InvalidInput(format!(
+                    "shared family runs need repeatable solves; the custom optimizer of the {role} does not declare FamilyContinuousOptimizer::is_repeatable"
+                )))
+            }
+            None if method == ContinuousSearchMethod::DifferentialEvolution => {
+                Err(DesignOptError::InvalidInput(format!(
+                    "shared family runs need repeatable solves; differential evolution draws random numbers, so select sequential quadratic programming or coordinate polling for the {role}"
+                )))
+            }
+            _ => Ok(()),
+        }
+    };
+    check(
+        "assignment solve",
+        options.continuous.method,
+        execution.optimizer.as_deref(),
+    )?;
+    if matches!(geometry, FamilyGeometry::Components { .. })
+        && options.common_design.check_score_optimization
+    {
+        check(
+            "group score search",
+            options.common_design.search.method,
+            execution.common.common.optimizer.as_deref(),
+        )?;
+    }
+    Ok(())
 }
 
 /// Run one family search with the stored answers `answers`, and return its result.

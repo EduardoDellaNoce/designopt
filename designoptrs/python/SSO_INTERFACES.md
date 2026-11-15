@@ -275,9 +275,7 @@ class ComponentSsoOptions(TypedDict, total=False):
     retain_regions: bool
     retain_trimming: bool
     performance_scoring: DeficitScoringOptions
-    physical_scoring: DeficitScoringOptions
     performance_weights: ArrayLike | None
-    physical_weights: ArrayLike | None
 
 class ComponentCutRecord(TypedDict):
     component: int
@@ -486,7 +484,7 @@ class NativeEvaluator:
 def compensation_defaults() -> CompensationOptions: ...
 
 # Existing positional arguments and keywords retain their current meaning.
-def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: ScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> BoxOptimizationResult: ...
+def optimize_box(evaluator: Callable[[FloatArray], DesignEvaluation] | NativeEvaluator, initial: DesignBox, domain: DesignBox, *, options: BoxSsoOptions | None = None, seed: int = 0, progress: Callable[[BoxIteration], bool] | None = None, measure: Callable[[DesignBox, float], float] | None = None, sampler: Callable[[DesignBox, int, int], ArrayLike] | None = None, trimmer: Callable[[FloatArray, BooleanArray, list[list[int]], DesignBox, TrimOptions], TrimResult] | None = None, growth_adaptation: Callable[[float, float, int, float], float] | None = None, geometry_change: Callable[[DesignBox, DesignBox], float] | None = None, scorers: PerformanceScorerCallbacks | None = None, ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None, leanness_ordering: Callable[[FloatArray], Sequence[Sequence[int]]] | None = None) -> BoxOptimizationResult: ...
 
 class BoxOptimizationResult(TypedDict):
     initial_design: DesignBox
@@ -566,7 +564,10 @@ Growth callbacks return a multiplier from `(clipped_purity, target, dimension, a
 An unavailable added-volume fraction is nonfinite. Native rate and factor bounds still apply.
 Scorers receive selected deficit rows and expanded weights. They never change native satisfaction labels.
 Good-score rows use NaN for inactive requirements. Infinite rejection rows bypass custom scorers.
-A box run keeps no physical score, so it never calls `physical_good` or `physical_bad`. Compensation evaluators call them.
+A box or component run labels physical rows by deficit signs only and keeps no physical score.
+Its options therefore have no `physical_scoring` or `physical_weights` key, and the box `scorers` dictionary
+(`PerformanceScorerCallbacks`) has no `physical_good` or `physical_bad` key. Such a key raises `ValueError`.
+Compensation evaluators rank physical rows, so their `scorers` dictionary (`ScorerCallbacks`) keeps the physical keys.
 Ordering returns complete local zero-based permutations of selected exclusion rows.
 
 ```python
@@ -575,6 +576,10 @@ class ScorerCallbacks(TypedDict, total=False):
     performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
     physical_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
     physical_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
+
+class PerformanceScorerCallbacks(TypedDict, total=False):
+    performance_good: Callable[[FloatArray, FloatArray], ArrayLike] | None
+    performance_bad: Callable[[FloatArray, FloatArray], ArrayLike] | None
 
 class MinkowskiParameters(TypedDict):
     power: float
@@ -926,7 +931,7 @@ def validate_component_commonality(regions: Sequence[CandidateRegion], patterns:
 def optimize_product_family(cost: Callable[[FloatArray, AssignmentScheme], float], *, boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, assignments: Sequence[AssignmentScheme | Sequence[int]] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, seed: int=0, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> FamilyOptimizationResult:
     ...
 
-def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[FamilyOptimizerOptionT] | None=None, optimizer_options: dict[str, FamilyOptimizerOptionT] | None=None, common_optimizer: FamilyOptimizer | FamilyOptimizerWithOptions[CommonOptimizerOptionT] | None=None, finder: CommonDesignFinder | None=None) -> list[FamilyOptimizationResult]:
+def optimize_product_family_runs(cost: Callable[[FloatArray, AssignmentScheme], float], *, seeds: Sequence[int], boxes: Sequence[DesignBox] | None=None, coordinates: Sequence[int] | None=None, regions: Sequence[CandidateRegion] | None=None, options: FamilyOptimizationOptions[MembershipOptionT, CommonOptimizerOptionT] | None=None, constraint: Callable[[FloatArray], ArrayLike] | FamilyVariantConstraint[ConstraintOptionT] | None=None, constraint_options: dict[str, ConstraintOptionT] | None=None, family_constraint: Callable[[FloatArray, AssignmentScheme], ArrayLike | tuple[ArrayLike, ArrayLike]] | FamilyCompleteConstraint[FamilyConstraintOptionT] | None=None, family_constraint_options: dict[str, FamilyConstraintOptionT] | None=None, cancellation: Callable[[], bool] | None=None, prepared_assignments: Sequence[PreparedFamilyAssignment] | None=None, finder: CommonDesignFinder | None=None) -> list[FamilyOptimizationResult]:
     ...
 
 def run_box_batch(evaluator: Callable[[FloatArray], DesignEvaluation], initial: DesignBox, domain: DesignBox, cases: Sequence[BoxBatchCase], *, seed: int=0, retain_optimization_results: bool=True, case_limits: BatchCaseLimits | None=None) -> list[BoxBatchRun]:
@@ -1398,7 +1403,12 @@ A custom box `measure` receives `None` as its fraction for a lean box without ro
 Genetic assignment defaults to mutation probability `1 / variants`, `crossover_fraction` 0.8, and two children per parent pair.
 `optimize_product_family_runs` runs one genetic search per seed in one call and returns one result per run.
 Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times.
-With deterministic callbacks and solves that draw no random numbers, each run gives the result of an independent call with its seed.
+Every solve must draw no random number, so the call has no `optimizer`, `optimizer_options`, or `common_optimizer` keyword.
+A Python optimizer receives a seed drawn from the native generator on every call, and a reused answer would skip that draw.
+The method `"differential-evolution"` in `continuous` raises `ValueError`.
+With regions and `check_score_optimization`, the group score search follows the same rule:
+`"differential-evolution"` in `common_design["search"]` and a `common_design["score_optimizer"]` raise `ValueError`.
+With deterministic callbacks, each run then gives the genetic decisions, best design, and costs of an independent call with its seed.
 
 ## Parametric truss batch interfaces
 

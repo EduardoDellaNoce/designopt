@@ -3,7 +3,7 @@
 
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_sso::{
-    BoxSsoCallbacks, BoxSsoOptions, LabelScorers, LeannessPolicy, TrimmingOrderMode,
+    BoxSsoCallbacks, BoxSsoOptions, LeannessPolicy, PerformanceScorers, TrimmingOrderMode,
     optimize_box_with, trimming_order_with,
 };
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
@@ -51,10 +51,9 @@ fn mutable_ranking_and_ordering_preserve_deficit_labels_in_the_workflow() -> Res
         &mut ChaCha8Rng::seed_from_u64(3),
         &mut BoxSsoCallbacks {
             sampler: Some(&mut sampler),
-            scorers: LabelScorers {
+            scorers: PerformanceScorers {
                 performance_good: Some(&mut good),
                 performance_bad: Some(&mut bad),
-                ..LabelScorers::default()
             },
             ordering: Some(&mut ordering),
             ..BoxSsoCallbacks::default()
@@ -148,4 +147,21 @@ fn trimming_and_leanness_orders_are_independent() -> Result<()> {
     )?;
     assert_eq!(result.candidate_box, bounds);
     Ok(())
+}
+
+/// Serialized box options reject the removed physical scoring fields.
+/// Regression: a serialized `BoxSsoOptions` that still named `physical_scoring` or `physical_weights`, for example in the
+/// native configuration JSON of an X-Ray workbook, was accepted and the removed field was silently dropped.
+#[test]
+fn serialized_box_options_reject_the_removed_physical_scoring_fields() {
+    let options = serde_json::to_value(designopt_sso::BoxSsoOptions::default()).unwrap();
+    assert!(serde_json::from_value::<designopt_sso::BoxSsoOptions>(options.clone()).is_ok());
+    for key in ["physical_scoring", "physical_weights"] {
+        let mut stale = options.clone();
+        stale
+            .as_object_mut()
+            .unwrap()
+            .insert(key.to_owned(), serde_json::Value::Null);
+        assert!(serde_json::from_value::<designopt_sso::BoxSsoOptions>(stale).is_err());
+    }
 }

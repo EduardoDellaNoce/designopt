@@ -294,10 +294,28 @@ The memo never leaves the call, so no caller can pass it with other regions, cos
 `run_started` receives each run index before the run starts, so progress can print as it occurs.
 A cancelled run ends the call. The search must be genetic, and `workers` must be one.
 
-A deterministic solve gives the same answer in every run, so the genetic decisions, best designs, and costs equal those of independent runs.
-A solve that draws random numbers skips its draws on a reused answer, so with `Shared` streams the later draws of that run differ.
+Every solve must also be repeatable: it draws no random number and gives the same answer in every run.
+The assignment solve must use sequential quadratic programming or coordinate polling, or a custom optimizer
+whose `FamilyContinuousOptimizer::is_repeatable` returns true (default false).
+With component geometry and `check_score_optimization`, the score search of each group follows the same rule
+with `common_design.search.method` and the common-design optimizer.
+Differential evolution and an undeclared custom optimizer are input errors, with both `assignment_streams` choices.
+A repeatable optimizer draws nothing from its generator and keeps no state between calls that changes its output.
+The caller's cost, constraints, scores, and finder must be deterministic.
+
+Theory: with repeatable solves and deterministic models, a reused answer has the design and cost of a new solve.
+The genetic search reads only these costs and its own generator, and a repeatable solve draws nothing from it.
+So the genetic decisions, best designs, and costs equal those of independent runs.
+A drawing solve would break this: with `Shared` streams a reused answer skips its draws and shifts every later
+draw of the run, and with `PerAssignment` streams the answer depends on its entry position in the earlier run.
+
 Later runs report fewer solves, more cache hits, fewer `subset_results`, and a smaller `elapsed_seconds`.
 Their run times therefore do not describe independent runs. Use separate calls to measure the run-time distribution.
+A later run also searches fewer subsets, so its subset memo can prune another set of supersets of
+certified-infeasible subsets than an independent run. An assignment with an empty group can then end as
+`SearchMiss` in one form and `CertifiedInfeasible` in the other, for example with a hull region, which no
+linear program can certify. Its cost is unavailable in both forms, so the genetic decisions do not change,
+but its entry in `assignment_results` can differ.
 
 ## Parallel box-family traversal
 

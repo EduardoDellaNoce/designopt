@@ -286,6 +286,7 @@ pub(super) fn trimming_options(
 }
 
 /// Read ComponentSsoOptions overrides with strict scalar types and unchanged omitted native defaults.
+/// A component run keeps no physical score, so the dictionary has no physical scoring keys. An unknown key raises `ValueError`.
 pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<ComponentSsoOptions> {
     let mut options = ComponentSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -426,10 +427,6 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                     options.performance_scoring =
                         super::sso::scoring_from_python(value.cast::<PyDict>()?)?
                 }
-                "physical_scoring" => {
-                    options.physical_scoring =
-                        super::sso::scoring_from_python(value.cast::<PyDict>()?)?
-                }
                 "performance_weights" => {
                     options.performance_weights = if value.is_none() {
                         None
@@ -437,16 +434,6 @@ pub(super) fn sso_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<Co
                         super::scalar_or_vector(
                             Some(value.extract::<super::RealArrayDyn>()?),
                             "performance_weights",
-                        )?
-                    }
-                }
-                "physical_weights" => {
-                    options.physical_weights = if value.is_none() {
-                        None
-                    } else {
-                        super::scalar_or_vector(
-                            Some(value.extract::<super::RealArrayDyn>()?),
-                            "physical_weights",
                         )?
                     }
                 }

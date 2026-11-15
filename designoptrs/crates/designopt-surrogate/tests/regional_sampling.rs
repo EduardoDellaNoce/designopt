@@ -50,77 +50,81 @@ impl SurrogateModel for CoordinateModel {
     }
 }
 
-/// Protects the actual work counts: two rays from one training start predict that start once for both directions.
+/// Protects the actual work counts: two rays from one start row predict that start once for both directions.
+/// The rays use one training row, or two training rows with equal coordinates (two different start indices).
 /// The shared start query is the first positive history entry, and the traced rows add up to the reported rows.
 #[test]
 fn limit_rays_find_bounded_crossings_and_count_actual_predictor_rows() {
-    let model = CoordinateModel::new(&[0.0, 0.5, 1.0]);
-    let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
-    let ledger = Array2::zeros((0, 1));
-    let request = CandidateRequest {
-        model: &model,
-        bounds: &bounds,
-        evaluation_ledger: ledger.view(),
-        allow_repeated_evaluations: false,
-        requested_count: 1,
-    };
-    let mut first = |_: usize, count: usize, _: &mut dyn RngCore| Ok(vec![0; count]);
-    let mut directions = |count: usize, dimension: usize, _: &mut dyn RngCore| {
-        Ok(Array2::from_elem((count, dimension), 1e308))
-    };
-    let mut callbacks = RaySamplingCallbacks {
-        start_selector: Some(&mut first),
-        direction_sampler: Some(&mut directions),
-    };
-    let options = LineSearchSamplingOptions {
-        maximum_line_search_iterations: 15,
-        retain_rays: true,
-        retain_history: true,
-        retain_candidates: true,
-        ..Default::default()
-    };
-    let result = sample_limit_line_search(
-        &request,
-        &SamplingTarget {
-            output: 0,
-            lower: Some(0.25),
-            upper: Some(0.75),
-        },
-        2,
-        &options,
-        Some(&mut callbacks),
-        &mut ChaCha8Rng::seed_from_u64(7),
-    )
-    .unwrap();
-    let x = result.selection.designs[[0, 0]];
-    assert!((x - 0.25).abs().min((x - 0.75).abs()) < 1e-4);
-    assert!((0.25..=0.75).contains(&x));
-    assert_eq!(result.diagnostics.predictor_calls, model.calls.get());
-    assert_eq!(result.diagnostics.predictor_rows, model.rows.get());
-    let rays = result.diagnostics.rays.unwrap();
-    let positive = rays.positive.history.unwrap();
-    let negative = rays.negative.history.unwrap();
-    assert_eq!(positive[0].phase, SamplingRayPhase::Initial);
-    assert_eq!(positive[0].ray_indices, vec![0]);
-    assert!(
-        positive[1..]
+    // The second and the fourth training rows are the two in-target starts. Both lie at 0.5.
+    for start_indices in [vec![0, 0], vec![0, 1]] {
+        let model = CoordinateModel::new(&[0.0, 0.5, 1.0, 0.5]);
+        let bounds = DesignBox::new(array![0.0], array![1.0]).unwrap();
+        let ledger = Array2::zeros((0, 1));
+        let request = CandidateRequest {
+            model: &model,
+            bounds: &bounds,
+            evaluation_ledger: ledger.view(),
+            allow_repeated_evaluations: false,
+            requested_count: 1,
+        };
+        let mut first = |_: usize, _: usize, _: &mut dyn RngCore| Ok(start_indices.clone());
+        let mut directions = |count: usize, dimension: usize, _: &mut dyn RngCore| {
+            Ok(Array2::from_elem((count, dimension), 1e308))
+        };
+        let mut callbacks = RaySamplingCallbacks {
+            start_selector: Some(&mut first),
+            direction_sampler: Some(&mut directions),
+        };
+        let options = LineSearchSamplingOptions {
+            maximum_line_search_iterations: 15,
+            retain_rays: true,
+            retain_history: true,
+            retain_candidates: true,
+            ..Default::default()
+        };
+        let result = sample_limit_line_search(
+            &request,
+            &SamplingTarget {
+                output: 0,
+                lower: Some(0.25),
+                upper: Some(0.75),
+            },
+            2,
+            &options,
+            Some(&mut callbacks),
+            &mut ChaCha8Rng::seed_from_u64(7),
+        )
+        .unwrap();
+        let x = result.selection.designs[[0, 0]];
+        assert!((x - 0.25).abs().min((x - 0.75).abs()) < 1e-4);
+        assert!((0.25..=0.75).contains(&x));
+        assert_eq!(result.diagnostics.predictor_calls, model.calls.get());
+        assert_eq!(result.diagnostics.predictor_rows, model.rows.get());
+        let rays = result.diagnostics.rays.unwrap();
+        let positive = rays.positive.history.unwrap();
+        let negative = rays.negative.history.unwrap();
+        assert_eq!(positive[0].phase, SamplingRayPhase::Initial);
+        assert_eq!(positive[0].ray_indices, vec![0], "{start_indices:?}");
+        assert!(
+            positive[1..]
+                .iter()
+                .chain(negative.iter())
+                .all(|item| item.phase != SamplingRayPhase::Initial)
+        );
+        assert_eq!(rays.negative.initial_membership.len(), 2);
+        let traced_rows: usize = positive
             .iter()
             .chain(negative.iter())
-            .all(|item| item.phase != SamplingRayPhase::Initial)
-    );
-    assert_eq!(rays.negative.initial_membership.len(), 2);
-    let traced_rows: usize = positive
-        .iter()
-        .chain(negative.iter())
-        .map(|item| item.designs.nrows())
-        .sum();
-    assert_eq!(
-        result.diagnostics.predictor_rows,
-        traced_rows + result.diagnostics.novel_candidates
-    );
-    assert!(result.selection.acquisition.is_none());
-    assert!(result.selection.used_region_fallback.is_none());
-    assert!(result.is_in_requested_region.is_none());
+            .map(|item| item.designs.nrows())
+            .sum();
+        assert_eq!(
+            result.diagnostics.predictor_rows,
+            traced_rows + result.diagnostics.novel_candidates
+        );
+        assert!(result.selection.acquisition.is_none());
+        assert!(result.selection.used_region_fallback.is_none());
+        assert!(result.is_in_requested_region.is_none());
+    }
 }
 
 /// Protects the decided default ray counts: an omitted count requests `default_ray_count` rays from the start

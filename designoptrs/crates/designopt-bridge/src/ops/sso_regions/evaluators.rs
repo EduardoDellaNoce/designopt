@@ -421,7 +421,7 @@ impl CompensationDistance for HostDistanceBatch {
             .map_err(native_callback)
     }
 }
-/// Independent optional ranking and distance callbacks for a native compensation evaluator.
+/// Independent optional ranking and distance callbacks for a native compensation evaluator or a box run.
 #[derive(Default)]
 pub(super) struct CallbackSet {
     performance_good: Option<HostScore>,
@@ -433,7 +433,16 @@ pub(super) struct CallbackSet {
 }
 impl CallbackSet {
     /// Parse independent scorer keys and preserve None for omitted hooks.
-    pub(super) fn parse(value: Option<&Value>, slot: &LatchSlot) -> BridgeResult<Self> {
+    ///
+    /// Inputs: the optional `scorers` record, the latch slot of the call, and `physical`, which admits the
+    /// `physical_good` and `physical_bad` keys. Output: the parsed set, or an input error for an unknown key.
+    /// Compensation scoring ranks physical rows, so it passes true. A box run keeps no physical score,
+    /// so it passes false, and a physical key is then an unknown key.
+    pub(super) fn parse(
+        value: Option<&Value>,
+        slot: &LatchSlot,
+        physical: bool,
+    ) -> BridgeResult<Self> {
         let mut output = Self::default();
         if let Some(value) = value {
             for (key, value) in value.as_record()? {
@@ -448,8 +457,8 @@ impl CallbackSet {
                 match key.as_str() {
                     "performance_good" => output.performance_good = callback,
                     "performance_bad" => output.performance_bad = callback,
-                    "physical_good" => output.physical_good = callback,
-                    "physical_bad" => output.physical_bad = callback,
+                    "physical_good" if physical => output.physical_good = callback,
+                    "physical_bad" if physical => output.physical_bad = callback,
                     name => {
                         return Err(BridgeError::invalid(format!(
                             "unknown scorer callback: {name}"
@@ -460,23 +469,15 @@ impl CallbackSet {
         }
         Ok(output)
     }
-    /// Borrow native score trait objects without callback thread-safety bounds.
-    pub(super) fn scorers(&mut self) -> designopt_sso::LabelScorers<'_> {
-        designopt_sso::LabelScorers {
+    /// Borrow the performance score trait objects of a box run without callback thread-safety bounds.
+    pub(super) fn performance_scorers(&mut self) -> designopt_sso::PerformanceScorers<'_> {
+        designopt_sso::PerformanceScorers {
             performance_good: self
                 .performance_good
                 .as_mut()
                 .map(|v| v as &mut dyn DeficitScore),
             performance_bad: self
                 .performance_bad
-                .as_mut()
-                .map(|v| v as &mut dyn DeficitScore),
-            physical_good: self
-                .physical_good
-                .as_mut()
-                .map(|v| v as &mut dyn DeficitScore),
-            physical_bad: self
-                .physical_bad
                 .as_mut()
                 .map(|v| v as &mut dyn DeficitScore),
         }
@@ -785,7 +786,7 @@ fn compensation(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let options = compensation_options(args.optional("options"))?;
     let slot = LatchSlot::default();
     slot.activate(context);
-    let mut callbacks = CallbackSet::parse(args.optional("scorers"), &slot)?;
+    let mut callbacks = CallbackSet::parse(args.optional("scorers"), &slot, true)?;
     // The pair form receives two A vectors. The batch form receives one query and a candidate matrix.
     callbacks.distance = match (args.optional("distance"), args.optional("distance_batch")) {
         (Some(_), Some(_)) => {

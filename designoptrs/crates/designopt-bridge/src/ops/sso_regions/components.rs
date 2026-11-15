@@ -183,6 +183,7 @@ pub(super) fn trimming_options(
 }
 
 /// Read sso_options inputs with strict typed values and unchanged native defaults.
+/// A component run keeps no physical score, so the record has no physical scoring keys. An unknown key is an input error.
 pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentSsoOptions> {
     let mut options = ComponentSsoOptions::default();
     if let Some(dictionary) = dictionary {
@@ -312,18 +313,8 @@ pub(super) fn sso_options(dictionary: Option<&Value>) -> BridgeResult<ComponentS
                 "performance_scoring" => {
                     options.performance_scoring = super::sso::scoring_from_value(value)?
                 }
-                "physical_scoring" => {
-                    options.physical_scoring = super::sso::scoring_from_value(value)?
-                }
                 "performance_weights" => {
                     options.performance_weights = if matches!(value, Value::None) {
-                        None
-                    } else {
-                        scalar_vector(value)?
-                    }
-                }
-                "physical_weights" => {
-                    options.physical_weights = if matches!(value, Value::None) {
                         None
                     } else {
                         scalar_vector(value)?

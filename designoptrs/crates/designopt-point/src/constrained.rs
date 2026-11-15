@@ -1247,10 +1247,12 @@ pub struct PenaltyOptions {
     /// residuals are known. The inner endpoint is often a design that the inner solve evaluated.
     /// With this option, a one-row inner request at the accepted design, and an inner endpoint
     /// equal to the accepted design, the latest observation, or the lowest-merit inner row, reuse
-    /// the stored values. This saves up to two objective and two residual rows per outer
-    /// iteration. The inner merit rows still count the answered request, so the inner results do
-    /// not change. Tradeoff: the reuse assumes a deterministic model. A caller with a model that
-    /// can return other values at the same design turns it off, so every observation is fresh.
+    /// the stored values. A custom inner optimizer gets the same answered request; its endpoint is
+    /// matched against the accepted design and the latest observation. This saves up to two
+    /// objective and two residual rows per outer iteration. The inner merit rows still count the
+    /// answered request, so the inner results do not change. Tradeoff: the reuse assumes a
+    /// deterministic model. A caller with a model that can return other values at the same design
+    /// turns it off, so every observation is fresh.
     pub reuse_observations: bool,
 }
 
@@ -1743,12 +1745,17 @@ enum Merit<'a> {
 enum ScalarContext<'a> {
     Objective,
     Lagrangian(&'a Array1<f64>, &'a Array1<f64>),
-    Transformed(&'a Merit<'a>),
+    /// The merit of a custom inner solve, and the accepted observation that answers a one-row request at its
+    /// design when observation reuse is on.
+    Transformed(&'a Merit<'a>, Option<&'a ModelPoint>),
 }
 
 /// Supply bounded, counted scalar probes and return None after any blocked budget probe.
 /// Original and Lagrangian contexts retain an explicitly selected rejection; solver merit contexts stay finite.
 /// The provider result is returned only when its actual probes respect the shared physical row budget.
+/// A transformed context with an accepted observation answers a one-row request at that design, bit for bit, from
+/// the observation, without a model call. The merit boundary still counts the row, and no physical row is charged.
+/// The answered observation becomes the latest observation, as a fresh evaluation would.
 fn scalar_callback<T>(
     calls: &mut ModelCalls<'_, '_>,
     bounds: &PointBounds,
@@ -1780,7 +1787,7 @@ fn scalar_callback<T>(
                             lagrangian(value.objective, &value.residuals, inequality, equality)
                                 .unwrap_or(f64::INFINITY)
                         }
-                        ScalarContext::Transformed(merit) => {
+                        ScalarContext::Transformed(merit, _) => {
                             let (scalar, clipped) =
                                 finite_merit(merit.raw_value(value.objective, &value.residuals)?);
                             calls.clips += usize::from(clipped);
@@ -1800,11 +1807,22 @@ fn scalar_callback<T>(
             for point in points.rows() {
                 validate_point(point, bounds)?;
             }
+            let ScalarContext::Transformed(merit, accepted) = &context else {
+                unreachable!()
+            };
+            // A deterministic model returns the accepted observation again at the accepted design.
+            if let Some(accepted) = accepted
+                && points.nrows() == 1
+                && same_design(points.row(0), accepted.point.view())
+            {
+                let (scalar, clipped) =
+                    finite_merit(merit.raw_value(accepted.objective, &accepted.residuals)?);
+                calls.clips += usize::from(clipped);
+                calls.latest = Some((*accepted).clone());
+                return Ok(Some(Array1::from_elem(1, scalar)));
+            }
             let Some(values) = calls.evaluate_batch(points)? else {
                 return Ok(None);
-            };
-            let ScalarContext::Transformed(merit) = &context else {
-                unreachable!()
             };
             let mut scalars = Array1::zeros(values.len());
             for (index, (objective, residuals)) in values.iter().enumerate() {
@@ -1981,12 +1999,13 @@ fn same_design(first: ArrayView1<'_, f64>, second: ArrayView1<'_, f64>) -> bool 
 /// analytic merit gradient. The output pairs the inner result with the stored observation of its
 /// endpoint, when `reuse` is true and the endpoint equals a stored design.
 ///
-/// With `reuse` (observation reuse), a one-row request of a native inner solver at the accepted
-/// design is answered from `accepted`, without a model call. The inner merit boundary still counts
-/// that row, so the inner result does not change. The endpoint is then matched, bit for bit,
-/// against the accepted design, the latest observation, and the lowest-merit inner row. A custom
-/// inner optimizer gets no answered request, and its endpoint is matched against the accepted
-/// design and the latest observation. The reuse assumes a deterministic model.
+/// With `reuse` (observation reuse), a one-row request of the inner solver at the accepted design
+/// is answered from `accepted`, without a model call, for a native and for a custom inner
+/// optimizer. The inner merit boundary still counts that row, so the inner result does not change,
+/// and no physical row is charged. The endpoint of a native inner solver is then matched, bit for
+/// bit, against the accepted design, the latest observation, and the lowest-merit inner row. The
+/// endpoint of a custom inner optimizer is matched against the accepted design and the latest
+/// observation. The reuse assumes a deterministic model.
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep the accepted observation, the merit, the stencil, and the reuse choice explicit at each inner solve."
@@ -2048,10 +2067,10 @@ fn inner_solve(
     if let Some(provider) = callbacks.inner_optimizer.as_deref_mut() {
         // This allowance is physical rows, not a guessed number of merit evaluations.
         let allowance = calls.ledger.remaining();
-        let Some(result) =
-            scalar_callback(calls, bounds, ScalarContext::Transformed(merit), |scalar| {
-                provider.minimize(scalar, point.view(), bounds, allowance)
-            })?
+        let context = ScalarContext::Transformed(merit, reuse.then_some(accepted));
+        let Some(result) = scalar_callback(calls, bounds, context, |scalar| {
+            provider.minimize(scalar, point.view(), bounds, allowance)
+        })?
         else {
             return Ok(None);
         };

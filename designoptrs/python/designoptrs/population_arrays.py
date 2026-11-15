@@ -10,7 +10,9 @@ inspect one design at a time. Work over a whole population, such as a mask of fe
 or the mean violation, needs the same field of every candidate side by side. This layout is
 called the stacked form, or structure of arrays. NumPy then works on each field in one call.
 An unavailable objective has no number. The stacked form stores NaN in its place and keeps
-the Boolean mask `objective_available`, which is the reliable signal.
+the Boolean mask `objective_available`, which is the reliable signal. The Boolean mask
+`objective_skipped` tells why a value is missing: True when the search did not call the
+objective, False when the objective was called and its value was rejected.
 """
 
 from __future__ import annotations
@@ -70,8 +72,11 @@ def stack_population_candidates(
 
     Output: a record with n = len(candidates) rows or entries, in list order:
     `points` (n, d); `inequality` (n, p) and `equality` (n, q) from the residuals;
-    the Boolean vectors `domain_feasible`, `physically_feasible`, and `objective_available`;
-    and the real vectors `raw_violation` and `violation`.
+    the Boolean vectors `domain_feasible`, `physically_feasible`, `objective_available`,
+    and `objective_skipped`; and the real vectors `raw_violation` and `violation`.
+    `objective_skipped` copies the flag of each candidate: True when the search did not call
+    the objective (`infeasible_objective="skip"`), so an unavailable objective with False
+    was evaluated and rejected.
     Scalar candidates add `objective_values` (n,) with NaN where no objective is available.
     Vector candidates add `objectives` (n, m) with a NaN row where no vector is available.
     The width m is the length of the first available vector, or zero when no vector is available.
@@ -107,6 +112,7 @@ def stack_population_candidates(
             points=points,
             objective_values=np.array([np.nan if value is None else value for value in scalars], dtype=np.float64),
             objective_available=np.array([value is not None for value in scalars], dtype=np.bool_),
+            objective_skipped=np.array([candidate["objective_skipped"] for candidate in scalar], dtype=np.bool_),
             inequality=inequality,
             equality=equality,
             domain_feasible=domain_feasible,
@@ -134,6 +140,7 @@ def stack_population_candidates(
         points=points,
         objectives=objectives,
         objective_available=np.array([row is not None for row in available], dtype=np.bool_),
+        objective_skipped=np.array([candidate["objective_skipped"] for candidate in pareto], dtype=np.bool_),
         inequality=inequality,
         equality=equality,
         domain_feasible=domain_feasible,

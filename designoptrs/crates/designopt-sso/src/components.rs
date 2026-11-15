@@ -10,8 +10,8 @@
 
 use crate::models::{GrowthRateUpdate, SsoTerminationReason, TerminationFacts, TrimmingTimings};
 use crate::{
-    BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LabelScorers,
-    LeannessPolicy, OptimizationPhase, RandomProvenance, RequirementSpace, TrimmingOrderMode,
+    BoxGrowthAdaptation, BoxOrdering, BoxSampler, DesignLabels, GrowthAdaptation, LeannessPolicy,
+    OptimizationPhase, PerformanceScorers, RandomProvenance, RequirementSpace, TrimmingOrderMode,
     TrimmingPasses, growth_rate_multiplier, label_evaluation_with_callbacks, trimming_order_with,
 };
 use designopt_core::parallel::{WorkerCount, map_ordered};
@@ -1704,15 +1704,11 @@ pub struct ComponentSsoOptions {
     /// Performance/physical-feasibility label combination. Default Omega2.
     pub requirement_space: RequirementSpace,
     /// Built-in ranking policy for performance deficits. Labels still use the original deficit signs.
+    /// A physical row gets only its physical-feasibility label from its deficit signs and no score,
+    /// so the options hold no physical policy and no physical weights.
     pub performance_scoring: DeficitScoringPolicy,
-    /// Built-in ranking policy for physical deficits. The run labels physical rows by deficit signs only
-    /// and keeps no physical score, so this policy changes no output of the run.
-    pub physical_scoring: DeficitScoringPolicy,
     /// Optional finite positive performance weights, expanded against the evaluator requirement columns.
     pub performance_weights: Option<Array1<f64>>,
-    /// Optional finite positive physical weights. `validate` checks them, but the run keeps no physical
-    /// score, so they change no output of the run.
-    pub physical_weights: Option<Array1<f64>>,
     /// Positive full-design samples per iteration. Default 100.
     pub number_samples: usize,
     /// Optional total iteration allowance. None resolves to 40 when a phase limit is missing.
@@ -1790,9 +1786,7 @@ impl Default for ComponentSsoOptions {
             retain_trimming_samples: false,
             requirement_space: RequirementSpace::Omega2,
             performance_scoring: DeficitScoringPolicy::default(),
-            physical_scoring: DeficitScoringPolicy::default(),
             performance_weights: None,
-            physical_weights: None,
             number_samples: 100,
             maximum_iterations: None,
             maximum_exploration_iterations: None,
@@ -1881,12 +1875,12 @@ impl ComponentSsoOptions {
         Ok((minimum, maximum))
     }
 
-    /// Validate positive sample/batch sizes, finite ordered growth bounds, and purity fractions.
+    /// Validate finite positive performance weights, positive sample/batch sizes, finite ordered growth
+    /// bounds, and purity fractions.
     pub fn validate(&self) -> Result<()> {
         if self
             .performance_weights
             .iter()
-            .chain(self.physical_weights.iter())
             .flat_map(|values| values.iter())
             .any(|value| !value.is_finite() || *value <= 0.0)
         {
@@ -2327,8 +2321,9 @@ pub struct ComponentSsoCallbacks<'a> {
     pub shape_sampler: Option<&'a mut dyn ComponentShapeSampler>,
     /// Replace the source growth multiplier. The configured purity, multiplier, and growth bounds still apply.
     pub growth_adaptation: Option<&'a mut BoxGrowthAdaptation<'a>>,
-    /// Replace performance and physical good/bad ranking functions independently. Labels remain deficit-based.
-    pub scorers: LabelScorers<'a>,
+    /// Replace the performance good/bad ranking functions independently. Labels remain deficit-based.
+    /// Physical rows get no score, so the run takes no physical scorer.
+    pub scorers: PerformanceScorers<'a>,
     /// Replace complete local exclusion permutations in the greedy trimmer.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
     /// Replace the leanness order, independently of `ordering`. It must return one order. The default is ascending scores.

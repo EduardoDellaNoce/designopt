@@ -344,15 +344,10 @@ trimming pass in ascending score order, no leanness, the advanced shape construc
 from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update. The single pass and the
 cadence 20 do less work than the library defaults and can return other regions.
 Validation draws every row inside the returned region. Missing measure remains unavailable.
-The methods of the runs are independent: each method builds its own model, and each method and validation starts its own
-generator from the run seed. `--threads N` (`ContinuousAreaStudyOptions::workers`, default 1) runs them on up to N threads
-with the same regions, measures, statuses, validations, figures, and printed lines. With more than one thread, the lines of
-one method print together when it and every earlier method have ended, in run and method order, and the run line follows
-the last method of its run. The printed seconds then include the wait for a processor.
-The longest method bounds the gain. In one measurement (release build, `--divisions 1,2,3,4 --samples 200 --iterations 20`,
-a shared computer with 12 logical processors), the median of three runs was 41.6 s with one thread and 14.6 s with six.
-One process per division count, each with its own output folder (for example `--divisions 1 --output out-1`), also gives
-the same runs and figures, except the tendency figure, which needs all division counts in one process.
+The runs are independent: each run builds its own model, and each method and validation starts its own generator from
+the run seed. The study runs them on one thread. To use several processors, start one process per division count, each
+with its own output folder (for example `--divisions 1 --output out-1` and `--divisions 2 --output out-2`). Each process
+gives the same runs and figures as the whole study, except the tendency figure, which needs all division counts in one process.
 With fixed iteration counts, a termination reason describes only the last consolidation batch.
 `consolidation-complete` means that every design of that batch was good, so the reason can change with the seed.
 Increase integration resolution to assess quadrature error; equal settings do not establish identical search results.

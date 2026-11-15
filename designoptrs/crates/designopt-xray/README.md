@@ -692,8 +692,8 @@ A blank cell keeps the quantity active.
 
 Native workbooks add `Native Configuration` for physical quantity limits and additional native settings.
 That sheet gives only the native settings: `batch_size`, `retain_raw_measures`, `projection_sampling`,
-the physical quantity limits, the optimization fields without a workbook key (the scoring policies, the weights, and
-`retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
+the physical quantity limits, the optimization fields without a workbook key (the performance scoring policy, the
+performance weights, and `retain_history`), and `limits`. The shared Other Options take their values only from the `Other Options` sheet.
 A blank or absent shared row gives the default, as in DesignOptPy, also when the native sheet holds another value.
 The same rule applies to `requirement_space`, which only the `optimization_options` cell sets.
 `configuration_workbook` writes the Other Options rows `monitor`, `maximum_number_of_plots_per_row`, `number_samples_per_plot`,

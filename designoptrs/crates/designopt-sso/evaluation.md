@@ -177,7 +177,8 @@ Empirical no-error and observed-error policies require a separately supplied int
 Conservative policies still validate intervals, weights, and nonempty requirement groups.
 Disabled or conservative bands do not calculate unused aggregate scores.
 `ScoreThreshold::select_with_callbacks` accepts mutable shared-core good and bad scorers.
-`ScoreThresholdDecision::select_with_scorers` accepts the same `LabelScorers` used by other SSO workflows.
+`ScoreThresholdDecision::select_with_scorers` accepts the same `LabelScorers` that compensation scoring uses.
+Box and component runs rank only performance rows, so they take `PerformanceScorers` instead.
 Explicit model rejection bypasses custom scoring.
 
 ## Compensation with A-space and B-space variables

@@ -203,7 +203,7 @@ The algorithm follows these steps:
    A coordinate without a finite positive width keeps the scale one.
 2. Split only a coordinate with lower bound negative infinity: `x = x_plus - x_minus`. It has no lower bound to shift by.
 3. Write finite upper bounds as rows after the caller inequalities. Free-coordinate upper bounds come first. A finite lower bound needs no row.
-   A finite upper bound that one caller row already implies needs no row either.
+   In the guarded tableau, a finite upper bound that one caller row already implies needs no row either.
 4. Divide each row by its largest coefficient. The right-hand side is excluded.
 5. Add slack variables. Add artificial variables to equalities and to rows with a negative shifted right-hand side.
 6. Minimize the artificial-variable sum during Phase I.
@@ -211,7 +211,8 @@ The algorithm follows these steps:
 8. Minimize the original linear objective during Phase II.
 9. Check the returned candidate and numerical certificates in original coefficient units.
 
-DesignOptPy `simplex` uses the same formulation, except for the implied-bound rows and the pivot tolerance described below.
+The solver first runs the guarded tableau. It runs the plain tableau only as the fallback described below.
+DesignOptPy `simplex` uses the formulation of the plain tableau. The guarded tableau differs in the implied-bound rows and in the two guards described below.
 The same pivot rule therefore follows the same pivots on the same problem, until one of these differences or rounding separates them.
 Scaling gives each bounded coordinate a unit range, so Dantzig compares objective change per full range instead of per caller unit.
 The shift makes the lower bound the tableau origin, so a nonzero finite lower bound needs no row and no Phase I.
@@ -243,15 +244,28 @@ Bland prevents exact-arithmetic cycling at degenerate vertices. Dantzig can use 
 A pivot cap can therefore return a different partial candidate under these two policies.
 Pivots use plain Gauss-Jordan elimination, without a refactorization. This makes each pivot cheaper, and rounding can accumulate over many pivots.
 Split-variable columns stay exact negatives under these row operations, so both parts of one coordinate cannot be basic together.
-A pivot tolerance keeps this rounding out of the pivot decisions.
-A tableau entry at or below `1e-11` times the largest magnitude of its column counts as zero.
+In Phase I, a column without a blocking row has a rounding-level cost, because the artificial sum cannot decrease without limit. Phase I skips that column.
+Two guards of the guarded tableau keep this rounding out of the pivot decisions.
+The first guard is the pivot tolerance: a tableau entry at or below `1e-11` times the largest magnitude of its column counts as zero.
 It cannot block the entering column or become a pivot, and it does not enter a recession ray.
 A division by such an entry would fill the tableau with values near `1 / eps`, which hide the true costs and right-hand sides.
-In Phase I, a column without a blocking row has a rounding-level cost, because the artificial sum cannot decrease without limit. Phase I skips that column.
-A leaving row whose right-hand side rounding moved below zero leaves at zero, so the entering variable never starts at a magnified negative value.
+The second guard: a leaving row whose right-hand side rounding moved below zero leaves at zero, so the entering variable never starts at a magnified negative value.
 DesignOptPy accepts any positive entering coefficient, so its pivots differ where a column holds such an entry.
-The tolerance removes most `NumericalError` results of degenerate programs, such as the barycentric distance programs of region geometry.
+The guards remove most `NumericalError` results of degenerate programs, such as the barycentric distance programs of region geometry.
 The endpoint checks still decide every status, so a damaged tableau returns `NumericalError`, not a false optimum.
+
+The pivot tolerance can also hide a true small entry.
+In `min -x` with `x, y >= 0`, `2^-40 x + y <= 1`, and `-x + y <= 0`, the column of `x` is `[2^-40, -1]`.
+The floor `1e-11` hides its only blocking row, so the guarded tableau proposes the ray `x = t`.
+The caller row `2^-40 x + y <= 1` refuses that ray, and the guarded run returns `NumericalError`. The optimum is `x = 2^40`, `y = 0`.
+Therefore, when the guarded run returns `NumericalError`, the solver runs the plain tableau once.
+The plain tableau is the textbook tableau: every positive entry can block or become a pivot, no right-hand side is reset, and every finite upper bound has a row.
+Explicit bound rows act as clean blocking rows when no floor guards the pivots.
+The plain result replaces the guarded result only when it is `Optimal`, `Unbounded`, or `Infeasible`, with the same certificates as in the guarded run.
+A program that the plain tableau certifies thus keeps a certified result, unless the guarded run exhausts the pivot budget first.
+The plain run has its own full pivot budget. With a plain result, `n_iterations` counts the pivots of both runs.
+`phase_one_iterations`, `phase_one_objective`, the history, the multipliers, and the evidence describe the plain run, and the message names both runs.
+Tradeoff: a program that both runs fail costs about two solves.
 Multipliers come from a separate least-squares solve with the unmodified rows of the final basis, so pivot rounding does not enter them.
 The solve drops singular values below `rows * eps` of the largest one, as DesignOptPy does. Below that size, a singular value is indistinguishable from rounding.
 An exact solve of a basis that a rounding-level pivot made nearly singular gives multipliers near `1 / eps`, and their rounding hides any stationarity residual.

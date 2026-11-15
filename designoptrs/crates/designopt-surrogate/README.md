@@ -254,7 +254,8 @@ Configured infinite limits can still produce legitimate infinite margins. They d
 An exhausted novel pool returns zero rows and no selected membership labels.
 
 Both directions start at the same rows, and starts drawn with replacement repeat training observations.
-The search therefore predicts each distinct start once and gives its membership to every ray from that start.
+Equal training rows, and training rows that clamp to the same point of the box, also give equal start rows.
+The search therefore predicts each distinct start row (equal bit for bit) once and gives its membership to every ray from that start.
 Diagnostics count actual predictor calls and rows: the shared start query, both ray searches, and final candidate classification.
 A repeated start counts once, and final candidate classification excludes suppressed repeats.
 With the default 20 iterations, one ray predicts at most 85 rows in limit sampling and 84 in exploration.

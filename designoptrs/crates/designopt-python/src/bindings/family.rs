@@ -1306,10 +1306,14 @@ fn py_optimize_family<'py>(
 
 /// Run several genetic family searches that share solved assignments, one per seed, in seed order.
 ///
-/// Inputs follow `optimize_product_family` without `assignments`; `seeds` gives one generator per run.
+/// Inputs follow `optimize_product_family` without `assignments`, `optimizer`, `optimizer_options`, and
+/// `common_optimizer`; `seeds` gives one generator per run. A Python optimizer receives a seed drawn from
+/// the native generator on every call, so it is never repeatable, and the native call would reject it
+/// (`FamilyContinuousOptimizer::is_repeatable`). A `score_optimizer` in `options["common_design"]` is
+/// rejected for the same reason when the group score search runs.
 /// Output: one family result per run. A later run reuses the answers of earlier runs, so it reports
 /// fewer solves and more cache hits, and a shorter elapsed time, than an independent run with its seed.
-#[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, optimizer=None, optimizer_options=None, common_optimizer=None, finder=None))]
+#[pyfunction(name = "optimize_product_family_runs", signature = (cost, *, seeds, boxes=None, coordinates=None, regions=None, options=None, constraint=None, constraint_options=None, family_constraint=None, family_constraint_options=None, cancellation=None, prepared_assignments=None, finder=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Keep independent Python keyword controls explicit."
@@ -1328,9 +1332,6 @@ fn py_optimize_family_runs<'py>(
     family_constraint_options: Option<&Bound<'py, PyDict>>,
     cancellation: Option<Bound<'py, PyAny>>,
     prepared_assignments: Option<&Bound<'py, PyAny>>,
-    optimizer: Option<Bound<'py, PyAny>>,
-    optimizer_options: Option<&Bound<'py, PyDict>>,
-    common_optimizer: Option<Bound<'py, PyAny>>,
     finder: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyList>> {
     let results = family_search(
@@ -1348,9 +1349,9 @@ fn py_optimize_family_runs<'py>(
         family_constraint_options,
         cancellation,
         prepared_assignments,
-        optimizer,
-        optimizer_options,
-        common_optimizer,
+        None,
+        None,
+        None,
         finder,
     )?;
     PyList::new(py, results)

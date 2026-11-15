@@ -219,8 +219,11 @@ fn threaded_slices_keep_the_value_and_the_unavailable_signal() {
 
 /// The dimension sweep and the contained-row shortcut keep the exact measure of integer fronts,
 /// stay within rounding of the default on real fronts, and do not depend on the worker count.
+/// A removed staircase term below the normal range makes the swept value unavailable, also when
+/// the term rounds to zero.
 /// It protects the two optional slicing shortcuts against a lost or doubled staircase term, a
-/// wrong cross-section list, and threaded slices that read another list than the serial slicing.
+/// wrong cross-section list, threaded slices that read another list than the serial slicing, and
+/// a lost positive term that the unavailable rule of the sweep misses.
 #[test]
 fn optional_slicing_shortcuts_keep_the_measure() {
     let sweep = HypervolumeOptions {
@@ -264,6 +267,18 @@ fn optional_slicing_shortcuts_keep_the_measure() {
             assert!((value - exact).abs() <= 1e-12 * exact, "{value} {exact}");
         }
     }
+    // Every column maximum is one, so the scaling changes nothing. The third row removes the staircase
+    // term MIN_POSITIVE * 2^-53 = 2^-1075 of the first row, a positive area that rounds to zero.
+    let thin = array![
+        [-f64::MIN_POSITIVE, -1.0, -1.0],
+        [-1.0, -(1.0 - 2.0_f64.powi(-53)), -1.0],
+        [-1.0, -1.0, -0.5]
+    ];
+    let origin = Array1::zeros(3);
+    assert_eq!(
+        pareto_hypervolume_with_options(thin.view(), origin.view(), &sweep).unwrap(),
+        None
+    );
     // Threaded top-level slices read the same contained lists as the serial slicing.
     let front = Array2::from_shape_fn((200, 4), |_| rng.random_range(0.0..1.0));
     let reference = Array1::from_elem(4, 1.5);

@@ -414,13 +414,12 @@ fn configuration_with_fills(
     // The portable optimization fields come only from the `optimization_options` row, over the defaults of the source:
     // `BoxSsoOptions::default()` for a model, and reduced passes with a 200-pass cap for stored observations.
     // `effective_optimization_options` gives these defaults while the configuration holds no options.
-    // The native sheet gives only the fields without a workbook key: the scoring policies, the weights, and the history flag.
+    // The native sheet gives only the fields without a workbook key: the performance scoring policy, the performance
+    // weights, and the history flag.
     let mut base = config.effective_optimization_options();
     if let Some(native) = &native_optimization {
         base.performance_scoring = native.performance_scoring;
-        base.physical_scoring = native.physical_scoring;
         base.performance_weights = native.performance_weights.clone();
-        base.physical_weights = native.physical_weights.clone();
         base.retain_history = native.retain_history;
     }
     config.optimization_options = match optimization_cell {

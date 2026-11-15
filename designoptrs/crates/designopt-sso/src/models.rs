@@ -411,20 +411,22 @@ pub struct DesignLabels {
 
 /// Sampling, growth, trimming, stopping, and diagnostic retention settings.
 /// Defaults match the Python box workflow where the corresponding native option exists.
+///
+/// Only performance rows get a ranking score. A physical row gets only its physical-feasibility
+/// label from the signs of its deficits, so the options hold no physical scoring policy and no
+/// physical weights.
+///
+/// Deserialization rejects unknown fields, so a serialized record that still names a removed field,
+/// such as `physical_scoring` or `physical_weights`, is an input error instead of a silently dropped value.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BoxSsoOptions {
     /// Boolean performance/physical-feasibility combination.
     pub requirement_space: RequirementSpace,
     /// Performance ranking policy. Labels remain deficit-derived.
     pub performance_scoring: DeficitScoringPolicy,
-    /// Physical-feasibility ranking policy. The run labels physical rows by deficit signs only and
-    /// keeps no physical score, so this policy changes no output of the run.
-    pub physical_scoring: DeficitScoringPolicy,
     /// Positive finite scalar or per-performance-requirement ranking weights.
     pub performance_weights: Option<Array1<f64>>,
-    /// Positive finite scalar or per-physical-requirement ranking weights. `validate` checks them,
-    /// but the run keeps no physical score, so they change no output of the run.
-    pub physical_weights: Option<Array1<f64>>,
     /// Base positive sample count per iteration.
     pub number_samples: usize,
     /// Optional exploration schedule. Its final entry repeats. Empty uses number_samples.
@@ -505,9 +507,7 @@ impl Default for BoxSsoOptions {
         Self {
             requirement_space: RequirementSpace::Omega2,
             performance_scoring: DeficitScoringPolicy::default(),
-            physical_scoring: DeficitScoringPolicy::default(),
             performance_weights: None,
-            physical_weights: None,
             number_samples: 100,
             exploration_samples: vec![],
             consolidation_samples: vec![],
@@ -549,13 +549,13 @@ impl Default for BoxSsoOptions {
 }
 
 impl BoxSsoOptions {
-    /// Check schedules, interpolation controls, finite rates, and ordered fraction bounds.
+    /// Check finite positive performance weights, schedules, interpolation controls, finite rates,
+    /// and ordered fraction bounds.
     pub fn validate(&self) -> Result<()> {
         self.trimming.validate()?;
         if self
             .performance_weights
             .iter()
-            .chain(self.physical_weights.iter())
             .flat_map(|values| values.iter())
             .any(|value| !value.is_finite() || *value <= 0.0)
         {
@@ -842,18 +842,38 @@ pub type BoxGrowthAdaptation<'a> = dyn FnMut(f64, f64, usize, f64) -> Result<f64
 
 /// Optional mutable score callbacks for each deficit group. Missing callbacks use built-in policies.
 /// Ranking never changes satisfaction labels, which depend only on the original deficits.
+///
+/// Compensation scoring and `ScoreThresholdDecision::select_with_scorers` rank both deficit groups,
+/// so they take this full set. Box and component runs rank only performance rows, so they take
+/// `PerformanceScorers`.
 #[derive(Default)]
 pub struct LabelScorers<'a> {
     /// Rank satisfying performance rows. Inactive requirements arrive as NaN.
     pub performance_good: Option<&'a mut dyn DeficitScore>,
     /// Rank finite violating performance rows. Rejection bypasses this callback.
     pub performance_bad: Option<&'a mut dyn DeficitScore>,
-    /// Rank satisfying physical rows in compensation scoring. This does not change physical feasibility.
-    /// Box and component labeling keep no physical score, so they never call it.
+    /// Rank satisfying physical rows. This does not change physical feasibility.
     pub physical_good: Option<&'a mut dyn DeficitScore>,
-    /// Rank finite violating physical rows in compensation scoring. This does not change physical feasibility.
-    /// Box and component labeling keep no physical score, so they never call it.
+    /// Rank finite violating physical rows. This does not change physical feasibility.
     pub physical_bad: Option<&'a mut dyn DeficitScore>,
+}
+
+/// Optional mutable score callbacks for the performance rows of a box or component run.
+/// Missing callbacks use the built-in performance policy of the run options.
+///
+/// Input of each callback: the prepared performance deficit rows and the expanded positive weights.
+/// Output: one finite score per row, of either sign. Explicit rejection rows bypass the callbacks.
+/// The scores rank rows for trimming only. Satisfaction labels depend only on the original deficits.
+///
+/// A run labels a physical row only by the signs of its deficits and keeps no physical score.
+/// A physical scorer would therefore change no output, so this type has none. Compensation
+/// scoring ranks physical rows and takes `LabelScorers`.
+#[derive(Default)]
+pub struct PerformanceScorers<'a> {
+    /// Rank satisfying performance rows. Inactive requirements arrive as NaN.
+    pub performance_good: Option<&'a mut dyn DeficitScore>,
+    /// Rank finite violating performance rows. Rejection bypasses this callback.
+    pub performance_bad: Option<&'a mut dyn DeficitScore>,
 }
 
 /// Return complete permutations of the selected exclusion rows, using local zero-based indices.
@@ -888,8 +908,8 @@ pub struct BoxSsoCallbacks<'a> {
     pub trimmer: Option<&'a mut dyn BoxTrimmer>,
     /// Optional checked growth multiplier. Built-in rate and factor bounds still apply.
     pub growth_adaptation: Option<&'a mut BoxGrowthAdaptation<'a>>,
-    /// Optional independent mutable good and bad ranking functions for each deficit group.
-    pub scorers: LabelScorers<'a>,
+    /// Optional independent mutable good and bad ranking functions for the performance deficits.
+    pub scorers: PerformanceScorers<'a>,
     /// Optional complete local exclusion permutations for trimming only.
     pub ordering: Option<&'a mut dyn BoxOrdering>,
     /// Optional leanness order, independent of `ordering`.

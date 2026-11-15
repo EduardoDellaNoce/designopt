@@ -448,7 +448,8 @@ Fresh padding fills share the current proposal cap. An insufficient cap prevents
 
 `performance_scoring` and its optional positive weights select the built-in scoring rule.
 Mutable performance scoring callbacks can replace that rule. Original deficit signs still determine every satisfaction label.
-Physical rows get only labels from their deficit signs, so `physical_scoring`, `physical_weights`, and physical scorers change no output.
+Physical rows get only labels from their deficit signs and no score.
+The options therefore hold no physical scoring policy and no physical weights, and `ComponentSsoCallbacks.scorers` is a `PerformanceScorers`.
 Custom growth multipliers must be finite and nonnegative. Configured multiplier and rate bounds still apply.
 The full-purity bypass remains explicit and does not call the custom multiplier.
 

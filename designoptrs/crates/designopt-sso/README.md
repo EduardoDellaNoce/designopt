@@ -43,14 +43,14 @@ Custom trimmers must preserve containment and respect the supplied pass cap.
 The workflow recalculates residual exclusions from the returned geometry.
 The performance scoring policy accepts positive scalar or per-requirement weights.
 Ranking policies do not change deficit-derived satisfaction labels.
-`BoxSsoCallbacks.scorers` also accepts mutable good and bad scoring functions for the performance deficits.
+`BoxSsoCallbacks.scorers` (a `PerformanceScorers`) also accepts mutable good and bad scoring functions for the performance deficits.
 The core prepares inactive entries and violations before invoking these functions.
 Explicit rejection bypasses custom scoring. Finite custom scores can have either sign.
 `label_evaluation_with_callbacks` exposes the same behavior outside a run.
 Physical rows get only labels: a row is physically feasible when every physical deficit is nonpositive
 (`designopt_core::label_deficits`). No output holds a physical score, so labeling computes none.
-The physical policy, the physical weights, and the physical scorers therefore change no output of a box or component run.
-Compensation scoring ranks physical rows and still uses them.
+Box and component runs therefore take no physical scoring policy, no physical weights, and no physical scorers.
+Compensation scoring ranks physical rows, so `CompensationScoring` and `LabelScorers` keep them.
 An optional `ordering` callback returns complete local permutations of selected exclusions.
 The workflow checks each permutation before trimming.
 An independent `leanness_ordering` callback returns one permutation for leanness. Without it, leanness uses ascending scores.

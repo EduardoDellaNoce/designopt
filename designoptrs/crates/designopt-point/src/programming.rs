@@ -420,7 +420,8 @@ pub struct ProgramResult {
     /// One nonnegative lower-bound multiplier per coordinate; zero for an absent bound.
     pub lower_bound_multipliers: Array1<f64>,
     /// One nonnegative upper-bound multiplier per coordinate; zero for an absent bound.
-    /// Simplex also gives zero to a bound that one caller row implies, because that row then carries the multiplier.
+    /// The guarded simplex tableau also gives zero to a bound that one caller row implies, because that row then carries
+    /// the multiplier. A result of the plain fallback tableau has a row, and thus a multiplier, for every finite bound.
     pub upper_bound_multipliers: Array1<f64>,
     /// Tight-row mask: caller inequalities, all upper coordinates, all lower coordinates.
     /// An absent infinite bound is never tight. A tight row can have a zero multiplier.
@@ -511,11 +512,37 @@ struct Tableau {
     scratch: DMatrix<f64>,
 }
 
-/// Share the inputs, the pivot count, and the retained history across all phases of one solve.
+/// Select the tableau rules of one simplex run of [`solve_linear_program`].
+///
+/// The guarded tableau keeps rounding out of the pivot decisions, and it drops implied bound rows.
+/// The plain tableau is the textbook tableau. It is the fallback run, because a guard can hide a true small entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TableauRules {
+    /// The pivot tolerance, the reset of a negative leaving right-hand side, and no row for an implied upper bound.
+    Guarded,
+    /// Every positive entry can block or become a pivot, no right-hand side is reset, and every finite upper bound has a row.
+    Plain,
+}
+
+impl TableauRules {
+    /// Return the share of a column's largest entry at or below which an entry counts as zero.
+    ///
+    /// Output is [`PIVOT_TOLERANCE`] for the guarded tableau and zero for the plain tableau.
+    /// With zero, the floor of every column is zero, so every positive entry can block.
+    fn pivot_tolerance(self) -> f64 {
+        match self {
+            Self::Guarded => PIVOT_TOLERANCE,
+            Self::Plain => 0.0,
+        }
+    }
+}
+
+/// Share the inputs, the tableau rules, the pivot count, and the retained history across all phases of one solve.
 struct SimplexRun<'a> {
     model: &'a SimplexModel,
     program: &'a LinearProgram,
     options: &'a SimplexOptions,
+    rules: TableauRules,
     pivots: usize,
     history: Vec<ProgramIteration>,
 }
@@ -538,13 +565,14 @@ enum PhaseEnd {
 /// Budget or numerical termination returns a non-successful result.
 ///
 /// # Algorithm and limits
-/// The tableau has the same formulation as DesignOptPy `simplex`.
-/// The same pivot rule therefore follows the same pivots on the same problem, until rounding or the pivot tolerance below separates them.
+/// The solve first runs the guarded tableau, and runs the plain tableau only as the fallback described below.
+/// The plain tableau has the same formulation as DesignOptPy `simplex`, so the same pivot rule follows the same
+/// pivots on the same problem, until rounding separates them. The guarded tableau differs in step 3 and in two guards.
 /// 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower bound: `z = x / s - lower / s >= 0`.
 ///    Equal unit ranges make Dantzig compare objective change per full range, rather than per caller unit.
 /// 2. Split only a coordinate with lower bound negative infinity: `x = x_plus - x_minus`. It has no lower bound to shift by.
 /// 3. Write finite upper bounds as rows, after the caller inequalities. A finite lower bound needs no row.
-///    A finite upper bound that a caller row implies, by an exact check, needs no row either.
+///    In the guarded tableau, a finite upper bound that a caller row implies, by an exact check, needs no row either.
 /// 4. Divide each row by its largest coefficient. The right-hand side is excluded, so a large bound keeps a small coefficient eligible.
 /// 5. Add slack variables, and add artificial variables to equalities and to rows with a negative shifted right-hand side.
 /// 6. Phase I minimizes the artificial sum. Cleanup removes artificial basic variables. Phase II minimizes the original objective.
@@ -553,18 +581,31 @@ enum PhaseEnd {
 /// Dantzig enters the largest material reduced cost. Bland enters the lowest-index material column.
 /// Ratios within the relative feasibility tolerance of the minimum are ties.
 /// Dantzig takes the lowest tied row. Bland takes the row with the lowest-index basic variable.
+/// In Phase I, a column without a blocking row has a rounding-level cost, because the artificial sum cannot decrease
+/// without limit. The phase skips that column, so Phase I never proposes a ray.
 /// Pivots use plain Gauss-Jordan elimination, with no refactorization. Rounding can therefore accumulate over many pivots.
-/// A pivot tolerance keeps this rounding out of the pivot decisions:
-/// - An entry at or below `1e-11` times the largest magnitude of its column counts as zero. It cannot block the
-///   entering column or become a pivot, and it does not enter a recession ray. A division by such an entry would fill
-///   the tableau with values near `1 / eps`.
-/// - In Phase I, a column without a blocking row has a rounding-level cost, because the artificial sum cannot decrease
-///   without limit. The phase skips that column. Phase I therefore never proposes a ray.
+/// Two guards of the guarded tableau keep this rounding out of the pivot decisions:
+/// - The pivot tolerance: an entry at or below `1e-11` times the largest magnitude of its column counts as zero.
+///   It cannot block the entering column or become a pivot, and it does not enter a recession ray.
+///   A division by such an entry would fill the tableau with values near `1 / eps`.
 /// - A leaving row whose right-hand side rounding moved below zero leaves at zero. The entering variable thus never
 ///   starts at a negative value that a small pivot magnifies.
 ///
-/// DesignOptPy has no pivot tolerance, so its pivots differ where a column holds such an entry or a row such a value.
-/// The endpoint checks still decide every status. A damaged tableau returns `NumericalError` rather than a false optimum.
+/// The endpoint checks decide every status. A damaged tableau returns `NumericalError` rather than a false optimum.
+///
+/// The fallback: the pivot tolerance can also hide a true small entry. In `min -x` with `x, y >= 0`,
+/// `2^-40 x + y <= 1`, and `-x + y <= 0`, the column of `x` is `[2^-40, -1]`, so the floor `1e-11` hides its only
+/// blocking row. The guarded tableau proposes the ray `x = t`, the caller row `2^-40 x + y <= 1` refuses it, and the
+/// guarded run returns `NumericalError`. The optimum is `x = 2^40`, `y = 0`. Therefore, when the guarded run returns
+/// `NumericalError`, the solve runs the plain tableau once: every positive entry can block or become a pivot, no
+/// right-hand side is reset, and every finite upper bound has a row. Explicit bound rows act as clean blocking rows
+/// when no floor guards the pivots. The plain result replaces the guarded result only when it is `Optimal`,
+/// `Unbounded`, or `Infeasible`, which need the same certificates as in the guarded run. A program that the plain
+/// tableau certifies thus keeps a certified result, unless the guarded run exhausts the pivot budget first.
+/// The plain run has its own full pivot budget. With a plain result, `n_iterations` counts the pivots of both runs.
+/// `phase_one_iterations`, `phase_one_objective`, the history, the multipliers, and the evidence describe the plain run,
+/// and the message names both runs. Tradeoff: a program that both runs fail costs about two solves.
+///
 /// Multipliers come from a separate least-squares solve with the unmodified rows of the final basis.
 /// Independent original-coordinate residuals qualify every claimed optimum or recession ray.
 /// `Optimal` also requires a finite weak-duality lower bound that matches the tableau objective within `optimality_tolerance`.
@@ -578,7 +619,7 @@ enum PhaseEnd {
 /// Fixed or unbounded coordinates use one.
 /// Wide bounds loosen qualification; narrow bounds tighten it.
 /// `Unbounded` requires an origin that is feasible within rounding and an improving recession direction on the caller model, whose row slopes have exact signs.
-/// A failed check, or a ray in Phase I, gives `NumericalError`.
+/// A failed check gives `NumericalError`.
 /// Tradeoff: a computed direction rarely has an exact zero slope on a binding row with general real coefficients, so a truly unbounded problem with such a row can give `NumericalError`.
 pub fn solve_linear_program(
     program: &LinearProgram,
@@ -587,8 +628,41 @@ pub fn solve_linear_program(
     let started = Instant::now();
     program.validate()?;
     options.validate()?;
+    let mut result = simplex_run(program, options, TableauRules::Guarded)?;
+    if result.status == OptimizationStatus::NumericalError {
+        let plain = simplex_run(program, options, TableauRules::Plain)?;
+        if matches!(
+            plain.status,
+            OptimizationStatus::Optimal
+                | OptimizationStatus::Unbounded
+                | OptimizationStatus::Infeasible
+        ) {
+            let guarded_pivots = result.n_iterations;
+            let guarded_message = std::mem::take(&mut result.message);
+            result = plain;
+            result.n_iterations = result.n_iterations.saturating_add(guarded_pivots);
+            result.message = format!(
+                "{} The plain tableau gave this result, because the guarded tableau returned NumericalError after {guarded_pivots} pivots: {guarded_message}",
+                result.message
+            );
+        }
+    }
+    result.elapsed_seconds = started.elapsed().as_secs_f64();
+    Ok(result)
+}
+
+/// Run the two-phase simplex once with one set of tableau rules, and qualify its endpoint.
+///
+/// Inputs are a validated program, validated options, and the tableau rules. Output is the qualified result of this run.
+/// `elapsed_seconds` stays zero, because [`solve_linear_program`] times the whole solve.
+/// An `Err` reports a coefficient that coordinate scaling moves outside the floating-point range.
+fn simplex_run(
+    program: &LinearProgram,
+    options: &SimplexOptions,
+    rules: TableauRules,
+) -> Result<ProgramResult> {
     let n = program.linear.len();
-    let model = simplex_model(program)?;
+    let model = simplex_model(program, rules)?;
     let mut tableau = initial_tableau(&model);
     let mut result = empty_result(n, &program.constraints);
     result.initial_point = simplex_origin(&program.bounds);
@@ -596,6 +670,7 @@ pub fn solve_linear_program(
         model: &model,
         program,
         options,
+        rules,
         pivots: 0,
         history: Vec::new(),
     };
@@ -750,7 +825,6 @@ pub fn solve_linear_program(
         &program.bounds,
         options.feasibility_tolerance,
     );
-    result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
 
@@ -1405,12 +1479,13 @@ fn constraint_model(constraints: &LinearConstraints, bounds: &ProgramBounds) -> 
 /// A coordinate with a finite lower bound becomes `z = x / s - lower / s >= 0`, so its lower bound needs no row.
 /// A coordinate with lower bound negative infinity becomes `x = x_plus - x_minus`, because it has no such shift.
 /// The rows are the caller inequalities, the upper bounds of free coordinates, the other finite upper bounds, and the equalities.
-/// A finite upper bound of a coordinate with a finite lower bound gets no row when a caller row implies it ([`implied_upper_bounds`]).
+/// With the guarded `rules`, a finite upper bound of a coordinate with a finite lower bound gets no row when a caller
+/// row implies it ([`implied_upper_bounds`]). With the plain `rules`, every finite upper bound gets a row.
 /// Each row is divided by its largest coefficient. The right-hand side does not take part in this scale.
 /// Thus `1e-12 * x <= 1` and `x <= 1e12` have equal rows and equal pivot decisions.
 /// The row scale applies before the shift, so finite bounds with an overflowing width stay finite.
 /// A row with a negative shifted right-hand side changes sign and receives a surplus and an artificial variable.
-fn simplex_model(program: &LinearProgram) -> Result<SimplexModel> {
+fn simplex_model(program: &LinearProgram, rules: TableauRules) -> Result<SimplexModel> {
     let (bounds, constraints) = (&program.bounds, &program.constraints);
     let n = program.linear.len();
     let scale = simplex_coordinate_scales(bounds);
@@ -1433,7 +1508,10 @@ fn simplex_model(program: &LinearProgram) -> Result<SimplexModel> {
             .filter(|&j| bounds.upper[j].is_finite())
             .map(SimplexRow::Upper),
     );
-    let implied = implied_upper_bounds(program);
+    let implied = match rules {
+        TableauRules::Guarded => implied_upper_bounds(program),
+        TableauRules::Plain => vec![false; n],
+    };
     locations.extend(
         (0..n)
             .filter(|&j| bounds.lower[j].is_finite() && bounds.upper[j].is_finite() && !implied[j])
@@ -1557,7 +1635,7 @@ fn simplex_model(program: &LinearProgram) -> Result<SimplexModel> {
     })
 }
 
-/// Return, per coordinate, whether one caller row implies its finite upper bound, so that the tableau needs no bound row.
+/// Return, per coordinate, whether one caller row implies its finite upper bound, so that the guarded tableau needs no bound row.
 ///
 /// Input is a validated program. Output has one flag per coordinate. Only a coordinate with two finite bounds can have the flag.
 /// An eligible row is an inequality `a' x <= b`, or an equality `a' x = b` read as `a' x <= b` or as `-a' x <= -b`.
@@ -1824,7 +1902,13 @@ fn pivot(tableau: &mut Tableau, leaving: usize, entering: usize) -> bool {
 /// `tolerance * max(objective_unit, abs(objective))`. An unblocked column has unlimited gain, so it is always material.
 /// The relative test ignores rounding-level costs. The gain test keeps a small slope over a wide range.
 /// The largest step uses the rows that the ratio test can select, so an entry at or below [`pivot_floor`] does not block.
-fn improving_columns(tableau: &Tableau, tolerance: f64, objective_unit: f64) -> Vec<usize> {
+/// `pivot_tolerance` is the floor share of the tableau rules ([`TableauRules::pivot_tolerance`]).
+fn improving_columns(
+    tableau: &Tableau,
+    tolerance: f64,
+    objective_unit: f64,
+    pivot_tolerance: f64,
+) -> Vec<usize> {
     let objective_row = tableau.basis.len();
     let rhs_column = tableau.rows.ncols() - 1;
     let mut nonbasic = vec![true; rhs_column];
@@ -1843,7 +1927,7 @@ fn improving_columns(tableau: &Tableau, tolerance: f64, objective_unit: f64) -> 
             improving.push(j);
         } else if cost > 0.0 {
             let mut maximum_step = f64::INFINITY;
-            let floor = pivot_floor(tableau, j);
+            let floor = pivot_floor(tableau, j, pivot_tolerance);
             for i in 0..objective_row {
                 let coefficient = tableau.rows[(i, j)];
                 if coefficient > floor {
@@ -1865,28 +1949,31 @@ fn improving_columns(tableau: &Tableau, tolerance: f64, objective_unit: f64) -> 
 /// is zero at about `eps` times the magnitudes that produced it, so near `1e-16` to `1e-13` of the column.
 /// A pivot on such an entry divides by rounding. The next tableau then holds values near `1 / eps`, which hide
 /// the true reduced costs and right-hand sides. The share `1e-11` lies far above this rounding.
-/// A true entry can also lie below this share, for example in a row whose coefficients differ by more than `1e11`.
+/// A true entry can also lie below this share, for example in a column whose entries differ by more than `1e11`.
 /// The ratio test then ignores that row. Its basic value changes by at most the floor times the step,
 /// and the endpoint checks on the caller model qualify the result.
+/// When these checks fail, [`solve_linear_program`] repeats the solve with the plain tableau, which keeps every positive entry.
 const PIVOT_TOLERANCE: f64 = 1e-11;
 
-/// Return the pivot floor of one tableau column: [`PIVOT_TOLERANCE`] times its largest constraint-row magnitude.
+/// Return the pivot floor of one tableau column: `share` times its largest constraint-row magnitude.
 ///
-/// Input is a tableau column index. Output is nonnegative, and zero for a zero column.
+/// Inputs are a tableau column index and the floor share of the tableau rules ([`TableauRules::pivot_tolerance`]).
+/// Output is nonnegative, and zero for a zero column or a zero share.
 /// The ratio test, the gain test of [`improving_columns`], and a recession ray treat an entry at or below the floor as zero.
 /// The floor is relative to the column, so a column whose entries are all small keeps its pivots.
-fn pivot_floor(tableau: &Tableau, column: usize) -> f64 {
+fn pivot_floor(tableau: &Tableau, column: usize, share: f64) -> f64 {
     let largest = (0..tableau.basis.len())
         .map(|i| tableau.rows[(i, column)].abs())
         .fold(0.0_f64, f64::max);
-    PIVOT_TOLERANCE * largest
+    share * largest
 }
 
 /// Choose the leaving row of one entering column, and return it with the ratio of that row.
 ///
-/// Inputs are the entering column, the relative tie `tolerance`, and the pivot rule. `None` means that no row blocks the column.
+/// Inputs are the entering column, the relative tie `tolerance`, the pivot rule, and the floor share `pivot_tolerance`
+/// of the tableau rules. `None` means that no row blocks the column.
 /// Only a coefficient above the [`pivot_floor`] of the column can block, so a rounding-level entry never becomes a pivot.
-/// A row that the floor skips can then change by at most the floor times the step.
+/// A row that the floor skips can then change by at most the floor times the step. With a zero share, every positive coefficient can block.
 /// Ratios within `tolerance * abs(minimum)` of the minimum are ties, so rounding noise does not select a row.
 /// A tied row can have a ratio above the minimum. The pivot moves the entering variable by the ratio of the selected row.
 /// Dantzig takes the lowest tied row. Bland takes the row with the lowest-index basic variable.
@@ -1895,9 +1982,10 @@ fn ratio_test(
     entering: usize,
     tolerance: f64,
     rule: PivotRule,
+    pivot_tolerance: f64,
 ) -> Option<(usize, f64)> {
     let rhs_column = tableau.rows.ncols() - 1;
-    let floor = pivot_floor(tableau, entering);
+    let floor = pivot_floor(tableau, entering, pivot_tolerance);
     let ratio = |i: usize| {
         let coefficient = tableau.rows[(i, entering)];
         (coefficient > floor).then(|| tableau.rows[(i, rhs_column)].max(0.0) / coefficient)
@@ -1924,19 +2012,25 @@ fn ratio_test(
 /// a positive reduced cost has a blocking row. A Phase-I column without a row above the [`pivot_floor`] therefore
 /// has a rounding-level cost. The phase drops that column and enters the next material column.
 ///
-/// A leaving row with a negative right-hand side holds a basic value that rounding, or a row skipped by the floor,
-/// moved below zero. The ratio test counts that value as zero, so the pivot first sets it to zero.
-/// The entering variable then starts at zero, not at a negative value divided by the pivot.
+/// In the guarded tableau, a leaving row with a negative right-hand side holds a basic value that rounding, or a
+/// row skipped by the floor, moved below zero. The ratio test counts that value as zero, so the pivot first sets it
+/// to zero. The entering variable then starts at zero, not at a negative value divided by the pivot.
 /// This changes the represented right-hand side by that small amount. The endpoint checks on the caller model qualify the result.
+/// The plain tableau keeps the value, as the textbook pivot does.
 fn simplex_phase(
     tableau: &mut Tableau,
     run: &mut SimplexRun<'_>,
     phase: u8,
     objective_unit: f64,
 ) -> PhaseEnd {
+    let pivot_tolerance = run.rules.pivot_tolerance();
     loop {
-        let mut improving =
-            improving_columns(tableau, run.options.optimality_tolerance, objective_unit);
+        let mut improving = improving_columns(
+            tableau,
+            run.options.optimality_tolerance,
+            objective_unit,
+            pivot_tolerance,
+        );
         let (entering, row, step) = loop {
             let Some(&first) = improving.first() else {
                 return PhaseEnd::Stationary;
@@ -1960,14 +2054,17 @@ fn simplex_phase(
                 entering,
                 run.options.feasibility_tolerance,
                 run.options.pivot_rule,
+                pivot_tolerance,
             ) {
                 Some((row, step)) => break (entering, row, step),
                 None if phase == 1 => improving.retain(|&j| j != entering),
-                None => return PhaseEnd::Ray(tableau_ray(tableau, entering)),
+                None => {
+                    return PhaseEnd::Ray(tableau_ray(tableau, entering, pivot_tolerance));
+                }
             }
         };
         let rhs_column = tableau.rows.ncols() - 1;
-        if tableau.rows[(row, rhs_column)] < 0.0 {
+        if run.rules == TableauRules::Guarded && tableau.rows[(row, rhs_column)] < 0.0 {
             tableau.rows[(row, rhs_column)] = 0.0;
         }
         if !pivot(tableau, row, entering) {
@@ -1980,12 +2077,13 @@ fn simplex_phase(
 
 /// Return the tableau direction of an unblocked entering column: one unit of that column, and the change of each basic value.
 ///
+/// Inputs are the unblocked entering column and the floor share `pivot_tolerance` of the tableau rules.
 /// Output has one entry per tableau column. A basic entry is minus the column entry of its row.
 /// An entry at or below the [`pivot_floor`] counts as zero, as in the ratio test that found no blocking row.
 /// A rounding-level entry would otherwise give a coordinate with a finite bound a rounding-level slope toward that bound.
 /// The ray checks on the caller model would then refuse the direction for that rounding alone.
-fn tableau_ray(tableau: &Tableau, entering: usize) -> DVector<f64> {
-    let floor = pivot_floor(tableau, entering);
+fn tableau_ray(tableau: &Tableau, entering: usize, pivot_tolerance: f64) -> DVector<f64> {
+    let floor = pivot_floor(tableau, entering, pivot_tolerance);
     let mut ray = DVector::zeros(tableau.rows.ncols() - 1);
     ray[entering] = 1.0;
     for (i, &basic) in tableau.basis.iter().enumerate() {
@@ -2119,7 +2217,7 @@ fn design_reduced_cost(model: &SimplexModel, dual: &DVector<f64>, cost: f64, col
 ///
 /// Inputs are the model, the final tableau, and one weight per model row. Outputs fill the four multiplier arrays of `result`.
 /// An upper-bound row works in `z`, so dividing by the coordinate scale gives its multiplier per caller unit.
-/// An implied upper bound has no row, so its multiplier stays zero, and the implying row carries it.
+/// An implied upper bound of the guarded tableau has no row, so its multiplier stays zero, and the implying row carries it.
 /// A finite lower bound has no row. The nonbasic reduced cost of its column is its multiplier, by stationarity.
 /// A basic column has a zero reduced cost. A free coordinate has no bound to hold a reduced cost,
 /// so any remaining value appears in the stationarity residual.

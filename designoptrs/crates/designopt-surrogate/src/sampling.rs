@@ -13,6 +13,7 @@ use designopt_core::{
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::{Rng, RngCore, seq::SliceRandom};
+use std::collections::HashMap;
 use std::time::Instant;
 
 /// Return the default random-pool candidate count for a positive design width.
@@ -374,8 +375,9 @@ impl CandidateStrategy for ExplorationLineSearchStrategy<'_> {
 /// Search both bounded directions for predicted interval crossings and select a novel endpoint near either response limit.
 /// Apply an expanding dimensionless cutoff, then maximize distance to the nearest retained training design.
 /// If no endpoint meets the maximum cutoff, return the closest finite endpoint and report that fallback separately.
-/// No uncertainty is required. Predictor counts include every queried row. Rays that start from the same
-/// training observation share one start prediction, so a repeated start is predicted once.
+/// No uncertainty is required. Predictor counts include every queried row. Rays whose clamped start rows are
+/// equal, bit for bit, share one start prediction, so a repeated start is predicted once. Rays from one training
+/// observation, from equal training rows, or from rows that clamp to one point share a start.
 /// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 2` rows, 85 with the default options.
 /// An omitted ray count uses `default_ray_count` with limit mode: 11,764 rays for up to 15 design variables,
 /// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
@@ -405,7 +407,7 @@ pub fn sample_limit_line_search(
 /// Two limits include their boundaries. Only an upper limit selects values above it; only a lower limit selects values below it.
 /// Selected membership describes the prediction, not the unevaluated physical truth.
 /// Each ray predicts up to `1 + 2 * (2 * maximum_line_search_iterations + 1) + 1` rows, 84 with the default options.
-/// Rays that start from the same training observation share one start prediction.
+/// Rays whose clamped start rows are equal, bit for bit, share one start prediction.
 /// An omitted ray count uses `default_ray_count` with exploration mode: 11,904 rays for up to 15 design variables,
 /// which predicts about as many rows as one default random pool. Pass an explicit count for another budget.
 pub fn sample_exploration_line_search(
@@ -521,8 +523,9 @@ fn sample_rays(
         rows: 0,
     };
     // Both directions start at the same rows, and rays drawn with replacement repeat training starts.
-    // Predict each distinct start once (at step zero) and give its membership to every ray from that start.
-    let (first_rays, start_of_ray) = distinct_starts(&indices, available.len());
+    // Equal training rows, and rows that clamp to one point, also share a start row.
+    // Predict each distinct start row once (at step zero) and give its membership to every ray from that start.
+    let (first_rays, start_of_ray) = distinct_starts(&starts);
     let start_rows = ray_points(
         &starts,
         &directions,
@@ -743,17 +746,21 @@ pub(crate) fn predicted_means(
 
 /// Return the first ray of each distinct start and, for each ray, the position of its start in that list.
 ///
-/// Inputs: the start index of every ray, each below `available`. Output: `(first_rays, start_of_ray)`.
-/// `first_rays` lists, in ray order, the first ray that uses each distinct start index.
+/// Input: the clamped start row of every ray. Output: `(first_rays, start_of_ray)`.
+/// Two rays share a start when their start rows are equal bit for bit. Rays from one training row share a start,
+/// and so do rays from two training rows with equal coordinates or with coordinates that clamp to the same row.
+/// `first_rays` lists, in ray order, the first ray of each distinct start row.
 /// Ray `i` starts at the start of ray `first_rays[start_of_ray[i]]`.
-fn distinct_starts(indices: &[usize], available: usize) -> (Vec<usize>, Vec<usize>) {
-    let mut position = vec![None; available];
+fn distinct_starts(starts: &Array2<f64>) -> (Vec<usize>, Vec<usize>) {
+    let mut position: HashMap<Vec<u64>, usize> = HashMap::new();
     let mut first_rays = Vec::new();
-    let start_of_ray = indices
-        .iter()
+    let start_of_ray = starts
+        .rows()
+        .into_iter()
         .enumerate()
-        .map(|(ray, &index)| {
-            *position[index].get_or_insert_with(|| {
+        .map(|(ray, row)| {
+            let key = row.iter().map(|value| value.to_bits()).collect();
+            *position.entry(key).or_insert_with(|| {
                 first_rays.push(ray);
                 first_rays.len() - 1
             })

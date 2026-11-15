@@ -998,6 +998,11 @@ fn optimize_family(args: &Args, context: &mut CallContext) -> BridgeResult<Value
 }
 
 /// Run one genetic family search per seed in one call, sharing the solved assignments, and return one result per run.
+///
+/// The operation takes no `optimizer`, `optimizer_options`, or `common_optimizer`: a host optimizer
+/// receives a seed drawn from the native generator on every call, so it is never repeatable
+/// (`FamilyContinuousOptimizer::is_repeatable`), and the native call would reject it. A `score_optimizer`
+/// in `options.common_design` is rejected for the same reason when the group score search runs.
 fn optimize_family_runs(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let seeds = read::<Vec<u64>>(args.required("seeds")?)?;
     Ok(Value::List(family_search(
@@ -1427,7 +1432,7 @@ pub(super) fn register(registry: &mut Registry) {
             Operation {
                 name: "optimize_product_family_runs",
                 family: "sso_regions",
-                doc: "Run one genetic family search per seed in one call. Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times. Return one result per run.",
+                doc: "Run one genetic family search per seed in one call. Later runs reuse the assignments that earlier runs solved, so they report fewer solves, more cache hits, and shorter times. Every solve must draw no random number: differential evolution and host optimizers, which receive a drawn seed, are input errors. Return one result per run.",
                 params: &[
                     p("cost", Callback),
                     p("seeds", List),
@@ -1441,9 +1446,6 @@ pub(super) fn register(registry: &mut Registry) {
                     k("family_constraint_options", Optional(&Record), "None"),
                     k("cancellation", Optional(&Callback), "None"),
                     k("prepared_assignments", Optional(&List), "None"),
-                    k("optimizer", Optional(&Callback), "None"),
-                    k("optimizer_options", Optional(&Record), "None"),
-                    k("common_optimizer", Optional(&Callback), "None"),
                     k("finder", Optional(&Callback), "None"),
                 ],
                 run: optimize_family_runs,

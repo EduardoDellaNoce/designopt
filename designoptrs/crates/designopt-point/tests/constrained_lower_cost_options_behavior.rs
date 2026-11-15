@@ -7,14 +7,16 @@
 
 use designopt_core::Result;
 use designopt_point::constrained::{
-    AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
-    ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals, ConstraintTolerances,
-    DifferenceScheme, NonlinearConstraints, PenaltyOptions, SequentialOptions,
-    augmented_lagrangian, penalty_barrier, sequential_quadratic_programming,
+    AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedInnerResult,
+    ConstrainedInnerSolver, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
+    ConstraintTolerances, CustomInnerResult, DifferenceScheme, NonlinearConstraints,
+    PenaltyOptions, SequentialOptions, augmented_lagrangian, penalty_barrier,
+    penalty_barrier_with_callbacks, sequential_quadratic_programming,
 };
 use designopt_point::line_search::{BacktrackingOptions, LineSearchOptions, LineSearchPhase};
-use designopt_point::{OptimizationStatus, PointBounds};
+use designopt_point::{Objective, OptimizationStatus, PointBounds};
 use ndarray::{Array1, ArrayView1};
+use std::cell::Cell;
 
 /// Return the target `1 + i/8` of coordinate `i` of the ball problem.
 fn target(i: usize) -> f64 {
@@ -170,6 +172,79 @@ fn observation_reuse_keeps_the_result_with_fewer_model_rows() -> Result<()> {
             fresh.counts
         );
     }
+    Ok(())
+}
+
+/// Observation reuse answers the start request of a custom inner optimizer from the accepted observation.
+///
+/// The custom optimizer evaluates its initial point once and returns it. This protects against a
+/// custom inner adapter that calls both models again at the accepted design, which spends physical
+/// rows that the decided reuse saves, and against a reuse that changes the result.
+#[test]
+fn observation_reuse_answers_the_custom_inner_start_request() -> Result<()> {
+    let bounds = PointBounds::new(Array1::from_elem(1, -2.0), Array1::from_elem(1, 2.0))?;
+    // Return the result and the model calls of each start request of the custom optimizer.
+    let solve = |reuse: bool| -> Result<(ConstrainedOptimizationResult, Vec<usize>)> {
+        let model_calls = Cell::new(0_usize);
+        let mut objective = |x: ArrayView1<'_, f64>| {
+            model_calls.set(model_calls.get() + 1);
+            Ok((x[0] - 2.0).powi(2))
+        };
+        let mut residuals = |x: ArrayView1<'_, f64>| {
+            model_calls.set(model_calls.get() + 1);
+            ConstraintResiduals::new(Array1::from_vec(vec![x[0] - 1.0]), Array1::zeros(0))
+        };
+        let mut constraints =
+            NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+        let mut start_calls = Vec::new();
+        let mut inner = |merit: &mut dyn Objective,
+                         x: ArrayView1<'_, f64>,
+                         _: &PointBounds,
+                         _: Option<usize>| {
+            let before = model_calls.get();
+            merit.evaluate(x)?;
+            start_calls.push(model_calls.get() - before);
+            Ok(CustomInnerResult {
+                point: x.to_owned(),
+                status: OptimizationStatus::Converged,
+                n_iterations: Some(0),
+                message: String::new(),
+            })
+        };
+        let result = penalty_barrier_with_callbacks(
+            &mut objective,
+            Array1::zeros(1).view(),
+            &bounds,
+            &mut constraints,
+            &PenaltyOptions {
+                common: ConstrainedOptions {
+                    max_iterations: 3,
+                    ..PenaltyOptions::default().common
+                },
+                reuse_observations: reuse,
+                ..Default::default()
+            },
+            &mut ConstrainedCallbacks {
+                inner_optimizer: Some(&mut inner),
+                ..Default::default()
+            },
+            None,
+        )?;
+        Ok((result, start_calls))
+    };
+    let (fresh, fresh_calls) = solve(false)?;
+    let (reused, reused_calls) = solve(true)?;
+    assert_eq!(reused.status, fresh.status, "{}", reused.message);
+    assert_eq!(reused.point, fresh.point);
+    assert_eq!(reused.n_iterations, fresh.n_iterations);
+    assert!(!fresh_calls.is_empty());
+    // Without reuse, each start request calls the objective and the residual callback once.
+    assert!(
+        fresh_calls.iter().all(|&calls| calls == 2),
+        "{fresh_calls:?}"
+    );
+    assert_eq!(reused_calls, vec![0; fresh_calls.len()]);
+    assert!(reused.counts.objective < fresh.counts.objective);
     Ok(())
 }
 

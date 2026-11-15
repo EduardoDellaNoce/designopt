@@ -59,8 +59,9 @@ pub fn label_evaluation_with_policy(
 ///
 /// A physical score would rank physical rows, but no label and no output reads it. The physical
 /// labels therefore come from `designopt_core::label_deficits`: after the NaN check, a row is
-/// physically feasible when every physical deficit is nonpositive. Compensation scoring ranks
-/// physical rows, so `LabelScorers` keeps its physical callbacks there.
+/// physically feasible when every physical deficit is nonpositive. For the same reason, box and
+/// component runs take `PerformanceScorers` and no physical policy or weights. Compensation scoring
+/// ranks physical rows, so `LabelScorers` keeps its physical callbacks there.
 pub fn label_evaluation_with_callbacks(
     evaluation: &DesignEvaluation,
     space: RequirementSpace,

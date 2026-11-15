@@ -3,7 +3,7 @@
 use designopt_core::{DesignBox, DesignEvaluation, Result};
 use designopt_regions::*;
 use designopt_sso::components::*;
-use designopt_sso::{LabelScorers, LeannessPolicy, RequirementSpace};
+use designopt_sso::{LeannessPolicy, PerformanceScorers, RequirementSpace};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -165,10 +165,9 @@ fn custom_scores_and_ordering_preserve_model_labels() {
     let mut callbacks = ComponentSsoCallbacks {
         sampler: Some(&mut sampler),
         ordering: Some(&mut ordering),
-        scorers: LabelScorers {
+        scorers: PerformanceScorers {
             performance_good: Some(&mut good),
             performance_bad: Some(&mut bad),
-            ..Default::default()
         },
         ..Default::default()
     };
