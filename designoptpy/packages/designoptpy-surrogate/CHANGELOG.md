@@ -174,10 +174,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - `train_svm_classifier` option `search_workers` (default 1). With 1, the hyperparameter-search trials run in order on
   the calling thread, as before. A larger value fits whole trials on that many threads. The selected pair and
   `search_score` do not change, because every random draw of the search occurs before the trials and the first maximum
-  by trial index wins. A value above 1 requires an integer `random_state` in `two_class_options` and raises
-  `ValueError` without it: each `SVC` fit otherwise draws its seed from a shared random state, in an order that would
-  depend on the thread schedule. Reason: libsvm releases the interpreter lock, so the fits run in parallel. Measured
-  with 4 workers and 3 design variables: 600 rows 4.7 s -> 1.4 s, 200 rows 0.76 s -> 0.46 s, 40 rows no gain.
+  by trial index wins. When a search runs, a value above 1 requires an integer `random_state` in `two_class_options`
+  and raises `ValueError` without it: each `SVC` fit otherwise draws its seed from a shared random state, in an order
+  that would depend on the thread schedule. A fit without a search ignores the option. Reason: libsvm releases the
+  interpreter lock, so the fits run in parallel. Measured with 4 workers and 3 design variables: 600 rows 4.7 s -> 1.4 s,
+  200 rows 0.76 s -> 0.46 s, 40 rows no gain.
 - `sample_limit_line_search` and `sample_exploration_line_search` predict each distinct ray start once and pass the states
   to both ray searches (`region_limit_line_search` option `initial_state`). Before, each of the two searches predicted
   every start, so the starts cost `2 * rays` predicted rows; now they cost at most the number of distinct training

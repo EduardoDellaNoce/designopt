@@ -923,9 +923,10 @@ def train_svm_classifier(
         Positive number of threads that fit the search trials. The default 1 fits them in
         order on the calling thread. More workers give the same selected pair and score,
         because every random draw of the search occurs before the trials and the scores
-        are kept by trial index. A value above 1 requires an integer ``random_state`` in
-        ``two_class_options``: without it, each ``SVC`` fit draws its seed from a shared
-        random state, and the order of these draws would depend on the thread schedule.
+        are kept by trial index. When a search runs, a value above 1 requires an integer
+        ``random_state`` in ``two_class_options``: without it, each ``SVC`` fit draws its
+        seed from a shared random state, and the order of these draws would depend on the
+        thread schedule.
         Threads help from about 200 training rows (measured 0.88 s -> 0.36 s for one
         search on 200 rows with 4 workers); for 40 rows they gave no gain. The option has
         no effect when no search runs.
@@ -945,7 +946,7 @@ def train_svm_classifier(
         positive integer or None. If ``two_class_options`` sets ``C`` or ``gamma`` while
         the search is enabled. If a class has zero total weight. If ``search_workers`` is
         not positive, or it is above 1 without an integer ``random_state`` in
-        ``two_class_options``.
+        ``two_class_options`` while a search runs.
     TypeError
         If ``hyperparameter_trials`` or ``search_workers`` is not an integer, or
         ``hyperparameter_trials`` is not None.
@@ -1051,14 +1052,17 @@ def train_svm_classifier(
         raise ValueError(
             "two_class_options can set C or gamma only with hyperparameter_trials=None"
         )
-    seed = options.get("random_state")
-    if search_workers > 1 and (isinstance(seed, bool) or not isinstance(seed, (int, np.integer))):
-        raise ValueError(
-            "search_workers above 1 requires an integer random_state in two_class_options"
-        )
     minority = int(min(np.count_nonzero(target), np.count_nonzero(~target)))
     search_score: float | None = None
     if hyperparameter_trials is not None and minority >= 2:
+        # Threads need a fixed estimator seed; a fit without a search ignores the workers.
+        seed = options.get("random_state")
+        if search_workers > 1 and (
+            isinstance(seed, bool) or not isinstance(seed, (int, np.integer))
+        ):
+            raise ValueError(
+                "search_workers above 1 requires an integer random_state in two_class_options"
+            )
         # Tune C and the kernel scale by cross-validated random search, then refit.
         generator = np.random.default_rng(SVM_HYPERPARAMETER_SEED if rng is None else rng)
         box_constraint, kernel_scale, search_score = _search_svc_hyperparameters(

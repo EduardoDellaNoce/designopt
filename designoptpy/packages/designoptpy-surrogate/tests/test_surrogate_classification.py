@@ -322,6 +322,47 @@ def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
         train_svm_classifier(designs, labels, search_workers=2)
 
 
+@pytest.mark.parametrize(
+    "labels,trials",
+    [([False, False, True, True], None), ([False, False, False, True], 2)],
+    ids=["search-off", "minority-too-small"],
+)
+def test_svm_search_workers_have_no_effect_without_a_search(
+    labels: list[bool], trials: int | None
+) -> None:
+    """Two workers without a random_state give the serial fixed fit when no search runs.
+
+    Parameters
+    ----------
+    labels : list[bool]
+        Case value: balanced labels, or labels whose smaller class has one row.
+    trials : int | None
+        Case value: ``None`` switches the search off; ``2`` requests a search that the
+        one-row minority class prevents.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The integer-seed requirement of thread workers also rejected fits that run
+    no search, although the option has no effect there.
+    """
+    designs = np.linspace(0.0, 1.0, 4)[:, None]
+    serial = train_svm_classifier(designs, labels, hyperparameter_trials=trials)
+    threaded = train_svm_classifier(designs, labels, hyperparameter_trials=trials, search_workers=2)
+    assert threaded.search_score is None
+    assert (threaded.box_constraint, threaded.kernel_scale) == (
+        serial.box_constraint,
+        serial.kernel_scale,
+    )
+    np.testing.assert_array_equal(
+        threaded.decision_function(designs), serial.decision_function(designs)
+    )
+
+
 def test_periodic_search_trainer_reuses_the_searched_pair_between_searches() -> None:
     """With interval 2, the first and third two-class fits search; the second reuses.
 
