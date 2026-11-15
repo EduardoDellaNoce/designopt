@@ -118,7 +118,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - `GaussianProcessSurrogate` accepts `skip_unused_gradient` (default False). Old and default behavior: every likelihood
   evaluation of a native kernel computes the analytic gradient, also for a gradient-free optimizer method that never
   reads it, and rejects a setting whose gradient is not finite. New behavior with the option on: a gradient-free method
-  (`"Nelder-Mead"`, `"Powell"`, `"COBYLA"`, `"COBYQA"`) gets value-only evaluations. Reason: a Nelder-Mead fit took
-  0.48 s and 0.19 s for 60 rows, and 3.34 s and 0.89 s for 200 rows. Tradeoff: without the gradient, a setting with a
+  (`"Nelder-Mead"`, `"Powell"`, `"COBYLA"`, `"COBYQA"`) gets value-only evaluations. Reason: a Nelder-Mead fit of 60 rows
+  took 0.48 s with the gradient and 0.19 s without it; for 200 rows, 3.34 s and 0.89 s. Tradeoff: without the gradient, a setting with a
   finite likelihood and a nonfinite gradient is no longer rejected, so in extreme settings the search path, the fitted
   settings, and the convergence result can change.
