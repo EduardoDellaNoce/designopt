@@ -253,3 +253,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - `XRaySession.compute_optimization` accepts `cancel_requested`, a zero-argument function, as `compute_projections` does.
   It is checked before the optimization, before each evaluator batch of a model optimization, and after the optimizer
   returns. True raises `XRayEvaluationCancelledError`. The default `None` keeps the optimization unchanged.
+- `XRaySession.export_npz` accepts `compressed=True`. False writes the archive with `numpy.savez` instead of
+  `numpy.savez_compressed`: the members and values are the same, and the file is larger. For 200,000 rows of 5 variables
+  and 3 quantities, the write takes 0.05 s instead of 1.0 s, and the file grows from 18.3 MB to 26.3 MB. The default
+  keeps the compressed archive.

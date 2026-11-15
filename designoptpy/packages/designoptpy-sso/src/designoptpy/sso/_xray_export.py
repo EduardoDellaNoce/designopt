@@ -298,8 +298,8 @@ def _callback_record(callback: object | None) -> dict[str, object]:
     }
 
 
-def _export_npz(session: XRaySession, filename: str | Path) -> Path:
-    """Write the bounds, current results, and session record to a compressed NumPy archive.
+def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool = True) -> Path:
+    """Write the bounds, current results, and session record to a NumPy archive.
 
     Parameters
     ----------
@@ -307,6 +307,10 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
         Session whose current results the archive stores.
     filename : str | Path
         Destination of the new archive. It must not exist.
+    compressed : bool, default=True
+        True compresses every member with deflate (``numpy.savez_compressed``). False stores
+        the members without compression (``numpy.savez``); see
+        :meth:`XRaySession.export_npz`.
 
     Returns
     -------
@@ -381,7 +385,7 @@ def _export_npz(session: XRaySession, filename: str | Path) -> Path:
     for name, value in data.items():
         if np.asarray(value).dtype.hasobject:
             raise TypeError(f"NPZ export field {name!r} has unsupported object dtype")
-    save_archive = cast("Any", np.savez_compressed)
+    save_archive = cast("Any", np.savez_compressed if compressed else np.savez)
     staged = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp.npz")
     try:
         save_archive(staged, **data)

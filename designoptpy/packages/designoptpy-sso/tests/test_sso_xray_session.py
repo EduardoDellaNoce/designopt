@@ -2559,6 +2559,35 @@ def test_export_npz_contains_requirement_violated_and_evaluation_data(tmp_path: 
         )
 
 
+def test_uncompressed_archive_holds_the_same_members_as_the_compressed_one(tmp_path: Path) -> None:
+    """Keep every archive member and value equal when compression is turned off.
+
+    Parameters
+    ----------
+    tmp_path : Path
+        Pytest temporary directory for isolated export files.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Compression changes only how the members are stored. ``numpy.load`` reads both forms.
+
+    Regression: ``export_npz(compressed=False)`` drops or changes an archive member.
+    """
+    session = _xray_session()
+    session.evaluate_projections(number_samples=25, rng=np.random.default_rng(2))
+    compressed = session.export_npz(tmp_path / "compressed.npz")
+    stored = session.export_npz(tmp_path / "stored.npz", compressed=False)
+    with np.load(compressed) as packed, np.load(stored) as plain:
+        assert set(packed.files) == set(plain.files)
+        for name in packed.files:
+            np.testing.assert_array_equal(plain[name], packed[name])
+
+
 def test_export_npz_contains_optimization_data_after_optimize(tmp_path: Path) -> None:
     """Preserve the returned optimizer box, phase sequence, and purity history in an archive.
 

@@ -1635,6 +1635,7 @@ A bound decides only where samples are drawn, so after a bound edit each retaine
 
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
+`export_npz(..., compressed=False)` stores the same members without compression: the file is larger and the write is faster.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
 Stored-data NPZ archives also retain the complete input observations and each panel's zero-based source row indices.
 An export never replaces an existing file: an existing destination raises `FileExistsError` before anything is written.
