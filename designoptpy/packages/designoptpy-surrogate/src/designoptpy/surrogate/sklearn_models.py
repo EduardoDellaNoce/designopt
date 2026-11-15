@@ -814,6 +814,10 @@ def _interquartile_range(values: FloatArray) -> float:
     return float(upper - lower)
 
 
+# Random-feature prediction maps query rows to features in blocks of at most 64 MiB.
+_RANDOM_FEATURE_BLOCK_BYTES = 64 * 1024**2
+
+
 class _RandomFeatureKernelRegressor(_DeferredRegressor):
     """Fit a random-feature kernel regression: standardization, random features, linear SVR.
 
@@ -1054,14 +1058,31 @@ class _RandomFeatureKernelRegressor(_DeferredRegressor):
         ------
         RuntimeError
             If the estimator has not been fitted.
+
+        Notes
+        -----
+        The method runs three steps on blocks of query rows: it standardizes the rows,
+        maps them to the random features, and applies the linear model. The prediction of
+        a row does not depend on the other rows. A block holds at most 64 MiB of features
+        (``8 * D`` bytes per row; at least one row), so the peak memory does not grow with
+        the query count. With the default ``D`` of at most 32768, a block holds at least
+        256 rows. A matrix-vector product can round differently for another row count, so
+        a prediction can change in its last bits with the batch size.
         """
 
         svr = getattr(self, "svr_", None)
         if svr is None:
             raise RuntimeError("the kernel estimator has not been fitted")
         x = _real_numeric_array(design_samples, "design_samples")
-        features = self.sampler_.transform((x - self.center_) / self.scale_)
-        return np.asarray(svr.predict(features), dtype=np.float64) + self.offset_
+        standardized = (x - self.center_) / self.scale_
+        block_rows = max(1, _RANDOM_FEATURE_BLOCK_BYTES // (8 * self.n_components_))
+        prediction = np.empty(standardized.shape[0], dtype=np.float64)
+        # An empty query still reaches the feature map, which rejects it as before.
+        for start in range(0, max(standardized.shape[0], 1), block_rows):
+            stop = min(start + block_rows, standardized.shape[0])
+            features = self.sampler_.transform(standardized[start:stop])
+            prediction[start:stop] = svr.predict(features)
+        return prediction + self.offset_
 
 
 class _IntegerLogUniform:

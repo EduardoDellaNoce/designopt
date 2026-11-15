@@ -529,6 +529,42 @@ def test_response_variance_adds_modeled_noise_to_latent_variance() -> None:
     assert_allclose(latent.standard_deviation[0] ** 2, 0.2, atol=1e-12)
 
 
+def test_latent_variance_matches_the_two_design_closed_form() -> None:
+    """The latent variance of two correlated designs equals ``k(x, x) - k C^-1 k'``.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The designs 0 and 1 with a squared-exponential kernel of unit length scale and noise 0.5
+    give ``C = [[1.25, rho], [rho, 1.25]]`` with ``rho = exp(-0.5)``. The query 0.5 has
+    ``k = [a, a]`` with ``a = exp(-0.125)``, an eigenvector of ``C``, so
+    ``k C^-1 k' = 2 a**2 / (1.25 + rho)``. The query 0 has ``k = [1, rho]``, so
+    ``k C^-1 k' = (1.25 - 0.75 rho**2) / (1.25**2 - rho**2)`` by the 2-by-2 inverse.
+    The off-diagonal covariance enters both values.
+
+    Regression: Prevent the posterior-variance solve from dropping the coupling between
+    correlated training designs.
+    """
+    model = fixed_gp(
+        basis="zero", standardize=False, length_scale=1.0, noise_standard_deviation=0.5
+    ).fit(np.array([[0.0], [1.0]]), np.array([[0.0], [0.0]]))
+    latent = model.predict(np.array([[0.5], [0.0]]), uncertainty_kind="latent")
+    rho = np.exp(-0.5)
+    a = np.exp(-0.125)
+    expected = [
+        1.0 - 2.0 * a**2 / (1.25 + rho),
+        1.0 - (1.25 - 0.75 * rho**2) / (1.25**2 - rho**2),
+    ]
+    assert latent.standard_deviation is not None
+    assert_allclose(latent.standard_deviation[:, 0] ** 2, expected, rtol=1e-13)
+
+
 @pytest.mark.parametrize("kernel", ["matern32", "matern52"])
 @pytest.mark.parametrize("length_scale", [1.0, 1e-100])
 def test_matern_far_finite_query_reaches_the_prior_limit(kernel: str, length_scale: float) -> None:
@@ -1002,6 +1038,44 @@ def test_native_kernel_optimizer_gets_the_likelihood_gradient(kernel: str) -> No
     ).fit(x, y)
     # Two length scales, the shape of the rational quadratic, the signal, and the noise.
     assert checked == [5 if kernel == "rational_quadratic" else 4]
+
+
+def test_rational_quadratic_shape_fit_survives_overflowing_scaled_distances() -> None:
+    """The shape of a rational-quadratic fit has a finite gradient where ``r**2`` overflows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With the length scale ``1e-307``, the scaled distance ``r**2`` of distinct designs overflows,
+    so the covariance uses ``log(r**2)``. The heavy tail ``(1 + u)**(-alpha)`` with
+    ``u = r**2 / (2 alpha)`` then still gives correlations near 0.24 for ``alpha = 1e-3``, and the
+    shape derivative ``alpha K (u / (1 + u) - log(1 + u))`` is finite. The gradient reads the same
+    logarithmic distances, so the shape fit converges.
+
+    Regression: Prevent an overflowing ``r**2`` in the rational-quadratic gradient from rejecting
+    every shape setting as nonfinite.
+    """
+    model = GaussianProcessSurrogate(
+        kernel="rational_quadratic",
+        basis="constant",
+        kernel_candidates=None,
+        basis_candidates=None,
+        standardize=False,
+        length_scale=1e-307,
+        rational_quadratic_alpha=1e-3,
+        optimize_hyperparameters=("shape",),
+        fit_failure_action="error",
+    ).fit(np.array([[0.0], [1.0], [3.0], [4.0]]), np.array([[0.0], [1.0], [0.5], [2.0]]))
+    alpha = model.fitted_rational_quadratic_alpha
+    assert alpha is not None and alpha[0] is not None
+    assert np.isfinite(alpha[0]) and alpha[0] > 0.0
+    assert model.used_fallback == (False,)
 
 
 def test_gradient_free_fit_without_the_unused_gradient_keeps_ordinary_fits() -> None:

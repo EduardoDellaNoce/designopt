@@ -923,6 +923,35 @@ def test_nonlinear_default_recovers_independent_quadratic_outputs() -> None:
     assert model.used_fallback == (False, False)
 
 
+def test_nonlinear_default_fit_reaches_the_quadratic_least_squares_solution() -> None:
+    """The default quadratic fit equals the linear least-squares solution to rounding accuracy.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The default model ``[1, x, x**2] @ beta`` is linear in ``beta``, so the squared-residual
+    minimizer is the least-squares solution of that design matrix. The response is not
+    quadratic, so the residuals do not vanish. The fit gives the optimizer the exact constant
+    Jacobian, so it reaches the solution within 1e-12. A finite-difference Jacobian stops about
+    4e-10 away on these data.
+
+    Regression: Prevent the default nonlinear fit from losing its exact Jacobian and stopping at
+    the finite-difference accuracy.
+    """
+    x = np.column_stack((np.linspace(-2.0, 2.0, 30), np.cos(np.arange(30.0))))
+    y = np.sin(x[:, 0]) + 0.3 * np.cos(3.0 * x[:, 1])
+    design = np.column_stack((np.ones(30), x, x**2))
+    expected = np.linalg.lstsq(design, y, rcond=None)[0]
+    model = NonlinearSurrogate(fit_failure_action="error").fit(x, y)
+    assert_allclose(model.parameters[0], expected, rtol=0.0, atol=1e-12)
+
+
 def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
     """Invalid rows are ignored, and a numerical failure falls back to 1 + 2x with a record.
 
@@ -972,6 +1001,60 @@ def test_nonlinear_numerical_failure_uses_an_explicit_linear_fallback() -> None:
     assert model.fit_failures[0]
     assert model.fit_failure_kinds == ("numerical",)
     assert_allclose(model.predict(np.array([[3.0]])).mean, [[7.0]], atol=1e-12)
+
+
+def test_default_nonlinear_seeds_and_fallbacks_use_each_outputs_linear_fit() -> None:
+    """Each output's inferred seed and linear fallback come from that output's own data.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The outputs ``1 + 2x`` and ``3 - x`` are exactly linear, so their intercept-plus-linear
+    least-squares fits are ``[1, 2]`` and ``[3, -1]``. The inferred seed starts with these
+    coefficients. The optimizer never converges, so both outputs use the linear fallback, which
+    is the same fit.
+
+    Regression: Prevent the shared multi-output seed solve from giving an output the seed or the
+    fallback of another output.
+    """
+    x = np.linspace(-1.0, 2.0, 6)[:, None]
+    y = np.column_stack((1.0 + 2.0 * x[:, 0], 3.0 - x[:, 0]))
+    seeds: list[np.ndarray] = []
+
+    def failing_optimizer(
+        residual: Callable[[np.ndarray], np.ndarray], initial: np.ndarray, **options: object
+    ) -> SimpleNamespace:
+        """Record the seed and report nonconvergence.
+
+        Parameters
+        ----------
+        residual : Callable[[np.ndarray], np.ndarray]
+            Residual callback of one output; not evaluated.
+        initial : np.ndarray
+            Inferred seed of the output, recorded in ``seeds``.
+        **options : object
+            Least-squares options; unused.
+
+        Returns
+        -------
+        SimpleNamespace
+            ``SimpleNamespace(success=False, x=initial.copy(), message='controlled stop')``.
+        """
+        del residual, options
+        seeds.append(initial.copy())
+        return SimpleNamespace(success=False, x=initial.copy(), message="controlled stop")
+
+    model = NonlinearSurrogate(optimizer=failing_optimizer).fit(x, y)
+    assert_allclose([seed[:2] for seed in seeds], [[1.0, 2.0], [3.0, -1.0]], atol=1e-12)
+    assert model.used_fallback == (True, True)
+    assert model.fit_failure_kinds == ("convergence", "convergence")
+    assert_allclose(model.parameters, [[1.0, 2.0], [3.0, -1.0]], atol=1e-12)
 
 
 def test_custom_nonlinear_model_requires_initial_parameters_at_construction() -> None:
@@ -2327,6 +2410,35 @@ def test_kernel_learner_weights_are_normalized_and_zero_weights_drop_out() -> No
     assert_allclose(learner.center_, [4.0], rtol=1e-12)
     assert_allclose(learner.scale_, [np.sqrt(7.5)], rtol=1e-12)
     assert learner.epsilon_ == pytest.approx(plain.fitted_models[0].epsilon_, rel=1e-15)
+
+
+def test_kernel_learner_predicts_a_large_batch_like_its_slices() -> None:
+    """A query batch that spans several feature blocks predicts like its separate slices.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With 32768 random features, the learner maps at most 256 query rows to features at a time,
+    so 600 rows need three blocks. The prediction of a row does not depend on the other rows, so
+    the slices of 200 rows, each inside one block, give the same values up to the rounding of
+    the matrix-vector product.
+
+    Regression: Prevent row-block prediction from dropping, repeating, or shifting rows at a block
+    boundary.
+    """
+    x = np.linspace(0.0, 1.0, 9)[:, None]
+    model = kernel_surrogate(parameter_space=None, n_components=32768).fit(x, x[:, 0] ** 2)
+    query = np.linspace(-0.2, 1.2, 600)[:, None]
+    batch = model.predict(query).mean
+    slices = np.vstack([model.predict(query[start : start + 200]).mean for start in (0, 200, 400)])
+    assert batch.shape == (600, 1)
+    np.testing.assert_allclose(batch, slices, rtol=0.0, atol=1e-12)
 
 
 def test_sklearn_factory_can_search_hyperparameters() -> None:

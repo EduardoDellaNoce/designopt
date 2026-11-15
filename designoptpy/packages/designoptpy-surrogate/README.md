@@ -108,6 +108,8 @@ Other factories:
   It standardizes the designs, builds random Fourier features of a Gaussian kernel, and fits a linear support-vector regression with the epsilon-insensitive loss.
   The kernel is `exp(-||u - u'||**2 / kernel_scale**2)` on designs standardized by the weighted mean and sample standard deviation.
   Observation weights are normalized, so a common weight factor does not change the fit.
+  Prediction maps the query rows to features in blocks of at most 64 MiB (`8 * n_components` bytes per row),
+  so the feature memory of a large candidate pool does not grow with its row count.
 - For exact kernel ridge regression, wrap the scikit-learn estimator directly, for example `SklearnRegressorSurrogate(make_pipeline(StandardScaler(), KernelRidge(kernel="rbf")))`.
 - `hyperparameter_search_surrogate` wraps any estimator in the same search.
 - `stepwise_linear_surrogate` also returns `SklearnRegressorSurrogate`, without the search arguments.
@@ -159,6 +161,8 @@ response_variance  = latent_variance(x) + s2
 ```
 
 Here `K` is the training covariance matrix, `k(x)` holds the covariances to the training designs, and `s2` is the noise variance.
+Prediction computes the subtracted term as `v' v` with `v = inv(L) @ k(x)'`, where `L` is the lower Cholesky factor of `K + s2 * I`.
+One forward triangular solve gives `v`, and the term is a sum of squares, so it cannot be negative.
 A native kernel is `sf**2` times its correlation, where `sf` is the fitted signal standard deviation.
 For every covariance setting, generalized least squares (GLS) gives the trend coefficients `beta` that maximize the likelihood; the fit inserts them, which is a profile likelihood.
 The `"zero"` basis has no coefficients, so its prior mean is zero in response units. Responses are never centered, so no hidden intercept enters.
@@ -194,7 +198,7 @@ Latent and response uncertainty:
 Mean-only prediction:
 
 - `GaussianProcessSurrogate.predict_mean(design_samples, measure_index=None)` returns the means of `predict` bit for bit, with `standard_deviation=None`.
-  It skips the variance step, which costs about `2 * n_query * n_train**2` operations per output.
+  It skips the variance step, which costs about `n_query * n_train**2` operations per output.
   The mean alone costs about `n_query * n_train * n_dimensions`.
 - Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
   These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
@@ -268,6 +272,8 @@ Updates in learning loops:
   One start can stop in a poor local optimum. Each further start adds one optimization.
 - For a native kernel, the optimizer receives the analytic gradient of the negative log marginal likelihood.
   A callable kernel uses finite differences.
+  Each likelihood evaluation computes the scaled squared distance `r**2` of the training designs once.
+  The covariance and the length-scale and shape gradient share it.
 - A gradient-free method (Nelder-Mead, Powell, COBYLA, COBYQA) receives no gradient, but the fit still computes it by default and rejects a setting whose gradient is not finite.
   `skip_unused_gradient=True` skips it: a Nelder-Mead fit of 200 rows then ran 3.8 times faster.
   Tradeoff: the rejection then does not occur, so in extreme settings the search path and the convergence result can change.
@@ -300,6 +306,9 @@ When covariance factorization or numerical optimization fails for one output, GP
 - GP, nonlinear, and cascade models accept an optional `optimizer` callable for integration and controlled failure tests.
   It must accept the arguments and return the result attributes of the corresponding SciPy optimizer.
   The GP optimizer also receives `jac`, the analytic gradient callable, or None for a callable kernel or a gradient-free method.
+  A custom nonlinear optimizer receives `least_squares_options` unchanged, without `jac`.
+  With SciPy's own optimizer, the default quadratic model is linear in its parameters, so the fit passes its exact constant
+  Jacobian `[1, x, x**2]`, unless the caller sets `jac`, `args`, or `kwargs`.
 
 ### Memory and cost of Gaussian processes
 
@@ -890,5 +899,6 @@ The built-in GP kernels also accept far finite queries.
 When scaled squared distances overflow, the kernels subtract coordinates first and add squared distances in logarithmic space.
 Matérn kernels use their zero-covariance limit when the exponential decay underflows.
 Rational-quadratic covariance adds its terms in logarithmic space, which keeps small increments for large shape values.
+Its likelihood gradient reads the same logarithmic distances, so the gradient stays finite where `r**2` overflows.
 A far query therefore returns the prior trend and the prior deviation instead of an overflow error.
 A kernel matrix that is not finite raises `ValueError`.

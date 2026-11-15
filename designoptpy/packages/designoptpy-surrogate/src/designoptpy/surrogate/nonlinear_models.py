@@ -114,7 +114,9 @@ class NonlinearSurrogate:
         not positive and finite, raises ``ValueError`` at construction. SciPy accepts such
         values silently. With the default optimizer, an invalid ``method``, ``tr_solver``, or
         ``loss`` raises SciPy's own ``ValueError`` when :meth:`fit` runs; it never triggers
-        the fallback. A custom ``optimizer`` receives the options unchanged.
+        the fallback. A custom ``optimizer`` receives the options unchanged. Without
+        ``jac``, ``args``, and ``kwargs``, the default model with SciPy's optimizer gets the
+        exact Jacobian (see Notes); a caller ``jac`` replaces it.
     fit_failure_action : {"fallback", "error"}, default="fallback"
         ``"fallback"`` uses an intercept-plus-linear ordinary least-squares fallback
         after permitted numerical failure or optimizer nonconvergence. ``"error"`` raises
@@ -157,12 +159,21 @@ class NonlinearSurrogate:
     Notes
     -----
     The default seed uses ordinary least squares for the intercept and linear terms.
+    One least-squares solve with every output as a right-hand side gives these terms for
+    all outputs; the linear fallback of an output reuses its column.
     Every square-term seed is ``0.01 * std(y) / (max(std(x))**2 + eps)`` for that output.
     Here, ``std`` uses population standard deviations and ``eps`` is floating-point machine epsilon.
     A seed is the optimizer's starting parameter vector, not a random-generator seed.
 
     The default quadratic response is nonlinear in design coordinates but linear in
-    its fitted coefficients. The optimizer can also fit custom responses nonlinear
+    its fitted coefficients. Its Jacobian, the derivative of the residuals with respect
+    to the parameters, is therefore the constant matrix ``[1, x, x**2]``. With SciPy's
+    optimizer and no caller ``jac``, ``args``, or ``kwargs`` option, :meth:`fit` passes
+    this exact Jacobian. The optimizer then needs one residual call per iteration instead
+    of one more per parameter for a finite-difference estimate, and it reaches the
+    least-squares solution to rounding accuracy instead of the finite-difference
+    accuracy. A custom optimizer or model keeps the documented call without ``jac``.
+    The optimizer can also fit custom responses nonlinear
     in their parameters. A residual is a prediction minus its observed response.
     The default loss minimizes the sum of squared residuals. Robust losses reduce
     the influence of large residuals; custom losses follow their supplied definitions.
@@ -245,9 +256,9 @@ class NonlinearSurrogate:
         y: FloatArray,
         index: int,
         measure_count: int,
-        linear_design: FloatArray,
+        linear_fit: FloatArray | None,
         design_spread: float | None,
-    ) -> tuple[FloatArray, FloatArray | None]:
+    ) -> FloatArray:
         """Choose the explicit or inferred nonlinear-fit parameter seed for one output.
 
         Parameters
@@ -258,19 +269,17 @@ class NonlinearSurrogate:
             Zero-based output index.
         measure_count : int
             Number of outputs.
-        linear_design : ndarray of shape (n_samples, 1 + n_dimensions)
-            Intercept column followed by the accepted finite training designs.
+        linear_fit : ndarray of shape (1 + n_dimensions,) or None
+            Intercept-plus-linear least-squares coefficients of this output, which the
+            inferred seed starts from. None when ``initial_parameters`` is set.
         design_spread : float or None
             Largest population standard deviation of a design column. None when
             ``initial_parameters`` is explicit, because only the inferred seed reads it.
 
         Returns
         -------
-        initial : ndarray of shape (n_parameters,)
+        ndarray of shape (n_parameters,)
             Starting parameters. The caller checks that they are nonempty and finite.
-        linear : ndarray of shape (1 + n_dimensions,) or None
-            The intercept-plus-linear least-squares fit of the inferred seed, which is also
-            the fallback fit of this output. None for explicit initial parameters.
 
         Raises
         ------
@@ -288,18 +297,17 @@ class NonlinearSurrogate:
         if self.initial_parameters is None:
             if self.model_function is not quadratic_response:
                 raise ValueError("custom nonlinear models require initial_parameters")
-            assert design_spread is not None
-            linear = np.linalg.lstsq(linear_design, y, rcond=None)[0]
+            assert linear_fit is not None and design_spread is not None
             scale = float(np.std(y)) / (design_spread**2 + np.finfo(float).eps)
-            dimension = linear_design.shape[1] - 1
-            return np.concatenate((linear, np.full(dimension, 0.01 * scale))), linear
+            dimension = linear_fit.size - 1
+            return np.concatenate((linear_fit, np.full(dimension, 0.01 * scale)))
         if isinstance(self.initial_parameters, np.ndarray):
             initial = _real_numeric_array(self.initial_parameters, "initial_parameters")
-            return initial.reshape(-1), None
+            return initial.reshape(-1)
         if len(self.initial_parameters) != measure_count:
             raise ValueError("initial parameter sequence must have one entry per measure")
         initial = _real_numeric_array(self.initial_parameters[index], "initial_parameters")
-        return initial.reshape(-1), None
+        return initial.reshape(-1)
 
     def fit(self, design_samples: FloatArray, measures: FloatArray) -> Self:
         """Fit one nonlinear least-squares model per output measure.
@@ -367,10 +375,51 @@ class NonlinearSurrogate:
         design_spread = (
             None if self.initial_parameters is not None else float(np.max(np.std(x, axis=0)))
         )
+        # The inferred seed starts from the intercept-plus-linear least-squares fit of each
+        # output. One solve with every output as a right-hand side gives all of them.
+        linear_fits = (
+            np.linalg.lstsq(linear_design, y, rcond=None)[0]
+            if self.initial_parameters is None
+            else None
+        )
+        options = dict(self.least_squares_options)
+        # The default quadratic model is linear in its parameters, so its exact Jacobian is
+        # the constant matrix [1, x, x**2]. SciPy's optimizer gets it instead of a
+        # finite-difference estimate, unless the caller sets jac, args, or kwargs (SciPy
+        # also passes args and kwargs to a Jacobian callback).
+        if (
+            self.optimizer is None
+            and self.model_function is quadratic_response
+            and options.keys().isdisjoint({"jac", "args", "kwargs"})
+        ):
+            # Nonfinite squares never reach the optimizer: the first residual call
+            # rejects them, so the overflow warning is suppressed here.
+            with np.errstate(over="ignore"):
+                quadratic_design = np.column_stack((linear_design, x**2))
+
+            def quadratic_jacobian(beta: FloatArray) -> FloatArray:
+                """Return the exact Jacobian of the default quadratic residuals.
+
+                Parameters
+                ----------
+                beta : ndarray of shape (1 + 2 * n_dimensions,)
+                    Candidate parameter vector. SciPy passes it; the Jacobian of a
+                    parameter-linear model does not depend on it.
+
+                Returns
+                -------
+                ndarray of shape (n_samples, 1 + 2 * n_dimensions)
+                    New copy of ``[1, x, x**2]``. Older SciPy versions scale the returned
+                    Jacobian in place for a robust loss, so each call gets its own copy.
+                """
+                return quadratic_design.copy()
+
+            options["jac"] = quadratic_jacobian
         for index in range(y.shape[1]):
             failure_kind: FitFailureKind | None
-            initial, seed_linear = self._initial_for_measure(
-                y[:, index], index, y.shape[1], linear_design, design_spread
+            linear_fit = None if linear_fits is None else linear_fits[:, index].copy()
+            initial = self._initial_for_measure(
+                y[:, index], index, y.shape[1], linear_fit, design_spread
             )
             if initial.size == 0 or np.any(~np.isfinite(initial)):
                 raise ValueError("initial parameters must be nonempty and finite")
@@ -416,11 +465,7 @@ class NonlinearSurrogate:
                         raise ValueError("model_function must return one finite prediction per row")
                     return prediction.reshape(-1) - target_measure
 
-                result = (self.optimizer or least_squares)(
-                    residual,
-                    initial,
-                    **dict(self.least_squares_options),
-                )
+                result = (self.optimizer or least_squares)(residual, initial, **options)
                 fitted = _real_numeric_array(result.x, "x")
                 # A wrong-width result is a callback defect, not a numerical failure.
                 # Check it before the success flag, so neither policy falls back on it,
@@ -443,8 +488,8 @@ class NonlinearSurrogate:
                 # The inferred seed already solved this linear least-squares problem.
                 fitted = (
                     np.linalg.lstsq(linear_design, y[:, index], rcond=None)[0]
-                    if seed_linear is None
-                    else seed_linear
+                    if linear_fit is None
+                    else linear_fit
                 )
                 used_fallback = True
                 failure = f"{type(error).__name__}: {error}"

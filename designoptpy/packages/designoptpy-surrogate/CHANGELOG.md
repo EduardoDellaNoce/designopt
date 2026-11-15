@@ -206,3 +206,59 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   non-binary estimator labels. The scores do not change. Nonfinite or misaligned scores raise the messages that
   `predict` gives for them; an error that only the estimator labels caused no longer occurs. `predict` keeps its
   validation order and messages. On a 201 x 201 grid with 66 support vectors it took 198 ms instead of 542 ms.
+  non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
+  instead of 542 ms.
+- Result-signal change: `GaussianProcessSurrogate.predict` computes the posterior variance with one forward triangular
+  solve, `v = L^-1 k(x)'`, and `latent_variance = k(x, x) - v' v`, with the lower Cholesky factor `L` of
+  `K + sigma**2 * I`. Before, a Cholesky solve (a forward and a backward triangular solve) computed `C^-1 k(x)'` and
+  contracted it with `k(x)`. The means do not change. The standard deviations change within the rounding error that the
+  computation already has: about 1e-12 relative for a well-conditioned covariance, but up to a few percent for a small
+  posterior variance of an ill-conditioned covariance, where `k(x, x) - v' v` cancels. Against a 40-digit reference, both
+  forms have errors of the same size: the largest variance error was 3.9e-8 (two solves) and 4.5e-8 (one solve) at the
+  covariance condition number 3e13, and 1.0e-13 and 7.4e-14 at 7e5. Seeded learning runs whose acquisitions compare
+  nearly equal uncertainties can choose other designs. Reason: the one-solve form is the textbook algorithm, its
+  subtracted term is a sum of squares, and it halves the triangular-solve work. The variance step of 2,000 query rows
+  takes 0.95 ms instead of 1.35 ms with 100 training rows, 5.3 ms instead of 8.9 ms with 400, and 21 ms instead of 40 ms
+  with 1,000.
+- Result-signal change: the random-feature learner of `kernel_surrogate` predicts in row blocks. Each block maps at
+  most 64 MiB of query rows to features (`8 * n_components` bytes per row; at least one row). Before, one call built the
+  features of the whole query batch at once: 8 bytes times the rows times `n_components`, about 4.1 GB per output for a
+  default pool of 1,000,000 rows in 10 variables. Reason: with 512 features, the traced peak memory of a 300,000-row
+  prediction falls from 1,195 MiB to 153 MiB at the same time (3.05 s and 3.10 s). Tradeoff: the matrix-vector product
+  of the linear model can round differently for another row count, so the predictions of a batch above one block
+  (16,384 rows at 512 features) change in their last bits (at most 9.4e-16 for predictions of magnitude up to 1.7 in
+  the measurement). Smaller batches keep their bits. The present predictions already depend on the batch size in the
+  same way.
+- Result-signal change: `NonlinearSurrogate.fit` passes the exact Jacobian of the default `quadratic_response` model to
+  SciPy's `least_squares`. The model is linear in its parameters, so the Jacobian is the constant matrix
+  `[1, x, x**2]`. This applies with SciPy's optimizer when `least_squares_options` sets no `jac`, `args`, or `kwargs`;
+  a custom `optimizer` or `model_function` keeps the call without `jac`. Before, SciPy estimated the Jacobian by finite
+  differences, with one extra residual call per parameter. Now the fit reaches the least-squares solution to rounding
+  accuracy: on 30 rows in 2 variables the parameter error falls from 3.7e-10 to 7.8e-16. The fitted parameters change
+  at the solver-tolerance level (up to 2.6e-10 in the measurement), the iteration counts change, and `used_fallback`,
+  `fit_failures`, and `fit_failure_kinds` can change for a fit near an evaluation limit. Reason: the model calls of
+  one output fit fall from 24 to 2 (50 rows, 3 variables) and from 54 to 2 (500 rows, 8 variables); a 2-output fit takes
+  2.3 ms instead of 3.4 ms and 3.5 ms instead of 7.5 ms.
+- Result-signal change: each likelihood evaluation of a `GaussianProcessSurrogate` fit computes the scaled squared
+  distance `r**2` of the training designs once, and the covariance and the length-scale and shape gradient share it.
+  This applies to the native kernels whose gradient reads `r` (exponential, Matern 3/2, Matern 5/2, rational
+  quadratic). Before, the gradient summed `((x_j - x'_j) / l_j)**2` over the coordinates again. The covariance keeps
+  its bits. The gradients change in the last bits (at most 4.7e-15 relative in the measurement), because `cdist` sums
+  `(x_j / l_j - x'_j / l_j)**2`. The optimizer path can therefore change: fitted length scales, the log marginal
+  likelihood, and, in marginal cases, the convergence result and `used_fallback` can differ. In one measured 120-row
+  Matern 5/2 fit with near-flat length scales, the log marginal likelihood ended at 278.634 instead of 278.776. The
+  squared-exponential kernel, the default, reads no distance in its gradient and keeps its bits. Where `r**2`
+  overflows (scaled coordinates beyond the float64 range, for example a length scale of 1e-307), the
+  rational-quadratic gradient now uses the logarithmic distances of the covariance. Its shape gradient is then
+  finite and exact; before, it was `-inf`, so every such setting was rejected and the fit failed or used the
+  fallback. Reason: the covariance-plus-gradient step of 150 rows in 6 variables takes 2.1 ms instead of 2.6 ms
+  (exponential), 2.4 ms instead of 3.1 ms (Matern 3/2), 2.5 ms instead of 2.8 ms (Matern 5/2), and 5.2 ms instead
+  of 5.5 ms (rational quadratic). A whole default family-selection fit of 40 rows changed within the timing noise.
+- Result-signal change: the inferred seed of the default `NonlinearSurrogate` model solves the intercept-plus-linear
+  least-squares problem once, with every output as a right-hand side, and the linear fallback of an output reuses its
+  column. Before, the fit solved one least-squares problem per output. The multi-column solve rounds differently, so the
+  seeds change in the last bits (at most 1.7e-16 in the measurement) and the fitted parameters at rounding level (at
+  most 1.1e-15); near an evaluation limit the convergence result and `used_fallback` can change. The rank decision
+  depends only on the design matrix, so it does not change. Explicit `initial_parameters` keep one solve per fallback
+  output. Reason: the seed solves of 20 outputs take 0.12 ms instead of 1.5 ms with 200 rows in 5 variables, and
+  1.4 ms instead of 11 ms with 2,000 rows in 10 variables.
