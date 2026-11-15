@@ -20,8 +20,6 @@ from itertools import product
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.spatial import ConvexHull as ScipyConvexHull
-from scipy.spatial import QhullError
 
 from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.evaluation import DeficitScoringPolicy
@@ -211,6 +209,11 @@ def _removed_rows_leave_kept_hull(
         facets = np.array([[np.argmin(kept[:, 0])], [np.argmax(kept[:, 0])]])
         normals = np.array([[-1.0], [1.0]])
     else:
+        # SciPy loads at the first hull, so importing designoptpy.sso stays light.
+        # The except clause below needs QhullError in this scope.
+        from scipy.spatial import ConvexHull as ScipyConvexHull
+        from scipy.spatial import QhullError
+
         try:
             hull = ScipyConvexHull(kept)
         except (QhullError, ValueError):

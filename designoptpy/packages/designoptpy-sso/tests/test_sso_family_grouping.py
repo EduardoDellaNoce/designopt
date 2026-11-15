@@ -926,6 +926,60 @@ def test_existing_designs_obey_score_and_constraints_without_optimization() -> N
     assert not rejected.feasible
 
 
+def test_known_design_physics_is_checked_in_ranking_order_up_to_the_first_pass() -> None:
+    """The physical check of pooled rows follows the ranking and stops at the first pass.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The pool is 0.8, 0.2, 0.3 in this order. Worst-case ranking gives -0.1 to 0.8 and -0.2 to
+    0.2 and 0.3, so the check visits 0.2, then 0.3 (the earlier pooled row of the tie), then
+    0.8. The constraint rejects 0.2, accepts 0.3, and returns NaN at 0.8. Row 0.3 is the first
+    best-ranked passing row, so the NaN residual of 0.8 is never computed.
+
+    Regression: Prevent the physical check from calling the constraint on pooled rows that
+    rank after the selected witness.
+    """
+    tested: list[float] = []
+
+    def constraint(design: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Record the tested design; reject 0.2, return NaN above 0.5, and accept the rest.
+
+        Parameters
+        ----------
+        design : ndarray, shape (1,)
+            One pooled design row.
+
+        Returns
+        -------
+        ndarray, shape (1,)
+            ``+1`` for the design 0.2, NaN for a design above 0.5, otherwise ``-1``.
+        """
+        tested.append(float(design[0]))
+        if design[0] > 0.5:
+            return np.array([np.nan])
+        return np.array([1.0 if design[0] == 0.2 else -1.0])
+
+    result = find_common_design(
+        _margin_regions(),
+        CommonDesignOptions(
+            known_designs=[[0.8], [0.2], [0.3]],
+            constraint_function=constraint,
+            check_score_optimization=False,
+        ),
+    )
+    assert result.feasible
+    assert result.reason == "existing-design"
+    np.testing.assert_allclose(result.design, [0.3], atol=1e-12)
+    assert tested == [0.2, 0.3]
+
+
 @pytest.mark.parametrize(("ranking", "expected"), [("worst-case", 0.2), ("cumulative", 0.8)])
 def test_retained_rows_are_ranked_by_the_selected_rule(ranking: str, expected: float) -> None:
     """Worst-case ranking keeps the deepest tightest margin; cumulative ranking the best mean.
@@ -3306,6 +3360,58 @@ def test_random_grouping_rejects_physically_infeasible_samples_before_coverage()
     )
     assert constrained.assignment.groups == (0, 1)
     np.testing.assert_allclose(constrained.designs, [[0.2], [0.6]], atol=1e-12)
+
+
+def test_random_grouping_checks_physics_only_down_to_the_first_passing_coverage_level() -> None:
+    """The physical filter stops at the highest coverage level with a passing sample.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixed samples 0.2 and 0.8 of the envelope [0, 1] lie in one and in both regions. The
+    constraint accepts 0.8 and returns NaN at 0.2. Sample 0.8 passes at the top coverage level,
+    so sample 0.2 cannot become the witness and its NaN residual is never computed.
+
+    Regression: Prevent the physical filter from calling the constraint on rows that cannot
+    reach the maximum coverage.
+    """
+    regions = (
+        BoxRegion(np.array([0.0]), np.array([1.0])),
+        BoxRegion(np.array([0.5]), np.array([1.0])),
+    )
+    tested: list[float] = []
+
+    def constraint(design: NDArray[np.float64]) -> NDArray[np.float64]:
+        """Record the tested design and return NaN below 0.5, a feasible residual otherwise.
+
+        Parameters
+        ----------
+        design : ndarray, shape (1,)
+            One sampled design row.
+
+        Returns
+        -------
+        ndarray, shape (1,)
+            NaN for a design below 0.5, otherwise ``-1``.
+        """
+        tested.append(float(design[0]))
+        return np.array([np.nan if design[0] < 0.5 else -1.0])
+
+    result = random_compatible_groups(
+        regions,
+        options=RandomGroupingOptions(number_samples=2, maximum_sampling_attempts=1),
+        sampler=lambda lower, upper, count, rng: lower + np.array([[0.2], [0.8]]) * (upper - lower),
+        constraint_function=constraint,
+    )
+    assert result.assignment.groups == (0, 0)
+    np.testing.assert_allclose(result.designs, [[0.8]], atol=1e-12)
+    assert tested == [0.8]
 
 
 @pytest.mark.parametrize(("ranking", "expected"), [("worst-case", 0.2), ("cumulative", 0.8)])

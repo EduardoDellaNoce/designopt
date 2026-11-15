@@ -23,9 +23,6 @@ from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import linprog
-from scipy.sparse import block_diag, coo_array
-from scipy.spatial import ConvexHull, QhullError
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -495,6 +492,9 @@ def _single_program(
     tuple of (float, ndarray) or None
         Minimum and minimizer in unit-box coordinates; ``None`` when the solver fails.
     """
+    # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
+    from scipy.optimize import linprog
+
     result = linprog(
         rows[index],
         A_ub=-rows[others],
@@ -656,6 +656,10 @@ def _block_program_bounds(
         points = np.asarray(objective_rows < 0.0, dtype=float)
         multipliers = [np.empty(0) for _ in range(count)]
     else:
+        # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
+        from scipy.optimize import linprog
+        from scipy.sparse import block_diag, coo_array
+
         result = linprog(
             objective_rows.reshape(-1),
             A_ub=block_diag([coo_array(-block) for block in block_rows], format="csr"),
@@ -1258,6 +1262,9 @@ class PlanarRegion(ImmutableArrayRecord):
             unit_points[reuse] = np.clip(
                 envelope.unit_coordinates(previous_points[reuse]), 0.0, 1.0
             )
+        # SciPy loads at the first linear program, so importing designoptpy.sso stays light.
+        from scipy.optimize import linprog
+
         solved = np.ones((2, self.bounds.dimension), dtype=bool)
         for column, axis in enumerate(active):
             objective = np.eye(active.size)[column]
@@ -2505,6 +2512,10 @@ class PlanarRegion(ImmutableArrayRecord):
             return candidates, (points, index, length)
         if unit.shape[0] <= active.size or np.linalg.matrix_rank(unit - unit[0]) < active.size:
             return candidates, (points, empty_facets, 0.0)
+        # SciPy loads at the first hull, so importing designoptpy.sso stays light.
+        # The except clause below needs QhullError in this scope.
+        from scipy.spatial import ConvexHull, QhullError
+
         try:
             hull = ConvexHull(unit)
         except QhullError as error:

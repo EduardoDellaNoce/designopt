@@ -99,7 +99,7 @@ def integrate_runge_kutta(
     *,
     method: RungeKuttaMethod | str = RungeKuttaMethod.FORWARD_EULER,
     evaluate_auxiliary_outputs: bool | None = None,
-    reuse_first_stage_outputs: bool = False,
+    reuse_first_stage_outputs: bool = True,
 ) -> OdeResult:
     """Integrate an ordinary differential equation (ODE) at the supplied times.
 
@@ -131,12 +131,14 @@ def integrate_runge_kutta(
         state-only single-time trajectory. True requests and validates auxiliary outputs at
         every stored time, including a single time; False returns states without a separate
         output evaluation.
-    reuse_first_stage_outputs : bool, default=False
-        If True, the auxiliary output at each stored time except the last comes from the
-        first stage call of the interval that starts there. Only the last time gets a separate
-        output call. False (the default) calls the function once more at every stored time.
-        The option has no effect when no auxiliary output is evaluated. It assumes a
-        deterministic function of ``(state, input_value, time)``; see the notes.
+    reuse_first_stage_outputs : bool, default=True
+        If True (the default), the auxiliary output at each stored time except the last comes
+        from the first stage call of the interval that starts there. Only the last time gets a
+        separate output call. This exact reuse assumes a deterministic function of
+        ``(state, input_value, time)``; see the notes. False calls the function once more at
+        every stored time, after the integration. Set False for a function that can change
+        between calls or that must see every stored state again. The option has no effect when
+        no auxiliary output is evaluated.
 
     Returns
     -------
@@ -177,17 +179,19 @@ def integrate_runge_kutta(
     derivatives over a short interval, although the state change is finite.
 
     Auxiliary outputs are evaluated at the stored states, not at the intermediate stage
-    states. By default, a separate pass after the integration calls the function once per
-    stored time, so a trajectory with ``n`` times and ``s`` stages costs
-    ``(n - 1) * s + n`` calls. Every supported tableau has ``c[0] = 0`` and a zero first row
-    of ``A``, so the first stage of each interval already evaluates the function at the stored
-    state, input row, and time of the interval start. ``reuse_first_stage_outputs=True`` keeps
-    the auxiliary output of that call. The count then falls to ``(n - 1) * s + 1``. This
-    reuse gives the same outputs only for a deterministic function. Three differences remain
-    for other functions. First, the number and order of the calls change. Second, the first
-    stage passes the state ``y_i + 0.0``, so a stored ``-0.0`` arrives as ``+0.0``, and the time
-    arrives as a NumPy float. Third, a nonreal auxiliary output raises ``ValueError`` during the
-    integration, so it can take precedence over a later divergence error.
+    states. Every supported tableau has ``c[0] = 0`` and a zero first row of ``A``, so the
+    first stage of each interval already evaluates the function at the stored state, input
+    row, and time of the interval start. By default (``reuse_first_stage_outputs=True``), the
+    integration keeps the auxiliary output of that call and calls the function once more, at
+    the last time only. A trajectory with ``n`` times and ``s`` stages then costs
+    ``(n - 1) * s + 1`` calls. With ``reuse_first_stage_outputs=False``, a separate pass after
+    the integration calls the function once per stored time, which costs
+    ``(n - 1) * s + n`` calls. Both settings give the same outputs for a deterministic
+    function. Three differences remain for other functions. First, the number and order of the
+    calls differ. Second, the first stage passes the state ``y_i + 0.0``, so a stored ``-0.0``
+    arrives as ``+0.0``, and the time arrives as a NumPy float. Third, with the reuse, a
+    nonreal auxiliary output raises ``ValueError`` during the integration, so it can take
+    precedence over a later divergence error.
     """
 
     times = as_vector(time_values, name="time_values")

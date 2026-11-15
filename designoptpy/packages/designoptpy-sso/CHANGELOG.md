@@ -558,3 +558,42 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   seed gives other samples. A custom direction `sampler` receives one call with one row per pending chain instead of
   one call per row, which can change a sampler with correlated rows. Cancellation is checked once per round.
   The default keeps the chain-by-chain walk and its samples.
+- Result-signal change: the physical filter of `random_compatible_groups` tests coverage levels from the highest downward
+  and stops after the first level with a passing sample. Before, `constraint_function` ran on every sample inside any region,
+  although only samples at the final maximum coverage can become the witness. A rejected sample loses every membership, so a
+  sample of a lower level cannot reach that coverage. Groups, witnesses, tie-breaks, the sampler stream, and
+  `design_point_evaluations` do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or
+  tuple return on a sample of a lower level no longer raises. With 6 planar regions and 10,000 samples per attempt, the calls
+  fall from 19,252 to 7,327 and the median run time from 0.62 s to 0.16 s.
+- Result-signal change: step 2 of `find_common_design` checks the physical constraint of the pooled known designs and
+  retained samples in ranking order and stops at the first passing row. Before, `constraint_function` ran on every
+  membership-valid pooled row, although only the first best-ranked passing row becomes the retained witness. The stable
+  ranking order keeps the first pooled row among equal rankings, so the retained witness, its score, and the diagnostic row
+  do not change for a deterministic callback. `constraint_function` runs fewer times, and a NaN or tuple return on a row that
+  ranks after the witness no longer raises. In a commonality validation of 6 planar regions, the calls fall from 2,563 to 494;
+  in a metaheuristic family optimization of 5 regions, from 2,148 to 1,076.
+- Result-signal change: `read_batch_cases` checks the XML of the first worksheet of an `.xlsx` or `.xlsm` table only.
+  Before, the preflight parsed every worksheet cell by cell and raised `ValueError` when any sheet exceeded a row, column,
+  cell, or text limit of `InputLimits`, although the reader reads the first worksheet only. Now the other sheets are
+  passed as `skip_worksheets`, as the X-Ray workbook reader does, so a workbook whose unread sheet exceeds a limit is
+  accepted. The archive check, the shared-string check, and the check of the first worksheet stay. The cases do not change.
+  For 10 cases with a second sheet of 100,000 numeric cells, a read falls from about 700 ms to about 10 ms.
+- `designoptpy.sso` imports SciPy inside the functions that use it: the planar, hull, and geometry region code, the
+  polyhedral intersection test and the bounded local solver of the family search, and the compensation optimizer and the
+  distance functions of the evaluation module. `designoptpy.core.sampling` also imports `pdist` at its first maximin score.
+  Before, `import designoptpy.sso` loaded `scipy.optimize`, `scipy.sparse`, and `scipy.spatial`. Now it loads no SciPy module,
+  and a fresh import falls from about 1.5 s to 0.7 s on the development machine (median of 9 processes). Tradeoff: an import
+  error of SciPy now appears at the first call of a function that needs it. Results do not change.
+- Component trimming with single passes in one removal order now keeps the trial memberships of the search, as the
+  other pass modes do. Before, this mode had no cache, so two proposals with equal retained labels each ran the region's
+  `trial_membership` or `shortcut_trial_membership` again. The memberships, rankings, regions, and all counters do not
+  change; a region method runs fewer times. In a hull trimming of 150 rows in two 2-D components, the trial calls fall
+  from 144 to 107 and the run from 1.48 s to 0.89 s.
+- Component trimming reuses the full trial of a selected built-in hull proposal as its update. Before, the search read
+  the trial membership through `ConvexHullRegion.trial_membership`, which discards its trial region, and the update of the
+  selected proposal fitted the same rows and labels again. Now the search builds the trial region once, reads its labels
+  with `contains`, and keeps it with the best offers; a selected offer with a built trial needs no second fit. With
+  `keep_only_defining_evidence`, after a membership-cache hit, and after a shortcut membership, the full update runs as
+  before. Regions, memberships, rankings, and counters do not change; only `apply_seconds` falls. In a hull trimming of
+  150 rows in two 2-D components with reduced passes, the hull updates fall from 243 to 224 and the median run from 3.2 s
+  to 2.8 s (interleaved runs).

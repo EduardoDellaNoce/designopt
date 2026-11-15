@@ -17,6 +17,8 @@ Evaluators and mappings return the result forms of the [core result contract](..
 `designoptpy.sso` does not repeat these core names, so each object has one import path.
 
 Importing `designoptpy.sso` imports every listed name directly. This is an eager import, and it does not import Matplotlib.
+It also loads no SciPy module: a function that needs SciPy, such as a linear program, a hull, a distance, or a local solve, imports it on its first call.
+SciPy is a required dependency, so this changes only when its import cost is paid.
 Python imports a package before its submodules, so an import of any `designoptpy.sso` submodule, such as `designoptpy.sso.xray`, also runs this eager import.
 Import plots from `designoptpy.sso.plotting` and `designoptpy.sso.batch_plotting`, and the Box X-Ray engine from `designoptpy.sso.xray`.
 `GeometryWorkPolicy` is defined in `designoptpy.sso.geometry_policy`; the package root also lists it.
@@ -646,11 +648,14 @@ Trial copies for box and hull regions:
 
 - Box and hull regions refit their geometry to the kept rows, so component trimming applies each of their proposals to a separate trial copy before it ranks the proposal.
 - Built-in box and hull regions report the exact trial membership with `trial_membership` instead, so their proposals are ranked without a trial copy.
+  For a built-in hull, the search builds that trial copy once, reads its labels, and keeps it with the best offers.
+  When such an offer is selected, its copy is the update, so the selected cut costs no second fit.
 - A full hull trial costs two fits: one fit of the kept rows restricts the prior inside evidence, and one fit of the merged rows gives the membership.
 - By default (`fast_trial_membership=False`), every hull trial runs both fits.
   A trial fit that fails therefore always drops its proposal and makes the search incomplete, also when another component wins.
   A rank-deficient trial is the exception (see below).
-- A repeated trial of the same region and labels reuses its stored membership. Anchored passes repeat many trials of earlier passes.
+- A repeated trial of the same region and labels reuses its stored membership, in every pass mode. Anchored passes repeat many trials of earlier passes,
+  and two proposals of one pass can retain the same labels.
   The first trial established both the membership and the availability, so the reuse changes no result.
 
 Rank-deficient hull trials:
@@ -1191,6 +1196,8 @@ A numeric identifier cell of a workbook gives the shortest decimal text that rea
 A Boolean identifier cell fails. A workbook cell that holds an Excel error value, such as `#N/A`, or a date fails in every column. DesignOptRs applies the same rules.
 A blank or repeated `id` fails when the batch starts. A nonblank `reference_id` must name an `id` of the same table.
 A workbook without a named sheet uses its first sheet, because a saved window state must not choose the study cases.
+The row, column, cell, and text limits of `InputLimits` apply to that sheet, to the shared text of the workbook, and to the archive.
+The reader does not check the other sheets, because it never loads them.
 
 An SSO batch table names its options with the field names of the selected option record, `BoxSsoOptions` or `ComponentSsoOptions`.
 `<field>_options` holds the keywords of a configured function, such as `trimmer_options` for `trimmer`.
@@ -1324,6 +1331,8 @@ Start and objective:
 
 - The default solver is `scipy_bounded_optimizer` (SLSQP). It starts from `initial_design`, else from the selected pooled row clipped to the box, else from the box midpoint.
 - The selected pooled row is the best verified known design or retained sample. When no row passes, it is the first pooled row.
+  The physical check of the pooled rows visits the membership-valid rows in ranking order and stops at the first pass,
+  because no later row can be selected. `constraint_function` therefore does not run on the later rows, and their errors do not surface.
 - The objective is the membership-signed cumulative score: `-|s|` inside every region and `max(|s|, tiny)` outside.
   It is at most zero exactly for shared designs and still changes continuously near a smooth boundary.
 - The inequalities are, in this order, the physical `constraint_function` residuals, the same signed score, and optional `membership_residual_function` guidance columns.
@@ -1437,9 +1446,12 @@ Random grouping:
 
 - `random_compatible_groups` accepts `constraint_function`, `constraint_options`, and `feasibility_tolerance`.
   A sample whose physical residual exceeds the tolerance loses all memberships before coverage counting.
+  The filter tests coverage levels from the highest downward and stops after the first level with a passing sample.
+  A sample of a lower level cannot become the witness, so `constraint_function` does not run on it.
 - `sample_ranking="worst-case"` (default) or `"cumulative"` selects the score that picks the witness and breaks ties among equally frequent patterns.
 - `"cumulative"` is the fixed default cumulative score (unit weights, the negative geometric mean of the member margins). Random grouping offers no cumulative-score options.
 - A NaN physical residual raises `ValueError`, and `+inf` rejects the sample, for both inequality and equality constraints.
+  These errors come only from the tested samples.
 
 Commonality validation and restricted assignments:
 

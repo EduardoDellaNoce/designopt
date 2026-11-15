@@ -118,7 +118,7 @@ def test_rk4_exponential_and_auxiliary_output() -> None:
 
 
 def test_first_stage_output_reuse_gives_the_same_outputs_with_fewer_calls() -> None:
-    """Check that reused first-stage outputs equal the separate output pass.
+    """Check that the default first-stage reuse equals the separate output pass.
 
     No input arguments.
 
@@ -133,8 +133,8 @@ def test_first_stage_output_reuse_gives_the_same_outputs_with_fewer_calls() -> N
     ``4 * 4 + 1 = 17`` calls with reuse. The first stage of each interval evaluates the
     deterministic function at the stored state and time, so the outputs are equal.
 
-    Regression: First-stage reuse must return the stored-state outputs and save one call per
-    interval.
+    Regression: The default first-stage reuse must return the stored-state outputs and save
+    one call per interval, and ``reuse_first_stage_outputs=False`` must keep the separate pass.
     """
     calls = [0]
 
@@ -157,12 +157,12 @@ def test_first_stage_output_reuse_gives_the_same_outputs_with_fewer_calls() -> N
         return state, np.array([state[0] + time])
 
     times = np.linspace(0.0, 1.0, 5)
-    separate = integrate_runge_kutta(counted, times, [1.0], method="4thOrder")
+    separate = integrate_runge_kutta(
+        counted, times, [1.0], method="4thOrder", reuse_first_stage_outputs=False
+    )
     assert calls[0] == 21
     calls[0] = 0
-    reused = integrate_runge_kutta(
-        counted, times, [1.0], method="4thOrder", reuse_first_stage_outputs=True
-    )
+    reused = integrate_runge_kutta(counted, times, [1.0], method="4thOrder")
     assert calls[0] == 17
     assert_array_equal(reused.states, separate.states)
     assert separate.outputs is not None

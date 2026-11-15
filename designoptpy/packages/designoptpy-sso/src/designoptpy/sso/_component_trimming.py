@@ -1247,6 +1247,7 @@ def _trial_membership(
     local: FloatArray,
     labels: BoolArray,
     cache: _ProposalCache | None,
+    trial: _TrialRegion,
 ) -> tuple[BoolArray | None, bool]:
     """Return the trial membership that a region states, reusing an identical earlier trial.
 
@@ -1265,6 +1266,10 @@ def _trial_membership(
         Trial labels: the current members without the rows of one proposal.
     cache : _ProposalCache or None
         Search cache, or ``None`` to call the region every time.
+    trial : _TrialRegion
+        Builder of the trial copy ``apply_trimming(local, labels, ..., trial=True)`` of the
+        proposal. A built-in :class:`~designoptpy.sso.regions.ConvexHullRegion` (exact class)
+        gives its exact membership through this copy (see Notes).
 
     Returns
     -------
@@ -1292,6 +1297,14 @@ def _trial_membership(
     same proposals on the same regions again. This cache, a memoization, returns the stored
     result of such a repeated trial. The ranking then reads the same membership without new
     geometry work.
+
+    The exact membership of a built-in hull is the label of each row in the full trial region,
+    which :meth:`~designoptpy.sso.regions.ConvexHullRegion.trial_membership` computes and then
+    discards. The function builds that region through ``trial`` instead and reads the same
+    labels with ``contains``. The builder keeps the region, so the update of a selected
+    proposal reuses it instead of a second fit (see :func:`_component_trim_pass`). An
+    unavailable or rank-deficient trial is recorded once by the builder, as the caller's own
+    build records it otherwise.
     """
     shortcut_membership = getattr(region, "shortcut_trial_membership", None)
     trial_membership = getattr(region, "trial_membership", None)
@@ -1308,7 +1321,11 @@ def _trial_membership(
         return stored, from_shortcut
     name = "shortcut_trial_membership"
     raw_membership = None if shortcut_membership is None else shortcut_membership(local, labels)
-    if raw_membership is None and trial_membership is not None:
+    if raw_membership is None and type(region) is ConvexHullRegion:
+        name = "trial_membership"
+        built = trial()
+        raw_membership = None if built is None else cast(ConvexHullRegion, built).contains(local)
+    elif raw_membership is None and trial_membership is not None:
         name = "trial_membership"
         raw_membership = trial_membership(local, labels)
     membership = None
@@ -1663,7 +1680,9 @@ def _proposal_membership(
         # The mask gives the trial membership; the region is built only on demand.
         return labels, None
     # A region that states the trial membership defers its trial region.
-    membership, from_shortcut = _trial_membership(region, component, local, labels, proposal_cache)
+    membership, from_shortcut = _trial_membership(
+        region, component, local, labels, proposal_cache, trial
+    )
     if from_shortcut:
         work.shortcut_trials += 1
     membership_is_stated = membership is not None
@@ -1778,7 +1797,11 @@ def _component_trim_pass(
     geometry, so the pass ranks each proposal on a trial copy, ``apply_trimming(...,
     trial=True)``. Some regions, such as the built-in box and hull regions, give the exact
     trial membership through ``trial_membership``. The pass ranks those proposals on that
-    membership and builds the trial copy only when a ranking reads a measure. A region can
+    membership and builds the trial copy only when a ranking reads a measure. The built-in
+    hull is the exception: its exact trial membership comes from the trial copy itself, so the
+    pass builds that copy and keeps it with the offer. The update of a selected hull proposal
+    whose copy was built then reuses the copy instead of a second fit, unless
+    ``keep_only_defining_evidence`` makes the update keep other evidence rows. A region can
     also offer ``shortcut_trial_membership``, which skips part of the trial: the hull region
     with ``fast_trial_membership=True``. The pass asks it first and counts each trial that it
     decides in ``work.shortcut_trials``. With a ``proposal_cache``, a repeated trial of the
@@ -1880,10 +1903,10 @@ def _component_trim_pass(
         remove_index = column[step]
         if not combined_inside[remove_index]:
             continue
-        # Each offer holds a component, cut, diagnostics, labels, anchor status, and the
-        # expected membership when the region stated the trial membership.
+        # Each offer holds a component, cut, diagnostics, labels, anchor status, the expected
+        # membership when the region stated the trial membership, and its trial builder.
         component_proposals: list[
-            tuple[int, object, CutDiagnostics, BoolArray, bool, BoolArray | None]
+            tuple[int, object, CutDiagnostics, BoolArray, bool, BoolArray | None, _TrialRegion]
         ] = []
         regions_before = tuple(measured)
         # Protected rows inside the product before this step. The array stays unchanged, because
@@ -1943,7 +1966,15 @@ def _component_trim_pass(
             work.propose_seconds += ranking_start - start
             # Best anchor-keeping (key True) and best anchor-violating (key False) proposal.
             best_by_anchor: dict[
-                bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray, BoolArray | None]
+                bool,
+                tuple[
+                    tuple[float, ...],
+                    object,
+                    CutDiagnostics,
+                    BoolArray,
+                    BoolArray | None,
+                    _TrialRegion,
+                ],
             ]
             best_by_anchor = {}
             all_labels = inside_component[:, component][:, None] & ~removal_masks
@@ -2030,6 +2061,7 @@ def _component_trim_pass(
                         diagnostic,
                         labels,
                         stated[position],
+                        offer_trial,
                     )
             else:
                 # A custom ranking can read measures and record unavailable geometry, so the
@@ -2097,11 +2129,12 @@ def _component_trim_pass(
                             diagnostic,
                             labels,
                             expected_membership,
+                            trial,
                         )
             # Anchor relaxation: offer a violating proposal only without an anchor-keeping one.
             offer = best_by_anchor.get(True, best_by_anchor.get(False))
             if offer is not None:
-                _, offer_cut, offer_diagnostic, offer_labels, offer_membership = offer
+                _, offer_cut, offer_diagnostic, offer_labels, offer_membership, offer_trial = offer
                 component_proposals.append(
                     (
                         component,
@@ -2110,6 +2143,7 @@ def _component_trim_pass(
                         offer_labels,
                         True in best_by_anchor,
                         offer_membership,
+                        offer_trial,
                     )
                 )
             work.rank_seconds += perf_counter() - ranking_start
@@ -2139,6 +2173,7 @@ def _component_trim_pass(
                 proposal_labels,
                 _,
                 expected_membership,
+                proposal_trial,
             ) = ranked.pop(best)[1]
             local = local_points[proposal_component]
             start = perf_counter()
@@ -2162,9 +2197,20 @@ def _component_trim_pass(
                 # diagnostics then describe the region that the pass keeps. If its geometry is
                 # unavailable, the reason is recorded and the next-ranked component competes,
                 # as it does when an unavailable trial leaves the ranking.
-                applied = _apply_region_trimming(
-                    current[proposal_component], local, proposal_labels, (proposal_cut,), work=work
-                )
+                selected = current[proposal_component]
+                if (
+                    type(selected) is ConvexHullRegion
+                    and not selected.keep_only_defining_evidence
+                    and proposal_trial.built
+                ):
+                    # The full trial of this hull proposal already fit the same rows and labels.
+                    # A hull fit ignores the cut, and without keep_only_defining_evidence the
+                    # update keeps the evidence of the trial, so the trial region is the update.
+                    applied = proposal_trial.result
+                else:
+                    applied = _apply_region_trimming(
+                        selected, local, proposal_labels, (proposal_cut,), work=work
+                    )
                 if applied is None:
                     work.apply_seconds += perf_counter() - start
                     continue
@@ -2511,11 +2557,9 @@ def trim_components(
         if keep_replay
         else []
     )
-    proposal_cache = (
-        _ProposalCache(store_proposals=passes is not TrimmingPasses.SINGLE)
-        if removal.shape[1] > 1 or passes is not TrimmingPasses.SINGLE
-        else None
-    )
+    # Every search keeps its trial memberships, also single passes in one removal order: two
+    # proposals with equal retained labels then share one trial.
+    proposal_cache = _ProposalCache(store_proposals=passes is not TrimmingPasses.SINGLE)
 
     def prefers(incumbent: ComponentTrimResult | None, candidate: ComponentTrimResult) -> bool:
         """Apply the pass chooser and require a Boolean answer.
