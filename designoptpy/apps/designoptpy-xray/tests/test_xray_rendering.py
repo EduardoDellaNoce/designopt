@@ -273,7 +273,9 @@ def test_single_projection_view_draws_one_tile_and_saves_every_projection(
     size of one tile, so it is not taller than its panel, and only the chosen projection is
     visible. Next Projection shows the second projection on the same tile. Every projection
     keeps its axes, so the figure still shows the retained result, ``ready`` holds, and a save
-    writes one image per projection.
+    writes one image per projection. The projection area fits its canvas only after a delayed
+    resize, which can follow ``ready``, so the test processes Qt events until the canvas fits
+    its panel, with a time limit.
 
     Regression: a single-projection canvas that stacks every projection, or a save from this
     view that loses projections.
@@ -292,7 +294,7 @@ def test_single_projection_view_draws_one_tile_and_saves_every_projection(
             lambda: controller.ready and [item.get_visible() for item in axes] == [1, 0, 0]
         )
         panel = cast(QWidget, cast(Any, canvas).parentWidget())
-        assert cast(Any, canvas).height() <= panel.height()
+        assert _process_events_until(lambda: cast(Any, canvas).height() <= panel.height())
         window.buttons["next_projection"].click()
         assert _process_events_until(
             lambda: controller.ready and [item.get_visible() for item in axes] == [0, 1, 0]
