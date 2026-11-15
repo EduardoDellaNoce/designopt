@@ -110,8 +110,11 @@ def plot_surrogate_boundary(
     extraction, so no additional dependency is required.
 
     The first prediction-column index is zero. The grid predictions read only the mean of the
-    plotted output: a model that provides ``predict_mean`` skips its uncertainty step, and
-    otherwise a model that provides ``predict_selected`` computes only the plotted output.
+    plotted output and pass ``measure_index`` to the model. A model that provides
+    ``predict_mean(design_samples, measure_index)`` skips its uncertainty step and the
+    other outputs. Otherwise a model that provides ``predict_selected`` computes only the
+    plotted output. Other models predict every output, and the plot keeps the plotted
+    column. On every route, a negative or unavailable index raises ``IndexError``.
     An isosurface contains points with the same predicted response.
     Marching tetrahedra splits each grid cell into four-corner solids and interpolates
     edges crossing that response level.

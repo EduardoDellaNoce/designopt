@@ -73,7 +73,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   about `2 * n_query * n_train**2` operations per output.
   New behavior: the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
   the region checks of `train_top_down`, the plots, and the GP family selection call `predict_mean` when the model provides it.
-  `AcquisitionModel` forwards the capability. Results, statuses, and random streams do not change.
+  `AcquisitionModel` forwards the capability. The routes that read one output (the samplers, the region checks, and
+  `plot_surrogate_boundary`) pass `measure_index`, so the GP computes only that output; `AcquisitionModel.predict_mean`
+  forwards the selection too. Results, statuses, and random streams do not change.
   Reason: 100,000 query rows with 2 outputs predicted 1.4 times faster with 100 training rows and 2.0 times faster with 400.
   `SurrogateMapping` keeps its full `predict` call; pass `performance_model=model.predict_mean` to use the mean-only route there.
   Limit: the mean-only route does not evaluate the prior diagonal of a callable kernel, so it does not check that kernel's
@@ -128,7 +130,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `sample_exploration_optimal_acquisition`, `train_bayesian_uncertainty`, and `LimitCandidateStrategy` and
   `ExplorationCandidateStrategy` with a `measure_index`) predicted every output and kept one column. Now they call this
   method when the model provides it, through the `AcquisitionModel` wrapper of `train_top_down` too. The mean-only
-  queries of the samplers call `predict_selected` when the model provides it. Reason: a GP with `m` outputs did `m`
+  queries of the samplers pass the selected output to `predict_mean`, else to `predict_selected`, when the model
+  provides one of them. Reason: a GP with `m` outputs did `m`
   times the needed covariance and Cholesky-solve work; the Bayesian trainer did `m**2` output predictions per round
   instead of `m`. Selected values and the selected designs do not change. Measured with an 80-row, 3-output GP:
   `sample_limit_optimal_acquisition` 0.44 s -> 0.32 s, `LimitCandidateStrategy` with 20,000 candidates 0.29 s -> 0.18 s,
@@ -139,6 +142,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   longer called. On the selected route, the prediction must have one column; the check of the full output width of
   the request no longer runs. A negative `measure_index` in `ExplorationCandidateStrategy` now raises `IndexError`, as
   in `LimitCandidateStrategy`; before, NumPy indexing selected an output from the end.
+  The mean-only queries of one output raise `IndexError` for a negative or unavailable index on every route. Before,
+  a model without `predict_selected` raised `ValueError("model prediction does not contain the requested measure")`
+  for an unavailable index; the samplers check the index against the training responses first, so only a model whose
+  prediction has fewer outputs than its training responses reaches this check. Through `AcquisitionModel`, a model
+  without `predict_latent` and `predict_latent_selected` now also uses its own `predict_selected` for these queries.
 - `CascadeForwardSurrogate` option `prediction_block_rows` (default `None`). With `None`, `predict` passes all query rows
   through the network in one batch, as before. With a positive integer, it standardizes and predicts one row block at a
   time and writes the blocks into one result. Reason: the point-prediction route of `train_top_down_mapping` predicts

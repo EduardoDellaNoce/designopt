@@ -84,6 +84,7 @@ from designoptpy.surrogate.model_protocols import (
     _acquisition_prediction,
     _real_numeric_array,
     _selected_mean,
+    predict_measures,
     validate_prediction_batch,
 )
 from designoptpy.surrogate.sampling import (
@@ -165,7 +166,8 @@ class AcquisitionModel:
     ``predict_latent``. Other predictors keep their ordinary prediction.
     ``predict_latent_selected`` and ``predict_selected`` return the same prediction for
     selected outputs only; a wrapped model with ``predict_latent_selected`` then computes
-    only those outputs.
+    only those outputs. ``predict_mean`` forwards the mean-only capability and the
+    output selection of a wrapped model that provides ``predict_mean``.
     ``design_samples`` and ``measures`` return the retained observations unchanged.
 
     Parameters
@@ -227,28 +229,62 @@ class AcquisitionModel:
         """
         return _acquisition_prediction(self.model, designs)
 
-    def predict_mean(self, designs: FloatArray) -> Prediction:
-        """Predict query designs for a caller that reads only the means.
+    def predict_mean(
+        self, designs: FloatArray, measure_index: MeasureSelection = None
+    ) -> Prediction:
+        """Predict the means of all or selected outputs for a caller that reads only means.
 
         Parameters
         ----------
         designs : ndarray of shape (n_samples, n_dimensions)
             Sample-major (one row per sample) query designs.
+        measure_index : int, sequence of int, Boolean vector, or None, optional
+            Zero-based output selection with the rules of ``select_prediction``. None (the
+            default) predicts every output.
 
         Returns
         -------
         Prediction
-            The wrapped model's ``predict_mean`` result when the model provides it. Its
-            standard deviations are then None. Otherwise the result of :meth:`predict`.
+            Query-aligned prediction of the selected outputs. The wrapped model's
+            ``predict_mean`` result when the model provides it; its standard deviations are
+            then None. Otherwise a prediction with the means of :meth:`predict`; the caller
+            ignores its standard deviations.
+
+        Raises
+        ------
+        ValueError
+            If the wrapped model returns a malformed batch or the selection is invalid.
+        IndexError
+            If ``measure_index`` names an unavailable output.
 
         Notes
         -----
-        The wrapper forwards the mean-only capability, so the regional samplers and the
-        region checks of ``train_top_down`` skip the uncertainty step of a Gaussian
-        process. Without the capability, the means come from :meth:`predict`, as before.
+        The wrapper forwards the mean-only capability and the selection, so the regional
+        samplers and the region checks of ``train_top_down`` skip the uncertainty step of a
+        Gaussian process and the outputs that they do not read.
+
+        A wrapped model without ``predict_mean`` gets the selected route of
+        :meth:`predict_selected`, which uses ``predict_latent_selected`` when the model
+        provides it. A model without both latent capabilities (``predict_latent`` and
+        ``predict_latent_selected``) has the means of its own ``predict`` here. Its
+        ``predict_selected``, when present, then computes only the selected outputs.
         """
-        predict_mean = getattr(self.model, "predict_mean", None)
-        return self.predict(designs) if predict_mean is None else predict_mean(designs)
+        model = self.model
+        predict_mean = getattr(model, "predict_mean", None)
+        if predict_mean is not None:
+            forwarded: Prediction = (
+                predict_mean(designs)
+                if measure_index is None
+                else predict_mean(designs, measure_index)
+            )
+            return forwarded
+        has_latent = (
+            getattr(model, "predict_latent", None) is not None
+            or getattr(model, "predict_latent_selected", None) is not None
+        )
+        if measure_index is not None and not has_latent:
+            return predict_measures(model, designs, measure_index)
+        return _acquisition_prediction(model, designs, measure_index)
 
     def predict_latent_selected(
         self, designs: FloatArray, measure_index: MeasureSelection

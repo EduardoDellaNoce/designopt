@@ -183,7 +183,9 @@ Latent and response uncertainty:
   `predict(design_samples, uncertainty_kind="latent", measure_index=measure_index)`, so the other outputs need no
   covariance work. Each GP output has its own fit, so the selected column has the same values as in the full prediction.
   A model without the method predicts every output, and the route keeps the requested column.
-- The samplers that read only the predicted mean of one output call `predict_selected` when the model provides it.
+- The routes that read only the predicted mean of one output pass its index: they call
+  `predict_mean(design_samples, measure_index)` when the model provides it, then `predict_selected`, then `predict`.
+  A negative or unavailable index raises `IndexError` on every route.
 - A subclass of `GaussianProcessSurrogate` that overrides `predict` without the `uncertainty_kind` and `measure_index`
   keywords must also override `predict_latent`, `predict_latent_selected`, and `predict_selected`.
 
@@ -195,6 +197,8 @@ Mean-only prediction:
 - Built-in routes that read only the means call `predict_mean` when the model provides it, and `predict` otherwise.
   These routes are the pool and line-search samplers, `find_uncertainty_score`, `validate_uncertainty_threshold`, `cross_validate`,
   the region checks of `train_top_down`, the plots, and the family selection of the GP.
+  The routes that read one output pass `measure_index`, so the GP computes only that output.
+  The `AcquisitionModel` wrapper of `train_top_down` forwards the method and the selection.
 - `SurrogateMapping` accepts a callable model. Pass `performance_model=model.predict_mean` for the same saving.
   The mapping metadata then holds predictions without standard deviations.
 

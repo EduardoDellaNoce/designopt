@@ -2941,7 +2941,8 @@ class GaussianProcessSurrogate:
         covariance check of the fit still applies.
 
         Use. Pool samplers, validation, plots, and the family selection read only the
-        means and call this method when the model provides it. A
+        means and call this method when the model provides it. The routes that read one
+        output pass its ``measure_index``, so the other outputs are not computed. A
         :class:`designoptpy.core.mapping.SurrogateMapping` accepts a callable model, so
         ``SurrogateMapping(performance_model=model.predict_mean)`` also skips the variance.
         Its metadata then holds a prediction without standard deviations.

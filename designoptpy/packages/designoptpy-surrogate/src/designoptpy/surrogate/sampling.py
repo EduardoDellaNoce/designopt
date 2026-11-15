@@ -720,18 +720,19 @@ def _predict_measure(model: RetainedPredictionModel, designs: FloatArray, index:
     Raises
     ------
     ValueError
-        If the prediction is not one finite row per design or has no column ``index``.
+        If the prediction is not one finite row per design, or a selected-output
+        capability does not return exactly one column.
     IndexError
-        If a model with ``predict_selected`` has no output ``index``. The samplers check
-        ``index`` against the training responses first, so a consistent model does not
-        raise it.
+        If the model has no output ``index``. The samplers check ``index`` against the
+        training responses first, so a consistent model does not raise it.
 
     Notes
     -----
-    A model that provides ``predict_mean(designs)`` skips its uncertainty step. Otherwise a
-    model that provides ``predict_selected(designs, index)`` computes only the requested
-    output, as in ``predict_measures``. Other models predict every output, and the function
-    keeps the requested column. Each capability must give the same means as ``predict``.
+    A model that provides ``predict_mean(designs, index)`` skips its uncertainty step and
+    the other outputs. Otherwise a model that provides ``predict_selected(designs, index)``
+    computes only the requested output, as in ``predict_measures``. Other models predict
+    every output, and the function keeps the requested column. Each capability must give
+    the same means as ``predict``.
     """
     return _selected_mean(model, designs, index)
 
