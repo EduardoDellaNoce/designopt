@@ -750,6 +750,10 @@ One free coordinate returns crossing-marker lines; interpolation locates each cr
 The marker line is empty when the level is not crossed.
 Two free coordinates return the contour set, or an empty tuple when the level lies outside the predicted range.
 Three free coordinates return a one-element tuple with the isosurface collection.
+`interpolation_points` (default 100) sets the grid nodes per free coordinate; `isosurface_points` (default `None`, the
+same value) sets them for the three-coordinate route alone. The default 3-D grid predicts 1,000,000 designs.
+A smaller `isosurface_points` divides the prediction work by the cube of the resolution ratio and places the surface less accurately.
+The grid predictions use `predict_measures`, so a model with `predict_selected` computes only the plotted output.
 The function never closes caller-created figures or axes.
 `plot_classifier_decision_boundary_2d` and `plot_classifier_decision_boundary_3d` (in `designoptpy.surrogate.classifier_plotting`) query a regular grid over the training extrema.
 Their `resolution` defaults to 201 nodes per axis in two dimensions and 41 in three dimensions.

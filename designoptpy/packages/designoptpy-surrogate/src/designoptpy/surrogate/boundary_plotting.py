@@ -23,7 +23,11 @@ from matplotlib.axes import Axes
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
-from designoptpy.surrogate.model_protocols import RetainedPredictionModel, _real_numeric_array
+from designoptpy.surrogate.model_protocols import (
+    RetainedPredictionModel,
+    _real_numeric_array,
+    predict_measures,
+)
 
 
 def plot_surrogate_boundary(
@@ -34,6 +38,7 @@ def plot_surrogate_boundary(
     measure_index: int = 0,
     fixed_variables: np.ndarray | None = None,
     interpolation_points: int = 100,
+    isosurface_points: int | None = None,
     y_value: float = 0.0,
     domain_bounds: np.ndarray | None = None,
     **artist_options: object,
@@ -57,10 +62,17 @@ def plot_surrogate_boundary(
         One value per design variable. NaN marks a free coordinate; one, two, or
         three coordinates must be free. All coordinates are free when omitted.
     interpolation_points : int, default=100
-        Number of grid coordinates along each free dimension; must be at least two.
-        The model predicts ``interpolation_points ** k`` designs for ``k`` free
-        coordinates. With three free coordinates and the default, this is one million
-        predictions and about ``8 * 10**6 * (n_dimensions + 16)`` bytes of grid arrays.
+        Number of grid coordinates along each free dimension of the one- and
+        two-coordinate routes; must be at least two. The model predicts
+        ``interpolation_points ** k`` designs for ``k`` free coordinates.
+    isosurface_points : int or None, default=None
+        Number of grid coordinates along each free dimension of the three-coordinate
+        route; must be at least two. None (the default) uses ``interpolation_points``,
+        so the default surface is unchanged: one million predictions and about
+        ``8 * 10**6 * (n_dimensions + 16)`` bytes of grid arrays. Tradeoff: a smaller
+        value divides the prediction work by the cube of the resolution ratio and the
+        marching-tetrahedra work by about its square, but it places the surface less
+        accurately. The isosurface of ``plot_top_down_iteration_progress`` uses 21.
     y_value : float, default=0.0
         Vertical coordinate used for the one-dimensional crossing markers.
     domain_bounds : ndarray of shape (2, n_dimensions), optional
@@ -83,10 +95,10 @@ def plot_surrogate_boundary(
     RuntimeError
         If the model has no fitted design samples.
     ValueError
-        If interpolation_points, fixed_variables, or domain_bounds is invalid, or if
-        the level is not finite with three free coordinates.
+        If interpolation_points, isosurface_points, fixed_variables, or domain_bounds is
+        invalid, or if the level is not finite with three free coordinates.
     IndexError
-        If measure_index is outside the model prediction columns.
+        If measure_index is negative or outside the model prediction columns.
 
     Notes
     -----
@@ -97,8 +109,9 @@ def plot_surrogate_boundary(
     three-dimensional isosurface reuses the package's marching-tetrahedra level-set
     extraction, so no additional dependency is required.
 
-    The first prediction-column index is zero. An isosurface contains points with the
-    same predicted response.
+    The first prediction-column index is zero. The grid predictions use
+    ``predict_measures``, so a model that provides ``predict_selected`` computes only the
+    plotted output. An isosurface contains points with the same predicted response.
     Marching tetrahedra splits each grid cell into four-corner solids and interpolates
     edges crossing that response level.
     The caller creates the supplied axes and remains responsible for closing their
@@ -106,12 +119,15 @@ def plot_surrogate_boundary(
     """
     if model.design_samples is None:
         raise RuntimeError("the surrogate has not been fitted")
-    if (
-        isinstance(interpolation_points, bool)
-        or not isinstance(interpolation_points, int)
-        or interpolation_points < 2
+    for name, value in (
+        ("interpolation_points", interpolation_points),
+        (
+            "isosurface_points",
+            interpolation_points if isosurface_points is None else isosurface_points,
+        ),
     ):
-        raise ValueError("interpolation_points must be at least two")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 2:
+            raise ValueError(f"{name} must be at least two")
     train = model.design_samples
     lower = np.min(train, axis=0)
     upper = np.max(train, axis=0)
@@ -136,11 +152,14 @@ def plot_surrogate_boundary(
     free = np.flatnonzero(np.isnan(fixed))
     if not 1 <= free.size <= 3:
         raise ValueError("one, two, or three design variables must remain free")
-    intervals = [np.linspace(lower[index], upper[index], interpolation_points) for index in free]
+    points = interpolation_points
+    if free.size == 3 and isosurface_points is not None:
+        points = isosurface_points
+    intervals = [np.linspace(lower[index], upper[index], points) for index in free]
     if free.size == 1:
         complete = np.tile(fixed, (interpolation_points, 1))
         complete[:, free[0]] = intervals[0]
-        prediction = model.predict(complete).mean[:, measure_index]
+        prediction = predict_measures(model, complete, measure_index).mean[:, 0]
         response_scale = max(float(np.max(np.abs(prediction))), abs(performance_limit)) or 1.0
         residual = prediction / response_scale - performance_limit / response_scale
         crossings = np.flatnonzero(
@@ -173,7 +192,8 @@ def plot_surrogate_boundary(
         complete = np.tile(fixed, (grids[0].size, 1))
         for values, index in zip(grids, free, strict=True):
             complete[:, index] = values.ravel()
-        prediction = model.predict(complete).mean[:, measure_index].reshape(grids[0].shape)
+        prediction = predict_measures(model, complete, measure_index).mean[:, 0]
+        prediction = prediction.reshape(grids[0].shape)
         triangles = marching_tetrahedra(
             grids[0],
             grids[1],
@@ -192,7 +212,7 @@ def plot_surrogate_boundary(
     complete = np.tile(fixed, (first.size, 1))
     complete[:, free[0]] = first.ravel()
     complete[:, free[1]] = second.ravel()
-    prediction = model.predict(complete).mean[:, measure_index].reshape(first.shape)
+    prediction = predict_measures(model, complete, measure_index).mean[:, 0].reshape(first.shape)
     options = cast(dict[str, Any], artist_options)
     if not np.min(prediction) <= performance_limit <= np.max(prediction):
         return ()

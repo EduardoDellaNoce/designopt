@@ -92,3 +92,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   equal predictions can change rank. Independently, the forward pass no longer copies the inputs of the first hidden
   layer, no longer keeps the preactivations of a prediction, and returns the output features to the training objective.
   Fitted networks and predictions keep their bits; the default prediction peak falls from 528 MB to 392 MB.
+- `plot_surrogate_boundary` option `isosurface_points` (default `None`, which uses `interpolation_points`). It sets the
+  grid nodes per free coordinate of the three-coordinate route alone, so a caller can draw a coarser isosurface
+  without changing the 1-D and 2-D routes. The default surface does not change. Tradeoff: a smaller value divides the
+  prediction work by the cube of the resolution ratio and the marching-tetrahedra work by about its square, and it
+  places the surface less accurately. The grid predictions now use `predict_measures`, so a model with
+  `predict_selected` predicts only the plotted output: for a 60-row, 3-output GP on a 60**3 grid the prediction takes
+  0.59 s instead of 1.08 s. Tightened validation: a negative `measure_index` now raises `IndexError`; before, NumPy
+  indexing selected an output from the end.
