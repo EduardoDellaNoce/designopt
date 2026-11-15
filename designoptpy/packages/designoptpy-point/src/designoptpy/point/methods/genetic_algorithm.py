@@ -741,7 +741,11 @@ def genetic_algorithm(
 
         # Evaluate only new crossover or mutation rows. A new row that exactly repeats a current
         # population row reuses that row's known value (deterministic-objective assumption).
-        matches = np.all(mutated[:, None, :] == population[None, :, :], axis=2)
+        # The exact match matrix (proposal, member) accumulates one coordinate at a time, so no
+        # proposal x member x variable array is stored.
+        matches = np.ones((mutated.shape[0], population.shape[0]), dtype=bool)
+        for column in range(mutated.shape[1]):
+            matches &= mutated[:, column, None] == population[None, :, column]
         is_known = np.any(matches, axis=1)
         known_row = np.argmax(matches, axis=1)
         is_reused = changed & is_known
