@@ -240,3 +240,48 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The test is one singular value decomposition, `O(d**3)` work for d free coordinates, while an ordinary update costs `O(d**2)`.
   With k > 1 the test runs at the first update, every k updates, and after every shrink or rebuild. A run with 30 variables and 500 updates took 0.308 s with k = 10 instead of 0.393 s.
   Tradeoff: a degenerate simplex can be detected up to k - 1 updates later, so the trajectory and the operation history can differ. The statuses keep their meaning.
+
+- `BayesianOptions` has the new option `acquisition_gradient` (default `"finite_difference"`, the old behavior).
+  Before, the built-in SLSQP acquisition search always let SciPy estimate each gradient by forward differences,
+  with `n_variables + 1` single-design acquisition calls per gradient.
+  With `"analytic"`, the search uses the exact gradient of expected improvement or probability of improvement through the
+  Gaussian-process prediction, and one batched call scores the optimized candidates.
+  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
+  In a six-iteration run with 30 trial starts, the run time fell from 1.6 s to 0.84 s for two variables and from 4.0 s to 1.3 s for five variables.
+  Tradeoff: candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
+- `pareto_hypervolume` has the new keyword `options` with the new record `HypervolumeOptions`, and `ParetoSearchOptions` has the new
+  field `hypervolume_options`. The mapped Pareto workflow uses the same options for its fresh hypervolume recheck.
+  Before, the exact hypervolume always recomputed every cross-section of the slicing from all rows of its prefix.
+  `remove_contained_rows=True` removes contained boxes from every cross-section and reuses an unchanged cross-section measure.
+  `incremental_three_objective_sweep=True` updates the three-objective cross-section area box by box (dimension sweep).
+  Both are off by default, and the default value stays bit-identical.
+  Measured on random rows in the unit cube: three objectives and 300 rows 10 ms -> 0.4 ms with the sweep;
+  four objectives and 120 rows 214 ms -> 2.4 ms with both options.
+  Tradeoff: the value can differ in the last bits, so a target decision at the boundary can change.
+  With row removal, a contained box adds no thin slice, so such an input can give a value where the default gives `None`.
+  The sweep gives `None` when an area term with positive factors, or a slice product, falls below the normal float64 range.
+- `ParetoSearchOptions` has the new option `skip_infeasible_objectives` (default `False`, the old behavior).
+  Before, Pareto search always evaluated the objective of every design, although ranking, selection, and the archive read only
+  the violation of an infeasible design. With `True`, it evaluates the constraints first and the objective only at the feasible designs.
+  The objective rows of infeasible designs are `NaN` in the population records, and `counts.objective` counts only the evaluated rows.
+  In a seeded 20-generation run with 60 members and about a third of the designs infeasible, the objective rows fell from 1260 to 854,
+  with the same designs, survivors, and archive. The option requires a row-independent objective callback.
+  Tradeoff: a budget can deny another batch, a non-finite objective at an infeasible design no longer raises, the callbacks run
+  constraints first, and a `stop_callback` that reads the unavailable rows can stop in another generation.
+- `GaussianProcess.fit` has the new keyword `likelihood_gradient`, and `BayesianOptions` has the new option of the same name
+  (default `"finite_difference"`, the old behavior). Before, the likelihood search always estimated its gradient by forward differences,
+  with four likelihood evaluations per gradient, each with a new distance matrix and a factorization.
+  With `"analytic"`, the fit computes the squared distances once and passes the exact profile-likelihood gradient.
+  Measured: 100 rows and four variables 51 ms -> 26 ms per fit, 200 rows and six variables 222 ms -> 100 ms, with the same likelihood
+  to six digits. Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.
+- `CovarianceMatrixAdaptationOptions` has the new option `reuse_eigendecomposition` (default `False`, the old behavior).
+  Before, each CMA-ES generation decomposed the covariance again, although the covariance update of the previous generation had just
+  computed its floored eigenpairs. With `True`, the generation reuses these eigenpairs and saves one `O(d**3)` decomposition.
+  Measured in 300 generations: 50 variables 1.15 s -> 0.72 s; 10 variables 0.13 s -> 0.12 s.
+  Tradeoff: the offspring change at rounding level, so a seeded run can follow another path after many generations.
+- `ParetoSearchOptions` has the new option `offspring_sampling` (default `"per_child"`, the old behavior).
+  Before, Pareto search built one child at a time with about ten small random and array calls per child.
+  With `"batched"`, it draws the tournaments, tie breaks, crossover decisions and factors, mutation masks, and normal steps of all
+  children as arrays. The offspring distribution is the same. Measured for 100 children of six variables: 4.9 ms -> 0.14 ms per
+  generation; a 25-generation run fell from 200 ms to 86 ms with a similar archive hypervolume.
+  Tradeoff: the random stream changes, so seeded runs and `initial_rng_state` replays differ from the default.

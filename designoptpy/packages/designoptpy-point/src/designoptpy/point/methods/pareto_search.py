@@ -63,8 +63,10 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
+import bisect
 import copy
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
@@ -90,6 +92,66 @@ from designoptpy.point.results import (
     ParetoStopCallback,
     _retain_history,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class HypervolumeOptions:
+    """Select faster forms of the exact hypervolume computation of :func:`pareto_hypervolume`.
+
+    Both options are off by default, and the default computation (hypervolume by slicing
+    objectives) stays bit-identical. Each option computes the same measure in exact arithmetic.
+    Its floating-point value can differ in the last bits, because the terms of the sum and their
+    order change. A value within rounding of a hypervolume target can therefore reach the target
+    with one form and miss it with the other. The forms can also differ in availability (None),
+    as each attribute states.
+
+    Attributes
+    ----------
+    remove_contained_rows : bool
+        Default False. True removes, in every cross-section of the slicing at every depth, the
+        boxes that another box of the same cross-section contains, and reuses the previous
+        cross-section measure when the remaining boxes did not change. A contained box adds no
+        measure, and the cross-sections of successive slices are nested, so a contained box adds
+        nothing to a later slice either. The recursion drops the last coordinate before each
+        cross-section, so rows that are mutually nondominated in all objectives can still be
+        contained there. Availability: a contained box no longer contributes a thin slice, so an
+        input whose only slice below the normal float64 range comes from a contained box gives a
+        value instead of None.
+    incremental_three_objective_sweep : bool
+        Default False. True replaces the slicing of three objectives (also the last three
+        coordinates of the recursion for more objectives) by a dimension sweep: the boxes enter
+        the cross-section in the order of their last extent, and the cross-section area is
+        updated by the newly covered area of each box instead of a new two-dimensional sweep per
+        slice. The cross-section is a staircase, the boxes of the cross-section that no other
+        box contains, sorted by their first extent. The sweep makes ``O(n log n)``
+        comparisons; each staircase insertion into a Python list moves up to ``n`` references,
+        so the worst case is ``O(n**2)`` fast memory moves. Availability: the value is None when
+        an area term of the update has positive factors and a product below the normal float64
+        range, or when a slice product is below that range.
+    """
+
+    remove_contained_rows: bool = False
+    incremental_three_objective_sweep: bool = False
+
+    def __post_init__(self) -> None:
+        """Validate that both options are booleans.
+
+        The method has no explicit inputs. It reads the fields documented on
+        :class:`HypervolumeOptions`.
+
+        Returns
+        -------
+        None
+            The method validates this HypervolumeOptions instance. It returns no value.
+
+        Raises
+        ------
+        TypeError
+            An option is not a boolean.
+        """
+        for name in ("remove_contained_rows", "incremental_three_objective_sweep"):
+            if not isinstance(getattr(self, name), bool):
+                raise TypeError(f"{name} must be a boolean.")
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -153,9 +215,38 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     hypervolume_target : float | None
         Positive finite hypervolume, in the product of the objective units. After an archive
         update, including the initial archive, an archive hypervolume of at least this value stops
-        the run with OBJECTIVE_THRESHOLD. The final archive check recomputes the hypervolume, and
+        the run with OBJECTIVE_THRESHOLD. The final hypervolume belongs to the checked archive, and
         success requires that it still reaches the target. Give it together with
         ``hypervolume_reference_point``. Default None (no target).
+    hypervolume_options : HypervolumeOptions
+        Form of the exact hypervolume computation of the target test. The default keeps the
+        slicing computation bit-identical; see :class:`HypervolumeOptions` for the faster forms
+        and their rounding and availability tradeoffs.
+    skip_infeasible_objectives : bool
+        Default False evaluates the objective and then the constraints of every design. True
+        evaluates the constraints first and the objective only at the feasible designs, because
+        ranking, selection, and the archive read only the violation of an infeasible design. The
+        objective rows of infeasible designs are then unavailable (NaN) in
+        ``population_objectives`` and ``final_population_objectives``, and ``counts.objective``
+        counts only the evaluated rows. Contract: the objective callback must be row-independent,
+        that is, the value of a row must not depend on the other rows of the batch, because the
+        batch then holds only the feasible rows. With such a callback the designs, the random
+        stream, the ranks, the survivors, and the archive stay the same. Other signals change: a
+        budget can deny another batch, a non-finite objective at an infeasible design no longer
+        raises, the callback order becomes constraints first, and a ``stop_callback`` that reads
+        the unavailable objective rows can stop in another generation. Until the first feasible
+        design, the objective column count is unknown, so the objective matrices then have zero
+        columns. In the mapped Pareto workflow, the objective and the constraints share one
+        cached model response, so the option adds model rows there; keep it off.
+    offspring_sampling : {'per_child', 'batched'}
+        Order of the random draws of the offspring. The default ``'per_child'`` builds one child
+        at a time and draws a crossover factor, a tie break, or a mutation step only when the
+        child needs it. ``'batched'`` draws the tournaments, tie breaks, crossover decisions and
+        factors, mutation masks, and normal steps of all children as arrays, and discards the
+        draws that a child does not need. Both give the same offspring distribution; the
+        batched form makes about ten array operations per generation instead of about ten
+        small calls per child. Tradeoff: the random stream changes, so a seeded run and an
+        ``initial_rng_state`` replay give another run than with the default.
     """
 
     history_stride: int = 1
@@ -173,6 +264,9 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     stop_callback: ParetoStopCallback | None = None
     hypervolume_reference_point: FloatArray | None = None
     hypervolume_target: float | None = None
+    hypervolume_options: HypervolumeOptions = HypervolumeOptions()
+    skip_infeasible_objectives: bool = False
+    offspring_sampling: Literal["per_child", "batched"] = "per_child"
 
     def __post_init__(self) -> None:
         """Validate population, variation, archive, retention, and hypervolume-target controls.
@@ -232,6 +326,12 @@ class ParetoSearchOptions(ImmutableArrayRecord):
             if reference.ndim != 1 or reference.size == 0 or not np.all(np.isfinite(reference)):
                 raise ValueError("hypervolume_reference_point must be a finite nonempty vector.")
             object.__setattr__(self, "hypervolume_reference_point", reference)
+        if not isinstance(self.hypervolume_options, HypervolumeOptions):
+            raise TypeError("hypervolume_options must be a HypervolumeOptions record.")
+        if not isinstance(self.skip_infeasible_objectives, bool):
+            raise TypeError("skip_infeasible_objectives must be a boolean.")
+        if self.offspring_sampling not in ("per_child", "batched"):
+            raise ValueError("offspring_sampling must be 'per_child' or 'batched'.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -316,11 +416,22 @@ def pareto_search(
     generator = np.random.default_rng(options.rng)
     initial_rng_state = copy.deepcopy(generator.bit_generator.state)
     population = _initial_population(problem, options.population_size, generator)
+    skip_infeasible = options.skip_infeasible_objectives
     try:
-        objectives = _objective_values(problem, population)
-        if objectives.shape[1] < 2:
+        if skip_infeasible:
+            # Constraints first: the objective runs only at the feasible designs.
+            constraints = _constraint_values(problem, population)
+            objectives = _feasible_objective_values(problem, population, constraints, None)
+        else:
+            objectives = _objective_values(problem, population)
+        # Without a feasible design, a skipped objective has no known column count yet.
+        objective_columns: int | None = (
+            objectives.shape[1] if not skip_infeasible or np.any(constraints.feasible()) else None
+        )
+        if objective_columns is not None and objective_columns < 2:
             raise ValueError("pareto_search requires at least two objective columns.")
-        constraints = _constraint_values(problem, population)
+        if not skip_infeasible:
+            constraints = _constraint_values(problem, population)
     except EvaluationBudgetExceededError as error:
         # The initial population has no complete evaluation, so no design can be ranked,
         # archived, or qualified.
@@ -343,7 +454,9 @@ def pareto_search(
             initial_feasible_design=problem.initial_design.copy(),
             initial_rng_state=initial_rng_state,
         )
-    objective_count = population.shape[0]
+    objective_count = (
+        int(np.count_nonzero(constraints.feasible())) if skip_infeasible else population.shape[0]
+    )
     constraint_count = population.shape[0] if problem.constraints is not None else 0
     archive_designs, archive_objectives = _update_archive(
         np.empty((0, problem.bounds.dimension)),
@@ -364,7 +477,11 @@ def pareto_search(
     )
     reference_point = options.hypervolume_reference_point
     target = options.hypervolume_target
-    if reference_point is not None and reference_point.shape[0] != objectives.shape[1]:
+    if (
+        reference_point is not None
+        and objective_columns is not None
+        and reference_point.shape[0] != objective_columns
+    ):
         raise ValueError("hypervolume_reference_point must hold one value per objective column.")
 
     def archive_hypervolume(archive: FloatArray) -> float | None:
@@ -379,11 +496,14 @@ def pareto_search(
         -------
         float | None
             Hypervolume up to the reference point. None without a target, and None when the
-            measure exceeds the float64 range.
+            measure exceeds the float64 range. An empty archive, also one whose objective
+            column count is not known yet, has the hypervolume 0.
         """
         if reference_point is None:
             return None
-        return pareto_hypervolume(archive, reference_point)
+        if archive.shape[0] == 0:
+            return 0.0
+        return pareto_hypervolume(archive, reference_point, options=options.hypervolume_options)
 
     def reaches_target(hypervolume: float | None) -> bool:
         """Return whether an available hypervolume reaches the configured target.
@@ -400,34 +520,54 @@ def pareto_search(
         """
         return target is not None and hypervolume is not None and hypervolume >= target
 
-    if reaches_target(archive_hypervolume(archive_objectives)):
+    # The hypervolume is a function of the archive rows, so an unchanged archive reuses it.
+    last_hypervolume = archive_hypervolume(archive_objectives)
+    if reaches_target(last_hypervolume):
         status = OptimizationStatus.OBJECTIVE_THRESHOLD
         message = "The initial archive reached the hypervolume target."
 
     try:
+        # Ranks and crowding of the current population; the first generation ranks it here.
+        ranks: np.ndarray | None = None
+        crowding: FloatArray | None = None
         for iteration in range(1, options.max_iterations + 1):
             if status is OptimizationStatus.OBJECTIVE_THRESHOLD:
                 break
-            ranks, crowding = _constrained_ranking(
-                objectives,
-                constraints,
-                None,  # Preserve source tolerances when ranking feasible members.
-                options.front_tolerance,
-            )
-            offspring = _offspring(
-                problem,
-                population,
-                ranks,
-                crowding,
-                offspring_size,
-                options,
-                generator,
-            )
-            offspring_objectives = _objective_values(problem, offspring)
+            if ranks is None or crowding is None:
+                ranks, crowding = _constrained_ranking(
+                    objectives,
+                    constraints,
+                    None,  # Preserve source tolerances when ranking feasible members.
+                    options.front_tolerance,
+                )
+            offspring = (
+                _offspring if options.offspring_sampling == "per_child" else _batched_offspring
+            )(problem, population, ranks, crowding, offspring_size, options, generator)
+            if skip_infeasible:
+                offspring_constraints = _constraint_values(problem, offspring)
+                offspring_objectives = _feasible_objective_values(
+                    problem, offspring, offspring_constraints, objective_columns
+                )
+                objective_count += int(np.count_nonzero(offspring_constraints.feasible()))
+            else:
+                offspring_objectives = _objective_values(problem, offspring)
+                objective_count += offspring.shape[0]
+            if objective_columns is None and offspring_objectives.shape[1] > 0:
+                # The first feasible design sets the column count. The earlier objective rows
+                # are all infeasible, so they become unavailable rows of that width.
+                objective_columns = offspring_objectives.shape[1]
+                if objective_columns < 2:
+                    raise ValueError("pareto_search requires at least two objective columns.")
+                if reference_point is not None and reference_point.shape[0] != objective_columns:
+                    raise ValueError(
+                        "hypervolume_reference_point must hold one value per objective column."
+                    )
+                objectives = np.full((population.shape[0], objective_columns), np.nan)
+                archive_objectives = np.empty((0, objective_columns))
             if offspring_objectives.shape[1] != objectives.shape[1]:
                 raise ValueError("objective column count changed between evaluations.")
-            offspring_constraints = _constraint_values(problem, offspring)
-            objective_count += offspring.shape[0]
+            if not skip_infeasible:
+                offspring_constraints = _constraint_values(problem, offspring)
             constraint_count += offspring.shape[0] if problem.constraints is not None else 0
             combined_population = np.vstack((population, offspring))
             combined_objectives = np.vstack((objectives, offspring_objectives))
@@ -445,14 +585,21 @@ def pareto_search(
             )
             order = np.lexsort((-combined_crowding, combined_ranks))
             selected = order[: options.population_size]
-            population = combined_population[selected].copy()
-            objectives = combined_objectives[selected].copy()
+            # Fancy indexing returns new arrays, so these rows are independent of the batch.
+            population = combined_population[selected]
+            objectives = combined_objectives[selected]
             constraints = ConstraintValues(
                 combined_constraints.inequality[selected],
                 combined_constraints.equality[selected],
                 inequality_tolerance=constraints.inequality_tolerance,
                 equality_tolerance=constraints.equality_tolerance,
             )
+            # Selection takes complete lower fronts first, and infeasible survivors are a prefix
+            # of the sorted violations. Every dominator of a survivor therefore survives, so the
+            # survivor ranks equal the combined ranks. The crowding distance depends on the front
+            # members, so it is recomputed on the survivors.
+            ranks = combined_ranks[selected]
+            crowding = _crowding_values(objectives, constraints, ranks, None)
             previous_front = archive_objectives.copy()
             archive_designs, archive_objectives = _update_archive(
                 archive_designs,
@@ -468,23 +615,24 @@ def pareto_search(
             stall_iterations = (
                 stall_iterations + 1 if front_change <= options.front_tolerance else 0
             )
-            feasible = constraints.feasible()
-            current_nondominated = np.zeros(population.shape[0], dtype=bool)
-            if np.any(feasible):
-                feasible_indices = np.flatnonzero(feasible)
-                current_nondominated[feasible_indices] = nondominated_mask(
-                    objectives[feasible], tolerance=options.front_tolerance
-                )
-            hypervolume = archive_hypervolume(archive_objectives)
+            # Rank zero among the feasible survivors is their nondominated mask.
+            current_nondominated = constraints.feasible() & (ranks == 0)
+            hypervolume = (
+                last_hypervolume
+                if np.array_equal(previous_front, archive_objectives)
+                else archive_hypervolume(archive_objectives)
+            )
+            last_hypervolume = hypervolume
             history.append(
                 ParetoIteration(
                     iteration=iteration,
-                    population=population.copy(),
-                    population_objectives=objectives.copy(),
+                    # The record stores its own read-only snapshot of each array.
+                    population=population,
+                    population_objectives=objectives,
                     population_violations=constraints.total_violation(),
                     nondominated=current_nondominated,
-                    pareto_designs=archive_designs.copy(),
-                    pareto_objectives=archive_objectives.copy(),
+                    pareto_designs=archive_designs,
+                    pareto_objectives=archive_objectives,
                     hypervolume=hypervolume,
                 )
             )
@@ -527,13 +675,15 @@ def pareto_search(
             if problem.constraints is not None:
                 constraint_count += archive_designs.shape[0]
             qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
-            archive_designs = archive_designs[qualified].copy()
-            archive_objectives = archive_objectives[qualified].copy()
+            if not np.all(qualified):
+                archive_designs = archive_designs[qualified]
+                archive_objectives = archive_objectives[qualified]
+                last_hypervolume = archive_hypervolume(archive_objectives)
 
     # The archive stall and a hypervolume target that the checked archive still reaches are a
     # success. A budget or callback stop is never a success. A nonempty archive after such a stop
     # remains usable evidence through the feasible property, not through success.
-    final_hypervolume = archive_hypervolume(archive_objectives) if qualification_available else None
+    final_hypervolume = last_hypervolume if qualification_available else None
     if status in (OptimizationStatus.OBJECTIVE_THRESHOLD, OptimizationStatus.CONVERGED):
         if archive_designs.shape[0] == 0:
             status = OptimizationStatus.INFEASIBLE
@@ -613,23 +763,75 @@ def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.nd
         raise ValueError("objectives must contain only finite values.")
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
-    mask = np.ones(values.shape[0], dtype=bool)
-    for index, candidate in enumerate(values):
-        other = np.arange(values.shape[0]) != index
-        # Require exact weak dominance to prevent cycles in the dominance relation.
-        # Use tolerance only to decide whether strict improvement is sufficient.
-        weakly_better = np.all(values[other] <= candidate, axis=1)
-        strictly_better = np.any(values[other] < candidate - tolerance, axis=1)
-        if np.any(weakly_better & strictly_better):
-            mask[index] = False
+    # A row never dominates itself, so every row can compete with every row, itself included.
+    mask: np.ndarray = _dominator_counts(values, values, tolerance) == 0
     return mask
+
+
+_DOMINANCE_BLOCK_PAIRS = 2**20
+"""Largest number of competitor-candidate pairs that one dominance block compares at once."""
+
+
+def _dominator_counts(
+    competitors: FloatArray, candidates: FloatArray, tolerance: float
+) -> np.ndarray:
+    """Count, for each candidate row, the competitor rows that dominate it.
+
+    A competitor dominates a candidate when it is exactly no worse in every objective (weak
+    dominance) and better by more than ``tolerance`` in at least one objective. A row never
+    dominates itself, because ``value < value - tolerance`` is false for ``tolerance >= 0``.
+    Equal rows therefore do not dominate each other.
+
+    The function builds the pairwise relation one objective column at a time: a weak matrix
+    accumulates ``competitor <= candidate`` with a logical and, and a strict matrix accumulates
+    ``competitor < candidate - tolerance`` with a logical or. A pair is a dominance when both
+    hold. The work is ``O(n_competitors * n_candidates * n_objectives)`` comparisons in
+    ``n_objectives`` array passes per block. Blocks of competitor rows keep each pairwise matrix
+    at about ``_DOMINANCE_BLOCK_PAIRS`` entries.
+
+    Parameters
+    ----------
+    competitors : FloatArray
+        Objective rows that can dominate, shape (n_competitors, n_objectives).
+    candidates : FloatArray
+        Objective rows that can be dominated, shape (n_candidates, n_objectives).
+    tolerance : float
+        Nonnegative margin of strict improvement.
+
+    Returns
+    -------
+    np.ndarray
+        Integer count of dominating competitors per candidate, shape (n_candidates,). Zero
+        marks a candidate that no competitor dominates.
+    """
+    counts = np.zeros(candidates.shape[0], dtype=np.int64)
+    if competitors.shape[0] == 0 or candidates.shape[0] == 0:
+        return counts
+    shifted = candidates - tolerance
+    block_size = max(1, _DOMINANCE_BLOCK_PAIRS // candidates.shape[0])
+    for start in range(0, competitors.shape[0], block_size):
+        block = competitors[start : start + block_size]
+        weakly_better = np.ones((block.shape[0], candidates.shape[0]), dtype=bool)
+        strictly_better = np.zeros_like(weakly_better)
+        for column in range(candidates.shape[1]):
+            # Exact weak dominance keeps the relation acyclic. The tolerance only decides
+            # whether a strict improvement is large enough.
+            weakly_better &= block[:, column, None] <= candidates[None, :, column]
+            strictly_better |= block[:, column, None] < shifted[None, :, column]
+        counts += np.count_nonzero(weakly_better & strictly_better, axis=0)
+    return counts
 
 
 _SMALLEST_NORMAL = float(np.finfo(np.float64).tiny)
 """Smallest positive normal float64; a smaller positive value has lost significand bits."""
 
 
-def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> float | None:
+def pareto_hypervolume(
+    objectives: ArrayLike,
+    reference_point: ArrayLike,
+    *,
+    options: HypervolumeOptions | None = None,
+) -> float | None:
     """Return the hypervolume that minimized objective rows dominate up to a reference point.
 
     The hypervolume is the measure (length, area, volume, and so on) of the objective-space region
@@ -649,6 +851,10 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
       like ``n**(m-1) log n`` for ``n`` rows and ``m`` objectives, so it suits small archives
       or few objectives.
 
+    :class:`HypervolumeOptions` selects two faster forms of the same measure: removal of
+    contained boxes from every cross-section, and an incremental dimension sweep for three
+    objectives. Both are off by default.
+
     Parameters
     ----------
     objectives : array_like of shape (n_rows, n_objectives)
@@ -656,6 +862,9 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
         so that its float64 conversion is exact.
     reference_point : array_like of shape (n_objectives,)
         Finite reference point, in the units of the objectives, with the same integer rule.
+    options : HypervolumeOptions | None
+        Form of the computation. None uses the defaults of :class:`HypervolumeOptions`, the
+        slicing computation.
 
     Returns
     -------
@@ -713,7 +922,7 @@ def pareto_hypervolume(objectives: ArrayLike, reference_point: ArrayLike) -> flo
         scaled = np.ldexp(distances, -exponents[None, :])
     if np.any(scaled < _SMALLEST_NORMAL):
         return None
-    scaled_measure = _dominated_measure(scaled)
+    scaled_measure = _dominated_measure(scaled, options or HypervolumeOptions())
     if scaled_measure is None:
         return None
     with np.errstate(over="ignore", under="ignore"):
@@ -761,7 +970,7 @@ def _exact_float_values(value: ArrayLike | None, name: str) -> FloatArray:
     return np.array(as_float_array(array, name=name), dtype=np.float64)
 
 
-def _dominated_measure(extents: FloatArray) -> float | None:
+def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> float | None:
     """Return the measure of the union of the origin-anchored boxes ``[0, extents[i]]``.
 
     Parameters
@@ -769,6 +978,9 @@ def _dominated_measure(extents: FloatArray) -> float | None:
     extents : FloatArray
         Positive box extents, shape (n_boxes, n_dimensions), with at least one box and one
         dimension.
+    options : HypervolumeOptions
+        Form of the computation: plain slicing (default), removal of contained boxes from each
+        cross-section, or the incremental sweep for three dimensions.
 
     Returns
     -------
@@ -782,9 +994,19 @@ def _dominated_measure(extents: FloatArray) -> float | None:
     and ``L[i+1]`` of the last coordinate, exactly the boxes ``0..i`` reach the slice. The slice
     measure is its thickness times the union measure of those boxes in the other coordinates. In
     two dimensions, that cross-section is the running maximum of the first extent.
+
+    With ``options.remove_contained_rows``, the slice loop keeps only the boxes of the
+    cross-section that no other box of the same cross-section contains. Each box enters the
+    cross-section before the slice of its level is measured, also when it ties with the next
+    level. A new box that a kept box contains changes nothing, and the slice reuses the previous
+    cross-section measure. Otherwise the new box removes the kept boxes that it contains. With
+    ``options.incremental_three_objective_sweep``, three dimensions use
+    :func:`_three_dimension_sweep`.
     """
     if extents.shape[1] == 1:
         return float(np.max(extents[:, 0]))
+    if extents.shape[1] == 3 and options.incremental_three_objective_sweep:
+        return _three_dimension_sweep(extents)
     ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
     levels = ordered[:, -1]
     thickness = levels - np.append(levels[1:], 0.0)
@@ -795,14 +1017,112 @@ def _dominated_measure(extents: FloatArray) -> float | None:
             return None
         return float(np.sum(slices))
     measure = 0.0
-    for index in np.flatnonzero(thickness > 0.0):
-        section = _dominated_measure(ordered[: index + 1, :-1])
-        if section is None:
-            return None
-        product = float(thickness[index]) * section
-        if product < _SMALLEST_NORMAL:
-            return None
-        measure += product
+    if not options.remove_contained_rows:
+        for index in np.flatnonzero(thickness > 0.0):
+            section = _dominated_measure(ordered[: index + 1, :-1], options)
+            if section is None:
+                return None
+            product = float(thickness[index]) * section
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
+        return measure
+    # The cross-sections are nested: a box that another box contains adds nothing to this
+    # slice or to a later one, so only the uncontained boxes enter the recursion.
+    kept = np.empty((0, extents.shape[1] - 1), dtype=np.float64)
+    kept_section: float | None = None
+    changed = False
+    for position in range(ordered.shape[0]):
+        box = ordered[position, :-1]
+        if not np.any(np.all(kept >= box, axis=1)):
+            kept = np.vstack((kept[~np.all(kept <= box, axis=1)], box))
+            changed = True
+        if thickness[position] > 0.0:
+            if changed:
+                kept_section = _dominated_measure(kept, options)
+                changed = False
+            if kept_section is None:
+                return None
+            product = float(thickness[position]) * kept_section
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
+    return measure
+
+
+def _three_dimension_sweep(extents: FloatArray) -> float | None:
+    """Return the measure of a union of three-dimensional origin-anchored boxes by a sweep.
+
+    Behavior. The function takes positive box extents of shape (n_boxes, 3). It returns the
+    measure of the union of the boxes ``[0, extents[i]]``, or None when a term of the
+    computation falls below the normal float64 range, where measure can be lost.
+
+    Theory. This is the dimension-sweep method for three dimensions. The boxes enter in the
+    descending order of their last extent. The cross-section of the slice below the level of a
+    box is the union of the rectangles ``[0, x] x [0, y]`` of the boxes that entered so far. The
+    function keeps this cross-section as a staircase: the rectangles that no other rectangle
+    contains, sorted by ascending ``x``, which then have descending ``y``. Its area is the sum
+    of ``(x_j - x_previous) * y_j``. A new rectangle ``(a, b)`` that a staircase rectangle
+    contains adds no area. Otherwise it covers the new area ``(x_j - x_previous) * (b - y_j)``
+    above each staircase rectangle that it contains, plus ``(a - x_last) * (b - y_next)`` up to
+    its own ``a``. Here ``x_last`` is the right edge of the last contained rectangle (or of the
+    rectangle before them), and ``y_next`` is the height of the next staircase rectangle (0 when
+    none). The contained rectangles then leave the staircase. Each slice adds its thickness
+    times the current area. The work is ``O(n log n)`` comparisons with binary searches,
+    instead of one two-dimensional sweep per slice.
+
+    Availability. An area term whose two factors are positive but whose product is below the
+    normal float64 range has lost measure, so the function returns None. A slice product below
+    that range also gives None, as in the slicing computation.
+
+    Parameters
+    ----------
+    extents : FloatArray
+        Positive box extents, shape (n_boxes, 3), with at least one box.
+
+    Returns
+    -------
+    float | None
+        Measure of the union of the boxes, or None when a term falls below the normal range.
+    """
+    ordered = extents[np.argsort(-extents[:, -1], kind="stable")]
+    levels = ordered[:, -1]
+    thickness = levels - np.append(levels[1:], 0.0)
+    # The staircase: ascending x with descending y.
+    xs: list[float] = []
+    ys: list[float] = []
+    area = 0.0
+    measure = 0.0
+    for index in range(ordered.shape[0]):
+        a, b = float(ordered[index, 0]), float(ordered[index, 1])
+        first_wider = bisect.bisect_left(xs, a)
+        if not (first_wider < len(xs) and ys[first_wider] >= b):
+            # The new rectangle contains the staircase rectangles with x <= a and y <= b. They
+            # form the index range [first_contained, end), because y descends.
+            end = bisect.bisect_right(xs, a)
+            first_contained = end
+            while first_contained > 0 and ys[first_contained - 1] <= b:
+                first_contained -= 1
+            left = xs[first_contained - 1] if first_contained > 0 else 0.0
+            # Python float products underflow silently, so the test below sees every loss.
+            for position in range(first_contained, end):
+                width, height = xs[position] - left, b - ys[position]
+                if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
+                    return None
+                area += width * height
+                left = xs[position]
+            next_height = ys[end] if end < len(ys) else 0.0
+            width, height = a - left, b - next_height
+            if width > 0.0 and height > 0.0 and width * height < _SMALLEST_NORMAL:
+                return None
+            area += width * height
+            xs[first_contained:end] = [a]
+            ys[first_contained:end] = [b]
+        if thickness[index] > 0.0:
+            product = float(thickness[index]) * area
+            if product < _SMALLEST_NORMAL:
+                return None
+            measure += product
     return measure
 
 
@@ -871,6 +1191,53 @@ def _objective_values(problem: OptimizationProblem, points: FloatArray) -> Float
     if not np.all(np.isfinite(raw)):
         raise ValueError("multiobjective function returned non-finite values.")
     return raw.copy()
+
+
+def _feasible_objective_values(
+    problem: OptimizationProblem,
+    points: FloatArray,
+    constraints: ConstraintValues,
+    objective_columns: int | None,
+) -> FloatArray:
+    """Evaluate the objective only at the feasible designs of a batch.
+
+    The function reads the feasibility of each row from its evaluated constraints, with the
+    tolerance of each constraint source, as the ranking does. It sends only the feasible rows to
+    the objective callback, in their batch order. The rows of infeasible designs are unavailable
+    (NaN). This skip is valid because the ranking, the selection, and the archive read only the
+    violation of an infeasible design; it requires a row-independent objective callback.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem whose objective callback is evaluated.
+    points : FloatArray
+        Design rows, shape (n_samples, n_variables).
+    constraints : ConstraintValues
+        Evaluated residuals of the same rows.
+    objective_columns : int | None
+        Known objective column count, or None while no feasible design was evaluated.
+
+    Returns
+    -------
+    FloatArray
+        Objective rows, shape (n_samples, n_objectives): finite at feasible designs and NaN at
+        infeasible designs. Without a feasible row, the width is ``objective_columns``, or zero
+        while the count is unknown.
+
+    Raises
+    ------
+    ValueError
+        The objective output of the feasible rows has another row count or holds NaN or
+        infinity.
+    """
+    feasible = constraints.feasible()
+    if not np.any(feasible):
+        return np.full((points.shape[0], objective_columns or 0), np.nan)
+    values = _objective_values(problem, points[feasible])
+    objectives = np.full((points.shape[0], values.shape[1]), np.nan)
+    objectives[feasible] = values
+    return objectives
 
 
 def _constraint_values(problem: OptimizationProblem, points: FloatArray) -> ConstraintValues:
@@ -957,6 +1324,73 @@ def _offspring(
     return problem.project(children)
 
 
+def _batched_offspring(
+    problem: OptimizationProblem,
+    population: FloatArray,
+    ranks: np.ndarray,
+    crowding: FloatArray,
+    offspring_size: int,
+    options: ParetoSearchOptions,
+    generator: Generator,
+) -> FloatArray:
+    """Generate projected offspring with array draws for all children at once.
+
+    The function applies the rules of :func:`_offspring` to every child: two tournaments of
+    two members drawn with replacement, the lower rank and then the larger crowding winning, a
+    fair tie break; convex crossover with probability ``crossover_rate``; and Gaussian mutation
+    of each coordinate with probability ``mutation_rate``. It draws every random value for
+    every child in fixed array calls and discards the values that a child does not use, for
+    example the crossover factors of a copied child. The offspring distribution is the same as
+    with :func:`_offspring`; the random stream is different.
+
+    Parameters
+    ----------
+    problem : OptimizationProblem
+        Problem with finite bounds.
+    population : FloatArray
+        Current population, shape (n_population, n_variables).
+    ranks : np.ndarray
+        Integer rank per member, shape (n_population,); lower is better.
+    crowding : FloatArray
+        Crowding value per member, shape (n_population,); larger is better within a rank.
+    offspring_size : int
+        Nonnegative number of children.
+    options : ParetoSearchOptions
+        Crossover rate, mutation rate, and mutation scale.
+    generator : Generator
+        Random generator of every draw.
+
+    Returns
+    -------
+    FloatArray
+        Projected children, shape (offspring_size, n_variables).
+    """
+    dimension = problem.bounds.dimension
+    # Axis 1 is the tournament (parent a or b), axis 2 the two sampled members.
+    candidates = generator.integers(0, ranks.size, size=(offspring_size, 2, 2))
+    tie_breaks = generator.random((offspring_size, 2))
+    member, rival = candidates[..., 0], candidates[..., 1]
+    member_wins = np.where(
+        ranks[member] != ranks[rival],
+        ranks[member] < ranks[rival],
+        np.where(
+            crowding[member] != crowding[rival],
+            crowding[member] > crowding[rival],
+            tie_breaks < 0.5,
+        ),
+    )
+    parents = np.where(member_wins, member, rival)
+    first, second = population[parents[:, 0]], population[parents[:, 1]]
+    crossover = generator.random(offspring_size) < options.crossover_rate
+    factor = generator.random((offspring_size, dimension))
+    children = np.where(crossover[:, None], factor * first + (1.0 - factor) * second, first)
+    mutate = generator.random((offspring_size, dimension)) < options.mutation_rate
+    steps = generator.normal(
+        0.0, options.mutation_scale * problem.bounds.width, size=(offspring_size, dimension)
+    )
+    return problem.project(np.where(mutate, children + steps, children))
+
+
 def _tournament(ranks: np.ndarray, crowding: FloatArray, generator: Generator) -> int:
     """Choose one of two sampled members by rank and crowding distance.
 
@@ -1031,43 +1465,81 @@ def _constrained_ranking(
     feasible = constraints.feasible(constraint_tolerance)
     violation = constraints.total_violation(constraint_tolerance)
     ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    crowding = np.zeros(objectives.shape[0], dtype=np.float64)
     next_rank = 0
     if np.any(feasible):
-        feasible_indices = np.flatnonzero(feasible)
         feasible_ranks = _nondominated_ranks(objectives[feasible], front_tolerance)
-        ranks[feasible_indices] = feasible_ranks
-        for rank in np.unique(feasible_ranks):
-            members = feasible_indices[feasible_ranks == rank]
-            crowding[members] = _crowding_distance(objectives[members])
+        ranks[feasible] = feasible_ranks
         next_rank = int(np.max(feasible_ranks)) + 1
     infeasible_indices = np.flatnonzero(~feasible)
     if infeasible_indices.size:
         order = infeasible_indices[np.argsort(violation[infeasible_indices], kind="stable")]
-        dense_rank = next_rank
-        previous = -np.inf
-        for index in order:
-            if previous > -np.inf and not np.isclose(violation[index], previous):
-                dense_rank += 1
-            ranks[index] = dense_rank
-            crowding[index] = -violation[index]
-            previous = violation[index]
-    return ranks, crowding
+        sorted_violation = violation[order]
+        # A sorted violation that is not close to its predecessor starts a new dense level.
+        new_level = ~np.isclose(sorted_violation[1:], sorted_violation[:-1])
+        ranks[order] = next_rank + np.concatenate(([0], np.cumsum(new_level)))
+    return ranks, _crowding_values(objectives, constraints, ranks, constraint_tolerance)
+
+
+def _crowding_values(
+    objectives: FloatArray,
+    constraints: ConstraintValues,
+    ranks: np.ndarray,
+    constraint_tolerance: float | None,
+) -> FloatArray:
+    """Return the crowding value of each member for its rank.
+
+    The function computes the crowding distance of each feasible front, with the front members
+    in row order. An infeasible member gets its negative overall violation, so a smaller
+    violation is better within a dense violation rank.
+
+    Parameters
+    ----------
+    objectives : FloatArray
+        Objective rows, shape (n_population, n_objectives); finite at feasible rows.
+    constraints : ConstraintValues
+        Residuals of the same rows.
+    ranks : np.ndarray
+        Integer rank per row from :func:`_constrained_ranking`, shape (n_population,).
+    constraint_tolerance : float | None
+        Feasibility tolerance for every column, or None to use the tolerance of each source.
+
+    Returns
+    -------
+    FloatArray
+        Crowding distance of feasible rows (infinite at front boundaries), and the negative
+        overall violation of infeasible rows, shape (n_population,).
+
+    Raises
+    ------
+    ValueError
+        The span of an objective column in a front exceeds the float64 range.
+    """
+    feasible = constraints.feasible(constraint_tolerance)
+    crowding = np.zeros(objectives.shape[0], dtype=np.float64)
+    feasible_indices = np.flatnonzero(feasible)
+    for rank in np.unique(ranks[feasible]):
+        members = feasible_indices[ranks[feasible] == rank]
+        crowding[members] = _crowding_distance(objectives[members])
+    crowding[~feasible] = -constraints.total_violation(constraint_tolerance)[~feasible]
+    return crowding
 
 
 def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     """Assign successive integer Pareto-front ranks to objective rows.
 
     The function uses finite validated objective rows and a nonnegative strict-improvement
-    tolerance. It sorts rows lexicographically, comparing the first objective before later
-    objectives. Exact weak dominance places every dominator before the row it dominates.
-    At the first differing objective, the dominator has a smaller value.
-    A strict-improvement tolerance removes edges without changing this acyclic order.
-    A row gets rank zero if no earlier row dominates it. Otherwise, it gets one
-    plus the highest dominating predecessor rank.
-    This longest-path rule matches successive removal of nondominated fronts.
-    The function compares each earlier and later pair once, using quadratic work and linear
-    input-sized storage. It does not store a quadratic dominance graph.
+    tolerance. Rank zero holds the rows that no row dominates. Rank ``k`` holds the rows that
+    are nondominated once the ranks below ``k`` are removed. This rule is successive removal of
+    nondominated fronts (nondominated sorting).
+
+    The function first counts the dominators of every row. The rows with no dominator form
+    the first front. After each front, it subtracts from every unranked row the number of its
+    dominators in that front; the unranked rows whose count reaches zero form the next front.
+    Exact weak dominance makes the relation acyclic, so each step finds a front until every
+    row has a rank. The work is ``O(n**2 * m)`` comparisons for ``n`` rows and ``m``
+    objectives, in array passes per objective column and one Python step per front. The
+    pairwise comparisons run in blocks, so the storage stays bounded; the full quadratic
+    dominance graph is never stored.
 
     Parameters
     ----------
@@ -1084,23 +1556,23 @@ def _nondominated_ranks(objectives: FloatArray, tolerance: float) -> np.ndarray:
     Raises
     ------
     FloatingPointError
-        Ranking fails to identify a removable rank-zero front for nonempty input.
+        Ranking fails to identify a removable front while rows remain unranked.
     """
-    ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    order = np.lexsort(objectives.T[::-1])
-    ordered = objectives[order]
-    ordered_ranks = np.empty(objectives.shape[0], dtype=np.int64)
-    for position, candidate in enumerate(ordered):
-        previous = ordered[:position]
-        weakly_better = np.all(previous <= candidate, axis=1)
-        with np.errstate(over="ignore"):
-            strictly_better = np.any(previous < candidate - tolerance, axis=1)
-        dominators = weakly_better & strictly_better
-        ordered_ranks[position] = (
-            1 + int(np.max(ordered_ranks[:position][dominators])) if np.any(dominators) else 0
-        )
-    ranks[order] = ordered_ranks
-    if ranks.size and not np.any(ranks == 0):
+    ranks = np.full(objectives.shape[0], -1, dtype=np.int64)
+    # An overflow of ``value - tolerance`` to -inf correctly makes no strict improvement.
+    with np.errstate(over="ignore"):
+        dominators = _dominator_counts(objectives, objectives, tolerance)
+        front = np.flatnonzero(dominators == 0)
+        rank = 0
+        while front.size:
+            ranks[front] = rank
+            unranked = np.flatnonzero(ranks < 0)
+            dominators[unranked] -= _dominator_counts(
+                objectives[front], objectives[unranked], tolerance
+            )
+            front = unranked[dominators[unranked] == 0]
+            rank += 1
+    if np.any(ranks < 0):
         raise FloatingPointError("Pareto ranking failed to produce a removable front.")
     return ranks
 
@@ -1174,10 +1646,19 @@ def _update_archive(
     retains the highest crowding distances with stable ordering. It returns the archive designs
     and their aligned objectives.
 
+    The update is incremental. The archive rows are mutually nondominated, and whether one row
+    dominates another depends on these two rows only. An archive row can therefore lose its place
+    only to a new row, and only a pair with a new row needs a test: each archive row competes
+    with the new rows, and each new row competes with every row. The result equals a full
+    nondominance test of all rows, at ``O((n_archive + n_new) * n_new)`` pair comparisons instead
+    of ``O((n_archive + n_new)**2)``.
+
     Parameters
     ----------
     archive_designs, archive_objectives : FloatArray
-        Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives).
+        Current archive, shapes (n_archive, n_variables) and (n_archive, n_objectives). The rows
+        must be mutually nondominated under ``front_tolerance``, as every earlier call with the
+        same tolerance leaves them.
     new_designs, new_objectives : FloatArray
         New observations, shapes (n_new, n_variables) and (n_new, n_objectives).
     new_constraints : ConstraintValues
@@ -1202,14 +1683,18 @@ def _update_archive(
     objectives = np.vstack((archive_objectives, new_objectives[feasible]))
     _, unique_indices = np.unique(np.hstack((designs, objectives)), axis=0, return_index=True)
     unique_indices.sort()
+    is_new = unique_indices >= archive_designs.shape[0]
     designs = designs[unique_indices]
     objectives = objectives[unique_indices]
-    keep = nondominated_mask(objectives, tolerance=front_tolerance)
+    # Old archive pairs stay nondominated, so only the pairs with a new row are tested.
+    keep = np.empty(objectives.shape[0], dtype=bool)
+    keep[~is_new] = _dominator_counts(objectives[is_new], objectives[~is_new], front_tolerance) == 0
+    keep[is_new] = _dominator_counts(objectives, objectives[is_new], front_tolerance) == 0
     selected = np.flatnonzero(keep)
     if archive_size_limit is not None and selected.size > archive_size_limit:
         spacing = _crowding_distance(objectives[selected])
         selected = selected[np.argsort(-spacing, kind="stable")[:archive_size_limit]]
-    return designs[selected].copy(), objectives[selected].copy()
+    return designs[selected], objectives[selected]
 
 
 def _front_change(previous: FloatArray, current: FloatArray) -> float:
@@ -1235,6 +1720,9 @@ def _front_change(previous: FloatArray, current: FloatArray) -> float:
     """
     if previous.shape != current.shape or previous.size == 0:
         return np.inf
+    # Equal rows in equal order are at distance zero; the trees would give the same zero.
+    if np.array_equal(previous, current):
+        return 0.0
     forward = np.max(cKDTree(current).query(previous)[0])
     reverse = np.max(cKDTree(previous).query(current)[0])
     return float(max(forward, reverse))

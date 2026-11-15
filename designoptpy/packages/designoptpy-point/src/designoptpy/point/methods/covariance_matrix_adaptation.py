@@ -132,6 +132,14 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     ``"feasible-first"`` raises ValueError, because that mode would not read it.
     These sampling-spread checks measure a contracted search distribution rather than checking
     whether any feasible first-order objective decrease remains.
+
+    reuse_eigendecomposition (default False) selects how each generation finds the square root
+    of the covariance. By default, the generation decomposes the covariance again. True reuses
+    the floored eigenpairs that the covariance update of the previous generation computed (the
+    unit eigenpairs of the identity in the first generation), which removes one ``O(d**3)``
+    eigendecomposition per generation. Tradeoff: the sampled offspring change at rounding
+    level, so a seeded run can follow another path after many generations; the sampling
+    distribution is the same.
     """
 
     max_iterations: int = 300
@@ -146,6 +154,7 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
     constraint_selection: ConstraintSelection = "feasible-first"
+    reuse_eigendecomposition: bool = False
 
     def __post_init__(self) -> None:
         """Validate sampling controls and freeze the configuration before objective work.
@@ -183,6 +192,8 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
                 raise ValueError(f"{name} must be finite and nonnegative.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
+        if not isinstance(self.reuse_eigendecomposition, bool):
+            raise TypeError("reuse_eigendecomposition must be a boolean.")
         _validate_constraint_selection(self.constraint_selection, self.evaluation)
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
@@ -414,6 +425,8 @@ def _bounded_covariance_matrix_adaptation(
         expected_norm = np.sqrt(dimension) * (1 - 1 / (4 * dimension) + 1 / (21 * dimension**2))
         mean = (initial_point[free] - lower[free]) / width[free]
         covariance = np.eye(dimension)
+        # Floored eigenpairs of the covariance; the unit pairs of the identity start the search.
+        eigenvalues, eigenvectors = np.ones(dimension), np.eye(dimension)
         covariance_path = np.zeros(dimension)
         step_path = np.zeros(dimension)
         step_size = options.initial_step_size
@@ -425,7 +438,9 @@ def _bounded_covariance_matrix_adaptation(
                     "Full generation budget reached.",
                 )
                 break
-            eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+            if not options.reuse_eigendecomposition:
+                eigenvalues, eigenvectors = np.linalg.eigh(covariance)
+            # C**(1/2) = V sqrt(L) V' and C**(-1/2) = V L**(-1/2) V' from the eigenpairs.
             root = (eigenvectors * np.sqrt(eigenvalues)) @ eigenvectors.T
             inverse_root = (eigenvectors / np.sqrt(eigenvalues)) @ eigenvectors.T
             starting_mean = initial_point.copy()

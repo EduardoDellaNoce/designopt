@@ -255,9 +255,29 @@ class BayesianOptions(ImmutableArrayRecord):
     hyperparameter_max_iterations : int
         Maximum number of optimizer iterations used when fitting kernel
         hyperparameters. A positive integer.
+    likelihood_gradient : {'finite_difference', 'analytic'}
+        Gradient of the hyperparameter fit of every built-in model, passed to
+        :meth:`GaussianProcess.fit`. The default ``'finite_difference'`` keeps the SciPy
+        forward differences. ``'analytic'`` computes the squared distances once per fit and
+        passes the exact likelihood gradient, with one factorization and one inverse per
+        evaluation. Tradeoff: the fitted settings can differ within the optimizer tolerance, so
+        a seeded run can differ from the default.
     acquisition_max_iterations : int
         Maximum number of optimizer iterations used when maximizing the
         acquisition function. A positive integer.
+    acquisition_gradient : {'finite_difference', 'analytic'}
+        Gradient of the acquisition that the built-in SLSQP search uses. The default
+        ``'finite_difference'`` lets SciPy estimate each gradient by forward differences, with
+        ``n_variables + 1`` single-design acquisition calls per gradient. ``'analytic'`` passes
+        the exact gradient of :func:`expected_improvement` or
+        :func:`probability_of_improvement` through the :class:`GaussianProcess` prediction,
+        with one value-and-gradient evaluation per SLSQP request, and scores the optimized
+        candidates in one batched acquisition call. It requires a built-in acquisition, the
+        built-in SLSQP search, and a model of type :class:`GaussianProcess` (the built-in fit, or
+        a ``model_trainer`` that returns one). Tradeoff: the SLSQP iterates follow another
+        gradient, so the candidate designs, their scores, and therefore a seeded run can differ
+        from the default in low-order digits, and then in the evaluated designs. The default
+        keeps the finite differences and their results.
     max_training_samples : int | None
         Number of newest observations used for each model fit, or None (default) for all. A
         positive integer when supplied. Incumbent selection and repeat exclusion always use all
@@ -301,7 +321,9 @@ class BayesianOptions(ImmutableArrayRecord):
     fit_hyperparameters: bool = True
     noise_standard_deviation_lower_bound: float | None = None
     hyperparameter_max_iterations: int = 100
+    likelihood_gradient: Literal["finite_difference", "analytic"] = "finite_difference"
     acquisition_max_iterations: int = 100
+    acquisition_gradient: Literal["finite_difference", "analytic"] = "finite_difference"
     max_training_samples: int | None = None
     reevaluate_final_candidate: bool = False
     stop_callback: StopCallback | None = None
@@ -349,6 +371,10 @@ class BayesianOptions(ImmutableArrayRecord):
             self.hyperparameter_max_iterations, "hyperparameter_max_iterations", minimum=1
         )
         validate_integer(self.acquisition_max_iterations, "acquisition_max_iterations", minimum=1)
+        if self.likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
+        if self.acquisition_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("acquisition_gradient must be 'finite_difference' or 'analytic'.")
         if self.max_training_samples is not None:
             validate_integer(self.max_training_samples, "max_training_samples", minimum=1)
         if self.evaluate_from_batch > self.trial_batch_size:
@@ -452,7 +478,9 @@ class SurrogateModel(Protocol):
 
     The solver, the built-in acquisitions, and the plots call only ``predict``. Any object with
     this method can serve as a model; it need not inherit from :class:`GaussianProcess`. Matching
-    a type by its methods instead of its class is structural typing, expressed by a Protocol.
+    a type by its methods instead of its class is structural typing, expressed by a Protocol. For a
+    model of type :class:`GaussianProcess`, the solver computes surrogate-constraint means with a
+    private mean-only path that gives the same means as ``predict`` without the variance solve.
     """
 
     def predict(
@@ -578,9 +606,13 @@ def bayesian_optimization(
     Raises
     ------
     TypeError
-        ``model_trainer`` returns an object without a callable ``predict``.
+        ``model_trainer`` returns an object without a callable ``predict``, or an object that
+        is not a :class:`GaussianProcess` while ``options.acquisition_gradient`` is
+        ``'analytic'``.
     ValueError
-        An option, a sampler output, an objective value, or an acquisition score is invalid.
+        An option, a sampler output, an objective value, or an acquisition score is invalid, or
+        ``options.acquisition_gradient`` is ``'analytic'`` with a custom acquisition function or
+        a custom acquisition optimizer.
     """
 
     options = BayesianOptions() if options is None else options
@@ -629,12 +661,19 @@ def bayesian_optimization(
     status = OptimizationStatus.MAX_ITERATIONS
     budget_message = ""
     acquisition: AcquisitionFunction = acquisition_function or expected_improvement
+    built_in_acquisition = (
+        acquisition is expected_improvement or acquisition is probability_of_improvement
+    )
     # The built-in acquisitions declare latent uncertainty; a custom policy declares none.
     acquisition_uncertainty_kind: Literal["latent", "response"] | None = (
-        "latent"
-        if acquisition is expected_improvement or acquisition is probability_of_improvement
-        else None
+        "latent" if built_in_acquisition else None
     )
+    analytic_gradient = options.acquisition_gradient == "analytic"
+    if analytic_gradient and (not built_in_acquisition or acquisition_optimizer is not None):
+        raise ValueError(
+            "acquisition_gradient='analytic' requires a built-in acquisition and the built-in "
+            "SLSQP search."
+        )
     exploration = options.initial_exploration
     # Step 3: Acquisition iterations.
     for iteration in range(1, options.max_iterations + 1):
@@ -674,7 +713,7 @@ def bayesian_optimization(
                     {
                         "type": "ineq",
                         "fun": lambda candidate_point, model=model: (
-                            -float(model.predict(candidate_point).mean[0])
+                            -_surrogate_constraint_mean(candidate_point, model=model)
                         ),
                     }
                     for model in inequality_models
@@ -682,8 +721,8 @@ def bayesian_optimization(
                 scipy_constraints.extend(
                     {
                         "type": "eq",
-                        "fun": lambda candidate_point, model=model: float(
-                            model.predict(candidate_point).mean[0]
+                        "fun": lambda candidate_point, model=model: _surrogate_constraint_mean(
+                            candidate_point, model=model
                         ),
                     }
                     for model in equality_models
@@ -718,6 +757,19 @@ def bayesian_optimization(
             current_best=best_objective_value,
             exploration=exploration,
         )
+        # With the analytic option, SLSQP receives the value and the exact gradient together.
+        value_and_gradient: Callable[[FloatArray], tuple[float, FloatArray]] | None = None
+        if analytic_gradient:
+            # The exact gradient needs the known form of the built-in Gaussian process.
+            if type(model) is not GaussianProcess:
+                raise TypeError("acquisition_gradient='analytic' requires a GaussianProcess model.")
+            value_and_gradient = partial(
+                _negative_acquisition_and_gradient,
+                acquisition=acquisition,
+                model=model,
+                current_best=best_objective_value,
+                exploration=exploration,
+            )
 
         # Direct acquisition constraint queries count toward the evaluation budget. A denied
         # query ends the run; this interrupted iteration keeps no record.
@@ -725,9 +777,12 @@ def bayesian_optimization(
             for index, start in enumerate(trial_points):
                 if acquisition_optimizer is None:
                     result = minimize(
-                        acquisition_objective,
+                        acquisition_objective if value_and_gradient is None else value_and_gradient,
                         start,
                         method="SLSQP",
+                        # True: the objective returns its value and its exact gradient.
+                        # None: SciPy estimates the gradient by forward differences.
+                        jac=None if value_and_gradient is None else True,
                         bounds=bounds,
                         constraints=scipy_constraints,
                         options={
@@ -755,9 +810,19 @@ def bayesian_optimization(
                 candidate_points[index] = np.clip(
                     candidate, problem.bounds.lower, problem.bounds.upper
                 )
-                improvements[index] = _as_real_scalar(
-                    acquisition(candidate_points[index], model, best_objective_value, exploration),
-                    name="acquisition_function",
+                if not analytic_gradient:
+                    improvements[index] = _as_real_scalar(
+                        acquisition(
+                            candidate_points[index], model, best_objective_value, exploration
+                        ),
+                        name="acquisition_function",
+                    )
+            if analytic_gradient:
+                # A built-in acquisition of a GaussianProcess scores each row independently, so
+                # one batched call scores every candidate.
+                improvements = np.asarray(
+                    acquisition(candidate_points, model, best_objective_value, exploration),
+                    dtype=np.float64,
                 )
         except EvaluationBudgetExceededError as error:
             status = OptimizationStatus.MAX_EVALUATIONS
@@ -1294,6 +1359,119 @@ class GaussianProcess(ImmutableArrayRecord):
             uncertainty_kind=uncertainty_kind,
         )
 
+    def _predict_mean(self, point: ArrayLike) -> float:
+        """Return the predictive mean at one design without the deviation.
+
+        The method validates the query and computes the mean with the operations of
+        :meth:`predict`, so the value equals ``predict(point).mean[0]``. It skips the
+        triangular solves of the variance, which cost ``O(n**2)`` for ``n`` training rows.
+        Surrogate constraints read only this mean.
+
+        Parameters
+        ----------
+        point : array_like
+            One finite design vector or one design row with the training width.
+
+        Returns
+        -------
+        float
+            Predictive mean in response units.
+
+        Raises
+        ------
+        ValueError
+            The point is not one finite design with the training width, or the mean is not
+            finite.
+        """
+        query = as_float_array(point, name="points")
+        if query.ndim == 1:
+            query = query.reshape(1, -1)
+        if (
+            query.ndim != 2
+            or query.shape != (1, self.training_points.shape[1])
+            or not np.all(np.isfinite(query))
+        ):
+            raise ValueError("points must be one finite design with the training_points width.")
+        standardized_query = (query - self._input_center) / self._input_scale
+        cross = self.signal_variance * _squared_exponential(
+            self._standardized_points, standardized_query, self.length_scale
+        )
+        standardized_mean = self._beta + cross.T @ self._alpha
+        mean = float(
+            np.asarray(
+                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+            )[0]
+        )
+        if not np.isfinite(mean):
+            raise ValueError("mean and standard_deviation must be aligned finite vectors")
+        return mean
+
+    def _latent_prediction_and_gradient(
+        self, point: FloatArray
+    ) -> tuple[float, float, FloatArray, FloatArray]:
+        """Return the latent mean and deviation at one design and their design gradients.
+
+        Behavior. The method takes one finite design vector inside the training width. It
+        computes the mean and the latent standard deviation with the operations of
+        :meth:`predict`, so both equal ``predict(point, uncertainty_kind="latent")``. It also
+        returns their gradients with respect to the design coordinates, in response units per
+        design unit. A latent variance that :meth:`predict` clips to zero gives a zero deviation
+        and a zero deviation gradient, the gradient of the flat clipped branch.
+
+        Theory. With the standardized query ``u = (x - center) / scale`` and the kernel vector
+        ``k_i = s2 * exp(-0.5 * ||U_i - u||**2 / l**2)``, the chain rule gives
+        ``dk_i/dx = k_i * (U_i - u) / (l**2 * scale)``. The standardized mean
+        ``beta + k' alpha`` has the gradient ``alpha' dk/dx``. The standardized latent variance
+        ``v = s2 - k' K^-1 k`` has the gradient ``-2 (K^-1 k)' dk/dx``, because ``K`` is
+        symmetric. The response scaling multiplies the mean gradient by ``std_y``. The deviation
+        ``std_y * sqrt(v)`` has the gradient ``std_y * (dv/dx) / (2 * sqrt(v))`` for ``v > 0``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Finite design vector, shape (n_variables,).
+
+        Returns
+        -------
+        mean : float
+            Predictive mean in response units.
+        deviation : float
+            Latent predictive standard deviation in response units, nonnegative.
+        mean_gradient : FloatArray
+            Gradient of the mean, shape (n_variables,).
+        deviation_gradient : FloatArray
+            Gradient of the deviation, shape (n_variables,); zero when the deviation is zero.
+        """
+        query = np.asarray(point, dtype=np.float64).reshape(1, -1)
+        standardized_query = (query - self._input_center) / self._input_scale
+        cross = self.signal_variance * _squared_exponential(
+            self._standardized_points, standardized_query, self.length_scale
+        )
+        standardized_mean = self._beta + cross.T @ self._alpha
+        solved = cho_solve(self._factor, cross, check_finite=False)
+        raw_variance = self.signal_variance - np.sum(cross * solved, axis=0)
+        variance = np.maximum(raw_variance, 0.0)
+        mean = float(
+            np.asarray(
+                self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
+            )[0]
+        )
+        deviation = float((self._response_scale * np.sqrt(variance))[0])
+        # Kernel gradient dk_i/dx, shape (n_training, n_variables).
+        kernel_gradient = (
+            cross[:, :1]
+            * (self._standardized_points - standardized_query)
+            / (self.length_scale**2 * self._input_scale)
+        )
+        mean_gradient = self._response_scale * (self._alpha @ kernel_gradient)
+        deviation_gradient = np.zeros(query.shape[1], dtype=np.float64)
+        if deviation > 0.0:
+            variance_gradient = -2.0 * (solved[:, 0] @ kernel_gradient)
+            deviation_gradient = (
+                self._response_scale * variance_gradient / (2.0 * np.sqrt(variance[0]))
+            )
+        return mean, deviation, mean_gradient, deviation_gradient
+
     def log_marginal_likelihood(self) -> float:
         """Return the profile log marginal likelihood of the training responses.
 
@@ -1331,6 +1509,7 @@ class GaussianProcess(ImmutableArrayRecord):
         optimize_hyperparameters: bool = True,
         noise_standard_deviation_lower_bound: float | None = None,
         max_iterations: int = 100,
+        likelihood_gradient: Literal["finite_difference", "analytic"] = "finite_difference",
     ) -> GaussianProcess:
         """Construct a Gaussian process (GP) and optionally fit its covariance settings.
 
@@ -1407,6 +1586,16 @@ class GaussianProcess(ImmutableArrayRecord):
             units, or None for ``max(1e-3, 0.01 * std(y))``.
         max_iterations : int
             Positive L-BFGS-B iteration limit.
+        likelihood_gradient : {'finite_difference', 'analytic'}
+            Gradient of the likelihood search. The default ``'finite_difference'`` lets SciPy
+            estimate it by forward differences: four likelihood evaluations, each with a new
+            distance matrix and a factorization, per gradient. ``'analytic'`` computes the squared
+            distances of the standardized designs once per fit and passes the exact gradient
+            ``0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)``, with one factorization and one
+            inverse per evaluation. Tradeoff: the covariance entries round differently and the
+            search follows another path, so the fitted settings can differ within the optimizer
+            tolerance, and a seeded Bayesian run can then differ. The acceptance rule against
+            the starting model stays.
 
         Returns
         -------
@@ -1416,7 +1605,8 @@ class GaussianProcess(ImmutableArrayRecord):
         Raises
         ------
         ValueError
-            The data, a setting, the noise lower bound, or the iteration limit is invalid.
+            The data, a setting, the noise lower bound, the iteration limit, or the likelihood
+            gradient choice is invalid.
         numpy.linalg.LinAlgError
             The starting covariance is not positive definite.
         """
@@ -1455,6 +1645,8 @@ class GaussianProcess(ImmutableArrayRecord):
             )
         if max_iterations < 1:
             raise ValueError("max_iterations must be positive.")
+        if likelihood_gradient not in ("finite_difference", "analytic"):
+            raise ValueError("likelihood_gradient must be 'finite_difference' or 'analytic'.")
         # Step 3: Convert the response-unit floors (signal standard deviation and noise standard
         # deviation) to standardized variances.
         noise_variance_floor = (noise_floor / response_scale) ** 2
@@ -1485,13 +1677,28 @@ class GaussianProcess(ImmutableArrayRecord):
             standardized_points=start._standardized_points,
             standardized_values=(values - response_mean) / response_scale,
         )
-        result = minimize(
-            objective,
-            starting_parameters,
-            method="L-BFGS-B",
-            bounds=log_bounds,
-            options={"maxiter": max_iterations},
-        )
+        if likelihood_gradient == "analytic":
+            # The squared distances do not depend on the settings, so they are computed once.
+            result = minimize(
+                partial(
+                    _negative_profile_log_likelihood_and_gradient,
+                    squared_distances=_squared_distances(start._standardized_points),
+                    standardized_values=(values - response_mean) / response_scale,
+                ),
+                starting_parameters,
+                method="L-BFGS-B",
+                jac=True,
+                bounds=log_bounds,
+                options={"maxiter": max_iterations},
+            )
+        else:
+            result = minimize(
+                objective,
+                starting_parameters,
+                method="L-BFGS-B",
+                bounds=log_bounds,
+                options={"maxiter": max_iterations},
+            )
         parameters = np.asarray(result.x, dtype=np.float64)
         if parameters.shape != (3,) or not np.all(np.isfinite(parameters)):
             return start
@@ -1776,6 +1983,45 @@ def _constant_mean_fit(
         standardized_points, standardized_points, length_scale
     )
     covariance.flat[:: sample_count + 1] += noise
+    return _profile_constant_mean(covariance, standardized_values)
+
+
+def _profile_constant_mean(
+    covariance: FloatArray, standardized_values: FloatArray
+) -> tuple[tuple[FloatArray, bool], float, FloatArray, float]:
+    """Factor a GP covariance and profile its constant mean by generalized least squares.
+
+    The function performs the steps of :func:`_constant_mean_fit` after the covariance is built:
+    the Cholesky factor ``K = L L'``, the GLS constant ``beta``, the weights
+    ``alpha = K^-1 (t - beta)``, and the profile log marginal likelihood.
+
+    Parameters
+    ----------
+    covariance : FloatArray
+        Covariance ``K`` with the noise on its diagonal, shape (n, n). The function does not
+        change it.
+    standardized_values : FloatArray
+        Standardized responses t, shape (n,).
+
+    Returns
+    -------
+    factor : tuple[FloatArray, bool]
+        Lower Cholesky factor of K in the ``scipy.linalg.cho_factor`` form.
+    beta : float
+        GLS constant mean in standardized response units.
+    alpha : FloatArray
+        Prediction weights ``K^-1 (t - beta)``, shape (n,).
+    log_likelihood : float
+        Profile log marginal likelihood in standardized units.
+
+    Raises
+    ------
+    numpy.linalg.LinAlgError
+        K is not positive definite.
+    ValueError
+        The factor, the coefficient, or the weights are not finite.
+    """
+    sample_count = standardized_values.size
     factor = cho_factor(covariance, lower=True, check_finite=False)
     solved_ones = cho_solve(factor, np.ones(sample_count), check_finite=False)
     solved_values = cho_solve(factor, standardized_values, check_finite=False)
@@ -1843,6 +2089,103 @@ def _negative_profile_log_likelihood(
     except (np.linalg.LinAlgError, ValueError):
         return float(np.finfo(np.float64).max)
     return -log_likelihood
+
+
+def _squared_distances(points: FloatArray) -> FloatArray:
+    """Return the matrix of squared Euclidean distances between the rows of one point set.
+
+    The function adds the squared coordinate differences one coordinate at a time, so no
+    three-dimensional difference array is stored. The matrix does not depend on the kernel
+    settings, so a likelihood fit computes it once.
+
+    Parameters
+    ----------
+    points : FloatArray
+        Finite standardized design rows, shape (n, n_variables).
+
+    Returns
+    -------
+    FloatArray
+        Symmetric nonnegative matrix ``||u_i - u_j||**2``, shape (n, n), with a zero diagonal.
+    """
+    distance_squared = np.zeros((points.shape[0], points.shape[0]), dtype=np.float64)
+    with np.errstate(over="ignore"):
+        for column in range(points.shape[1]):
+            distance_squared += np.square(points[:, [column]] - points[:, column])
+    return distance_squared
+
+
+def _negative_profile_log_likelihood_and_gradient(
+    log_parameters: FloatArray,
+    *,
+    squared_distances: FloatArray,
+    standardized_values: FloatArray,
+) -> tuple[float, FloatArray]:
+    """Return the negative profile log likelihood of logarithmic GP settings and its gradient.
+
+    Behavior. The function evaluates the score of :func:`_negative_profile_log_likelihood`
+    from precomputed squared distances, ``K = s2 * exp(-0.5 * D2 / l**2) + noise * I``, and
+    returns its exact gradient with respect to the logarithms of ``l``, ``s2``, and ``noise``.
+    A singular covariance or a result outside the float64 range returns the largest finite
+    float64 value with a zero gradient, so the bounded optimizer rejects that setting.
+
+    Theory. The constant mean ``beta`` maximizes the likelihood for each setting, so the
+    derivative of the profile likelihood equals the partial derivative at fixed ``beta`` (the
+    envelope theorem): ``dL/dtheta = 0.5 * sum(W * dK/dtheta)`` with
+    ``W = alpha alpha' - K^-1``. The covariance derivatives in logarithmic coordinates are
+    ``dK/dlog(l) = s2 * R * D2 / l**2``, ``dK/dlog(s2) = s2 * R``, and
+    ``dK/dlog(noise) = noise * I``, where ``R`` is the correlation matrix. One evaluation costs
+    one factorization and one inverse, instead of the four factorizations of a forward-
+    difference gradient of three settings.
+
+    Parameters
+    ----------
+    log_parameters : FloatArray
+        Natural logarithms of the length scale, the signal variance, and the noise variance,
+        shape (3,).
+    squared_distances : FloatArray
+        Squared distances of the standardized training designs, shape (n, n).
+    standardized_values : FloatArray
+        Standardized training responses, shape (n,).
+
+    Returns
+    -------
+    value : float
+        Negative profile log marginal likelihood, or the largest finite float64 value.
+    gradient : FloatArray
+        Gradient of the value, shape (3,); zero for an invalid setting.
+    """
+    invalid = (float(np.finfo(np.float64).max), np.zeros(3))
+    with np.errstate(over="ignore"):
+        length_scale, signal_variance, noise = np.exp(log_parameters)
+    if not (np.isfinite(length_scale) and np.isfinite(signal_variance) and np.isfinite(noise)):
+        return invalid
+    with np.errstate(over="ignore"):
+        scaled_distances = squared_distances / length_scale**2
+    correlation = np.exp(-0.5 * scaled_distances)
+    signal = signal_variance * correlation
+    covariance = signal.copy()
+    covariance.flat[:: standardized_values.size + 1] += noise
+    try:
+        factor, _, alpha, log_likelihood = _profile_constant_mean(covariance, standardized_values)
+    except (np.linalg.LinAlgError, ValueError):
+        return invalid
+    weights = np.outer(alpha, alpha) - cho_solve(
+        factor, np.eye(standardized_values.size), check_finite=False
+    )
+    # A correlation of zero has a zero derivative, also where D2 / l**2 overflowed to inf.
+    with np.errstate(invalid="ignore"):
+        length_derivative = np.where(correlation > 0.0, signal * scaled_distances, 0.0)
+    gradient = -0.5 * np.array(
+        [
+            np.sum(weights * length_derivative),
+            np.sum(weights * signal),
+            noise * np.trace(weights),
+        ]
+    )
+    if not np.all(np.isfinite(gradient)):
+        return invalid
+    return -log_likelihood, gradient
 
 
 def _standard_normal_cdf(z: FloatArray) -> FloatArray:
@@ -2134,9 +2477,9 @@ def _constraint_models(
 def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions) -> GaussianProcess:
     """Fit one Gaussian-process model under the shared Bayesian settings.
 
-    The function passes the starting values, the fitting switch, the noise lower bound, and the
-    solver budget to :meth:`GaussianProcess.fit`. The same policy applies to objective and
-    surrogate-constraint columns.
+    The function passes the starting values, the fitting switch, the noise lower bound, the
+    solver budget, and the likelihood gradient choice to :meth:`GaussianProcess.fit`. The same
+    policy applies to objective and surrogate-constraint columns.
 
     Parameters
     ----------
@@ -2145,7 +2488,8 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
     values : FloatArray
         Finite training values, shape (n,).
     options : BayesianOptions
-        Kernel starting values, fitting switch, noise lower bound, and iteration budget.
+        Kernel starting values, fitting switch, noise lower bound, iteration budget, and
+        likelihood gradient choice.
 
     Returns
     -------
@@ -2162,6 +2506,7 @@ def _fit_model(points: FloatArray, values: FloatArray, options: BayesianOptions)
         optimize_hyperparameters=options.fit_hyperparameters,
         noise_standard_deviation_lower_bound=options.noise_standard_deviation_lower_bound,
         max_iterations=options.hyperparameter_max_iterations,
+        likelihood_gradient=options.likelihood_gradient,
     )
 
 
@@ -2309,6 +2654,30 @@ def _direct_constraint(
     return values.equality.reshape(-1) if equality else -values.inequality.reshape(-1)
 
 
+def _surrogate_constraint_mean(point: FloatArray, *, model: SurrogateModel) -> float:
+    """Return the predicted mean of one surrogate constraint model at one design.
+
+    The function uses the mean-only path of a :class:`GaussianProcess`, which gives the same
+    value as ``predict`` without the variance solve. Any other model answers through its
+    ``predict`` method, as the :class:`SurrogateModel` contract states.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    model : SurrogateModel
+        Fitted model of one constraint residual column.
+
+    Returns
+    -------
+    float
+        Predicted residual mean in residual units.
+    """
+    if type(model) is GaussianProcess:
+        return model._predict_mean(point)
+    return float(model.predict(point).mean[0])
+
+
 def _negative_custom_acquisition(
     point: FloatArray,
     *,
@@ -2351,6 +2720,84 @@ def _negative_custom_acquisition(
     return -_as_real_scalar(
         acquisition(point, model, current_best, exploration), name="acquisition_function"
     )
+
+
+def _negative_acquisition_and_gradient(
+    point: FloatArray,
+    *,
+    acquisition: AcquisitionFunction,
+    model: GaussianProcess,
+    current_best: float,
+    exploration: float,
+) -> tuple[float, FloatArray]:
+    """Return the negative built-in acquisition at one design and its exact gradient.
+
+    Behavior. The function evaluates :func:`expected_improvement` or
+    :func:`probability_of_improvement` at one design with the latent prediction of a
+    :class:`GaussianProcess`, and returns the negated value and gradient for SLSQP
+    minimization (``jac=True``). The value equals the negated acquisition of
+    :func:`_negative_custom_acquisition`. The zero-deviation branches keep the deterministic
+    limits of the two acquisitions.
+
+    Theory. With the improvement ``I = current_best - mean - exploration``, the deviation
+    ``s``, and ``z = I / s``, expected improvement ``EI = I * Phi(z) + s * phi(z)`` has the
+    partial derivatives ``dEI/dI = Phi(z)`` and ``dEI/ds = phi(z)``, so
+    ``dEI/dx = -Phi(z) * dmean/dx + phi(z) * ds/dx``. Probability of improvement
+    ``PI = Phi(z)`` has ``dPI/dx = phi(z) * (dI/dx - z * ds/dx) / s``. For ``s = 0``, EI is
+    ``max(I, 0)`` with the gradient ``-dmean/dx`` where ``I > 0``, and PI is a step with the
+    gradient zero. A density ``phi(z)`` of zero (``|z|`` above about 38.6) removes the
+    deviation term, also when ``ds/dx`` is very large.
+
+    Parameters
+    ----------
+    point : FloatArray
+        Design vector, shape (n_variables,).
+    acquisition : AcquisitionFunction
+        :func:`expected_improvement` or :func:`probability_of_improvement`.
+    model : GaussianProcess
+        Model fitted before this acquisition.
+    current_best : float
+        Objective of the incumbent, the improvement reference.
+    exploration : float
+        Exploration offset of this iteration.
+
+    Returns
+    -------
+    value : float
+        Negative acquisition value.
+    gradient : FloatArray
+        Gradient of the negative acquisition, shape (n_variables,).
+    """
+    mean, deviation, mean_gradient, deviation_gradient = model._latent_prediction_and_gradient(
+        point
+    )
+    improvement = current_best - mean - exploration
+    improvement_gradient = -mean_gradient
+    no_gradient = np.zeros_like(mean_gradient)
+    if deviation > 0.0:
+        with np.errstate(over="ignore", divide="ignore"):
+            z = np.asarray(improvement / deviation, dtype=np.float64)
+        cdf = float(_standard_normal_cdf(z))
+        pdf = float(_standard_normal_pdf(z))
+        if acquisition is expected_improvement:
+            value = improvement * cdf + deviation * pdf
+            gradient = cdf * improvement_gradient + (
+                pdf * deviation_gradient if pdf > 0.0 else no_gradient
+            )
+        else:
+            value = cdf
+            gradient = (
+                pdf * (improvement_gradient - float(z) * deviation_gradient) / deviation
+                if pdf > 0.0
+                else no_gradient
+            )
+    elif acquisition is expected_improvement:
+        value = max(improvement, 0.0)
+        gradient = improvement_gradient if improvement > 0.0 else no_gradient
+    else:
+        value = float(improvement > 0.0)
+        gradient = no_gradient
+    return -value, -gradient
 
 
 def _denied_initial_bayesian_result(

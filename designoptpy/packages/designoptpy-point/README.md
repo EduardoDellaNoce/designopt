@@ -589,6 +589,10 @@ Default surrogate:
 - The likelihood fit, the model, and its predictions use this one input transformation.
   Predictions therefore do not depend on the response units or on the units of a coordinate whose deviation is at least `sqrt(eps)`.
 - Each fit runs one three-parameter L-BFGS-B search with the lower bounds below, so fitting costs more than a fixed kernel. It searches one kernel family and does not select a basis.
+- By default (`likelihood_gradient="finite_difference"`), SciPy estimates the likelihood gradient by forward differences: four likelihood evaluations per gradient, each with a new distance matrix and a factorization.
+  `likelihood_gradient="analytic"` computes the squared distances of the standardized designs once per fit and passes the exact gradient `0.5 * sum((alpha alpha' - K^-1) * dK/dtheta)`.
+  The constant mean is profiled out, so this partial derivative is the derivative of the profile likelihood.
+  Tradeoff: the fitted settings can differ within the optimizer tolerance, so a seeded run can differ from the default.
 
 Bounds and starting values:
 
@@ -620,6 +624,13 @@ Acquisition and uncertainty:
 - Both use the standard normal distribution function and density in closed form (`scipy.special.ndtr` and `exp(-z**2 / 2) / sqrt(2 * pi)`) for every positive deviation. Only an exactly zero deviation uses the deterministic limit.
 - Surrogate constraints use predicted means during acquisition. Actual residuals decide final feasibility.
   This mean policy supplies no probabilistic feasibility certificate.
+- By default (`acquisition_gradient="finite_difference"`), SciPy estimates each acquisition gradient of the SLSQP search by forward differences.
+  One gradient then costs `n_variables + 1` single-design acquisition calls.
+- `acquisition_gradient="analytic"` passes the exact gradient of expected improvement or probability of improvement through the Gaussian-process prediction.
+  The chain rule includes the input standardization and the response scaling: `dEI/dx = -Phi(z) * dmean/dx + phi(z) * dsigma/dx` and `dPI/dx = phi(z) * (dI/dx - z * dsigma/dx) / sigma`.
+  One SLSQP request then costs one value-and-gradient evaluation, and one batched call scores the optimized candidates.
+  It requires a built-in acquisition, the built-in SLSQP search, and a `GaussianProcess` model.
+  Tradeoff: the SLSQP iterates follow another gradient, so candidates, scores, and seeded runs can differ from the default in low-order digits, and then in the evaluated designs.
 
 The [decision-history example](../../examples/simple_examples/inspect_optimization_decisions.py) runs seven of these methods on known problems.
 It prints selected decisions for comparison.
@@ -768,7 +779,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
 | Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text) |
-| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
+| CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng`, `reuse_eigendecomposition` (`False`; `True` reuses the floored eigenpairs of the last covariance update instead of a new decomposition, so seeded runs change at rounding level) |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
 | Trust region | `trust_region(problem, options=TrustRegionOptions(...))` or `solve(problem, "trust-region", ...)`; `initial_radius` (`1`), `maximum_radius` (`100`), `minimum_radius` (`1e-12`), `acceptance_threshold` (`0.1`), `cg_tolerance` (`0.1`), `max_iterations` (`100`) |
@@ -1299,9 +1310,21 @@ a sum of rectangles for two objectives, and hypervolume by slicing objectives (H
 It scales each objective by an exact power of two, so an intermediate product of a thin or wide box cannot underflow or overflow.
 A measure beyond the float64 range is unavailable (`None`). Integer inputs beyond `2**53` in magnitude raise `ValueError`, because their float64 conversion is inexact.
 
+`pareto_hypervolume(..., options=HypervolumeOptions(...))` and `ParetoSearchOptions(hypervolume_options=...)` select two faster forms of the same measure. Both are off by default, and the default slicing stays bit-identical.
+
+- `remove_contained_rows=True` removes, in every cross-section at every slicing depth, the boxes that another box of the cross-section contains.
+  It reuses the previous cross-section measure when the remaining boxes did not change. A contained box adds nothing to its slice or to a later slice, because the cross-sections are nested.
+- `incremental_three_objective_sweep=True` computes three objectives (and the last three coordinates of the recursion for more objectives) by a dimension sweep.
+  The cross-section is a staircase of uncontained rectangles, and each new box adds only its newly covered area, so no slice needs a new two-dimensional sweep.
+- Measured on 300 random rows in the unit cube with three objectives: 10 ms by default, 3.5 ms with row removal, 0.4 ms with the sweep. With four objectives and 120 rows: 214 ms, 12 ms, 8 ms, and 2.4 ms with both.
+- Tradeoff: the terms of the floating-point sum change, so the value can differ in the last bits. A value within rounding of a hypervolume target can then reach or miss the target, and the run can stop in another generation.
+- Availability: with row removal, a contained box adds no thin slice, so an input whose only slice below the normal float64 range comes from such a box gives a value instead of `None`.
+  The sweep gives `None` when an area term with positive factors, or a slice product, falls below the normal range (`numpy.finfo(float).tiny`).
+
 `ParetoSearchOptions(hypervolume_reference_point=..., hypervolume_target=...)` sets a target; both default to `None` (no target).
 After each archive update, including the initial archive, a hypervolume at least the target stops the run.
-The final archive check then recomputes the hypervolume:
+The final archive check then decides the hypervolume of the checked archive.
+When the check removes no row, the solver reuses the last value, because the hypervolume depends only on the archive rows:
 
 | Final archive | Status | `success` |
 | --- | --- | --- |
@@ -1314,6 +1337,18 @@ It reports `CONVERGED`, and `success` is True when rows pass the final archive c
 The test checks only that random variation found no material archive change. It proves neither a complete front nor Pareto stationarity.
 With a target, a stall before the target also reports `CONVERGED`. A caller that requires the target reads `OBJECTIVE_THRESHOLD`.
 `final_hypervolume`, `hypervolume_reference_point`, `objective_threshold`, and the `hypervolume` of each `ParetoIteration` record the target evidence. They are `None` without a target.
+
+`ParetoSearchOptions(skip_infeasible_objectives=True)` evaluates the constraints first and the objective only at feasible designs (default `False`).
+Ranking, selection, and the archive read only the violation of an infeasible design, so a seeded run with a row-independent objective keeps its designs, survivors, and archive.
+The objective rows of infeasible designs are then `NaN` in the population records, and `counts.objective` counts only the evaluated rows.
+The objective must be row-independent: the value of a row must not depend on the other rows of its batch.
+Other signals change: a budget can deny another batch, a non-finite objective at an infeasible design no longer raises, the callback order is constraints first, and a `stop_callback` that reads the unavailable rows can stop elsewhere.
+Until the first feasible design, the objective matrices have zero columns, because the column count is not known yet.
+Keep it off in the mapped Pareto workflow: its objective and constraints share one cached model response, so the option adds model rows there.
+
+`ParetoSearchOptions(offspring_sampling="batched")` draws the tournaments, crossover decisions and factors, mutation masks, and normal steps of all children as arrays (default `"per_child"`).
+The offspring distribution is the same, and the draws take about 0.14 ms instead of 4.9 ms for 100 children of six variables.
+Tradeoff: the random stream changes, so a seeded run or an `initial_rng_state` replay gives another run than the default.
 
 Conjugate gradient records contain `conjugacy_coefficient` (the raw callback value), `effective_coefficient`, and `restarted`, which is `True` when a changed blocked set or a descent fallback forced the effective coefficient to zero.
 The first step calls the coefficient function with a zero previous projected gradient and always uses the effective coefficient zero.

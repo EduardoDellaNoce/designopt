@@ -1727,3 +1727,211 @@ def test_fresh_final_observation_confirms_or_withdraws_threshold_success(
         assert result.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
         assert result.selected_observation_index == 0
         assert result.counts.objective == 1
+
+
+@pytest.mark.parametrize("acquisition", [expected_improvement, probability_of_improvement])
+def test_analytic_acquisition_gradient_matches_central_differences(
+    acquisition: Callable[..., FloatArray],
+) -> None:
+    """The analytic acquisition gradient agrees with central differences of the acquisition.
+
+    Regression: The exact gradient must include the input standardization and the response
+    scaling, so that ``acquisition_gradient='analytic'`` follows the true acquisition slope.
+
+    Parameters
+    ----------
+    acquisition : Callable[..., FloatArray]
+        Built-in expected improvement or probability of improvement.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The coordinates have the spreads 1, 10, and 0.1, and the responses have a spread far from
+    one, so a missing chain-rule factor of either standardization changes the gradient by a
+    large factor. Central differences with a step of ``1e-6`` of each coordinate spread have a
+    relative error far below the tolerance ``1e-5`` on this smooth model. The value must equal
+    the default scalar acquisition exactly, because both use the same prediction operations.
+    """
+    from designoptpy.point.methods.bayesian_optimization import (
+        _negative_acquisition_and_gradient,
+    )
+
+    rng = default_rng(0)
+    spread = np.array([1.0, 10.0, 0.1])
+    points = rng.uniform(-1.0, 1.0, (12, 3)) * spread
+    values = 50.0 * (np.sum((points / spread) ** 2, axis=1) + np.sin(points[:, 0]))
+    model = GaussianProcess.fit(points, values)
+    current_best = float(np.min(values))
+    for point in rng.uniform(-1.0, 1.0, (8, 3)) * spread:
+        value, gradient = _negative_acquisition_and_gradient(
+            point, acquisition=acquisition, model=model, current_best=current_best, exploration=1.0
+        )
+        assert value == -float(acquisition(point, model, current_best, 1.0)[0])
+        steps = 1e-6 * spread
+        central = np.array(
+            [
+                (
+                    float(acquisition(point - step, model, current_best, 1.0)[0])
+                    - float(acquisition(point + step, model, current_best, 1.0)[0])
+                )
+                / (2.0 * steps[index])
+                for index, step in enumerate(np.diag(steps))
+            ]
+        )
+        assert_allclose(gradient, central, rtol=1e-5, atol=1e-9 * np.max(np.abs(central)))
+
+
+def test_analytic_acquisition_gradient_requires_the_built_in_gaussian_process_path() -> None:
+    """The analytic acquisition gradient rejects paths whose gradient it cannot know.
+
+    Regression: ``acquisition_gradient='analytic'`` must not silently use an exact gradient
+    for a custom acquisition, a custom optimizer, or a model that is not a GaussianProcess.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The checks of the acquisition and the optimizer run before any evaluation. The model
+    check runs when the first acquisition needs the model.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1), [[0.5]], [-1.0], [1.0]
+    )
+    options = BayesianOptions(
+        initial_evaluations=3,
+        max_iterations=1,
+        trial_batch_size=2,
+        rng=1,
+        acquisition_gradient="analytic",
+    )
+    with pytest.raises(ValueError, match="built-in acquisition"):
+        bayesian_optimization(
+            problem,
+            options=options,
+            acquisition_function=lambda points, model, best, exploration: np.ones(
+                np.atleast_2d(points).shape[0]
+            ),
+        )
+    with pytest.raises(ValueError, match="built-in SLSQP"):
+        bayesian_optimization(
+            problem,
+            options=options,
+            acquisition_optimizer=lambda objective, start, bounds, constraints: start,
+        )
+
+    class ShiftedModel:
+        """Wrap a GaussianProcess without being one."""
+
+        def __init__(self, model: GaussianProcess) -> None:
+            """Store the wrapped model.
+
+            Parameters
+            ----------
+            model : GaussianProcess
+                Fitted model whose predictions this wrapper returns.
+            """
+            self.model = model
+
+        def predict(
+            self, points: FloatArray, *, uncertainty_kind: str = "response"
+        ) -> GaussianProcessPrediction:
+            """Return the predictions of the wrapped model.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Design vector or sample-major design rows.
+            uncertainty_kind : str, optional
+                ``"response"`` or ``"latent"``.
+
+            Returns
+            -------
+            GaussianProcessPrediction
+                Predictions of the wrapped model.
+            """
+            return self.model.predict(points, uncertainty_kind=uncertainty_kind)  # type: ignore[arg-type]
+
+    with pytest.raises(TypeError, match="GaussianProcess model"):
+        bayesian_optimization(
+            problem,
+            options=options,
+            model_trainer=lambda points, values, _: ShiftedModel(
+                GaussianProcess.fit(points, values)
+            ),
+        )
+
+
+def test_analytic_likelihood_gradient_reaches_the_finite_difference_fit() -> None:
+    """The analytic likelihood gradient is exact and gives the same maximum-likelihood fit.
+
+    Regression: ``likelihood_gradient='analytic'`` must follow the true slope of the profile
+    likelihood, so that the fit reaches the maximum that the default search finds.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The profile likelihood is smooth in the logarithmic settings. Central differences with the
+    step ``1e-6`` then agree with the exact gradient to about ``1e-8`` relative. Both searches
+    start at the same data-based settings on the same data, so they reach the same local maximum
+    within the optimizer tolerance.
+    """
+    from designoptpy.point.methods.bayesian_optimization import (
+        _negative_profile_log_likelihood,
+        _negative_profile_log_likelihood_and_gradient,
+        _squared_distances,
+    )
+
+    rng = default_rng(1)
+    points = rng.uniform(0.0, 1.0, (25, 3))
+    values = np.sin(4.0 * points[:, 0]) + points[:, 1]
+    standardized_points = (points - points.mean(axis=0)) / points.std(axis=0, ddof=1)
+    standardized_values = (values - values.mean()) / values.std(ddof=1)
+    squared_distances = _squared_distances(standardized_points)
+    for log_parameters in ([0.0, 0.0, -3.0], [-0.5, 0.4, -6.0], [0.7, -0.3, -1.0]):
+        theta = np.array(log_parameters)
+        value, gradient = _negative_profile_log_likelihood_and_gradient(
+            theta, squared_distances=squared_distances, standardized_values=standardized_values
+        )
+        reference = _negative_profile_log_likelihood(
+            theta, standardized_points=standardized_points, standardized_values=standardized_values
+        )
+        assert value == pytest.approx(reference, rel=1e-12)
+        central = np.array(
+            [
+                (
+                    _negative_profile_log_likelihood(
+                        theta + step,
+                        standardized_points=standardized_points,
+                        standardized_values=standardized_values,
+                    )
+                    - _negative_profile_log_likelihood(
+                        theta - step,
+                        standardized_points=standardized_points,
+                        standardized_values=standardized_values,
+                    )
+                )
+                / 2e-6
+                for step in np.eye(3) * 1e-6
+            ]
+        )
+        assert_allclose(gradient, central, rtol=1e-6, atol=1e-6)
+    default = GaussianProcess.fit(points, values)
+    analytic = GaussianProcess.fit(points, values, likelihood_gradient="analytic")
+    assert analytic.log_marginal_likelihood() == pytest.approx(
+        default.log_marginal_likelihood(), rel=1e-6
+    )

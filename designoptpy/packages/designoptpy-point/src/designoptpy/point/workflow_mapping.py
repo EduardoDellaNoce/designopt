@@ -588,7 +588,12 @@ def optimize_quantities_of_interest_pareto(
     ):
         # Step 5: the target success rests on the solver's objective rows. The returned rows come
         # from the fresh observation, so the target must hold for them as well.
-        fresh_hypervolume = pareto_hypervolume(objectives, optimization.hypervolume_reference_point)
+        # The recheck uses the hypervolume form of the search, so both values share their rounding.
+        fresh_hypervolume = pareto_hypervolume(
+            objectives,
+            optimization.hypervolume_reference_point,
+            options=None if options is None else options.hypervolume_options,
+        )
         if fresh_hypervolume is None or fresh_hypervolume < optimization.objective_threshold:
             optimization = replace(
                 optimization,

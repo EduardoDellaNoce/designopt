@@ -13,6 +13,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -30,6 +31,7 @@ from designoptpy.point import (
     solve,
 )
 from designoptpy.point.methods.pareto_search import (
+    HypervolumeOptions,
     _nondominated_ranks,
     nondominated_mask,
     pareto_hypervolume,
@@ -1120,3 +1122,226 @@ def test_final_check_below_the_target_withdraws_the_success() -> None:
     assert result.feasible
     assert result.pareto_designs.shape == (2, 1)
     assert result.final_hypervolume == pytest.approx(1.25, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+        HypervolumeOptions(remove_contained_rows=True, incremental_three_objective_sweep=True),
+    ],
+)
+def test_faster_hypervolume_forms_compute_the_same_measure(options: HypervolumeOptions) -> None:
+    """Contained-row removal and the three-objective sweep give the slicing measure.
+
+    Regression: A faster hypervolume form must not lose or double count covered regions, also
+    with ties, duplicates, dominated rows, and more than three objectives.
+
+    Parameters
+    ----------
+    options : HypervolumeOptions
+        Faster form under test.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The hand value 0.625 is the measure of the boxes of (0, 0, 0.5) and (0.5, 0.5, 0) below
+    (1, 1, 1): 0.5 + 0.25 - 0.125. Rounded random rows give ties and duplicates. The forms
+    differ from the default only in the order of the floating-point terms, so the relative
+    difference stays at rounding level.
+    """
+    rows = [[0.0, 0.0, 0.5], [0.5, 0.5, 0.0]]
+    assert pareto_hypervolume(rows, [1, 1, 1], options=options) == pytest.approx(0.625, abs=1e-15)
+    rng = default_rng(11)
+    for objective_count in (3, 4, 5):
+        for _ in range(20):
+            values = np.round(rng.uniform(0.0, 1.0, size=(12, objective_count)), 1)
+            reference = np.full(objective_count, 1.05)
+            expected = pareto_hypervolume(values, reference)
+            assert expected is not None
+            measure = pareto_hypervolume(values, reference, options=options)
+            assert measure == pytest.approx(expected, rel=1e-13)
+
+
+def test_hypervolume_forms_state_their_unavailable_measures() -> None:
+    """Each hypervolume form reports a lost thin term as unavailable by its own rule.
+
+    Regression: A slice or area term below the normal float64 range must give None, and a
+    contained box must not make the contained-row form unavailable.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The reference point is the origin, so each distance is the negated objective. In the first
+    input, the box C with sides 2**-40, 2**-1000, and 0.5 lies inside the cross-section of the
+    box B with sides 2**-30, 0.75, and 0.9. The default slicing measures the slice of C with the
+    cross-section term 2**-1000 * 2**-30, below the normal range, so it gives None. Without the
+    contained box, the measure is about 0.0375 + 0.625 * 2**-30 (boxes B and D, minus their
+    overlap). In the second input, the box with sides 2**-600 and 2**-500 adds the area term
+    2**-1100 in every form, so every form gives None.
+    """
+    contained = -np.array([[2.0**-30, 0.75, 0.9], [2.0**-40, 2.0**-1000, 0.5], [0.75, 0.5, 0.1]])
+    origin = [0.0, 0.0, 0.0]
+    expected = 0.0375 + 0.625 * 2.0**-30
+    assert pareto_hypervolume(contained, origin) is None
+    for options in (
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+    ):
+        assert pareto_hypervolume(contained, origin, options=options) == pytest.approx(
+            expected, rel=1e-12
+        )
+    thin = -np.array([[2.0**-600, 2.0**-500, 0.9], [0.75, 0.75, 0.5]])
+    for options in (
+        HypervolumeOptions(),
+        HypervolumeOptions(remove_contained_rows=True),
+        HypervolumeOptions(incremental_three_objective_sweep=True),
+    ):
+        assert pareto_hypervolume(thin, origin, options=options) is None
+    with pytest.raises(TypeError, match="boolean"):
+        HypervolumeOptions(remove_contained_rows=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="HypervolumeOptions"):
+        ParetoSearchOptions(hypervolume_options=True)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "initial_designs",
+    [[[0.2], [0.9]], [[0.7], [0.8], [0.9]]],
+    ids=["mixed-start", "infeasible-start"],
+)
+def test_skipped_infeasible_objectives_keep_the_search_and_save_objective_rows(
+    initial_designs: list[list[float]],
+) -> None:
+    """Skipping objectives at infeasible designs keeps the search and evaluates fewer rows.
+
+    Regression: ``skip_infeasible_objectives`` must leave the designs, the survivors, and the
+    archive of a seeded run unchanged, mark the skipped rows unavailable, and also handle a
+    start without a feasible design, whose objective column count is not known yet.
+
+    Parameters
+    ----------
+    initial_designs : list[list[float]]
+        Initial designs; all of them are infeasible in the second case.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The constraint ``x <= 0.5`` rejects part of each population. Selection reads only the
+    violation of an infeasible design, so with this row-independent objective the seeded runs
+    make the same draws and decisions. The objective counts only the feasible rows. With seed 4,
+    the infeasible start finds its first feasible design after several generations.
+    """
+    objective_rows: list[FloatArray] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Return two conflicting objectives and record the evaluated rows.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_samples, 1).
+
+        Returns
+        -------
+        FloatArray
+            Objectives ``(x**2, (x - 1)**2)``, shape (n_samples, 2).
+        """
+        objective_rows.append(points.copy())
+        return np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2))
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        initial_designs,
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, :1] - 0.5),
+    )
+    options = ParetoSearchOptions(
+        population_size=len(initial_designs), max_iterations=40, rng=4, max_stall_iterations=100
+    )
+    full = pareto_search(problem, options=options)
+    objective_rows.clear()
+    skipped = pareto_search(problem, options=replace(options, skip_infeasible_objectives=True))
+    evaluated = np.vstack(objective_rows)
+    assert np.all(evaluated <= 0.5 + 1e-6)
+    assert skipped.counts.objective == evaluated.shape[0] < full.counts.objective
+    assert skipped.counts.constraints == full.counts.constraints
+    assert skipped.pareto_designs.shape[0] > 0
+    np.testing.assert_array_equal(skipped.pareto_designs, full.pareto_designs)
+    np.testing.assert_array_equal(skipped.pareto_objectives, full.pareto_objectives)
+    np.testing.assert_array_equal(skipped.final_population, full.final_population)
+    assert skipped.status is full.status
+    for record_skipped, record_full in zip(skipped.history, full.history, strict=True):
+        infeasible = record_full.population_violations > 0.0
+        if record_skipped.population_objectives.shape[1] == 0:
+            # No feasible design yet, so the objective column count is not known.
+            assert np.all(infeasible)
+            continue
+        assert np.all(np.isnan(record_skipped.population_objectives[infeasible]))
+        np.testing.assert_array_equal(
+            record_skipped.population_objectives[~infeasible],
+            record_full.population_objectives[~infeasible],
+        )
+        np.testing.assert_array_equal(record_skipped.nondominated, record_full.nondominated)
+
+
+@pytest.mark.parametrize("offspring_sampling", ["per_child", "batched"])
+def test_both_offspring_samplings_approximate_the_exact_front(offspring_sampling: str) -> None:
+    """Per-child and batched offspring draws both approximate the known Pareto front.
+
+    Regression: ``offspring_sampling='batched'`` must apply the same tournament, crossover, and
+    mutation rules as the per-child draws, so that the search quality stays the same.
+
+    Parameters
+    ----------
+    offspring_sampling : str
+        ``"per_child"`` (default) or ``"batched"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objectives ``x**2`` and ``(x - 1)**2`` on ``[0, 1]`` have the front
+    ``f2 = (1 - sqrt(f1))**2``. Up to the reference point (1, 1), it dominates the area
+    ``integral of 2 * sqrt(f1) - f1`` over ``[0, 1]``, which is 5/6. A dense archive of 20
+    generations covers it within 0.005 in seeded runs of both samplings.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.column_stack((points[:, 0] ** 2, (points[:, 0] - 1.0) ** 2)),
+        [[0.5]],
+        [0.0],
+        [1.0],
+    )
+    for seed in range(3):
+        result = pareto_search(
+            problem,
+            options=ParetoSearchOptions(
+                population_size=20,
+                max_iterations=20,
+                rng=seed,
+                offspring_sampling=offspring_sampling,  # type: ignore[arg-type]
+            ),
+        )
+        # The archive is nondominated under the default front_tolerance of the search.
+        assert np.all(nondominated_mask(result.pareto_objectives, tolerance=1e-6))
+        measure = pareto_hypervolume(result.pareto_objectives, [1.0, 1.0])
+        assert measure is not None
+        assert 5.0 / 6.0 - 0.005 < measure <= 5.0 / 6.0

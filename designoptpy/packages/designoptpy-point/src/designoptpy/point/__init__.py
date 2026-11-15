@@ -125,6 +125,7 @@ from designoptpy.point.methods.nelder_mead import (
     nelder_mead,
 )
 from designoptpy.point.methods.pareto_search import (
+    HypervolumeOptions,
     ParetoSearchOptions,
     nondominated_mask,
     pareto_hypervolume,
@@ -246,6 +247,7 @@ __all__ = [
     "GeneticAlgorithmOptions",
     "GoldenSectionOptions",
     "GradientOptimizationResult",
+    "HypervolumeOptions",
     "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
