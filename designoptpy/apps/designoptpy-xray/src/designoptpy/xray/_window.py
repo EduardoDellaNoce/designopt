@@ -264,6 +264,14 @@ _UPDATE_OPTIONS = (
         "Turn this on only when the model responses do not depend on the bounds. Copied "
         "projections keep their earlier samples, so a seeded update differs from a full update.",
     ),
+    (
+        "batch_across_pairs",
+        "Evaluate all projections in shared batches",
+        "Update Plot draws the samples of all projections first and evaluates them in batches "
+        "that span projections, so the model gets fewer calls. This helps a model with a notable "
+        "cost per call. Turn this on only when the result of a sample does not depend on the "
+        "other samples of its batch. With random marker colors, the markers change.",
+    ),
 )
 
 # Marker size choices: the label and the factor on the configured marker areas.

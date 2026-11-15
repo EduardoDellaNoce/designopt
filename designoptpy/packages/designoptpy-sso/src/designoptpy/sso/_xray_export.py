@@ -32,11 +32,13 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
+from designoptpy.core import DesignEvaluation
 from designoptpy.core.configuration import capture_configuration
 
 from .models import (
     BoxOptimizationResult,
     BoxSsoOptions,
+    ProjectionEvaluation,
     ProjectionPanel,
     StoredProjectionEvaluation,
     StoredRowsEvaluation,
@@ -206,17 +208,29 @@ def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
         The ``response_metadata`` entry of a one-batch projection, or ``None`` when it
         is absent. A projection evaluated in several batches stores the metadata of each
         batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
-        batch order.
+        batch order. A projection of batches that span pairs (``batch_across_pairs``) reads
+        the combined evaluation in its ``source_evaluation`` entry, so it returns the entries
+        of every batch of that evaluation.
     """
-    batches = _metadata_value(projection, "batch_metadata")
-    if isinstance(batches, tuple):
-        return tuple(
-            item.get("response_metadata")
-            if isinstance(item, Mapping)
-            else getattr(item, "response_metadata", None)
-            for item in batches
+
+    def entry(metadata: object, name: str) -> object | None:
+        """Return one named entry of a metadata mapping or object, or None."""
+        return (
+            metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
         )
-    return _metadata_value(projection, "response_metadata")
+
+    source = _metadata_value(projection, "source_evaluation")
+    metadata = (
+        source.metadata
+        if isinstance(source, DesignEvaluation)
+        else projection.evaluation_metadata
+        if isinstance(projection, ProjectionEvaluation)
+        else None
+    )
+    batches = entry(metadata, "batch_metadata")
+    if isinstance(batches, tuple):
+        return tuple(entry(item, "response_metadata") for item in batches)
+    return entry(metadata, "response_metadata")
 
 
 def _portable_value(

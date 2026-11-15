@@ -1732,6 +1732,8 @@ A copied pair draws nothing from the generator, so a seeded result differs from 
 After an activation edit it labels the retained deficits again. After a limit edit it converts the retained raw measures with the new limits, as a new evaluation of the same rows does; this needs a model that returns raw measures, not one with its own `evaluate` method.
 Any other declared input edit needs `compute_projections`.
 The result keeps the samples and the generator state of the model run, and `XRayProjectionResult.relabel` records the scope, the relabel generator state, and the inputs of that run.
+The domain option `batch_across_pairs` (default `False`) evaluates the samples of all pairs that need new samples in batches that span pairs, as the keyword of `evaluate_selective_projection` does.
+It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximum_evaluation_batch_size)` and requires a row-independent evaluator; with the `"random"` marker criterion the markers change.
 `discard_optimization()` removes optimization evidence and keeps manual bound edits and current projections.
 `session_record()` returns a portable record with the effective options, termination fields, random-state input, and work plans.
 

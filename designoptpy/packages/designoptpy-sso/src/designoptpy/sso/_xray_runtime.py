@@ -31,10 +31,13 @@ from designoptpy.core.configuration import (
 from designoptpy.core.geometry import Box
 
 from ._projection import (
+    ProjectionPairEvaluation,
     _raise_if_cancelled,
     classify_projection_evaluation,
+    evaluate_projection_batches,
     evaluate_projection_pair,
     projection_box,
+    projection_samples,
     row_aligned_metadata,
 )
 from ._xray_domain import (
@@ -470,6 +473,125 @@ def _unchanged_projections(
     }
 
 
+def _evaluate_across_pairs(
+    evaluator: Evaluator,
+    pairs: Sequence[tuple[int, int]],
+    number_samples: int,
+    rng: np.random.Generator,
+    solution_box: Box,
+    design_space: Box,
+    *,
+    batch_size: int,
+    sampling_method: Callable[..., object] | None,
+    sampling_options: Mapping[str, object],
+    requirement_space: RequirementSpace,
+    performance_active: np.ndarray | None,
+    marker_colors_criterion: Literal["worst", "random"],
+    admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None],
+    cancel_requested: Callable[[], bool] | None,
+) -> dict[tuple[int, int], ProjectionPairEvaluation]:
+    """Sample all pairs, evaluate their rows in batches that span pairs, label them once.
+
+    Parameters
+    ----------
+    evaluator : Evaluator
+        Row-independent evaluator of the session, such as :meth:`XRayDomain.limit_evaluator`.
+    pairs : Sequence[tuple[int, int]]
+        Pairs that need new samples, in pair order.
+    number_samples : int
+        Positive number of samples per pair.
+    rng : numpy.random.Generator
+        Generator of the samples, then of the ``"random"`` marker criterion.
+    solution_box, design_space : Box
+        Bounds of the projection boxes (:func:`designoptpy.sso._projection.projection_box`).
+    batch_size : int
+        Positive maximum number of rows of one evaluator call.
+    sampling_method, sampling_options
+        Custom sampler and its keywords, or ``None`` for uniform sampling.
+    requirement_space : RequirementSpace
+        Rule that combines the labels.
+    performance_active : numpy.ndarray of bool or None
+        Activation mask of the performance columns, or ``None`` for all columns.
+    marker_colors_criterion : {"worst", "random"}
+        Rule of the marker requirement of each bad row.
+    admit_arrays : callable
+        Schema admission function of the session, called once per batch.
+    cancel_requested : callable or None
+        Cancellation function, checked before each batch.
+
+    Returns
+    -------
+    dict[tuple[int, int], ProjectionPairEvaluation]
+        The rows, deficits, and labels of each pair, as :func:`evaluate_projection_pair`
+        gives them. The metadata of a pair is a dictionary: the known numeric arrays of its
+        rows, ``source_row_indices`` (its rows in the combined evaluation), and
+        ``source_evaluation``, the one combined ``DesignEvaluation`` that every pair holds,
+        with the complete evaluator metadata of every batch. Empty without pairs.
+
+    Notes
+    -----
+    The samples of each pair are drawn in pair order from ``rng``, as the per-pair loop draws
+    them, so with the ``"worst"`` criterion the samples are the same. The labels are computed
+    once for all rows, so the ``"random"`` criterion draws its markers after all samples, and
+    the random stream changes. A batch holds rows of several pairs, so the deficits of a row
+    must not depend on the other rows of its batch.
+    """
+    if not pairs:
+        return {}
+    drawn = [
+        projection_samples(
+            solution_box,
+            design_space,
+            pair,
+            number_samples,
+            rng,
+            sampling_method=sampling_method,
+            sampling_options=sampling_options,
+        )
+        for pair in pairs
+    ]
+    stacked = np.vstack(drawn)
+    evaluation = evaluate_projection_batches(
+        evaluator,
+        stacked,
+        batch_size=batch_size,
+        admit_arrays=admit_arrays,
+        cancel_requested=cancel_requested,
+    )
+    labels = classify_projection_evaluation(
+        stacked,
+        evaluation,
+        rng,
+        requirement_space=requirement_space,
+        performance_active=performance_active,
+        marker_colors_criterion=marker_colors_criterion,
+    )
+    arrays = row_aligned_metadata(evaluation.metadata, len(stacked))
+    split: dict[tuple[int, int], ProjectionPairEvaluation] = {}
+    for index, pair in enumerate(pairs):
+        rows = np.arange(index * number_samples, (index + 1) * number_samples)
+        metadata: dict[str, object] = {
+            "source_row_indices": rows,
+            **{name: array[rows] for name, array in arrays.items()},
+            "source_evaluation": evaluation,
+        }
+        split[pair] = ProjectionPairEvaluation(
+            drawn[index],
+            DesignEvaluation(
+                evaluation.performance_deficit[rows],
+                evaluation.physical_feasibility_deficit[rows],
+                metadata,
+            ),
+            labels.score[rows],
+            labels.is_good[rows],
+            labels.is_feasible[rows],
+            labels.requirement_violated[rows],
+            labels.model_rejected[rows],
+            labels.performance_active,
+        )
+    return split
+
+
 def _reuse_sources(
     retained: XRayProjectionResult, copied: Sequence[tuple[tuple[int, int], tuple[int, int]]]
 ) -> tuple[XRayReuseSource, ...]:
@@ -834,6 +956,12 @@ class XRaySession:
         responses do not depend on the bounds; turning the option on declares this. Without a
         bound edit, every pair draws new samples.
 
+        With ``batch_across_pairs``, the pairs that need new samples are drawn first, in pair
+        order, evaluated in batches that span pairs, and labeled once (see
+        :func:`_evaluate_across_pairs`). The cancellation check still runs before each batch,
+        transposed and copied pairs keep their rules, and the progress callback reports the
+        pairs after the last batch, when they are labeled.
+
         A stored session converts its direct measures once with the current limits and
         labels every observation once, in one :class:`StoredRowsEvaluation`. Each panel then
         selects the rows inside the same coordinate bounds used by a sampled panel. The panel,
@@ -953,6 +1081,32 @@ class XRaySession:
                 retained_numeric_bytes=numeric_per_row * base_plan.sample_count,
             )
 
+        # With batch_across_pairs, every evaluated pair is sampled, evaluated, and labeled here,
+        # before the pair loop; the loop then takes its rows.
+        batched = (
+            _evaluate_across_pairs(
+                evaluator,
+                [
+                    pair
+                    for pair, is_transposed in zip(work_pairs, transposed, strict=True)
+                    if not is_transposed and pair not in copied
+                ],
+                count,
+                generator,
+                solution_box,
+                design_space,
+                batch_size=batch_size,
+                sampling_method=domain.sampling_method,
+                sampling_options=domain.sampling_options,
+                requirement_space=requirement_space,
+                performance_active=active if active.size else None,
+                marker_colors_criterion=marker_colors_criterion,
+                admit_arrays=admit_arrays,
+                cancel_requested=cancel_requested,
+            )
+            if domain.batch_across_pairs
+            else {}
+        )
         projections: list[ProjectionPanel] = []
         evaluated: dict[tuple[int, int], ProjectionEvaluation] = {}
         for pair_index, pair in enumerate(work_pairs):
@@ -973,21 +1127,25 @@ class XRaySession:
                 if progress_callback is not None:
                     progress_callback(pair_index + 1, len(work_pairs))
                 continue
-            pair_result = evaluate_projection_pair(
-                evaluator,
-                solution_box,
-                design_space,
-                pair,
-                count,
-                generator,
-                batch_size=batch_size,
-                sampling_method=domain.sampling_method,
-                sampling_options=domain.sampling_options,
-                requirement_space=requirement_space,
-                performance_active=active if active.size else None,
-                marker_colors_criterion=marker_colors_criterion,
-                admit_arrays=admit_arrays,
-                cancel_requested=cancel_requested,
+            pair_result = (
+                batched[pair]
+                if pair in batched
+                else evaluate_projection_pair(
+                    evaluator,
+                    solution_box,
+                    design_space,
+                    pair,
+                    count,
+                    generator,
+                    batch_size=batch_size,
+                    sampling_method=domain.sampling_method,
+                    sampling_options=domain.sampling_options,
+                    requirement_space=requirement_space,
+                    performance_active=active if active.size else None,
+                    marker_colors_criterion=marker_colors_criterion,
+                    admit_arrays=admit_arrays,
+                    cancel_requested=cancel_requested,
+                )
             )
             _raise_if_cancelled(cancel_requested)
             evaluation = pair_result.evaluation

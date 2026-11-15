@@ -118,3 +118,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   the shown samples again without a model run (`XRaySession.compute_relabeled_projections`), on the controller thread.
   The samples and the model evaluation counts stay those of the last update, and the status states this. Any other edit
   leaves the plot unchanged with a warning that Update Plot draws new samples. Update Plot does not change.
+- Add the Update Options choice "Evaluate all projections in shared batches", which sets
+  `XRayDomain.batch_across_pairs` (default off): Update Plot then evaluates the samples of all projections in batches that
+  span projections, so a model with a notable cost per call gets fewer calls.

@@ -549,3 +549,15 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   result is never copied by `reuse_unchanged_projections`. With the `"random"` marker criterion, a relabel draws new
   markers from `rng`. For 8 variables, 28 pairs, and 84,000 samples, a relabel after a limit edit takes 0.084 s and no
   model rows, and a full update 0.743 s and 84,000 model rows with a cheap model.
+- Add the X-Ray domain option `batch_across_pairs: bool = False`, the session form of the `batch_across_pairs` keyword of
+  `evaluate_selective_projection`. Before, `XRaySession.compute_projections` made at least one evaluator call per evaluated
+  pair. With the option, it draws the samples of every pair that needs new samples first, in pair order, evaluates them in
+  batches of `maximum_evaluation_batch_size` rows that span pairs, labels them once, and splits the rows by pair.
+  Transposed and copied pairs keep their rules, and the cancellation check still runs before each batch. The option
+  requires a row-independent evaluator. Tradeoffs: with the `"random"` marker criterion the random stream and the markers
+  change; the progress callback reports the pairs after the last batch; the samples of all evaluated pairs are in memory at
+  once; the metadata of a pair holds its rows of the known arrays, `source_row_indices`, and `source_evaluation`, the one
+  combined `DesignEvaluation` with the complete evaluator metadata, which every pair shares. With the default `"worst"`
+  criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
+  pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
+  one update from 1.44 s to 0.65 s.
