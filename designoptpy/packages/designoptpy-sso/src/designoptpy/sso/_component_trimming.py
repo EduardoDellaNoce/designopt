@@ -1903,8 +1903,8 @@ def _component_trim_pass(
         remove_index = column[step]
         if not combined_inside[remove_index]:
             continue
-        # Each offer holds a component, cut, diagnostics, labels, anchor status, and the
-        # expected membership when the region stated the trial membership.
+        # Each offer holds a component, cut, diagnostics, labels, anchor status, the expected
+        # membership when the region stated the trial membership, and its trial builder.
         component_proposals: list[
             tuple[int, object, CutDiagnostics, BoolArray, bool, BoolArray | None, _TrialRegion]
         ] = []
