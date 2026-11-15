@@ -200,8 +200,8 @@ class XRayDomain:
         False, the default, samples, evaluates, and labels one model pair at a time, so each
         evaluated pair needs at least one evaluator call. True draws the samples of every
         evaluated pair first, in pair order, evaluates them in batches of
-        ``maximum_evaluation_batch_size`` rows that span pairs, labels them once, and then
-        splits the rows by pair. The evaluator calls drop to
+        ``maximum_evaluation_batch_size`` rows that span pairs, splits the rows by pair,
+        and then labels each pair by itself. The evaluator calls drop to
         ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
         with a notable fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.
@@ -212,7 +212,9 @@ class XRayDomain:
         last batch, so progress reports them then. Threads over pairs are not offered: Python
         threads share the interpreter lock, and an evaluator without
         ``clone_configuration`` would be shared between threads. A computation choice, not
-        an input: a change of this option leaves every retained result current.
+        an input: a change of this option leaves every retained result current. A model
+        result records the option in ``evaluation_options``, and
+        ``reuse_unchanged_projections`` copies only the pairs of a run with the same value.
     sampling_method : Sampler | None
         Projection sampler, called as ``sampling_method(box, count, rng, **options)`` as
         in :func:`designoptpy.sso.plotting.evaluate_selective_projection`. ``None`` samples

@@ -411,7 +411,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (`source_evaluation_metadata`); the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of
   3,000 rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains
   nothing. `plot_selective_projection` records the option in `evaluation_options`, so the recorded options and the
-  initial generator state repeat a batched plot. The X-Ray session keeps its per-pair loop.
+  initial generator state repeat a batched plot. The rows of a custom sampler are copied at each call, so a sampler
+  that fills one output buffer again keeps the rows of each pair. The X-Ray domain option `batch_across_pairs` is the
+  session form of this keyword.
 - Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
   `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
   `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;
@@ -642,7 +644,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Result-signal change for a relabeled result: the new `XRayProjectionResult.relabel` record holds the scope (`"labels"`
   or `"labels_and_limits"`), the relabel generator state, and the inputs of the model run; `initial_rng_state`,
   `work_plan`, and the sample count and batch size of `evaluation_options` then describe that model run; the
-  performance normalization factor of the metadata is the factor of the new deficits. `session_record()` gains
+  performance normalization factor of the metadata is the factor of the new deficits. A relabel of a relabeled result
+  names the same model run, and once a relabel of the chain converted the deficits, the scope stays
+  `"labels_and_limits"`, also after a later activation-only edit. `session_record()` gains
   `projection_relabel`. Every result now records `producing_quantities`, the quantity records of its labels. A relabeled
   result is never copied by `reuse_unchanged_projections`. With the `"random"` marker criterion, a relabel draws new
   markers from `rng`. For 8 variables, 28 pairs, and 84,000 samples, a relabel after a limit edit takes 0.084 s and no
@@ -650,15 +654,30 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add the X-Ray domain option `batch_across_pairs: bool = False`, the session form of the `batch_across_pairs` keyword of
   `evaluate_selective_projection`. Before, `XRaySession.compute_projections` made at least one evaluator call per evaluated
   pair. With the option, it draws the samples of every pair that needs new samples first, in pair order, evaluates them in
-  batches of `maximum_evaluation_batch_size` rows that span pairs, labels them once, and splits the rows by pair.
+  batches of `maximum_evaluation_batch_size` rows that span pairs, splits the rows by pair, and labels each pair by itself.
   Transposed and copied pairs keep their rules, and the cancellation check still runs before each batch. The option
   requires a row-independent evaluator. Tradeoffs: with the `"random"` marker criterion the random stream and the markers
   change; the progress callback reports the pairs after the last batch; the samples of all evaluated pairs are in memory at
-  once; the metadata of a pair holds its rows of the known arrays, `source_row_indices`, and `source_evaluation`, the one
-  combined `DesignEvaluation` with the complete evaluator metadata, which every pair shares. With the default `"worst"`
-  criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
-  pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
-  one update from 1.44 s to 0.65 s.
+  once; the metadata of a pair holds read-only copies of its rows of the known arrays, `source_row_indices`, and
+  `source_evaluation_metadata`, one shared record with a read-only snapshot of the complete combined evaluator metadata,
+  as in `evaluate_selective_projection`. Every pair refers to the same record, so a later change of an evaluator buffer
+  does not change the retained evidence, and `mapping_auxiliary_output` of `session_record()` reads this snapshot.
+  With the default `"worst"` criterion the samples, deficits, and labels do not change. Every model result records
+  the option in `evaluation_options` (`projection_effective_options` of `session_record()`), because it decides the
+  order of the generator draws; a relabel keeps the value of its model run, and `reuse_unchanged_projections` copies
+  only the pairs of a run with the same value, so a change of the option draws every pair again. Threads over pairs
+  are not offered. With 8 variables, 28 pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per
+  call, the evaluator calls drop from 28 to 9 and one update from 1.44 s to 0.65 s.
+- Fix a scalar normalization factor in evaluator metadata that is neither a mapping nor a data class, for example
+  `SimpleNamespace(performance_normalization_factor=1.0)`. Before, the X-Ray option `batch_across_pairs`, the
+  `batch_across_pairs` keyword of `evaluate_selective_projection`, and its `design_samples` mode raised `IndexError`
+  when they selected the rows of a pair. Now the factor takes the column count of its deficit matrix and repeats on
+  each row, as in the per-pair loop.
+- Add the keyword `current: ConfigurationCapture | None = None` to `XRaySession.export_results_table`, `export_npz`, and
+  `session_record`. Before, each writer captured the domain inputs again when it ran. A domain snapshot shares an
+  evaluator or sampler without `clone_configuration`, so a writer on another thread read the live configuration, and
+  an edit after the check rejected the export as stale. Now a writer compares the capture that it receives, as
+  `is_current(current=...)` does. `None` keeps the capture at the call.
 - Add `optimize_component_product_family_metaheuristic_runs`. It repeats the metaheuristic search of one component family in one call,
   one run per generator of `rngs`, in order, and returns one `MetaheuristicFamilyResult` per run. `diagnostics.elapsed_seconds` of each run
   holds its run time, and the optional `run_started` callback reports each run as it starts.

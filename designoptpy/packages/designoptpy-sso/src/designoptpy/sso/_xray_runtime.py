@@ -32,6 +32,7 @@ from designoptpy.core.geometry import Box
 
 from ._projection import (
     ProjectionPairEvaluation,
+    SharedEvaluationMetadata,
     _raise_if_cancelled,
     classify_projection_evaluation,
     evaluate_projection_batches,
@@ -39,6 +40,7 @@ from ._projection import (
     projection_box,
     projection_samples,
     row_aligned_metadata,
+    select_evaluation_rows,
 )
 from ._xray_domain import (
     _DEFAULT_SAMPLES_PER_PLOT,
@@ -263,7 +265,9 @@ class XRayRelabelRecord(ImmutableArrayRecord):
         ``"labels"``: the performance deficits of the model run are labeled again with the
         current activation, requirement space, and marker criterion. ``"labels_and_limits"``:
         the retained raw performance measures are first converted again with the current
-        quantity limits.
+        quantity limits, by this relabel or by an earlier relabel of the same chain. A later
+        activation-only relabel keeps this scope, because its deficits are no longer those of
+        the model run.
     initial_rng_state : Mapping[str, object]
         State of the relabel generator before its first draw. Only the ``"random"`` marker
         criterion draws from it.
@@ -308,9 +312,10 @@ class XRayProjectionResult(ImmutableArrayRecord):
         run; ``relabel`` holds the state of the relabel generator.
     evaluation_options : Mapping[str, object]
         Resolved sample count, batch size, requirement space, and marker color criterion
-        (``"worst"`` or ``"random"``) of this computation. A relabeled result keeps the
-        sample count and batch size of its model run and states the requirement space and
-        criterion of its labels.
+        (``"worst"`` or ``"random"``) of this computation. A model computation also records
+        ``batch_across_pairs``, which decides the order of the generator draws. A relabeled
+        result keeps the sample count, the batch size, and ``batch_across_pairs`` of its model
+        run and states the requirement space and criterion of its labels.
     producing_configuration : ConfigurationCapture
         Declared domain and model inputs. Undeclared collaborator state stays unverifiable.
     producing_quantities : tuple[QuantityOfInterest, ...]
@@ -326,7 +331,8 @@ class XRayProjectionResult(ImmutableArrayRecord):
         None for a computation that drew or selected its rows. A record when
         :meth:`XRaySession.compute_relabeled_projections` labeled the samples of an earlier
         model run again. ``initial_rng_state``, ``work_plan``, and the sample count and batch
-        size of ``evaluation_options`` then describe that model run, not the relabel.
+        size and ``batch_across_pairs`` of ``evaluation_options`` then describe that model
+        run, not the relabel.
     """
 
     projections: tuple[ProjectionPanel, ...]
@@ -424,8 +430,9 @@ def _unchanged_projections(
     retained : XRayProjectionResult or None
         Retained projection result of the session, or None.
     evaluation_options : Mapping[str, object]
-        Resolved sample count, batch size, requirement space, and marker criterion of the
-        computation.
+        Resolved sample count, batch size, requirement space, marker criterion, and
+        ``batch_across_pairs`` of the computation. A retained run with another value of any of
+        them is not copied, so each copied pair comes from a run with these options.
 
     Returns
     -------
@@ -490,7 +497,7 @@ def _evaluate_across_pairs(
     admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None],
     cancel_requested: Callable[[], bool] | None,
 ) -> dict[tuple[int, int], ProjectionPairEvaluation]:
-    """Sample all pairs, evaluate their rows in batches that span pairs, label them once.
+    """Sample all pairs, evaluate their rows in batches that span pairs, label each pair.
 
     Parameters
     ----------
@@ -523,18 +530,27 @@ def _evaluate_across_pairs(
     -------
     dict[tuple[int, int], ProjectionPairEvaluation]
         The rows, deficits, and labels of each pair, as :func:`evaluate_projection_pair`
-        gives them. The metadata of a pair is a dictionary: the known numeric arrays of its
-        rows, ``source_row_indices`` (its rows in the combined evaluation), and
-        ``source_evaluation``, the one combined ``DesignEvaluation`` that every pair holds,
-        with the complete evaluator metadata of every batch. Empty without pairs.
+        gives them. The metadata of a pair is a dictionary
+        (:func:`designoptpy.sso._projection.select_evaluation_rows`): read-only copies of its
+        rows of the known numeric arrays, ``source_row_indices`` (its rows in the combined
+        evaluation), and ``source_evaluation_metadata``, one
+        :class:`~designoptpy.sso._projection.SharedEvaluationMetadata` record with a read-only
+        snapshot of the complete evaluator metadata of every batch. Every pair holds the same
+        record. Empty without pairs.
 
     Notes
     -----
     The samples of each pair are drawn in pair order from ``rng``, as the per-pair loop draws
-    them, so with the ``"worst"`` criterion the samples are the same. The labels are computed
-    once for all rows, so the ``"random"`` criterion draws its markers after all samples, and
-    the random stream changes. A batch holds rows of several pairs, so the deficits of a row
-    must not depend on the other rows of its batch.
+    them, so with the ``"worst"`` criterion the samples are the same. Each pair is then
+    labeled by itself, as in the per-pair loop, but after all samples, so the ``"random"``
+    criterion draws its markers after all samples, and the random stream changes. A batch
+    holds rows of several pairs, so the deficits of a row must not depend on the other rows
+    of its batch.
+
+    The evaluator metadata is borrowed from the evaluator, which can change its arrays
+    later. The shared record copies the supported containers and arrays once, so a later
+    change of an evaluator buffer does not change the retained evidence, and the retained
+    metadata grows with the evaluated rows, not with the pairs times the rows.
     """
     if not pairs:
         return {}
@@ -558,36 +574,19 @@ def _evaluate_across_pairs(
         admit_arrays=admit_arrays,
         cancel_requested=cancel_requested,
     )
-    labels = classify_projection_evaluation(
-        stacked,
-        evaluation,
-        rng,
-        requirement_space=requirement_space,
-        performance_active=performance_active,
-        marker_colors_criterion=marker_colors_criterion,
-    )
-    arrays = row_aligned_metadata(evaluation.metadata, len(stacked))
+    # Every pair refers to one snapshot of the combined metadata instead of its own copy.
+    shared_metadata = SharedEvaluationMetadata(evaluation.metadata)
     split: dict[tuple[int, int], ProjectionPairEvaluation] = {}
     for index, pair in enumerate(pairs):
         rows = np.arange(index * number_samples, (index + 1) * number_samples)
-        metadata: dict[str, object] = {
-            "source_row_indices": rows,
-            **{name: array[rows] for name, array in arrays.items()},
-            "source_evaluation": evaluation,
-        }
-        split[pair] = ProjectionPairEvaluation(
+        # Classify each pair by itself, as the per-pair loop does.
+        split[pair] = classify_projection_evaluation(
             drawn[index],
-            DesignEvaluation(
-                evaluation.performance_deficit[rows],
-                evaluation.physical_feasibility_deficit[rows],
-                metadata,
-            ),
-            labels.score[rows],
-            labels.is_good[rows],
-            labels.is_feasible[rows],
-            labels.requirement_violated[rows],
-            labels.model_rejected[rows],
-            labels.performance_active,
+            select_evaluation_rows(evaluation, rows, source_metadata=shared_metadata),
+            rng,
+            requirement_space=requirement_space,
+            performance_active=performance_active,
+            marker_colors_criterion=marker_colors_criterion,
         )
     return split
 
@@ -927,7 +926,8 @@ class XRaySession:
         ``marker_colors_criterion`` selects that index: ``"worst"`` takes the largest
         deficit, and ``"random"`` draws one violated requirement from ``rng``, after the
         samples of the same pair. ``None`` computes with ``"worst"``. The result records the
-        criterion that it used in ``evaluation_options``.
+        criterion and ``batch_across_pairs`` in ``evaluation_options``, so the recorded
+        options and the initial generator state repeat the computation.
 
         Quantity activation is a labeling decision, not a model result. The records keep the
         raw deficits, so an inactive quantity keeps its finite margin for inspection and
@@ -957,7 +957,7 @@ class XRaySession:
         bound edit, every pair draws new samples.
 
         With ``batch_across_pairs``, the pairs that need new samples are drawn first, in pair
-        order, evaluated in batches that span pairs, and labeled once (see
+        order, evaluated in batches that span pairs, and then labeled pair by pair (see
         :func:`_evaluate_across_pairs`). The cancellation check still runs before each batch,
         transposed and copied pairs keep their rules, and the progress callback reports the
         pairs after the last batch, when they are labeled.
@@ -1004,6 +1004,8 @@ class XRaySession:
             "maximum_evaluation_batch_size": batch_size,
             "requirement_space": str(requirement_space),
             "marker_colors_criterion": marker_colors_criterion,
+            # The option decides the order of the generator draws, so the result records it.
+            "batch_across_pairs": domain.batch_across_pairs,
         }
         retained = self.projection_result
         unchanged = (
@@ -1268,7 +1270,7 @@ class XRaySession:
             source.model_rejected,
             evaluation.performance_deficit,
             evaluation.physical_feasibility_deficit,
-            row_aligned_metadata(evaluation.metadata, data.number_rows),
+            row_aligned_metadata(evaluation),
             source.performance_active,
         )
         design_space, solution_box = domain.design_space, domain.solution_box
@@ -1352,8 +1354,8 @@ class XRaySession:
         XRayProjectionResult
             The retained samples with new labels, bound to the current inputs. ``relabel``
             names the scope, the relabel generator state, and the inputs of the model run.
-            ``initial_rng_state``, ``work_plan``, and the sample count and batch size of
-            ``evaluation_options`` describe that model run.
+            ``initial_rng_state``, ``work_plan``, and the sample count, the batch size, and
+            ``batch_across_pairs`` of ``evaluation_options`` describe that model run.
 
         Raises
         ------
@@ -1375,6 +1377,10 @@ class XRaySession:
         and stays unverifiable, as in every freshness check. Update Plot draws new samples; a
         relabel keeps the earlier samples and their generator state. The ``"random"`` marker
         criterion draws new markers from ``rng``.
+
+        A relabel of a relabeled result names the same model run. Once a relabel of the chain
+        converted the deficits, the scope stays ``"labels_and_limits"``, also after a later
+        activation edit only, because the retained deficits then come from that conversion.
         """
         self._require_source_mode(self.domain)
         domain = self.domain.snapshot()
@@ -1487,7 +1493,11 @@ class XRaySession:
             producing_configuration=producing_configuration,
             producing_quantities=current,
             relabel=XRayRelabelRecord(
-                "labels_and_limits" if conversion is not None else "labels",
+                # Deficits converted by an earlier relabel of the chain stay converted.
+                "labels_and_limits"
+                if conversion is not None
+                or (retained.relabel is not None and retained.relabel.scope == "labels_and_limits")
+                else "labels",
                 relabel_state,
                 retained.producing_configuration
                 if retained.relabel is None
@@ -2064,7 +2074,13 @@ class XRaySession:
         """
         _validate_export_freshness(self, include_optimization=include_optimization)
 
-    def export_npz(self, filename: str | Path, *, compressed: bool = True) -> Path:
+    def export_npz(
+        self,
+        filename: str | Path,
+        *,
+        compressed: bool = True,
+        current: ConfigurationCapture | None = None,
+    ) -> Path:
         """Write the bounds, the current results, and the session record to an archive.
 
         The archive is a NumPy (NPZ) file, compressed by default. Destination and freshness
@@ -2082,6 +2098,14 @@ class XRaySession:
             continuous responses compress little: for 200,000 rows of 5 variables and 3
             quantities, the file grows from 18.3 MB to 26.3 MB, and the write takes 0.05 s
             instead of 1.0 s.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness check and the session
+            record compare it. None captures the inputs now. A writer on another thread passes
+            the capture that the owner thread took when it checked the export. The writer then
+            reads no evaluator or sampler configuration, which a domain snapshot can share
+            with the live domain.
 
         Returns
         -------
@@ -2097,9 +2121,11 @@ class XRaySession:
         ValueError
             If a retained result is stale.
         """
-        return _export_npz(self, filename, compressed=compressed)
+        return _export_npz(self, filename, compressed=compressed, current=current)
 
-    def export_results_table(self, filename: str | Path) -> Path:
+    def export_results_table(
+        self, filename: str | Path, *, current: ConfigurationCapture | None = None
+    ) -> Path:
         """Write one comma-separated values (CSV) row per sample of the current projections.
 
         Columns are the design values, the raw measures, the deficits, and the labels.
@@ -2111,6 +2137,14 @@ class XRaySession:
         ----------
         filename : str | Path
             Destination of the new table. It must not exist.
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness check compares it.
+            None captures the inputs now. A writer on another thread passes the capture that
+            the owner thread took when it checked the export. The writer then reads no
+            evaluator or sampler configuration, which a domain snapshot can share with the
+            live domain.
 
         Returns
         -------
@@ -2126,16 +2160,25 @@ class XRaySession:
         ValueError
             If the projections are stale.
         """
-        return _export_results_table(self, filename)
+        return _export_results_table(self, filename, current=current)
 
-    def session_record(self) -> dict[str, object]:
+    def session_record(self, *, current: ConfigurationCapture | None = None) -> dict[str, object]:
         """Return a portable record of the inputs, results, and their freshness.
-
-        No call-time inputs.
 
         The record is compatible with strict JavaScript Object Notation (JSON). Tags
         distinguish unavailable values from NaN and infinity. Callable references are
         names only; they cannot reproduce hidden state.
+
+        Parameters
+        ----------
+        current : ConfigurationCapture or None, default=None
+            Capture of ``self.domain`` from
+            :func:`designoptpy.core.configuration.capture_configuration`, taken after the
+            last input change, as in :meth:`is_current`. The freshness entries compare it.
+            None captures the inputs now. A writer on another thread passes the capture that
+            the owner thread took when it checked the export. The writer then reads no
+            evaluator or sampler configuration, which a domain snapshot can share with the
+            live domain.
 
         Returns
         -------
@@ -2143,4 +2186,4 @@ class XRaySession:
             JSON-compatible record of the domain inputs, the retained results, and their
             freshness status.
         """
-        return _session_record(self)
+        return _session_record(self, current=current)

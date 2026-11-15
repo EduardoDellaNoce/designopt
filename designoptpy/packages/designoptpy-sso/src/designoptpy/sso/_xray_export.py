@@ -32,9 +32,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from designoptpy.core import DesignEvaluation
-from designoptpy.core.configuration import capture_configuration
+from designoptpy.core.configuration import ConfigurationCapture, capture_configuration
 
+from ._projection import SharedEvaluationMetadata
 from .models import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -60,13 +60,18 @@ _ARCHIVED_ARRAYS = (
 )
 
 
-def _session_record(session: XRaySession) -> dict[str, object]:
+def _session_record(
+    session: XRaySession, *, current: ConfigurationCapture | None = None
+) -> dict[str, object]:
     """Return the inputs, results, and freshness of a session as portable values.
 
     Parameters
     ----------
     session : XRaySession
         Session to describe.
+    current : ConfigurationCapture or None, default=None
+        Capture of ``session.domain`` that the freshness entries compare, as in
+        :meth:`XRaySession.result_configuration_status`. None captures the inputs now.
 
     Returns
     -------
@@ -84,8 +89,9 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     inputs of each such run; it is empty when the computation drew every pair.
     ``projection_relabel`` is unavailable for a computation that drew or selected its rows. For
     a relabeled result it holds the scope, the relabel generator state, and the inputs of the
-    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count
-    and batch size of ``projection_effective_options`` then describe that model run.
+    model run; ``projection_initial_rng_state``, ``projection_work_plan``, and the sample count,
+    the batch size, and ``batch_across_pairs`` of ``projection_effective_options`` then
+    describe that model run.
     The producing configuration records how the results arose
     (provenance). Callable references record names only and cannot reproduce hidden state.
     The application worker cannot stop evaluator code, so no hard deadline is enforced.
@@ -95,7 +101,8 @@ def _session_record(session: XRaySession) -> dict[str, object]:
     domain = session.domain
     projection = session.projection_result
     optimization = session.optimization_result
-    current = capture_configuration(domain)
+    if current is None:
+        current = capture_configuration(domain)
     projection_freshness = session.result_configuration_status("projection", current=current)
     optimization_freshness = session.result_configuration_status("optimization", current=current)
     return {
@@ -209,8 +216,8 @@ def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
         is absent. A projection evaluated in several batches stores the metadata of each
         batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
         batch order. A projection of batches that span pairs (``batch_across_pairs``) reads
-        the combined evaluation in its ``source_evaluation`` entry, so it returns the entries
-        of every batch of that evaluation.
+        the read-only snapshot of the combined metadata in its ``source_evaluation_metadata``
+        record, so it returns the entries of every batch of that evaluation.
     """
 
     def entry(metadata: object, name: str) -> object | None:
@@ -219,10 +226,10 @@ def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
             metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
         )
 
-    source = _metadata_value(projection, "source_evaluation")
+    source = _metadata_value(projection, "source_evaluation_metadata")
     metadata = (
         source.metadata
-        if isinstance(source, DesignEvaluation)
+        if isinstance(source, SharedEvaluationMetadata)
         else projection.evaluation_metadata
         if isinstance(projection, ProjectionEvaluation)
         else None
@@ -329,7 +336,13 @@ def _callback_record(callback: object | None) -> dict[str, object]:
     }
 
 
-def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool = True) -> Path:
+def _export_npz(
+    session: XRaySession,
+    filename: str | Path,
+    *,
+    compressed: bool = True,
+    current: ConfigurationCapture | None = None,
+) -> Path:
     """Write the bounds, current results, and session record to a NumPy archive.
 
     Parameters
@@ -342,6 +355,9 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
         True compresses every member with deflate (``numpy.savez_compressed``). False stores
         the members without compression (``numpy.savez``); see
         :meth:`XRaySession.export_npz`.
+    current : ConfigurationCapture or None, default=None
+        Capture of ``session.domain`` for the freshness check and the session record; see
+        :meth:`XRaySession.export_npz`. None captures the inputs now.
 
     Returns
     -------
@@ -373,7 +389,7 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
     """
     path = Path(filename)
     _require_new_destination(path)
-    _validate_export_freshness(session)
+    _validate_export_freshness(session, current=current)
     domain = session.domain
     quantities = domain.quantities_of_interest
     data: dict[str, object] = {
@@ -386,7 +402,7 @@ def _export_npz(session: XRaySession, filename: str | Path, *, compressed: bool 
         "qoi_active": np.asarray([item.active for item in quantities], dtype=bool),
         "design_variable_names": np.asarray(tuple(item.name for item in domain.variables)),
         "qoi_names": np.asarray(tuple(item.name for item in quantities)),
-        "session_record_json": json.dumps(session.session_record(), allow_nan=False),
+        "session_record_json": json.dumps(session.session_record(current=current), allow_nan=False),
     }
     if domain.sample_data is not None:
         stored = domain.sample_data.aligned(
@@ -619,7 +635,9 @@ def _optimization_completion(session: XRaySession) -> object:
     )
 
 
-def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
+def _export_results_table(
+    session: XRaySession, filename: str | Path, *, current: ConfigurationCapture | None = None
+) -> Path:
     """Write the current projections as a comma-separated values (CSV) table.
 
     Parameters
@@ -628,6 +646,9 @@ def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
         Session whose current projections the table stores.
     filename : str | Path
         Destination of the new table. It must not exist.
+    current : ConfigurationCapture or None, default=None
+        Capture of ``session.domain`` for the freshness check; see
+        :meth:`XRaySession.export_results_table`. None captures the inputs now.
 
     Returns
     -------
@@ -657,7 +678,7 @@ def _export_results_table(session: XRaySession, filename: str | Path) -> Path:
         raise RuntimeError(
             "export_results_table requires evaluated projections; call evaluate_projections first"
         )
-    _validate_export_freshness(session, include_optimization=False)
+    _validate_export_freshness(session, include_optimization=False, current=current)
     header: list[object] = [_spreadsheet_safe_text(item) for item in _csv_header(session)]
     path = Path(filename)
     _require_new_destination(path)
@@ -724,7 +745,12 @@ def _projection_row_count(session: XRaySession) -> int:
     )
 
 
-def _validate_export_freshness(session: XRaySession, *, include_optimization: bool = True) -> None:
+def _validate_export_freshness(
+    session: XRaySession,
+    *,
+    include_optimization: bool = True,
+    current: ConfigurationCapture | None = None,
+) -> None:
     """Reject an export whose retained results no longer describe the current inputs.
 
     A projection table ignores the optimization; a combined archive also needs a current
@@ -736,6 +762,9 @@ def _validate_export_freshness(session: XRaySession, *, include_optimization: bo
         Session to export.
     include_optimization : bool, default=True
         True for a combined archive.
+    current : ConfigurationCapture or None, default=None
+        Capture of ``session.domain`` that both checks compare, as in
+        :meth:`XRaySession.is_current`. None lets each check capture the inputs.
 
     Returns
     -------
@@ -747,12 +776,12 @@ def _validate_export_freshness(session: XRaySession, *, include_optimization: bo
     ValueError
         If a retained result that the export includes is stale.
     """
-    if session.projections and not session.is_current("projection"):
+    if session.projections and not session.is_current("projection", current=current):
         raise ValueError("stale projection results: refresh before export")
     if (
         include_optimization
         and session.optimization is not None
-        and not session.is_current("optimization")
+        and not session.is_current("optimization", current=current)
     ):
         raise ValueError("stale optimization results: optimize again before export")
 

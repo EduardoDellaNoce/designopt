@@ -1790,6 +1790,8 @@ It cuts the evaluator calls to `ceil(evaluated pairs * samples per pair / maximu
 `export_results_table` writes a CSV table and requires current projections.
 `export_npz` writes a compressed NumPy archive and rejects stale optimization evidence.
 `export_npz(..., compressed=False)` stores the same members without compression: the file is larger and the write is faster.
+`export_results_table`, `export_npz`, and `session_record` take an optional `current` capture of the domain inputs, `capture_configuration(session.domain)`.
+A writer on another thread passes the capture that it took when it checked the export, so it reads no evaluator or sampler configuration that a domain snapshot shares with the live domain.
 Both preserve `model_rejected` flags. No row or byte limit applies to an export.
 Stored-data NPZ archives (session schema `designoptpy.xray.session.v3`) write the complete input observations and their shared labels, deficits, and normalization factors once, as `stored_<name>` members.
 Each stored panel then writes only `projection_<index>_dimensions` and its zero-based `projection_<index>_source_row_indices` into these members.
