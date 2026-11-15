@@ -1134,6 +1134,9 @@ class CompensationScoring(ImmutableArrayRecord):
     score_bad: ScoreFunction | str | None = None
     score_good_options: ScoreOptions = None
     score_bad_options: ScoreOptions = None
+    _performance_policy: DeficitScoringPolicy | None = field(
+        default=None, init=False, repr=False, compare=False, metadata={"immutable": "opaque"}
+    )
 
     def score(self, evaluation: DesignEvaluation) -> float:
         """Return a candidate score, or positive infinity for rejection in either group.
@@ -1152,14 +1155,30 @@ class CompensationScoring(ImmutableArrayRecord):
         float
             Aggregate performance score of the row, or positive infinity when any deficit of
             either group is positive infinity (model rejection).
+
+        Raises
+        ------
+        ValueError, TypeError
+            If the performance weights or scorers are invalid, as
+            :class:`designoptpy.core.DeficitScoringPolicy` reports them. The check runs at
+            the first score, also for a rejected row.
+
+        Notes
+        -----
+        The record is frozen, so its scoring policy cannot change. The first call builds
+        and checks the policy and keeps it; later calls reuse it instead of building and
+        checking a new policy for every scored design.
         """
-        policy = DeficitScoringPolicy(
-            self.performance_deficit_weight,
-            score_good=self.score_good,
-            score_bad=self.score_bad,
-            score_good_options=self.score_good_options,
-            score_bad_options=self.score_bad_options,
-        )
+        policy = self._performance_policy
+        if policy is None:
+            policy = DeficitScoringPolicy(
+                self.performance_deficit_weight,
+                score_good=self.score_good,
+                score_bad=self.score_bad,
+                score_good_options=self.score_good_options,
+                score_bad_options=self.score_bad_options,
+            )
+            object.__setattr__(self, "_performance_policy", policy)
         if np.any(evaluation.model_rejected):
             return np.inf
         _, scores = policy.score(evaluation.performance_deficit)
