@@ -715,19 +715,25 @@ class _TrialRecorder:
 
     The four line-search methods pass an instance as the scalar of the line search. It
     evaluates each trial through the solver evaluator and keeps the last design, value, and
-    record. Golden-section search evaluates its returned step last, so an accepted golden step
-    is usually that last trial. :meth:`value_at` returns the kept trial when its design equals
-    the accepted design exactly, and evaluates the design otherwise. Reuse of exactly equal
-    designs only keeps deterministic results unchanged. It saves one callback row per accepted
-    step, and for a stateful or noisy objective the committed value is the value that selected
-    the step.
+    record builder. Golden-section search evaluates its returned step last, so an accepted
+    golden step is usually that last trial. :meth:`value_at` returns the kept trial when its
+    design equals the accepted design exactly, and evaluates the design otherwise. Reuse of
+    exactly equal designs only keeps deterministic results unchanged. It saves one callback row
+    per accepted step, and for a stateful or noisy objective the committed value is the value
+    that selected the step.
+
+    With retained records, each trial runs the full decomposition, penalty and barrier policies
+    included, so a policy error surfaces at the trial that causes it. Only the record object is
+    deferred: :meth:`ObjectiveEvaluator.evaluate_deferred` returns a record builder, and
+    :meth:`value_at` builds the record of the accepted trial alone. A search rejects most of its
+    trials, so this saves the record construction of every rejected trial.
 
     Parameters
     ----------
     evaluator : ObjectiveEvaluator
         Evaluator of the solver scalar.
     retain_record : bool
-        True keeps the decomposition record of each trial.
+        True keeps the decomposition of each trial, for the record of the accepted design.
     """
 
     __slots__ = ("_evaluator", "_last", "_retain_record")
@@ -740,8 +746,8 @@ class _TrialRecorder:
         evaluator : ObjectiveEvaluator
             Evaluator that owns callback work counts and scalar merit evaluation.
         retain_record : bool
-            When true, the recorder keeps the full objective evaluation. Otherwise it keeps only
-            the trial design and scalar merit.
+            When true, the recorder keeps the record builder of the full objective evaluation.
+            Otherwise it keeps only the trial design and scalar merit.
 
         Returns
         -------
@@ -751,7 +757,9 @@ class _TrialRecorder:
         """
         self._evaluator = evaluator
         self._retain_record = retain_record
-        self._last: tuple[FloatArray, float, ObjectiveEvaluation | None] | None = None
+        self._last: tuple[FloatArray, float, Callable[[int], ObjectiveEvaluation] | None] | None = (
+            None
+        )
 
     def __call__(self, point: FloatArray) -> float:
         """Evaluate one trial design, keep it, and return its scalar.
@@ -767,9 +775,13 @@ class _TrialRecorder:
             Scalar merit at ``point``.
         """
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
-        value, record = _evaluate_design(self._evaluator, design, self._retain_record)
-        self._last = (design, value, record)
-        return value
+        if self._retain_record:
+            # The full decomposition runs now; only the record object waits for value_at.
+            values, record = self._evaluator.evaluate_deferred(design)
+            self._last = (design, float(values[0]), record)
+        else:
+            self._last = (design, self._evaluator.scalar(design), None)
+        return self._last[1]
 
     def value_at(self, point: FloatArray) -> tuple[float, ObjectiveEvaluation | None]:
         """Return the kept trial at exactly ``point``, or evaluate ``point``.
@@ -782,10 +794,12 @@ class _TrialRecorder:
         Returns
         -------
         tuple[float, ObjectiveEvaluation | None]
-            Scalar merit and record at ``point``.
+            Scalar merit and record at ``point``. The record is None when records are not
+            retained.
         """
         if self._last is not None and np.array_equal(self._last[0], point):
-            return self._last[1], self._last[2]
+            _, value, record = self._last
+            return value, None if record is None else record(0)
         return _evaluate_design(self._evaluator, point, self._retain_record)
 
 

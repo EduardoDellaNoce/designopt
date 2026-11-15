@@ -663,6 +663,63 @@ def test_zero_penalty_constant_skips_penalty_policies_in_scalar_evaluation() -> 
     assert calls == []
 
 
+def test_deferred_records_match_evaluate_and_keep_policy_errors_immediate() -> None:
+    """A deferred record equals the evaluate record, and a policy error still surfaces at once.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The objective writes ``x**2`` into one reused output buffer, so a record that borrowed the
+    buffer would change after the next call. The record of row 0 built after a later call must
+    still equal the record that ``evaluate`` returns for x = 1 (objective 1, residual 1, squared
+    penalty 1). A penalty policy that returns a wrong shape must raise in ``evaluate_deferred``
+    itself, not when a record is built, because only the record object is deferred.
+
+    Regression: Prevent deferred records from borrowing callback buffers or from postponing
+    policy errors to record construction.
+    """
+    buffer = np.zeros(2)
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Write ``x**2`` into the shared buffer and return a view of it.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 1), with at most two rows.
+
+        Returns
+        -------
+        FloatArray
+            View of the reused buffer with ``points[:, 0] ** 2``, shape (n_rows,).
+        """
+        buffer[: len(points)] = points[:, 0] ** 2
+        return buffer[: len(points)]
+
+    problem = OptimizationProblem(
+        objective,
+        [[1.0]],
+        Bounds([0.0], [3.0]),
+        NonlinearConstraints(inequality=lambda x: x[:, :1]),
+    )
+    evaluator = ObjectiveEvaluator(problem)
+    _, expected = evaluator.evaluate([[1.0]])
+    values, record = evaluator.evaluate_deferred([[1.0]])
+    evaluator.evaluate_deferred([[2.0]])
+    assert values.tolist() == [1.0]
+    assert record(0) == expected[0]
+    assert record(0).inequality_penalty == 1.0
+    wrong_shape = EvaluationOptions(inequality_penalty=lambda residuals: np.zeros(3))
+    with pytest.raises(ValueError, match="inequality_penalty"):
+        ObjectiveEvaluator(problem, wrong_shape).evaluate_deferred([[1.0]])
+
+
 @pytest.mark.parametrize("name", ["inequality_merit_weight", "equality_merit_weight"])
 def test_negative_merit_weight_is_rejected(name: str) -> None:
     """A negative merit weight would reward violation, so the options reject it.

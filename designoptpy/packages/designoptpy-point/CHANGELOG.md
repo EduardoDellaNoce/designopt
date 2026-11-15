@@ -334,3 +334,11 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   With a quasi-Newton inner solver on a four-variable problem, the constraint rows fell from 1002 to 963; with the default
   differential evolution and five outer iterations, from 20212 to 20206. Under an evaluation budget, fewer rows are spent, so a run
   close to its limit can complete the stationarity check instead of reporting `MAX_EVALUATIONS`.
+- `ObjectiveEvaluator` has the new method `evaluate_deferred`. It makes the same callback calls and runs the same penalty and barrier
+  policies as `evaluate`, so their errors surface at once, and it returns the merits with a record builder that builds the
+  `ObjectiveEvaluation` of one row on request. The line searches of `steepest_descent`, `conjugate_gradient`, `quasi_newton`,
+  `modified_newton`, and `limited_memory_bfgs` use it, so with `retain_evaluations` they build the record of the accepted trial only.
+  Before, every trial built its record, and the search discarded the records of the rejected trials.
+  Values, counts, statuses, and retained records do not change. Measured on a ten-variable quadratic under machine load:
+  one retained trial 375 us -> 320 us (unconstrained) and 624 us -> 518 us (one constraint callback); the policies of the
+  decomposition still run on every trial, as decided.
