@@ -108,6 +108,10 @@ The default study of `run()` is a batch:
 - With `case_figures=True`, it also plots the figures of each run: the region of each bar (at most three divisions),
   the metric figures of each method, and their comparison. The default is True with a run folder.
 - With a run folder, the figures are saved in PNG and PDF, and `Summary.csv` holds one row per method and run.
+- Without a run folder and with `keep_figures=False`, no file and no returned record can hold a figure, so `run()` plots none.
+  This also skips the region sampling of the area figures.
+- The returned summary, region, and comparison figures are unmanaged, so no window opens for them.
+  The returned metric figures of each run are pyplot figures; close them with `matplotlib.pyplot.close(figure)`.
 - The searches use selected policies, not calibrated optima: adaptive growth with a target accepted fraction of 0.8,
   one trimming pass in ascending score order, no leanness, the advanced shape construction in both phases,
   measure estimates from twice the definition rows, and a corner redundancy proof at every 20th cut-adding update.
