@@ -1675,6 +1675,65 @@ def test_cascade_analytic_gradient_matches_finite_differences(
     assert errors[0] < 1e-5
 
 
+def test_cascade_without_penalty_accepts_a_weight_whose_square_overflows() -> None:
+    """With zero L2 regularization, a weight of 1e200 gives the finite data loss.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The training objective formed the squared-weight penalty also at zero
+    regularization. The square of 1e200 overflows, ``0 * inf`` is NaN, and the fit failed.
+
+    Two zero designs and zero responses make every prediction and residual zero. The
+    parameter vector of one hidden unit holds only the hidden input weight 1e200, so the
+    data loss is 0 and every gradient entry is finite.
+    """
+    evaluations: list[tuple[float, np.ndarray]] = []
+
+    def large_weight_optimizer(
+        objective: Callable[[np.ndarray], tuple[float, np.ndarray]],
+        initial: np.ndarray,
+        **options: object,
+    ) -> OptimizeResult:
+        """Return a parameter vector whose first entry, the hidden input weight, is 1e200.
+
+        Parameters
+        ----------
+        objective : Callable[[np.ndarray], tuple[float, np.ndarray]]
+            Optimizer objective with the input and output types shown in its callable annotation.
+        initial : np.ndarray
+            Real optimizer start vector; only its shape is used.
+        **options : object
+            Keyword settings of the fit; ignored.
+
+        Returns
+        -------
+        OptimizeResult
+            ``OptimizeResult(x=parameters, fun=loss, success=True)`` at the large weight.
+        """
+        del options
+        parameters = np.zeros_like(initial)
+        parameters[0] = 1e200
+        loss, gradient = objective(parameters)
+        evaluations.append((loss, gradient))
+        return OptimizeResult(x=parameters, fun=loss, success=True)
+
+    model = CascadeForwardSurrogate(hidden_layer_sizes=(1,), optimizer=large_weight_optimizer).fit(
+        np.zeros((2, 1)), np.zeros(2)
+    )
+    assert len(evaluations) == 1
+    loss, gradient = evaluations[0]
+    assert loss == 0.0
+    assert np.all(np.isfinite(gradient))
+    assert model.fit_failures == (None,)
+
+
 def test_cascade_standardization_retains_affine_variation_in_tiny_coordinate_units() -> None:
     """A nonconstant feature of the cascade network remains informative in tiny units.
 
