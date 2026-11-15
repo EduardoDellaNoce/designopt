@@ -349,7 +349,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     -------
     None
         Assertions compare the retained cuts and the solver rows of both settings of
-        ``extended_proof_reuse``.
+        ``move_witnesses_on_growth``.
 
     Notes
     -----
@@ -360,8 +360,8 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     linear program: one program with the eight other cuts as rows. Without them, every cut
     enters the joint programs, each with the other cuts as rows.
 
-    Regression: Prevents growth from discarding the witnesses under the option, and prevents
-    the moved witnesses from changing the cuts that the check keeps.
+    Regression: Prevents growth from discarding the witnesses under the default option, and
+    prevents the moved witnesses from changing the cuts that the check keeps.
     """
     domain = Box([0.0, 0.0], [1.0, 1.0])
     angle = np.pi / 8
@@ -391,7 +391,7 @@ def test_moved_witnesses_keep_the_cuts_of_the_check_after_growth_with_less_solve
     solver_rows: dict[bool, int] = {}
     for move in (False, True):
         region = PlanarRegion(
-            domain, check_redundancy_cadence=1, extended_proof_reuse=move
+            domain, check_redundancy_cadence=1, move_witnesses_on_growth=move
         ).generated(domain.as_array(), envelope=domain)
         grown = region.updated(_octagon_cuts(0.3)).expanded(0.02)
         rows.clear()
@@ -518,7 +518,7 @@ def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
     -------
     None
         Assertions compare the retained cuts and the solver rows of both settings of
-        ``extended_proof_reuse``.
+        ``extended_update_proof_reuse``.
 
     Notes
     -----
@@ -558,7 +558,7 @@ def test_anchor_witnesses_keep_the_cuts_of_the_check_with_less_solver_work(
     solver_rows: dict[bool, int] = {}
     for reuse in (False, True):
         region = PlanarRegion(
-            domain, check_redundancy_cadence=1, extended_proof_reuse=reuse
+            domain, check_redundancy_cadence=1, extended_update_proof_reuse=reuse
         ).generated(domain.as_array(), envelope=domain)
         region = region.updated(_octagon_cuts(0.3))
         rows.clear()
@@ -590,9 +590,9 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
     Notes
     -----
     Two updates add cuts that keep the whole domain, so they exclude no stored optimum. With
-    ``extended_proof_reuse``, the second update keeps the optima of the first box although the
-    first update never computed its own box, so the box after the chain needs no linear
-    program. The reference policy solves the box again and gets the same bounds.
+    ``extended_update_proof_reuse``, the second update keeps the optima of the first box
+    although the first update never computed its own box, so the box after the chain needs no
+    linear program. The reference policy solves the box again and gets the same bounds.
 
     Regression: Prevents a chain of unread updates from losing the stored optima under the
     option, and prevents the reused optima from changing the box.
@@ -609,7 +609,9 @@ def test_coordinate_optima_survive_a_chain_of_unread_updates(
     )
     boxes: dict[bool, np.ndarray] = {}
     for reuse in (False, True):
-        region = PlanarRegion(domain, cuts=cuts, sampling_bounds=domain, extended_proof_reuse=reuse)
+        region = PlanarRegion(
+            domain, cuts=cuts, sampling_bounds=domain, extended_update_proof_reuse=reuse
+        )
         _ = region.sampling_box
         chained = region.updated((harmless[0],)).updated((harmless[1],))
         if reuse:

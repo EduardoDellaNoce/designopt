@@ -464,12 +464,15 @@ Planar pruning:
 - Keeping a cut is always safe, so every tolerance lies on the keep side and pruning never changes the represented set.
 - A bounded linear program finds such a witness or shows that none exists.
 - `prune_planar_cuts` returns the witnesses, and a planar region keeps them. A later check solves linear programs only for new cuts and for cuts whose witness no longer holds.
-- Growth discards the witnesses by default, so the first detailed check after growth tests every cut. New cuts start without a witness.
-- `extended_proof_reuse=True` reuses more stored proof points, and every point is tested again before use:
-  growth moves each witness with the anchor of its cut, an update offers the anchor of each new cut as its witness,
-  and a chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`.
-  Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others, so the check solves programs mainly for the cuts whose point fails.
-  The retained cuts and the sampling box are the same in exact arithmetic. Rounding can keep a cut that lies within rounding of redundancy, and a reused bound keeps the value of its earlier solve, so seeded runs can differ; the default keeps the reference path.
+- Growth moves each witness with the anchor of its cut (`move_witnesses_on_growth=True`, the default).
+  Under plane-direction growth a moved witness keeps its distance to its own plane and gains slack to the others,
+  so the first detailed check after growth solves programs mainly for the new cuts and the cuts whose moved point fails.
+  `move_witnesses_on_growth=False` discards the witnesses, so that check proves every cut again. New cuts start without a witness.
+- `extended_update_proof_reuse=True` reuses more stored proof points at updates:
+  an update offers the anchor of each new cut as its witness,
+  and a chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`. The default keeps the reference path at updates.
+- Every reused point is tested again before use, so the retained cuts and the sampling box are the same in exact arithmetic.
+  Rounding can keep a cut that lies within rounding of redundancy, and a reused bound keeps the value of its earlier solve, so seeded runs can differ.
 - `redundancy_proof="screened"` (default) decides most of these tests with two block-diagonal programs.
   A screen first bounds every untested cut over the domain and the cuts that a witness keeps; a bound of at least the threshold plus twice the margin removes the cut in any test order.
   Without a witnessed cut the screen bounds are the closed-form box minima, so the screen calls no solver.

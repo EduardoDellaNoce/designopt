@@ -244,10 +244,16 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, each access divided `inward_normal` by `normalization` and returned a new writable array.
   The values are the same. Membership queries, trimming proposals, and growth read the direction of every cut in every call,
   so they no longer divide and allocate again. A caller that needs a writable array copies it.
-- Add `PlanarRegion.extended_proof_reuse`, default false. With true, the region reuses stored proof points beyond the reference policy
-  instead of solving linear programs again:
-  - `expanded` moves each non-redundancy witness by the unit-domain displacement of its anchor instead of discarding it.
-    Under plane-direction growth the moved point keeps its distance to its own plane and gains slack to the other planes, so it usually still holds.
+- `PlanarRegion.expanded` moves each non-redundancy witness by the unit-domain displacement of its anchor instead of
+  discarding it. Add `PlanarRegion.move_witnesses_on_growth`, default true, to select this; false restores the earlier
+  growth, whose first detailed check proves every cut again. Under plane-direction growth the moved point keeps its distance
+  to its own plane and gains slack to the other planes, so it usually still holds. DesignOptRs makes the same default.
+  Measured (median): growth plus one detailed check, 62 cuts in 4 coordinates, 67 to 29 ms, with the same retained cuts.
+  Result-signal change: every moved point is tested again before use, so the retained cuts are the same in exact arithmetic,
+  but a cut within rounding of redundancy can stay where a linear program would remove it. Cut counts, evidence, measure
+  samples, and seeded later iterations can then differ at rounding level.
+- Add `PlanarRegion.extended_update_proof_reuse`, default false. With true, an update reuses stored proof points beyond the
+  reference policy instead of solving linear programs again:
   - `updated` offers the anchor of each new cut as its witness. The anchor lies on its own plane, and a trimming anchor lies between two current members.
   - A chain of updates keeps the coordinate-bound optima of the last solved `sampling_box`, also through updates whose box nobody read,
     and tests them against every cut added since their solve.
@@ -256,9 +262,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Tradeoff: the retained cuts and the sampling box are the same in exact arithmetic, but a cut within rounding of redundancy can stay where a linear program
   would remove it, and a reused coordinate bound keeps the value of its earlier solve. Cut counts, evidence, proposal boxes, measure samples,
   and seeded later iterations can then differ at rounding level.
-  Measured (median, same results in each case): growth plus one detailed check, 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms;
-  three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
-  four rounds of growth, detailed update, and sampling box with 40 tangent and 8 farther cuts in 4 coordinates, 102 to 41 ms;
+  Measured (median, same results in each case): growth plus one detailed check, 62 cuts in 4 coordinates, 29 ms with moved witnesses alone and 12 ms
+  with both options; three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
   the first sampling box after four unread updates in 5 coordinates, 10 to 8 solver calls.
 - The screened planar redundancy proof (`redundancy_proof="screened"`, the default) recomputes the weak-duality bound of each later test
   of a joint program after a removal, from the solver multipliers of the cuts that remain. Before, each later test that its point did not keep
