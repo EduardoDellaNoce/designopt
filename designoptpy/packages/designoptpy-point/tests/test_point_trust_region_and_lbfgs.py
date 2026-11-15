@@ -1162,7 +1162,8 @@ def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) 
     The quadratic x0**2 + 3 x0 x1 + 4 x1**2 has the Hessian [[2, 3], [3, 8]]. Differences of its
     exact gradient (2 x0 + 3 x1, 3 x0 + 8 x1) recover that matrix to rounding, with two gradient
     calls per variable. The run then makes the objective rows of a run with the exact Hessian
-    callback: the start and the trial designs, no Hessian stencil. The option without a gradient callback is an input error.
+    callback: the start and the trial designs, no Hessian stencil. The option without a
+    gradient callback is an input error.
 
     Regression: Prevent the gradient-difference Hessian from using objective rows, from losing
     symmetry, or from accepting a run without a gradient callback.

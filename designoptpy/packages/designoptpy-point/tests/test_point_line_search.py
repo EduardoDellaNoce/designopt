@@ -914,3 +914,47 @@ def test_line_search_options_reject_invalid_domains(
     """
     with pytest.raises((TypeError, ValueError), match=next(iter(keywords))):
         factory(**keywords)
+
+
+def test_golden_section_records_keep_the_design_that_the_objective_received() -> None:
+    """An objective that overwrites its argument cannot change the recorded trial designs.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The search builds each trial design once and copies it before the callback. The objective
+    writes NaN into its argument after it reads the value, so a record built from the same
+    array would hold NaN. The known start value keeps the start out of the callback. Every
+    record must hold ``start + step * direction`` instead.
+
+    Regression: Prevent the single trial construction of the golden-section search from
+    exposing its records to a callback that changes its argument.
+    """
+
+    def overwriting(point: FloatArray) -> float:
+        """Return (x - 1)**2 and then overwrite the argument.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Trial design, shape (1,).
+
+        Returns
+        -------
+        float
+            ``(x - 1)**2`` at the received design.
+        """
+        value = float((point[0] - 1.0) ** 2)
+        point[:] = np.nan
+        return value
+
+    result = golden_section_search(overwriting, [0.0], [1.0], 4.0, starting_value=1.0)
+    assert result.converged
+    for record in result.iterations:
+        assert_allclose(record.point, [record.step_size], atol=1e-15)
