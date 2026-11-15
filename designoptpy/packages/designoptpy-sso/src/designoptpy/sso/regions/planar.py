@@ -978,6 +978,8 @@ class PlanarRegion(ImmutableArrayRecord):
         metadata={"immutable": "opaque"},
     )
     _sampling_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
+    # The tight box of the in-domain inside evidence, when it is the envelope.
+    _envelope_cache: Box | None = field(default=None, init=False, repr=False, compare=False)
     # Optimal points certify unchanged coordinate bounds after a cut-adding update.
     _sampling_points: FloatArray | None = field(default=None, init=False, repr=False, compare=False)
     _sampling_previous_box: Box | None = field(default=None, init=False, repr=False, compare=False)
@@ -1081,7 +1083,13 @@ class PlanarRegion(ImmutableArrayRecord):
             return self.sampling_bounds
         if self.definition is None:
             return self.bounds
-        return _inside_evidence_box(self.definition, self.bounds)
+        # The region is immutable, so its evidence box is computed once. A region without an
+        # envelope raises here on every call, because the error stores nothing.
+        envelope = self._envelope_cache
+        if envelope is None:
+            envelope = _inside_evidence_box(self.definition, self.bounds)
+            object.__setattr__(self, "_envelope_cache", envelope)
+        return envelope
 
     @property
     def sampling_box(self) -> Box:
@@ -2126,7 +2134,7 @@ class PlanarRegion(ImmutableArrayRecord):
         # A pending region is its envelope box; only an uninitialized region has none.
         envelope = self.sampling_bounds
         if envelope is None and self.definition is not None:
-            envelope = _inside_evidence_box(self.definition, self.bounds)
+            envelope = self._envelope_box()
         if envelope is None:
             return (
                 np.empty((0, self.bounds.dimension), dtype=float),
