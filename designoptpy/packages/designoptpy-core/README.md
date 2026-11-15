@@ -579,6 +579,11 @@ The Dormand-Prince method therefore uses its fifth-order weights on the supplied
   To request validated auxiliary data at that time, set `evaluate_auxiliary_outputs=True`.
 - For multiple times, the default `None` collects available auxiliary outputs and requires consistent output presence and shape.
   The value `False` returns states alone.
+- By default, the auxiliary outputs come from a separate pass that calls the function once per stored time.
+  Every supported tableau starts each interval with a stage at the stored state and time (`c[0] = 0`, zero first row of `A`).
+  `reuse_first_stage_outputs=True` (default `False`) keeps the output of that stage and calls the function only once more, at the last time.
+  With `n` times and `s` stages, the calls fall from `(n - 1) * s + n` to `(n - 1) * s + 1`.
+  The outputs are the same only for a deterministic function; the call order and the error order can change.
 - Each stage state and the final update scale every tableau coefficient by the step `h` before it weights a stage derivative.
   Partial sums then stay near the size of the state change, so a large derivative over a short interval does not overflow.
 

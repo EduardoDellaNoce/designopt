@@ -14,7 +14,7 @@ from typing import Never
 
 import numpy as np
 import pytest
-from numpy.testing import assert_allclose
+from numpy.testing import assert_allclose, assert_array_equal
 
 from designoptpy.core.integrate import RungeKuttaMethod, integrate_runge_kutta
 
@@ -115,6 +115,59 @@ def test_rk4_exponential_and_auxiliary_output() -> None:
     assert_allclose(result.states[:, 0], np.exp(times), rtol=1e-9)
     assert result.outputs is not None
     assert_allclose(result.outputs[:, 0], result.states[:, 0] + times)
+
+
+def test_first_stage_output_reuse_gives_the_same_outputs_with_fewer_calls() -> None:
+    """Check that reused first-stage outputs equal the separate output pass.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Five times and four stages give ``4 * 4 + 5 = 21`` calls with the separate pass and
+    ``4 * 4 + 1 = 17`` calls with reuse. The first stage of each interval evaluates the
+    deterministic function at the stored state and time, so the outputs are equal.
+
+    Regression: First-stage reuse must return the stored-state outputs and save one call per
+    interval.
+    """
+    calls = [0]
+
+    def counted(state: np.ndarray, time: float) -> tuple[np.ndarray, np.ndarray]:
+        """Return the exponential-growth derivative and the output ``state + time``.
+
+        Parameters
+        ----------
+        state : numpy.ndarray
+            Finite one-element real state vector.
+        time : float
+            Finite evaluation time in [0, 1].
+
+        Returns
+        -------
+        tuple[numpy.ndarray, numpy.ndarray]
+            Derivative ``state`` and the one-element output ``[state[0] + time]``.
+        """
+        calls[0] += 1
+        return state, np.array([state[0] + time])
+
+    times = np.linspace(0.0, 1.0, 5)
+    separate = integrate_runge_kutta(counted, times, [1.0], method="4thOrder")
+    assert calls[0] == 21
+    calls[0] = 0
+    reused = integrate_runge_kutta(
+        counted, times, [1.0], method="4thOrder", reuse_first_stage_outputs=True
+    )
+    assert calls[0] == 17
+    assert_array_equal(reused.states, separate.states)
+    assert separate.outputs is not None
+    assert reused.outputs is not None
+    assert_array_equal(reused.outputs, separate.outputs)
 
 
 def test_vector_rk4_matches_analytic_oscillator() -> None:
