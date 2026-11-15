@@ -494,17 +494,75 @@ def analyze_truss(
     reports the condition number before equilibration.
     """
     _validate_condition_method(condition_method)
-    positions = model.node_positions
-    connectivity = model.connectivity
-    n_node, dimension = positions.shape
-    n_dof = n_node * dimension
     prepared = prepare_truss_geometry(model) if geometry is None else geometry
-    if not np.array_equal(prepared.node_positions, positions) or not np.array_equal(
-        prepared.connectivity, connectivity
+    if not np.array_equal(prepared.node_positions, model.node_positions) or not np.array_equal(
+        prepared.connectivity, model.connectivity
     ):
         raise ValueError("geometry must match model positions and connectivity")
+    # The warning of a high condition number names the line that called this function.
+    return _solve_truss(
+        prepared,
+        model.cross_section_areas,
+        model.young_moduli,
+        model.node_forces,
+        np.asarray(model.prescribed_displacements, dtype=np.float64),
+        condition_method,
+        warning_stacklevel=3,
+    )
+
+
+def _solve_truss(
+    prepared: TrussGeometry,
+    areas: FloatArray,
+    moduli: FloatArray,
+    node_forces: FloatArray,
+    prescribed_displacements: FloatArray,
+    condition_method: ConditionMethod,
+    *,
+    warning_stacklevel: int,
+) -> TrussResult:
+    """Run the four solve steps of :func:`analyze_truss` on validated arrays.
+
+    Parameters
+    ----------
+    prepared : TrussGeometry
+        Geometry of the truss, with ``n_node`` nodes in ``dimension`` coordinates.
+    areas, moduli : ndarray of shape (n_element,)
+        Positive finite cross-section areas and Young's moduli.
+    node_forces : ndarray of shape (n_node, dimension)
+        Finite applied nodal loads.
+    prescribed_displacements : ndarray of shape (n_node, dimension)
+        Finite prescribed displacements, with ``NaN`` at the free coordinates.
+    condition_method : {"exact", "hager-higham-estimate"}
+        Method of the condition numbers (see :func:`analyze_truss`).
+    warning_stacklevel : int
+        Stack level of the conditioning warning, counted from this function, so that the
+        warning names the line that called the public entry point.
+
+    Returns
+    -------
+    TrussResult
+        The response and diagnostics described in :func:`analyze_truss`.
+
+    Raises
+    ------
+    TrussDesignRejectedError, ValueError
+        As in :func:`analyze_truss`, for the rejections and range failures of the solve.
+
+    Notes
+    -----
+    This function does not validate its inputs; the caller has done so. :func:`analyze_truss`
+    validates one :class:`TrussModel` and its geometry. The application evaluators validate the
+    geometry, loads, supports, areas, and moduli of a whole batch once, and then call this
+    function for each design. A per-design model would repeat those checks and copies without
+    changing any result.
+    """
+    positions = prepared.node_positions
+    connectivity = prepared.connectivity
+    n_node, dimension = positions.shape
+    n_dof = n_node * dimension
     with np.errstate(over="ignore"):
-        element_stiffness = model.young_moduli * model.cross_section_areas / prepared.lengths
+        element_stiffness = moduli * areas / prepared.lengths
     if not np.all(np.isfinite(element_stiffness) & (element_stiffness > 0.0)):
         raise ValueError("element stiffness E*A/L is outside the floating-point range")
     projections = np.concatenate((-prepared.directions, prepared.directions), axis=1)
@@ -515,10 +573,10 @@ def analyze_truss(
     if np.any(~np.isfinite(stiffness.data)):
         raise ValueError("assembled stiffness is outside the floating-point range")
     compatibility = prepared.compatibility
-    prescribed = np.asarray(model.prescribed_displacements, dtype=np.float64).reshape(-1)
+    prescribed = np.asarray(prescribed_displacements, dtype=np.float64).reshape(-1)
     fixed = ~np.isnan(prescribed)
     free = ~fixed
-    force = model.node_forces.reshape(-1)
+    force = node_forces.reshape(-1)
     displacement = prescribed.copy()
     condition_estimate = 1.0
     backward_error = 0.0
@@ -607,7 +665,7 @@ def analyze_truss(
             warnings.warn(
                 "truss conditioning: verified equilibrium has high stiffness sensitivity",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=warning_stacklevel,
             )
         displacement[free] = solved
     reaction = np.zeros(n_dof, dtype=np.float64)
@@ -618,8 +676,8 @@ def analyze_truss(
     )
     extension = np.einsum("ed,ed->e", prepared.directions, relative_displacement)
     axial_force = element_stiffness * extension
-    stress = truss_stress(axial_force, model.cross_section_areas)
-    strain = stress / model.young_moduli
+    stress = truss_stress(axial_force, areas)
+    strain = stress / moduli
     if any(np.any(~np.isfinite(value)) for value in (reaction, axial_force, strain)):
         raise ValueError("truss response is not finite")
     if np.any(free):

@@ -251,6 +251,7 @@ When the bar count of a block grows in proportion to its free coordinates, doubl
   The stiffness itself is still assembled from its element triplets in every solve.
   A reuse of its sparsity pattern would have to repeat the duplicate-summation order of SciPy exactly to keep the results bit-identical, so the solver does not do it.
 - The tube evaluators prepare their fixed geometry once per call and reuse it for every design of the batch.
+  All application evaluators validate the loads, supports, and batch-wide bar properties once per call, not once per design.
 
 ### Factorization choice
 

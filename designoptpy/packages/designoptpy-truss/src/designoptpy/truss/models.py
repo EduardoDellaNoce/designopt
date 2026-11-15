@@ -37,11 +37,12 @@ from designoptpy.core.mapping import MappingResult
 from designoptpy.truss.analysis import (
     ConditionMethod,
     TrussDesignRejectedError,
+    TrussGeometry,
     TrussModel,
     _element_values,
+    _solve_truss,
     _validate_condition_method,
     _validate_connectivity,
-    analyze_truss,
     prepare_truss_geometry,
 )
 
@@ -374,8 +375,9 @@ def evaluate_movable_node_truss(
 
     Notes
     -----
-    For each design row, the function fills the NaN coordinates, prepares that geometry, and
-    solves equilibrium. The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
+    The function validates the loads, supports, areas, and moduli once for the batch. For each
+    design row, it fills the NaN coordinates, prepares that geometry, and solves equilibrium.
+    The Euler load is ``pi**2 * E * I / L**2``. The buckling ratio is
     compression force divided by this load. Its numerator is constant across the batch and is
     computed once. Each row uses the lengths already prepared for its equilibrium solve. The
     load uses its plain formula. A load that overflows or underflows would give a false
@@ -428,20 +430,31 @@ def evaluate_movable_node_truss(
     names = tuple(name for name, kept in zip(all_names, available, strict=True) if kept)
     performance = np.full((len(samples), len(names)), np.inf)
     structural_rejection = np.full((len(samples), 1), -np.inf)
+    # The batch shares loads and supports. One model validates them; its placeholder zero
+    # coordinates do not matter, because every row supplies its own geometry.
+    shared = TrussModel(
+        np.nan_to_num(base, nan=0.0),
+        definition.connectivity,
+        areas,
+        moduli,
+        definition.node_forces,
+        definition.prescribed_displacements,
+    )
+    fixed_dofs = ~np.isnan(shared.prescribed_displacements.reshape(-1))
     for index, sample in enumerate(samples):
         positions = base.copy()
         positions[variable_mask] = sample
-        model = TrussModel(
-            positions,
-            definition.connectivity,
-            areas,
-            moduli,
-            definition.node_forces,
-            definition.prescribed_displacements,
-        )
         try:
-            geometry = prepare_truss_geometry(model)
-            result = analyze_truss(model, geometry=geometry, condition_method=condition_method)
+            geometry = TrussGeometry(positions, definition.connectivity, fixed_dofs)
+            result = _solve_truss(
+                geometry,
+                areas,
+                moduli,
+                shared.node_forces,
+                np.asarray(shared.prescribed_displacements, dtype=np.float64),
+                condition_method,
+                warning_stacklevel=2,
+            )
         except TrussDesignRejectedError:
             structural_rejection[index] = np.inf
             continue
@@ -573,8 +586,8 @@ def _evaluate_tubes(
     -----
     The steps are:
 
-    1. The function prepares the fixed geometry once. Its rigidity does not depend on the
-       materials.
+    1. The function prepares the fixed geometry once and validates the loads and supports
+       once. The rigidity does not depend on the materials.
     2. It stores the geometry deficits of every design. The deficit is ``thickness - radius``,
        or ``+inf`` for an element whose radius, thickness, modulus, density, or yield
        strength is not positive (an invalid primitive value).
@@ -598,9 +611,11 @@ def _evaluate_tubes(
     names = truss_performance_names(definition, normalized_stress=True)
     number_samples, number_elements = radius.shape
     material_columns = 0 if material_feasibility_estimator is None else number_elements
-    # Step 1: fixed geometry. Unit areas and moduli only build a model; they do not matter.
+    # Step 1: fixed geometry, loads, and supports. Unit areas and moduli only build a model
+    # that validates them once; they do not matter.
     unit = np.ones(number_elements)
-    geometry = prepare_truss_geometry(_model(definition, unit, unit))
+    shared = _model(definition, unit, unit)
+    geometry = prepare_truss_geometry(shared)
     lengths = geometry.lengths
     # Step 2: geometry deficits. A positive value has no physical tube. A nonpositive radius,
     # thickness, or material value is an invalid primitive and gets +inf. The last column is
@@ -634,13 +649,18 @@ def _evaluate_tubes(
         euler_load = np.pi**2 * modulus[valid] * inertia / lengths**2
     _require_positive_finite(euler_load, "Euler load")
     mass = np.sum(density[valid] * area * lengths, axis=1)
-    # Step 4: one equilibrium solve per kept design.
+    # Step 4: one equilibrium solve per kept design. Step 3 checked that its areas and moduli
+    # are positive and finite, so the solve needs no per-design model.
     for position, index in enumerate(valid.tolist()):
         try:
-            result = analyze_truss(
-                _model(definition, area[position], modulus[index]),
-                geometry=geometry,
-                condition_method=condition_method,
+            result = _solve_truss(
+                geometry,
+                area[position],
+                modulus[index],
+                shared.node_forces,
+                np.asarray(shared.prescribed_displacements, dtype=np.float64),
+                condition_method,
+                warning_stacklevel=2,
             )
         except TrussDesignRejectedError:
             continue
