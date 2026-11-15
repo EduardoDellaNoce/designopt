@@ -950,18 +950,18 @@ def _dominated_measure(extents: FloatArray, options: HypervolumeOptions) -> floa
     kept = np.empty((0, extents.shape[1] - 1), dtype=np.float64)
     kept_section: float | None = None
     changed = False
-    for index in range(ordered.shape[0]):
-        box = ordered[index, :-1]
+    for position in range(ordered.shape[0]):
+        box = ordered[position, :-1]
         if not np.any(np.all(kept >= box, axis=1)):
             kept = np.vstack((kept[~np.all(kept <= box, axis=1)], box))
             changed = True
-        if thickness[index] > 0.0:
+        if thickness[position] > 0.0:
             if changed:
                 kept_section = _dominated_measure(kept, options)
                 changed = False
             if kept_section is None:
                 return None
-            product = float(thickness[index]) * kept_section
+            product = float(thickness[position]) * kept_section
             if product < _SMALLEST_NORMAL:
                 return None
             measure += product
