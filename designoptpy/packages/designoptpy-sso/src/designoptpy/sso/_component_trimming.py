@@ -1825,15 +1825,9 @@ def _component_trim_pass(
     region would have zero measure, and a hull region cannot represent it, so the rejection
     leaves the search complete when every other trial is available.
     """
-    current = list(regions)
-    measured: list[CandidateRegion | _TrialRegion] = list(regions)
-    accepted: list[tuple[object, ...]] = [()] * len(regions)
-    inside_component = initial_component_inside.copy()
-    combined_inside = np.all(inside_component, axis=1)
-    selected_cuts: list[object | None] = [None] * len(regions)
-    selected_diagnostics: list[CutDiagnostics] = []
-    first_step = 0
+    measured: list[CandidateRegion | _TrialRegion]
     if replay is not None and anchor is not None:
+        # Resume from the unanchored pass at the first step that removes the anchor.
         first_step = int(np.min(replay.exit_step[anchor]))
         replayed = replay.states[first_step]
         current = list(replayed.regions)
@@ -1841,8 +1835,16 @@ def _component_trim_pass(
         accepted = list(replayed.accepted)
         selected_cuts = list(replayed.cuts)
         selected_diagnostics = list(replayed.diagnostics)
-        inside_component &= replay.exit_step >= first_step
-        combined_inside = np.all(inside_component, axis=1)
+        inside_component = initial_component_inside & (replay.exit_step >= first_step)
+    else:
+        first_step = 0
+        current = list(regions)
+        measured = list(regions)
+        accepted = [()] * len(regions)
+        selected_cuts = [None] * len(regions)
+        selected_diagnostics = []
+        inside_component = initial_component_inside.copy()
+    combined_inside = np.all(inside_component, axis=1)
 
     def pass_state() -> _PassState:
         """Return the current state of this pass as immutable tuples.
