@@ -274,6 +274,9 @@ Updates in learning loops:
   A callable kernel uses finite differences.
   Each likelihood evaluation computes the scaled squared distance `r**2` of the training designs once.
   The covariance and the length-scale and shape gradient share it.
+  The fit shares it only when scaling before subtraction keeps the separation of the designs.
+  Large coordinates with small gaps, for example unstandardized designs near 1e15, lose digits there (cancellation).
+  The gradient then subtracts the coordinates before it scales them.
 - A gradient-free method (Nelder-Mead, Powell, COBYLA, COBYQA) receives no gradient, but the fit still computes it by default and rejects a setting whose gradient is not finite.
   `skip_unused_gradient=True` skips it: a Nelder-Mead fit of 200 rows then ran 3.8 times faster.
   Tradeoff: the rejection then does not occur, so in extreme settings the search path and the convergence result can change.

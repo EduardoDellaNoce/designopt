@@ -158,6 +158,11 @@ _PREDICTION_BLOCK_BYTES = 32 * 1024**2
 # likelihood gradient when they use at most 32 MiB (8 * n_dimensions * n_samples**2 bytes).
 # Larger fits form them again in every evaluation, with the same bits.
 _GRADIENT_DIFFERENCE_BYTES = 32 * 1024**2
+# The covariance and the likelihood gradient share one scaled squared distance only when
+# the cancellation ratio of every coordinate is at most 2**21. The shared r**2 then agrees
+# with the subtract-before-scale sum to about eps * 2**21, about 4.7e-10 relative; see
+# _scaled_distances_keep_separation.
+_SHARED_DISTANCE_CANCELLATION_LIMIT = 2.0**21
 
 
 class _OptimizerConfigurationError(ValueError):
@@ -380,6 +385,62 @@ def _scaled_squared_distances(
     with np.errstate(over="ignore"):
         np.exp(distances, out=distances)
     return distances, False
+
+
+def _scaled_distances_keep_separation(designs: FloatArray) -> bool:
+    """Tell whether scaling before subtraction keeps the separation of the designs.
+
+    Parameters
+    ----------
+    designs : ndarray of shape (n_samples, n_dimensions)
+        Finite training designs in fitting coordinates.
+
+    Returns
+    -------
+    bool
+        True when the cancellation ratio ``kappa_j`` of every coordinate ``j`` is at most
+        ``2**21``. ``kappa_j`` is the largest ``(|v| + |w|) / (w - v)`` over neighbors
+        ``v < w`` of the sorted distinct values of the coordinate. A coordinate with one
+        distinct value passes. A ratio that is not finite fails.
+
+    Notes
+    -----
+    Behavior. The likelihood fit shares the distances of
+    :func:`_scaled_squared_distances` between the covariance and its gradient only when
+    this check passes. Otherwise the gradient forms ``r**2`` by subtracting before it
+    scales. Unstandardized designs near ``1e15`` that differ by ``0.125`` fail the check.
+
+    Theory. :func:`_scaled_squared_distances` rounds each quotient ``x_j / l_j`` before it
+    subtracts. The difference of the two quotients therefore has an error of at most
+    ``eps / 2 * (|x_j| + |x'_j|) / l_j``. Relative to the true difference
+    ``|x_j - x'_j| / l_j``, the error is at most
+    ``eps / 2 * (|x_j| + |x'_j|) / |x_j - x'_j|``. The length scale cancels, so one check
+    per fit holds for every length scale in the normal floating-point range. For sorted
+    values ``a < b < c``, the ratio ``(|a| + |c|) / (c - a)`` is at most the larger of the
+    two neighbor ratios, because a ratio of two sums is at most the larger of the two
+    ratios (the mediant inequality). Neighbors therefore give the largest ratio,
+    ``kappa_j``. A squared difference has twice the relative error, ``eps * kappa_j``, and
+    the sum ``r**2`` of nonnegative terms has at most the largest relative error of its
+    terms. With ``kappa_j <= 2**21``, the shared ``r**2`` therefore agrees with the
+    subtract-before-scale sum to about ``eps * 2**21``, about ``4.7e-10`` relative.
+    This loss of digits in a difference of nearly equal numbers is called cancellation.
+    With a large ``kappa_j``, it can round two distinct designs to one point. The
+    exponential-kernel factor ``R / r`` then gives a zero length-scale gradient.
+
+    Cost. One sort per coordinate, once per fit. The ratio grows about with the square
+    of the number of random designs, so large fits can fail the check and then form
+    ``r**2`` again in every gradient evaluation.
+    """
+    for column in designs.T:
+        values = np.unique(column)
+        if values.size < 2:
+            continue
+        with np.errstate(over="ignore", invalid="ignore"):
+            # An overflowing sum or gap gives inf or NaN, which fails the comparison.
+            ratio = (np.abs(values[:-1]) + np.abs(values[1:])) / np.diff(values)
+        if not np.max(ratio) <= _SHARED_DISTANCE_CANCELLATION_LIMIT:
+            return False
+    return True
 
 
 def _correlation_from_distances(
@@ -822,8 +883,9 @@ def _native_kernel_log_gradient(
     distances : tuple of (ndarray, bool) or None, default=None
         Result of ``_scaled_squared_distances(designs, designs, length_scale, kernel)``,
         which the caller shares with the covariance of ``prior_covariance``. The function
-        only reads it. None computes it here when the kernel reads ``r``, with the same
-        bits. The squared-exponential kernel does not read it.
+        only reads it. Pass it only when :func:`_scaled_distances_keep_separation` passes
+        for ``designs``. None forms ``r**2`` here by subtracting before scaling, when the
+        kernel reads ``r``. The squared-exponential kernel does not read it.
 
     Returns
     -------
@@ -860,7 +922,7 @@ def _native_kernel_log_gradient(
     The sum of an elementwise product, ``sum(W * T)``, is the Frobenius inner product.
     ``numpy.vdot`` evaluates it without a temporary matrix.
 
-    Cost. The factor ``g(r)`` reads ``r**2`` from ``distances``, the scaled squared
+    Cost. With ``distances``, the factor ``g(r)`` reads ``r**2`` from the scaled squared
     distances of the covariance, so the function does not form ``r**2`` again. This is
     the shared distance step. The squared-exponential factor ``g = R`` is the correlation
     itself, so that kernel reads no distance. The function forms each coordinate matrix
@@ -870,8 +932,12 @@ def _native_kernel_log_gradient(
     large or small raw difference cannot overflow or underflow before scaling.
 
     Rounding. ``distances`` sums ``(x_j / l_j - x'_j / l_j)**2``, the form of ``cdist``,
-    while ``D_j`` uses ``((x_j - x'_j) / l_j)**2``. The two agree to rounding, so
-    ``r**2`` and the sum of the ``D_j`` can differ in the last bits.
+    while ``D_j`` uses ``((x_j - x'_j) / l_j)**2``. Where
+    :func:`_scaled_distances_keep_separation` passes, the two agree to about ``4.7e-10``
+    relative, and usually in the last bits. Where it fails, cancellation can round
+    distinct designs to one point, so the caller passes no ``distances``. The function
+    then sums the ``D_j``, in coordinate order; where that sum overflows, the
+    rational-quadratic kernel uses logarithmic distances, as the covariance does.
     """
     n_samples = designs.shape[0]
     buffer = np.empty((n_samples, n_samples))
@@ -904,10 +970,20 @@ def _native_kernel_log_gradient(
         # g = R: the factor is the prior covariance; it is only read below.
         factor = prior_covariance
     else:
-        # The shared distance step: r**2 (or its logarithm) of the covariance.
         if distances is None:
-            distances = _scaled_squared_distances(designs, designs, length_scale, kernel)
-        squared_distance, logarithmic = distances
+            # Subtract before scaling: r**2 keeps the separation of large coordinates.
+            squared_distance = np.zeros((n_samples, n_samples))
+            with np.errstate(over="ignore"):
+                for coordinate, scale in enumerate(length_scale):
+                    squared_distance += scaled_squared_difference(coordinate, scale)
+            logarithmic = False
+            if kernel == "rational_quadratic" and not np.all(np.isfinite(squared_distance)):
+                # The heavy tail needs log(r**2) where r**2 overflows, as the covariance.
+                _log_scaled_squared_distances(designs, designs, length_scale, out=squared_distance)
+                logarithmic = True
+        else:
+            # The shared distance step: r**2 (or its logarithm) of the covariance.
+            squared_distance, logarithmic = distances
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
             if kernel == "exponential":
                 distance = np.sqrt(squared_distance)
@@ -2328,6 +2404,16 @@ class GaussianProcessSurrogate:
         ):
             with np.errstate(over="ignore"):
                 differences = xs.T[:, :, None] - xs.T[:, None, :]
+        # A native kernel other than the squared exponential reads r**2 also in its
+        # length-scale and shape gradient, so the covariance and the gradient share one
+        # scaled squared distance, unless scaling first loses the separation of the designs.
+        shares_distances = (
+            not callable(kernel)
+            and kernel != "squared_exponential"
+            and computes_gradient
+            and (optimize_length or optimize_shape)
+            and _scaled_distances_keep_separation(xs)
+        )
 
         last_parameters: FloatArray | None = None
         last_evaluation: tuple[float, FloatArray] = (float(np.inf), np.zeros(first_start.size))
@@ -2373,7 +2459,10 @@ class GaussianProcessSurrogate:
             through the scaled squared distance ``r**2``. For a kernel whose gradient reads
             it (every native kernel except the squared exponential), the function computes
             ``r**2`` once with :func:`_scaled_squared_distances` and passes it to both the
-            covariance and the gradient.
+            covariance and the gradient. It does so only when
+            :func:`_scaled_distances_keep_separation` passes for the training designs.
+            Otherwise the gradient forms ``r**2`` by subtracting before scaling, so
+            cancellation cannot erase the distance of two distinct designs.
 
             The optimizer asks for the value and the gradient of one vector in separate
             calls, so the function keeps and reuses the last result. For a native kernel it
@@ -2390,16 +2479,9 @@ class GaussianProcessSurrogate:
             if settings is None:
                 return last_evaluation
             length, alpha, signal, noise = settings
-            # A native kernel other than the squared exponential reads r**2 also in its
-            # length-scale and shape gradient, so the covariance and the gradient share
-            # one scaled squared distance.
             distances: tuple[FloatArray, bool] | None = None
-            if (
-                not callable(kernel)
-                and kernel != "squared_exponential"
-                and computes_gradient
-                and (optimize_length or optimize_shape)
-            ):
+            if shares_distances:
+                assert not callable(kernel)
                 distances = _scaled_squared_distances(xs, xs, length, kernel)
             prior = _covariance_matrix(xs, xs, kernel, length, alpha, signal, distances)
             covariance = prior.copy()
