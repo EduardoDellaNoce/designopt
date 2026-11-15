@@ -168,19 +168,21 @@ def _local_facet_projections(
     facet. A stored point therefore gets the same projection when it defines a plane position
     and when it is classified later, in any batch.
 
-    The loop runs over the coordinates only. Each pass multiplies and adds for every query row
-    and facet at once, which is vectorization: one NumPy operation replaces a Python loop over
-    facets. Every projection still receives the same operations in the same order, so the
-    rounded values equal those of a loop over facets. The allowance sums ``|d_i| * |n_i|`` with
-    the NumPy sum along the coordinate axis. That sum adds contiguous values pairwise but adds
-    strided values one after another, so its rounding depends on the memory layout. The
-    products are therefore stored in row-major (C) order first. The allowance then does not
-    depend on the layout of the queries, references, or normals. The function processes query
-    rows in blocks of about 65,536 differences. A block always holds at least one query row,
-    so one row with more facet-coordinate differences forms its own block. The block bounds the
-    temporary memory and stays in a typical processor cache, so the repeated passes over the
-    coordinates read cached data. A nonfinite value is reported at the first facet in facet
-    order, as a loop over facets would report it.
+    The loop runs over the coordinates only. Each pass forms the coordinate products
+    ``(q_i - p_i) * n_i`` for every query row and facet at once and adds them, which is
+    vectorization: one NumPy operation replaces a Python loop over facets. Every projection
+    still receives the same operations in the same order, so the rounded values equal those of
+    a loop over facets. :func:`_facet_projection_block` performs these passes, and
+    :func:`_facet_projection_range` uses it for the plane placement. The allowance sums
+    ``|d_i| * |n_i|`` with the NumPy sum along the coordinate axis. That sum adds contiguous
+    values pairwise but adds strided values one after another, so its rounding depends on the
+    memory layout. The products are therefore stored in row-major (C) order first. The
+    allowance then does not depend on the layout of the queries, references, or normals. The
+    function processes query rows in blocks of about 65,536 differences. A block always holds
+    at least one query row, so one row with more facet-coordinate differences forms its own
+    block. The block bounds the temporary memory and stays in a typical processor cache, so the
+    repeated passes over the coordinates read cached data. A nonfinite value is reported at the
+    first facet in facet order, as a loop over facets would report it.
 
     Supported numeric domain: ordinary engineering magnitudes in double precision. A
     difference ``q - p`` that overflows gives an infinite or NaN projection. The function then
@@ -204,18 +206,18 @@ def _local_facet_projections(
     block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
     # max(10, d + 2) spacings bound the rounding error gamma_(d+1) of each projection.
     rounding_factor = float(max(10, n_dimensions + 2))
+    reference_columns = np.ascontiguousarray(references.T)
+    normal_columns = np.ascontiguousarray(normals.T)
     for start in range(0, n_queries, block_rows):
         rows = slice(start, start + block_rows)
-        # An overflowing difference gives inf or NaN; the checks below report it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            # differences[q, f, i] = queries[q, i] - references[f, i]
-            differences = queries[rows, None, :] - references[None, :, :]
-            # Add the coordinate products in coordinate order, one coordinate at a time.
-            # Each pass updates every query row and facet of the block at once.
-            block = projections[rows]
-            for coordinate in range(n_dimensions):
-                block += differences[:, :, coordinate] * normals[:, coordinate]
-            if tolerances is not None:
+        projections[rows] = _facet_projection_block(
+            queries[rows], reference_columns, normal_columns
+        )
+        if tolerances is not None:
+            # An overflowing difference gives inf or NaN; the checks below report it.
+            with np.errstate(over="ignore", invalid="ignore"):
+                # differences[q, f, i] = queries[q, i] - references[f, i]
+                differences = queries[rows, None, :] - references[None, :, :]
                 # The allowance can overflow, or give 0 * inf = NaN; the check below
                 # reports it.
                 # Row-major products give the same sum order for every input layout.
@@ -281,6 +283,97 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
         "finite, outside the supported numeric domain; rescale the coordinates or "
         "pass an explicit tolerance"
     )
+
+
+def _facet_projection_block(
+    queries: FloatArray,
+    reference_columns: FloatArray,
+    normal_columns: FloatArray,
+) -> FloatArray:
+    """Project one block of query rows onto every facet in fixed coordinate order.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite query coordinates of shape ``(n_rows, n_dimensions)``.
+    reference_columns, normal_columns : numpy.ndarray
+        Facet reference points and normals, transposed to shape ``(n_dimensions, n_facets)``,
+        so each coordinate is one contiguous row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Projections ``sum_i (q_i - p_i) * n_i`` of shape ``(n_rows, n_facets)``. An
+        overflowing difference gives an infinite or NaN entry without a warning; the caller
+        checks the entries.
+
+    Notes
+    -----
+    Each pass forms the products of one coordinate for every row and facet and adds them to
+    the running sums, starting from zero, in coordinate order. This is the fixed summation
+    order that :func:`_local_facet_projections` describes. A pass reads contiguous coordinate
+    rows and needs no array of all differences.
+    """
+    projections = np.zeros((queries.shape[0], reference_columns.shape[1]), dtype=np.float64)
+    term = np.empty_like(projections)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for coordinate in range(queries.shape[1]):
+            # term[q, f] = (queries[q, i] - references[f, i]) * normals[f, i]
+            np.subtract(queries[:, coordinate, np.newaxis], reference_columns[coordinate], out=term)
+            term *= normal_columns[coordinate]
+            projections += term
+    return projections
+
+
+def _facet_projection_range(
+    queries: FloatArray,
+    references: FloatArray,
+    normals: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the smallest and largest projection of the query rows at each facet.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite coordinates of shape ``(n_queries, n_dimensions)``, ``n_queries >= 1``.
+    references, normals : numpy.ndarray
+        Finite facet reference points and normals of shape ``(n_facets, n_dimensions)``.
+
+    Returns
+    -------
+    smallest, largest : numpy.ndarray
+        Column minimum and maximum, shape ``(n_facets,)``, of the projections of
+        :func:`_local_facet_projections` without allowances.
+
+    Raises
+    ------
+    ValueError
+        If a projection is not finite, with the message of :func:`_local_facet_projections`.
+
+    Notes
+    -----
+    A plane placement needs only the extreme projection of each facet. This function reduces
+    each block of query rows at once, so it holds one block instead of the complete
+    query-by-facet matrix. Each projection is a property of its own row and facet, so the
+    blockwise extremes equal those of the complete matrix. When a block holds a nonfinite
+    projection, the complete computation repeats and raises, so the message names the first
+    failing facet and its first failing row over all rows.
+    """
+    block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
+    reference_columns = np.ascontiguousarray(references.T)
+    normal_columns = np.ascontiguousarray(normals.T)
+    smallest = np.full(references.shape[0], np.inf)
+    largest = np.full(references.shape[0], -np.inf)
+    for start in range(0, queries.shape[0], block_rows):
+        block = _facet_projection_block(
+            queries[start : start + block_rows], reference_columns, normal_columns
+        )
+        if not np.all(np.isfinite(block)):
+            # The complete computation raises the ordered diagnostic of all rows.
+            _local_facet_projections(queries, references, normals, None)
+        np.minimum(smallest, np.min(block, axis=0), out=smallest)
+        np.maximum(largest, np.max(block, axis=0), out=largest)
+    return smallest, largest
 
 
 class HullConsistencyError(ValueError):
@@ -441,10 +534,8 @@ class ConvexPolytope(ImmutableArrayRecord):
         # Place each classification plane at the stored plane or at the outermost stored point,
         # whichever lies farther out along the normal. Projections start at the first vertex.
         # The placement uses only the projections, so no rounding allowance is formed.
-        projections, _ = _local_facet_projections(points, points[facets[:, 0]], normals, None)
-        plane_projections = np.maximum(
-            np.max(projections, axis=0), -residuals[facets[:, 0], facet_columns]
-        )
+        _, largest_projections = _facet_projection_range(points, points[facets[:, 0]], normals)
+        plane_projections = np.maximum(largest_projections, -residuals[facets[:, 0], facet_columns])
         object.__setattr__(self, "points", points)
         object.__setattr__(self, "facets", facets)
         object.__setattr__(self, "equations", equations)
@@ -888,9 +979,10 @@ def find_convex_hull_facet_normal_inside(
     outward = np.einsum("ij,ij->i", facet_points - center, normals) > 0
     normals[outward] *= -1
     # Place each facet plane at the outermost input point along its outward direction. The
-    # placement uses only the projections, so no rounding allowance is formed.
-    inward_projection, _ = _local_facet_projections(samples, facet_points, normals, None)
-    facet_offsets = np.maximum(0.0, np.max(-inward_projection, axis=0))
+    # placement uses only the projections, so no rounding allowance is formed. The largest
+    # outward shift is the negated smallest inward projection.
+    smallest_inward, _ = _facet_projection_range(samples, facet_points, normals)
+    facet_offsets = np.maximum(0.0, -smallest_inward)
     return facet_points, normals, indices, measure, facet_offsets
 
 
