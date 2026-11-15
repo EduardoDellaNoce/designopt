@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
-from itertools import combinations, islice
+from itertools import chain, combinations, islice
 from math import comb
 from typing import Literal
 
@@ -2168,13 +2168,21 @@ class PlanarRegion(ImmutableArrayRecord):
             )
         # A vertex on a box face can round just outside [0, 1]; this allowance keeps it.
         bound_tolerance = 10.0 * np.finfo(float).eps
+        # Rows that are exactly equal or exactly opposite share a group, for example the two
+        # faces of one coordinate. A choice with two rows of one group is exactly singular and
+        # fixes no vertex, so it is dropped before the gather and the factorizations.
+        groups = _exact_dependence_groups(matrix)
         selections = combinations(range(matrix.shape[0]), active.size)
-        # Process plane choices in bounded batches. A determinant sign excludes exactly
-        # singular systems before the stacked solve. Only feasible intersections need the
-        # more expensive numerical-rank check; infeasible ones cannot become vertices.
+        # Process plane choices in bounded batches. A determinant sign excludes the other
+        # exactly singular systems before the stacked solve. Only feasible intersections need
+        # the more expensive numerical-rank check; infeasible ones cannot become vertices.
         # The batch length bounds the temporary memory to 4096 * d * d values.
         for _ in range(0, comb(matrix.shape[0], active.size), 4096):
-            selected = np.asarray(list(islice(selections, 4096)), dtype=np.intp)
+            selected = np.fromiter(
+                chain.from_iterable(islice(selections, 4096)), dtype=np.intp
+            ).reshape(-1, active.size)
+            chosen_groups = np.sort(groups[selected], axis=1)
+            selected = selected[np.all(chosen_groups[:, 1:] != chosen_groups[:, :-1], axis=1)]
             equality = matrix[selected]
             # A zero LU determinant has no unique solution. Near dependence is tested below.
             independent = np.linalg.slogdet(equality)[0] != 0.0
@@ -2276,6 +2284,37 @@ class PlanarRegion(ImmutableArrayRecord):
         except GeometryUnavailableError as error:
             return PlanarHullEvidence(None, None, None, False, error.status)
         return PlanarHullEvidence(vertices, simplices, measure, True, "complete")
+
+
+def _exact_dependence_groups(matrix: FloatArray) -> IntArray:
+    """Group the rows of a plane matrix that are exactly equal or exactly opposite.
+
+    Parameters
+    ----------
+    matrix : FloatArray, shape (n_rows, d)
+        Finite plane rows, such as the reduced cut rows and the unit-box faces of
+        :meth:`PlanarRegion.convex_hull`.
+
+    Returns
+    -------
+    IntArray, shape (n_rows,)
+        Group number of each row. Two rows share a number exactly when one equals the other
+        or its negation, bit for bit; signed zeros count as equal.
+
+    Notes
+    -----
+    Each row is scaled by the sign of its first nonzero entry, and the bytes of the result
+    are the key of its group. Two rows of one group are linearly dependent in exact
+    arithmetic, so a plane choice that holds both has no unique intersection point.
+    """
+    groups = np.empty(matrix.shape[0], dtype=np.intp)
+    keys: dict[bytes, int] = {}
+    for index, row in enumerate(matrix):
+        nonzero = np.flatnonzero(row)
+        canonical = -row if nonzero.size and row[nonzero[0]] < 0.0 else row
+        # Adding zero turns -0.0 into 0.0, so the bytes are equal exactly when the values are.
+        groups[index] = keys.setdefault((canonical + 0.0).tobytes(), len(keys))
+    return groups
 
 
 def planar_cut_candidates(
