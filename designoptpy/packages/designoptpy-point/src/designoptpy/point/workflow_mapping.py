@@ -21,7 +21,7 @@ Here, feasible means that the configured optimization constraints are satisfied.
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from typing import Literal
@@ -1226,9 +1226,12 @@ class _ResponseCache:
         self.cache_size = cache_size
         # Stored responses keyed by the exact request matrix, least recently used first.
         self.store: OrderedDict[tuple[tuple[int, ...], bytes], ResponseRecord] = OrderedDict()
-        self.history: list[ResponseRecord] = []
+        # In all mode, a bounded queue keeps the newest maximum_records records; an append to a
+        # full queue drops the oldest record in constant time. Metrics mode keeps two records.
+        self.history: deque[ResponseRecord] = deque(
+            maxlen=maximum_records if retention == "all" else None
+        )
         self.retention = retention
-        self.maximum_records = maximum_records
         self.number_of_evaluations = 0
         self.responses_truncated = False
         self.mapper_widths: dict[str, int] = (
@@ -1304,10 +1307,10 @@ class _ResponseCache:
                 self.store.popitem(last=False)
         self.number_of_evaluations += designs.shape[0]
         if self.retention == "all":
-            self.history.append(record)
-            if self.maximum_records is not None and len(self.history) > self.maximum_records:
-                del self.history[0]
+            if len(self.history) == self.history.maxlen:
+                # The append below drops the oldest retained record.
                 self.responses_truncated = True
+            self.history.append(record)
         elif self.retention == "metrics":
             if len(self.history) < 2:
                 self.history.append(record)
