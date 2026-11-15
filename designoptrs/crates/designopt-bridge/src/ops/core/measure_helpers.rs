@@ -63,7 +63,7 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             let w = scalar_vector(a.optional("weights"), "weights")?;
             Ok(real(&designopt_core::finite_solver_residuals(
-                a2(a.required("deficits")?)?.view(),
+                v2(a.required("deficits")?)?,
                 w.as_ref().map(|v| v.view()),
             )?))
         },

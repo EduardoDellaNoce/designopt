@@ -212,7 +212,7 @@ pub(super) fn register(registry: &mut Registry) {
                             let _active = activate(&s.slot, c);
                             Ok(Value::Object(ObjectCell::new(
                                 "DesignEvaluation",
-                                s.inner.evaluate(a2(a.required("samples")?)?.view())?,
+                                s.inner.evaluate(v2(a.required("samples")?)?)?,
                             )))
                         })
                     },
@@ -267,7 +267,7 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             Ok(real(
                 &FixedVariableMapping::new((), coordinates(a.required("coordinates")?)?)?
-                    .expand(a2(a.required("samples")?)?.view())?,
+                    .expand(v2(a.required("samples")?)?)?,
             ))
         },
     );

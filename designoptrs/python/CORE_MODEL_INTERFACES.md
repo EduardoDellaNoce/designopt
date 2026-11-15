@@ -264,6 +264,13 @@ Actual criterion row and call counts include initialization, ray probes, and can
 Adaptation and distance thinning do not guarantee independent or uniformly distributed output rows.
 Criterion membership should be deterministic for meaningful feasibility and boundary evidence.
 `thinning_distance_metric` uses the existing flat `DistanceOptions` dictionary.
+`max_steps` (default None) is a hard transition budget, checked before criterion work.
+The option `line_search_batched_first_search` (default false) sends the complete initial probe ladder of both rays
+of a directional move in one criterion call. The ladder uses the probe steps of the sequential search, so the
+brackets and the samples do not change for a deterministic criterion that labels each row by itself.
+The criterion receives fewer calls but more rows: the ladder rows after the first state change are also evaluated,
+counted in `evaluations`, and kept in the optional history. The option helps when the fixed cost of one Python call
+dominates. A criterion with a high cost per row can become slower.
 
 Region-filtered box sampling proposes the original requested count per batch by default.
 It keeps accepted rows in proposal order and truncates the final batch.
@@ -341,9 +348,10 @@ class CoreHitAndRunOptions(TypedDict, total=False):
     line_search_iterations: int
     line_search_first_search: Literal["bracketing", "linear", "none"]
     line_search_tolerance: float | None
+    line_search_batched_first_search: bool
     thinning_normalize_dimensions: bool
     thinning_distance_metric: DistanceOptions
-    max_evaluations: int | None
+    max_steps: int | None
     retain_history: bool
 
 class CoreHitAndRunTransition(TypedDict):

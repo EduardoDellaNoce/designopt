@@ -77,8 +77,8 @@ pub(super) fn register(registry: &mut Registry) {
             };
             evidence(&designopt_core::integrate_ode_runge_kutta_with_outputs(
                 &mut ode,
-                a1(a.required("times")?)?.view(),
-                a1(a.required("initial_state")?)?.view(),
+                v1(a.required("times")?)?,
+                v1(a.required("initial_state")?)?,
                 input.as_ref().map(|v| v.view()),
                 &o,
                 policy,

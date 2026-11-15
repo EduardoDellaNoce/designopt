@@ -392,6 +392,11 @@ fn sample_latin_hypercube_with_options<'py>(
 }
 
 /// Parse every native hit-and-run initialization, movement, thinning, budget, and history control.
+///
+/// Input: an optional options dictionary. Output: `HitAndRunOptions` with native defaults for omitted keys.
+/// `line_search_batched_first_search` (default False) evaluates the complete initial probe ladder of
+/// each ray in one predicate call. For a deterministic row-independent predicate, the samples do not
+/// change; the call count falls, and the evaluated row count can rise.
 fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOptions> {
     let mut options = HitAndRunOptions::default();
     if let Some(dictionary) = dictionary {
@@ -438,6 +443,9 @@ fn hit_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<HitAndRunOpti
                     options.line_search_iterations = checked_extract(&value)?
                 }
                 "line_search_tolerance" => options.line_search_tolerance = checked_extract(&value)?,
+                "line_search_batched_first_search" => {
+                    options.line_search_batched_first_search = checked_extract(&value)?
+                }
                 "thinning_normalize_dimensions" => {
                     options.thinning_normalize_dimensions = checked_extract(&value)?
                 }

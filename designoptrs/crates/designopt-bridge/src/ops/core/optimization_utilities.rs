@@ -170,7 +170,7 @@ pub(super) fn register(registry: &mut Registry) {
             };
             Ok(real(&d::finite_difference_jacobian(
                 &mut function,
-                a1(a.required("point")?)?.view(),
+                v1(a.required("point")?)?,
                 domain.as_ref(),
                 &step,
                 &typical,
@@ -191,8 +191,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(Value::Real(d::projected_gradient_norm(
-                a1(a.required("point")?)?.view(),
-                a1(a.required("gradient")?)?.view(),
+                v1(a.required("point")?)?,
+                v1(a.required("gradient")?)?,
                 &bounds(a.required("bounds")?)?,
             )?))
         },
@@ -212,8 +212,8 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             let (m, applied) = d::bfgs_inverse_update(
                 &a2(a.required("inverse_hessian")?)?,
-                a1(a.required("step")?)?.view(),
-                a1(a.required("gradient_change")?)?.view(),
+                v1(a.required("step")?)?,
+                v1(a.required("gradient_change")?)?,
                 real_or(a, "curvature_tolerance", 1e-12)?,
             )?;
             Ok(Value::List(vec![real(&m), Value::Bool(applied)]))
@@ -233,8 +233,8 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             let (m, r) = d::damped_bfgs_hessian_update(
                 &a2(a.required("hessian")?)?,
-                a1(a.required("step")?)?.view(),
-                a1(a.required("gradient_change")?)?.view(),
+                v1(a.required("step")?)?,
+                v1(a.required("gradient_change")?)?,
             )?;
             Ok(Value::List(vec![
                 real(&m),
@@ -286,8 +286,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(Value::Real(gradient_methods::fletcher_reeves_coefficient(
-                a1(a.required("current")?)?.view(),
-                a1(a.required("previous")?)?.view(),
+                v1(a.required("current")?)?,
+                v1(a.required("previous")?)?,
             )?))
         },
     );

@@ -201,7 +201,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("samples", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<FixedState, _>(|s| {
-                            Ok(real(&s.inner.expand(a2(a.required("samples")?)?.view())?))
+                            Ok(real(&s.inner.expand(v2(a.required("samples")?)?)?))
                         })
                     },
                 ),
@@ -217,8 +217,8 @@ pub(super) fn register(registry: &mut Registry) {
                     |o, a, _| {
                         o.with::<FixedState, _>(|s| {
                             let (l, u) = s.inner.reduce_bounds(
-                                a1(a.required("lower")?)?.view(),
-                                a1(a.required("upper")?)?.view(),
+                                v1(a.required("lower")?)?,
+                                v1(a.required("upper")?)?,
                             )?;
                             Ok(Value::List(vec![real(&l), real(&u)]))
                         })
@@ -315,7 +315,7 @@ pub(super) fn register(registry: &mut Registry) {
                     inner: FixedVariableMapping::from_mask(
                         (),
                         b1(a.required("is_fixed")?)?.view(),
-                        a1(a.required("fixed_values")?)?.view(),
+                        v1(a.required("fixed_values")?)?,
                     )?,
                     mapping: optional_callable(a.optional("mapping"), "mapping")?,
                 },
@@ -473,9 +473,9 @@ pub(super) fn register(registry: &mut Registry) {
             }
             let r = ContinuousVariableMapping::from_design_spaces(
                 (),
-                a2(a.required("base_variable_bounds")?)?.view(),
-                a2(a.required("functional_bounds")?)?.view(),
-                a1(a.required("initial_design")?)?.view(),
+                v2(a.required("base_variable_bounds")?)?,
+                v2(a.required("functional_bounds")?)?,
+                v1(a.required("initial_design")?)?,
                 &setup(a.optional("options"))?,
             )?;
             let mapping = from_native(

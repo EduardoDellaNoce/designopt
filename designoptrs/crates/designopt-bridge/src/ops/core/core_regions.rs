@@ -198,7 +198,7 @@ pub(super) fn register(registry: &mut Registry) {
             Ok(Value::Object(ObjectCell::new(
                 "PreparedDistanceMetric",
                 designopt_core::prepare_distance_metric(
-                    a2(a.required("population")?)?.view(),
+                    v2(a.required("population")?)?,
                     &distance(a.optional("options"))?,
                 )?,
             )))
@@ -310,8 +310,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             let r = designopt_core::select_max_distance(
-                a2(a.required("reference")?)?.view(),
-                a2(a.required("query")?)?.view(),
+                v2(a.required("reference")?)?,
+                v2(a.required("query")?)?,
                 a.optional("count").map(Value::as_usize).transpose()?,
                 &point(a.optional("options"))?,
             )?;
@@ -342,7 +342,7 @@ pub(super) fn register(registry: &mut Registry) {
                 .transpose()?
                 .map(|v| v.max(1) as usize);
             let r = designopt_core::sort_min_distance(
-                a2(a.required("query")?)?.view(),
+                v2(a.required("query")?)?,
                 starts,
                 &point(a.optional("options"))?,
             )?;
@@ -358,7 +358,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "region_limit_line_search",
-        "Probe bounded native rays with a Boolean callback, CandidateRegion, or None. Preserve observed endpoints, actual work, per-ray termination, and optional full trace.",
+        "Probe bounded native rays with a Boolean callback, CandidateRegion, or None. Preserve observed endpoints, actual work, per-ray termination, and optional full trace. The option batched_first_search (default false) evaluates the initial probes of all rays in one criterion call: fewer calls, more evaluated rows.",
         const {
             &[
                 req("initial", ParamKind::RealArray),
@@ -378,6 +378,7 @@ pub(super) fn register(registry: &mut Registry) {
                     "tolerance",
                     "retain_history",
                     "first_search",
+                    "batched_first_search",
                 ],
             )? {
                 match key.as_str() {
@@ -390,6 +391,7 @@ pub(super) fn register(registry: &mut Registry) {
                         }
                     }
                     "retain_history" => o.retain_history = v.as_bool()?,
+                    "batched_first_search" => o.batched_first_search = v.as_bool()?,
                     "first_search" => {
                         o.first_search = super::core_sampling::ray(v.as_text()?, "first_search")?
                     }
@@ -439,8 +441,8 @@ pub(super) fn register(registry: &mut Registry) {
             };
             evidence(&designopt_core::region_limit_line_search(
                 callback,
-                a2(a.required("initial")?)?.view(),
-                a2(a.required("directions")?)?.view(),
+                v2(a.required("initial")?)?,
+                v2(a.required("directions")?)?,
                 &native::<DesignBox>(a.required("bounds")?)?,
                 &o,
             )?)

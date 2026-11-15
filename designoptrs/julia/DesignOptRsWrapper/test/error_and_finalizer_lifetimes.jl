@@ -99,11 +99,11 @@ with_wrapper_diagnostics_restored() do
             error
         end
         @test baseline isa UnsupportedError
-        original_accessor = DesignOptRsWrapper._symbols[:dopt_error_details]
+        original_accessor = DesignOptRsWrapper._addresses.dopt_error_details[]
         replacement = @cfunction(unavailable_details_accessor, Int32,
             (Ptr{Cvoid}, Ptr{Ptr{Cvoid}}, Ptr{Ptr{Cvoid}}))
         try
-            DesignOptRsWrapper._symbols[:dopt_error_details] = replacement
+            DesignOptRsWrapper._addresses.dopt_error_details[] = replacement
             failure = try
                 call("_lifetime_unregistered_operation")
                 nothing
@@ -114,7 +114,7 @@ with_wrapper_diagnostics_restored() do
             @test failure.message == baseline.message
             @test failure.details === nothing
         finally
-            DesignOptRsWrapper._symbols[:dopt_error_details] = original_accessor
+            DesignOptRsWrapper._addresses.dopt_error_details[] = original_accessor
         end
     end
 

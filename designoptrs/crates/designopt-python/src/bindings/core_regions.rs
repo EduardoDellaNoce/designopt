@@ -374,6 +374,11 @@ fn py_sort<'py>(
 }
 
 /// Parse initial probing, refinement, tolerance, and retained evidence without changing native defaults.
+///
+/// Input: an optional options dictionary. Output: `RegionLineSearchOptions`.
+/// `batched_first_search` (default False) evaluates the initial probes of all rays in one criterion
+/// call. For a deterministic row-independent criterion, the endpoints do not change; the call count
+/// falls, and the evaluated row count can rise.
 fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchOptions> {
     let mut options = RegionLineSearchOptions::default();
     if let Some(value) = value {
@@ -382,6 +387,7 @@ fn line_options(value: Option<&Bound<'_, PyDict>>) -> PyResult<RegionLineSearchO
                 "max_iterations" => options.max_iterations = checked_extract(&item)?,
                 "tolerance" => options.tolerance = checked_extract(&item)?,
                 "retain_history" => options.retain_history = checked_extract(&item)?,
+                "batched_first_search" => options.batched_first_search = checked_extract(&item)?,
                 "first_search" => {
                     options.first_search = match item.extract::<String>()?.as_str() {
                         "bracketing" => RaySearchStrategy::Bracketing,

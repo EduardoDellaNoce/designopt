@@ -39,7 +39,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("samples", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<DesignBox, _>(|s| {
-                            Ok(boolean(&s.contains(a2(a.required("samples")?)?.view())?))
+                            Ok(boolean(&s.contains(v2(a.required("samples")?)?)?))
                         })
                     },
                 ),
@@ -49,9 +49,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("unit_samples", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<DesignBox, _>(|s| {
-                            Ok(real(
-                                &s.interpolate(a2(a.required("unit_samples")?)?.view())?,
-                            ))
+                            Ok(real(&s.interpolate(v2(a.required("unit_samples")?)?)?))
                         })
                     },
                 ),
@@ -61,9 +59,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("samples", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<DesignBox, _>(|s| {
-                            Ok(real(
-                                &s.unit_coordinates(a2(a.required("samples")?)?.view())?,
-                            ))
+                            Ok(real(&s.unit_coordinates(v2(a.required("samples")?)?)?))
                         })
                     },
                 ),
@@ -73,8 +69,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("samples", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<DesignBox, _>(|s| {
-                            let (labels, scores) =
-                                s.classify(a2(a.required("samples")?)?.view())?;
+                            let (labels, scores) = s.classify(v2(a.required("samples")?)?)?;
                             Ok(Value::List(vec![boolean(&labels), real(&scores)]))
                         })
                     },
@@ -225,7 +220,7 @@ pub(super) fn register(registry: &mut Registry) {
                 },
             };
             let (labels, scores) = designopt_core::score_deficits_with_policy(
-                a2(a.required("deficits")?)?.view(),
+                v2(a.required("deficits")?)?,
                 weights.as_ref().map(|v| v.view()),
                 &policy,
             )?;
@@ -257,7 +252,7 @@ pub(super) fn register(registry: &mut Registry) {
             };
             Ok(real(&designopt_core::evaluate_samples(
                 &mut function,
-                a2(a.required("samples")?)?.view(),
+                v2(a.required("samples")?)?,
                 mode,
                 shape.as_deref(),
             )?))
@@ -275,8 +270,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(metrics(designopt_core::classification_metrics(
-                bool_array(a.required("expected")?)?.view(),
-                bool_array(a.required("predicted")?)?.view(),
+                bool_view(a.required("expected")?)?,
+                bool_view(a.required("predicted")?)?,
             )?))
         },
     );
@@ -313,8 +308,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             let r = designopt_core::confusion_matrix(
-                bool_array(a.required("expected")?)?.view(),
-                bool_array(a.required("predicted")?)?.view(),
+                bool_view(a.required("expected")?)?,
+                bool_view(a.required("predicted")?)?,
             )?;
             let counts = r.counts();
             Ok(record([
@@ -344,10 +339,10 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             let r = designopt_core::classification_membership_metrics(
-                bool_array(a.required("false_positive")?)?.view(),
-                bool_array(a.required("false_negative")?)?.view(),
-                bool_array(a.required("true_positive")?)?.view(),
-                bool_array(a.required("true_negative")?)?.view(),
+                bool_view(a.required("false_positive")?)?,
+                bool_view(a.required("false_negative")?)?,
+                bool_view(a.required("true_positive")?)?,
+                bool_view(a.required("true_negative")?)?,
             )?;
             Ok(record([
                 ("accuracy", real(&r.accuracy)),

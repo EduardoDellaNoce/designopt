@@ -197,7 +197,7 @@ pub(super) fn with_mapping_callbacks<M: WorkflowModel, A, R>(
                     invoke_host(
                         trace.as_ref().expect("installed enriched trace"),
                         &latch,
-                        vec![record.to_value()],
+                        vec![record.into_value()],
                         None,
                     )?,
                     "trace",

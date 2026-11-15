@@ -314,6 +314,7 @@ class RegionLineSearchOptions(TypedDict, total=False):
     first_search: Literal['bracketing', 'linear', 'none']
     tolerance: float | None
     retain_history: bool
+    batched_first_search: bool
 
 class RegionLineSearchHistory(TypedDict):
     points: FloatArray
@@ -364,6 +365,11 @@ Ray search observes agreement with each ray's initial Boolean state.
 Undetected changes have NaN in `outside_step`. An absent criterion gives `outside_step=None` and zero predicate work.
 Bracketing and linear probing can miss multiple crossings or narrow intervals.
 The optional history records actual calls. It does not certify the nearest boundary.
+The option `batched_first_search` (default false) evaluates the initial probes of all rays in one criterion call.
+For a deterministic criterion that labels each row by itself, the endpoints do not change. `criterion_calls` falls,
+and `criterion_rows` can rise, because probes after a detected change are also evaluated, counted, and kept in the
+history. A nonfinite ladder point keeps the sequential search. The option helps when the fixed cost of one Python call
+dominates. A criterion with a high cost per row can become slower.
 Every callback receives copied points. Frozen dynamic regions retain their original callback exceptions.
 
 For a contained box, `DesignBox.grow(domain, rate)` expands both faces by a fraction of each domain width.

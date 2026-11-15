@@ -67,7 +67,7 @@ pub(super) fn register(registry: &mut Registry) {
                 }
             }
             let (deficits, factors) = designopt_core::measure_to_deficit(
-                a2(a.required("measure")?)?.view(),
+                v2(a.required("measure")?)?,
                 &policy(Some(&Value::Record(fields)))?,
             )?;
             Ok(Value::List(vec![real(&deficits), real(&factors)]))
@@ -91,7 +91,7 @@ pub(super) fn register(registry: &mut Registry) {
                 const { &[req("measure", ParamKind::RealArray)] },
                 |o, a, _| {
                     o.with::<PreparedDeficitConversion, _>(|s| {
-                        let (d, f) = s.convert(a2(a.required("measure")?)?.view())?;
+                        let (d, f) = s.convert(v2(a.required("measure")?)?)?;
                         Ok(Value::List(vec![real(&d), real(&f)]))
                     })
                 },

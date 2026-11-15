@@ -164,6 +164,11 @@ pub(super) fn ray(name: &str, key: &str) -> BridgeResult<RaySearchStrategy> {
 }
 
 /// Parse every hit-and-run initialization, shell movement, thinning, work, and retention control.
+///
+/// Input: an optional options record. Output: `HitAndRunOptions` with native defaults for omitted keys.
+/// `line_search_batched_first_search` (default false) evaluates the complete initial probe ladder of
+/// each ray in one predicate call. For a deterministic row-independent predicate, the samples do not
+/// change; the call count falls, and the evaluated row count can rise.
 fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
     let mut o = HitAndRunOptions::default();
     for (key, v) in options(
@@ -188,6 +193,7 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
             "ball_walk_ensure_in_box",
             "line_search_iterations",
             "line_search_tolerance",
+            "line_search_batched_first_search",
             "thinning_normalize_dimensions",
             "retain_history",
             "initial_point",
@@ -233,6 +239,9 @@ fn hit(value: Option<&Value>) -> BridgeResult<HitAndRunOptions> {
                     Some(v.as_real()?)
                 }
             }
+            "line_search_batched_first_search" => {
+                o.line_search_batched_first_search = v.as_bool()?
+            }
             "thinning_normalize_dimensions" => o.thinning_normalize_dimensions = v.as_bool()?,
             "retain_history" => o.retain_history = v.as_bool()?,
             "initial_point" => {
@@ -277,7 +286,7 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             evidence(&designopt_core::relax_lloyd_unit(
-                a2(a.required("samples")?)?.view(),
+                v2(a.required("samples")?)?,
                 &lloyd(a.optional("options"))?,
             )?)
         },
@@ -307,7 +316,7 @@ pub(super) fn register(registry: &mut Registry) {
     add_op(
         registry,
         "sample_hit_and_run",
-        "Sample finite box regions with native bounded rays and adaptive shell moves. Preserve actual predicate counts, initialization failure, and optional history. Rows need not be independent or uniform.",
+        "Sample finite box regions with native bounded rays and adaptive shell moves. Preserve actual predicate counts, initialization failure, and optional history. Rows need not be independent or uniform. The option line_search_batched_first_search (default false) sends the complete initial probe ladders of a move in one criterion call: fewer calls, more evaluated rows.",
         const {
             &[
                 req("bounds", ParamKind::Object),

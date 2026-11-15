@@ -76,5 +76,5 @@ pub(super) fn bayesian_state_result(records: &Vec<BayesianOutputSelection>) -> B
         item.set_item("elapsed_seconds", record.elapsed_seconds)?;
         result.append(item)?;
     }
-    Ok(result.to_value())
+    Ok(result.into_value())
 }

@@ -47,7 +47,7 @@ pub(super) fn register(registry: &mut Registry) {
                 const { &[req("queries", ParamKind::RealArray)] },
                 |o, a, _| {
                     o.with::<InterpolationCurve, _>(|s| {
-                        Ok(real(&s.evaluate(a1(a.required("queries")?)?.view())?))
+                        Ok(real(&s.evaluate(v1(a.required("queries")?)?)?))
                     })
                 },
             )]
@@ -130,7 +130,7 @@ pub(super) fn register(registry: &mut Registry) {
             mapping.set_extrapolate(bool_or(a, "extrapolate", true)?);
             Ok(Value::List(
                 mapping
-                    .build_functions(a2(a.required("samples")?)?.view())?
+                    .build_functions(v2(a.required("samples")?)?)?
                     .into_iter()
                     .map(|row| {
                         Value::List(
@@ -180,7 +180,7 @@ pub(super) fn register(registry: &mut Registry) {
                     |o, a, _| {
                         o.with::<Ellipsoid, _>(|s| {
                             let (b, r) = s.classify(
-                                a2(a.required("samples")?)?.view(),
+                                v2(a.required("samples")?)?,
                                 real_or(a, "tolerance", 0.0)?,
                             )?;
                             Ok(Value::List(vec![boolean(&b), real(&r)]))
@@ -252,7 +252,7 @@ pub(super) fn register(registry: &mut Registry) {
             )?;
             Ok(real(&designopt_core::pairwise_distances_with_workers(
                 first.view(),
-                a2(a.required("second")?)?.view(),
+                v2(a.required("second")?)?,
                 &prepared,
                 super::distance::workers(a)?,
             )?))
@@ -277,8 +277,8 @@ pub(super) fn register(registry: &mut Registry) {
                 })?,
             };
             Ok(real(&designopt_core::box_volumes(
-                a2(a.required("lower")?)?.view(),
-                a2(a.required("upper")?)?.view(),
+                v2(a.required("lower")?)?,
+                v2(a.required("upper")?)?,
                 Some(factors.view()),
             )?))
         },

@@ -33,6 +33,7 @@ std::uint64_t real_bits(double input) {
 }
 
 /// Keep None, signed zero, NaN payloads, infinities, and extra record fields through native transport.
+/// Also protect `contains`: a stored None is present, and a missing key gives false instead of an error.
 void transport_keeps_unavailable_and_nonfinite_values() {
     const std::uint64_t payload = UINT64_C(0x7ff8000000000042);
     double nan = 0;
@@ -49,6 +50,10 @@ void transport_keeps_unavailable_and_nonfinite_values() {
     assert(std::isinf(output["infinity"].as_real()));
     assert(output["future_field"].as_text() == std::string("retained\0text", 13));
     assert(output.keys() == input.keys());
+    // A stored None is a present key; a missing key is absent, not an error.
+    assert(output.contains("unavailable"));
+    assert(!output.contains("absent_field"));
+    expect_category<TypeError>([] { (void)Value::list().contains("unavailable"); });
 }
 
 /// Reject Boolean numeric coercion, floating integers, and signed or unsigned range loss.

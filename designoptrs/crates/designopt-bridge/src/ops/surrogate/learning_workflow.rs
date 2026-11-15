@@ -207,7 +207,7 @@ pub(super) fn with_callbacks<M: WorkflowModel, A, R>(
                 invoke_host(
                     trace.expect("installed trace"),
                     &latch,
-                    vec![record.to_value()],
+                    vec![record.into_value()],
                     None,
                 )
             })

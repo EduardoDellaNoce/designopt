@@ -145,8 +145,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             let r = designopt_core::filter_first_order(
-                a1(a.required("signal")?)?.view(),
-                a1(a.required("times")?)?.view(),
+                v1(a.required("signal")?)?,
+                v1(a.required("times")?)?,
                 kind(text_or(a, "kind", "low-pass")?)?,
                 &settings(a.optional("options"))?,
             )?;
@@ -172,8 +172,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(real(&designopt_core::low_pass_filter_first_order(
-                a1(a.required("signal")?)?.view(),
-                a1(a.required("times")?)?.view(),
+                v1(a.required("signal")?)?,
+                v1(a.required("times")?)?,
                 real_or(a, "time_constant", 0.01)?,
             )?))
         },
@@ -192,8 +192,8 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(real(&designopt_core::derivative_with_low_pass_filter(
-                a1(a.required("signal")?)?.view(),
-                a1(a.required("times")?)?.view(),
+                v1(a.required("signal")?)?,
+                v1(a.required("times")?)?,
                 real_or(a, "time_constant", 0.01)?,
                 size_or(a, "startup_polynomial_degree", 3)?,
             )?))
@@ -205,9 +205,9 @@ pub(super) fn register(registry: &mut Registry) {
         "Smooth at least nine finite samples with native Spencer interior and polynomial edges. Preserve the first and last three observations.",
         const { &[req("signal", ParamKind::RealArray)] },
         |a, _| {
-            Ok(real(&designopt_core::spencer_smoothing(
-                a1(a.required("signal")?)?.view(),
-            )?))
+            Ok(real(&designopt_core::spencer_smoothing(v1(
+                a.required("signal")?
+            )?)?))
         },
     );
 }

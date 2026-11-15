@@ -149,7 +149,7 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(real(&designopt_core::finite_differences_coefficients(
-                a1(a.required("offsets")?)?.view(),
+                v1(a.required("offsets")?)?,
                 a.usize("order")?,
             )?))
         },
@@ -168,7 +168,7 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(real(&designopt_core::finite_differences_derivative(
-                a1(a.required("values")?)?.view(),
+                v1(a.required("values")?)?,
                 a.real("step")?,
                 size_or(a, "order", 1)?,
                 size_or(a, "stencil_width", 3)?,
@@ -198,7 +198,7 @@ pub(super) fn register(registry: &mut Registry) {
                 )
             };
             evidence(&designopt_core::differentiate(
-                a2(a.required("samples")?)?.view(),
+                v2(a.required("samples")?)?,
                 &mut model,
                 derivative_order(text_or(a, "order", "jacobian")?)?,
                 &o,
@@ -233,8 +233,8 @@ pub(super) fn register(registry: &mut Registry) {
             };
             evidence(&designopt_core::integrate_ode_runge_kutta(
                 &mut ode,
-                a1(a.required("times")?)?.view(),
-                a1(a.required("initial_state")?)?.view(),
+                v1(a.required("times")?)?,
+                v1(a.required("initial_state")?)?,
                 input.as_ref().map(|v| v.view()),
                 &o,
             )?)

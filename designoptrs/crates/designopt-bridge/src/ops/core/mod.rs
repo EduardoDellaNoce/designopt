@@ -28,7 +28,10 @@ use crate::{
     ObjectCell, Operation, Param, ParamKind, Registry, Value,
 };
 use designopt_core::{DesignBox, DesignEvaluation, DesignOptError};
-use ndarray::{Array, Array1, Array2, ArrayBase, ArrayD, Data, Dimension, IxDyn};
+use ndarray::{
+    Array, Array1, Array2, ArrayBase, ArrayD, ArrayView, ArrayView1, ArrayView2, ArrayViewD, Data,
+    Dimension, ErrorKind, IxDyn, ShapeError,
+};
 
 /// Register implemented core handlers. This function performs no numerical work.
 pub(crate) fn register(registry: &mut Registry) {
@@ -174,6 +177,51 @@ fn a1(value: &Value) -> BridgeResult<Array1<f64>> {
 /// Copy one sample-major real matrix. The native routine validates its numerical domain.
 fn a2(value: &Value) -> BridgeResult<Array2<f64>> {
     array(value)
+}
+
+/// Borrow a typed real array of positive rank D without copying its data.
+///
+/// Input: an argument value. Output: a row-major view of its data, valid while the argument
+/// tree lives (the whole handler call, because `Args` borrows the input tree).
+/// It accepts and rejects the same values as `array`, with the same errors in the same order:
+/// a nonnumeric value fails as `as_real` fails, a numeric scalar has the wrong rank, a shape that
+/// does not fit the data fails as `ArrayD::from_shape_vec` fails, and a typed array of another rank
+/// has the wrong rank. Use it for natives that take views; the copy of `array` then is not needed.
+fn view<D: Dimension>(value: &Value) -> BridgeResult<ArrayView<'_, f64, D>> {
+    let Value::RealArray { shape, data } = value else {
+        // `arr` turns a numeric scalar into a rank-zero array, which never has a positive rank.
+        value.as_real()?;
+        return Err(BridgeError::invalid("real array has the wrong rank"));
+    };
+    let view = ArrayViewD::from_shape(IxDyn(shape), data)
+        .map_err(|error| BridgeError::invalid(error.to_string()))?;
+    // A view accepts surplus data, which `from_shape_vec` rejects; keep that rejection.
+    if view.len() != data.len() {
+        return Err(BridgeError::invalid(
+            ShapeError::from_kind(ErrorKind::IncompatibleShape).to_string(),
+        ));
+    }
+    view.into_dimensionality::<D>()
+        .map_err(|_| BridgeError::invalid("real array has the wrong rank"))
+}
+
+/// Borrow one real vector without copying it. Errors are those of `a1`.
+fn v1(value: &Value) -> BridgeResult<ArrayView1<'_, f64>> {
+    view(value)
+}
+
+/// Borrow one sample-major real matrix without copying it. Errors are those of `a2`.
+fn v2(value: &Value) -> BridgeResult<ArrayView2<'_, f64>> {
+    view(value)
+}
+
+/// Borrow a Boolean array without copying it. Errors are those of `bool_array`.
+fn bool_view(value: &Value) -> BridgeResult<ArrayViewD<'_, bool>> {
+    let (shape, data) = value.as_bool_array()?;
+    let view = ArrayViewD::from_shape(IxDyn(shape), data)
+        .map_err(|error| BridgeError::invalid(error.to_string()))?;
+    // `as_bool_array` checks that the shape product equals the data length, so no surplus remains.
+    Ok(view)
 }
 
 /// Copy a Boolean array without numeric coercion. Shape remains unchanged.

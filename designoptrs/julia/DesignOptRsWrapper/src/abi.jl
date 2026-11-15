@@ -3,7 +3,6 @@
 const _ABI_VERSION = UInt32(0x00010000)
 const _library = Ref{Ptr{Cvoid}}(C_NULL)
 const _library_file = Ref("")
-const _symbols = Dict{Symbol,Ptr{Cvoid}}()
 const _ERROR_DETAILS_KEY = :DesignOptRsWrapper_last_error_details
 const _ABI_SYMBOLS = (
     :dopt_abi_version, :dopt_describe, :dopt_error_kind, :dopt_error_message,
@@ -21,6 +20,10 @@ const _ABI_SYMBOLS = (
     :dopt_object_class, :dopt_call, :dopt_new, :dopt_call_method,
     :dopt_scope_request, :dopt_scope_set_message, :dopt_diagnostics,
 )
+# One address slot per C symbol. `_initialize_library!` fills every slot at run time, so the
+# precompile image keeps only null addresses. `@capi` reads its slot by a literal field name.
+# The compiler resolves that field access, so a C call needs no table lookup.
+const _addresses = NamedTuple{_ABI_SYMBOLS}(ntuple(_ -> Ref{Ptr{Cvoid}}(C_NULL), length(_ABI_SYMBOLS)))
 
 """A C interface failure. Solver termination remains in native result fields."""
 abstract type DesignOptError <: Exception end
@@ -79,10 +82,10 @@ function Base.showerror(io::IO, error::DesignOptError)
     print(io, nameof(typeof(error)), ": ", error.message)
 end
 
-"""Resolve one runtime symbol. Return its address; reject calls before initialization."""
-function _symbol(name::Symbol)::Ptr{Cvoid}
+"""Return the runtime address in one symbol slot; reject calls before initialization."""
+@inline function _address(slot::Base.RefValue{Ptr{Cvoid}})::Ptr{Cvoid}
     _library[] == C_NULL && throw(ABIMisuseError("DesignOptRsWrapper is not initialized"))
-    return _symbols[name]
+    return slot[]
 end
 
 """
@@ -91,11 +94,12 @@ end
 Call one C symbol through its runtime address. Preserve every argument owner during C execution.
 Argument type tuples remain literal for Julia's foreign function interface.
 Array callers also preserve any parent whose pointer they pass.
+The address comes from the slot `_addresses.name`; an unknown name fails when the call runs.
 """
 macro capi(name, return_type, argument_types, arguments...)
     variables = [gensym(:c_argument) for _ in arguments]
     assignments = [:(local $variable = $argument) for (variable, argument) in zip(variables, arguments)]
-    invocation = :(ccall(_symbol($(QuoteNode(name))), $return_type, $argument_types, $(variables...)))
+    invocation = :(ccall(_address(_addresses.$name), $return_type, $argument_types, $(variables...)))
     preserved = isempty(variables) ? invocation : :(GC.@preserve $(variables...) $invocation)
     return esc(quote
         $(assignments...)
@@ -147,16 +151,24 @@ function _find_library()::String
     return path
 end
 
+"""Clear every symbol slot, so no address of an earlier or failed load remains."""
+function _clear_addresses!()
+    for slot in _addresses
+        slot[] = C_NULL
+    end
+    return nothing
+end
+
 """Load and validate all C symbols at runtime. Do not store addresses during precompilation."""
 function _initialize_library!()
-    empty!(_symbols)
+    _clear_addresses!()
     _library[] = C_NULL
     _library_file[] = ""
     path = _find_library()
     handle = Libdl.dlopen(path)
     try
         for name in _ABI_SYMBOLS
-            _symbols[name] = Libdl.dlsym(handle, name)
+            _addresses[name][] = Libdl.dlsym(handle, name)
         end
         _library[] = handle
         version = @capi dopt_abi_version UInt32 ()
@@ -166,7 +178,7 @@ function _initialize_library!()
         _library_file[] = path
     catch
         _library[] = C_NULL
-        empty!(_symbols)
+        _clear_addresses!()
         Libdl.dlclose(handle)
         rethrow()
     end

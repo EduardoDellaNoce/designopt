@@ -594,16 +594,20 @@ public:
         return result;
     }
     /// Return whether a record contains a key. A stored None still counts as present.
+    /// One keyed lookup reads only the matching entry, so no other record entry is copied.
+    /// The native lookup reports a missing key as DOPT_INVALID_INPUT; that status means false.
+    /// A key that is not valid UTF-8 gives the same status, and no record can hold such a key.
     bool contains(std::string_view key) const {
         if (kind() != DOPT_RECORD) {
             throw TypeError("contains requires a record");
         }
-        for (const auto& existing : keys()) {
-            if (existing == key) {
-                return true;
-            }
+        const dopt_value* child = nullptr;
+        const auto status = dopt_value_record_get(native_handle(), key.data(), key.size(), &child);
+        if (status == DOPT_INVALID_INPUT) {
+            return false;
         }
-        return false;
+        detail::check(status);
+        return true;
     }
     /// Read an exact Boolean. Numeric zero and one are not Booleans.
     bool as_bool() const {

@@ -65,7 +65,7 @@ impl crate::ScopeServices for ModelService<'_> {
                 format!("unknown stencil service: {service}"),
             ));
         }
-        let groups = self.model.evaluate(a2(args)?.view())?;
+        let groups = self.model.evaluate(v2(args)?)?;
         Ok(Value::List(groups.iter().map(real).collect()))
     }
 }
@@ -147,7 +147,7 @@ pub(super) fn register(registry: &mut Registry) {
             Ok(Value::Object(ObjectCell::new(
                 "StencilDifferentiationPlan",
                 StencilDifferentiationPlan::new(
-                    a2(a.required("samples")?)?.view(),
+                    v2(a.required("samples")?)?,
                     super::numerics::derivative_order(text_or(a, "order", "jacobian")?)?,
                     &settings(a.optional("options"))?,
                 )?,
@@ -161,7 +161,7 @@ pub(super) fn register(registry: &mut Registry) {
                     const { &[req("values", ParamKind::RealArray)] },
                     |o, a, _| {
                         o.with::<StencilDifferentiationPlan, _>(|s| {
-                            evidence(&s.from_function_values(a2(a.required("values")?)?.view())?)
+                            evidence(&s.from_function_values(v2(a.required("values")?)?)?)
                         })
                     },
                 ),
@@ -242,7 +242,7 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, c| {
             let plan = StencilDifferentiationPlan::new(
-                a2(a.required("samples")?)?.view(),
+                v2(a.required("samples")?)?,
                 super::numerics::derivative_order(text_or(a, "order", "jacobian")?)?,
                 &settings(a.optional("options"))?,
             )?;
@@ -263,7 +263,7 @@ pub(super) fn register(registry: &mut Registry) {
         |a, _| {
             evidence(
                 &designopt_core::finite_differences_coefficients_with_diagnostics(
-                    a1(a.required("offsets")?)?.view(),
+                    v1(a.required("offsets")?)?,
                     a.usize("order")?,
                     real_or(a, "threshold", 1e-12)?,
                 )?,
@@ -303,7 +303,7 @@ pub(super) fn register(registry: &mut Registry) {
                 }
             };
             evidence(&designopt_core::signal_derivative(
-                a1(a.required("values")?)?.view(),
+                v1(a.required("values")?)?,
                 &spacing,
                 size_or(a, "order", 1)?,
                 size_or(a, "stencil_width", 3)?,
@@ -324,10 +324,10 @@ pub(super) fn register(registry: &mut Registry) {
         },
         |a, _| {
             Ok(real(&designopt_core::gradient_from_function_values(
-                a2(a.required("values")?)?.view(),
+                v2(a.required("values")?)?,
                 a.boolean("is_base_point_included")?,
-                a1(a.required("active_coefficients")?)?.view(),
-                a2(a.required("step_sizes")?)?.view(),
+                v1(a.required("active_coefficients")?)?,
+                v2(a.required("step_sizes")?)?,
             )?))
         },
     );

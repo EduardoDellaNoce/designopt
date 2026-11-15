@@ -130,8 +130,8 @@ pub(super) fn register(registry: &mut Registry) {
                         let workers = workers(a)?;
                         o.with::<PreparedDistanceMetric, _>(|s| {
                             Ok(real(&designopt_core::pairwise_distances_with_workers(
-                                a2(a.required("first")?)?.view(),
-                                a2(a.required("second")?)?.view(),
+                                v2(a.required("first")?)?,
+                                v2(a.required("second")?)?,
                                 s,
                                 workers,
                             )?))
@@ -150,8 +150,8 @@ pub(super) fn register(registry: &mut Registry) {
                     |o, a, _| {
                         o.with::<PreparedDistanceMetric, _>(|s| {
                             Ok(Value::Real(s.distance(
-                                a1(a.required("first")?)?.view(),
-                                a1(a.required("second")?)?.view(),
+                                v1(a.required("first")?)?,
+                                v1(a.required("second")?)?,
                             )?))
                         })
                     },
@@ -191,7 +191,7 @@ pub(super) fn register(registry: &mut Registry) {
             Ok(Value::Object(ObjectCell::new(
                 "PreparedDistanceMetric",
                 PreparedDistanceMetric::from_population(
-                    a2(a.required("samples")?)?.view(),
+                    v2(a.required("samples")?)?,
                     statistical(text_or(a, "metric", "mahalanobis")?)?,
                 )?,
             )))
