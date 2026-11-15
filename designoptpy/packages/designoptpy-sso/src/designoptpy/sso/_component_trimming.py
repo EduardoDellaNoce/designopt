@@ -52,7 +52,9 @@ class ComponentTrimResult(ImmutableArrayRecord):
     A custom pass chooser receives one such record per pass. For a region with exact proposal
     masks, its ``regions`` and ``component_measure`` then describe a temporary copy with the
     cuts of that pass. The search does not keep the copy, and it does not count toward the
-    redundancy cadence.
+    redundancy cadence. The ``diagnostics`` of such a record measure their cuts on first read,
+    so they can hold measuring functions until the chooser reads them. The returned record of
+    :func:`trim_components` holds measured values.
 
     Attributes
     ----------
@@ -138,9 +140,11 @@ class CutDiagnostics(ImmutableArrayRecord):
     Component trimming ranks a proposal with exact masks without building its region.
     Its measures then come from a function that builds and measures the region on first
     use. This is lazy evaluation: the default rankings read only counts, so they never pay
-    for the region. Retained cut histories hold measured values. For a selected cut with an
-    exact mask, these values come from a temporary copy with the accepted cuts of the pass.
-    NaN marks a measure whose temporary copy is unavailable.
+    for the region. A retained cut history is lazy in the same way during the search.
+    :func:`trim_components` reads the history of the selected pass before it returns, so a
+    returned history holds measured values, and discarded passes are never measured. For a
+    selected cut with an exact mask, these values come from a temporary copy with the
+    accepted cuts of the pass. NaN marks a measure whose temporary copy is unavailable.
 
     Attributes
     ----------
@@ -403,7 +407,8 @@ class ComponentTrimmingControls:
     retain_diagnostics : bool, default=True
         Whether the trimmer retains the selected cut history. Memory grows with the number
         of selected cuts. Final populations and work counters are available when history is
-        omitted.
+        omitted. The built-in trimmer measures only the history of the selected pass, once,
+        before it returns.
 
     Raises
     ------
@@ -1428,6 +1433,8 @@ def _measure_on_demand(
     proposed: CandidateRegion | _TrialRegion,
     component: int,
     regions: Sequence[CandidateRegion | _TrialRegion],
+    *,
+    nan_when_unavailable: bool = False,
 ) -> Callable[[], tuple[float, float]]:
     """Return a function that builds the region of a proposal and measures it.
 
@@ -1442,6 +1449,12 @@ def _measure_on_demand(
         Zero-based index of the proposal component.
     regions : Sequence[CandidateRegion | _TrialRegion]
         Component regions before the proposal, or the builders of their temporary copies.
+        The caller must not change the sequence after the call, because the function reads
+        it later.
+    nan_when_unavailable : bool, default=False
+        Return ``(nan, nan)`` instead of an error when a trial geometry or a measure is
+        unavailable. A retained cut history uses this: an unavailable temporary copy cannot
+        change the search, so its record states the measures as unavailable.
 
     Returns
     -------
@@ -1457,13 +1470,16 @@ def _measure_on_demand(
         Returns
         -------
         tuple[float, float]
-            Finite nonnegative component measure and unchecked full-region product.
+            Finite nonnegative component measure and unchecked full-region product, or
+            ``(nan, nan)`` for unavailable geometry when ``nan_when_unavailable`` is true.
             The function builds the trial geometry lazily.
 
         Raises
         ------
         TrimmingGeometryUnavailableError
-            If reconstruction returns None.
+            If reconstruction returns None and ``nan_when_unavailable`` is false.
+        GeometryUnavailableError
+            If a region has no measure and ``nan_when_unavailable`` is false.
         """
         built = [
             item() if isinstance(item, _TrialRegion) else item
@@ -1471,10 +1487,17 @@ def _measure_on_demand(
                 proposed if index == component else other for index, other in enumerate(regions)
             )
         ]
-        if any(item is None for item in built):
-            raise TrimmingGeometryUnavailableError("trial geometry of a proposal is unavailable")
-        product_regions = cast(list[CandidateRegion], built)
-        return _product_measures(component, product_regions[component], product_regions)
+        try:
+            if any(item is None for item in built):
+                raise TrimmingGeometryUnavailableError(
+                    "trial geometry of a proposal is unavailable"
+                )
+            product_regions = cast(list[CandidateRegion], built)
+            return _product_measures(component, product_regions[component], product_regions)
+        except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
+            if nan_when_unavailable:
+                return float("nan"), float("nan")
+            raise
 
     return measures
 
@@ -1646,8 +1669,12 @@ def _component_trim_pass(
     **Measures.** A cut's region measures are computed only when a ranking reads them (see
     :class:`CutDiagnostics`). The default rankings use only counts, so mask ranking builds no
     region. A ranking that reads a measure builds the trial copy of that proposal, with the
-    accepted cuts of the pass. A retained diagnostic measures its cut in the same way. The
-    copies are temporary, so they do not advance the redundancy count of the kept region.
+    accepted cuts of the pass. A retained diagnostic measures its cut in the same way, on its
+    first read. :func:`trim_components` reads only the history of the selected pass, so a
+    discarded pass builds no copy for its history. The copies are temporary, so they do not
+    advance the redundancy count of the kept region. The measured values do not depend on the
+    time of the read: a copy is built from regions that do not change during the search, and
+    a Monte Carlo measure uses a fixed seed.
 
     **Trial copies.** Planar trial copies skip the detailed redundancy check, which removes
     most linear programs from the search. They can keep cuts that the detailed check would
@@ -1925,18 +1952,20 @@ def _component_trim_pass(
             work.apply_seconds += perf_counter() - start
             work.diagnostics_generated += 1
             if work.retain_diagnostics:
-                # A retained history holds measured values, not functions. An unavailable
-                # temporary copy or measure cannot change the search, so its measures are NaN.
-                try:
-                    retained_measures = _measure_on_demand(
-                        measuring, proposal_component, measured
-                    )()
-                except (TrimmingGeometryUnavailableError, GeometryUnavailableError):
-                    retained_measures = (float("nan"), float("nan"))
+                # The record measures its cut on first read. trim_components reads the history
+                # of the selected pass before it returns, so only that pass pays for the
+                # measures. The regions before this cut are copied, because `measured` changes
+                # below. An unavailable temporary copy or measure cannot change the search, so
+                # its measures are NaN.
                 retained = _cut_diagnostic(
                     proposal_component,
                     proposal_cut,
-                    retained_measures,
+                    _measure_on_demand(
+                        measuring,
+                        proposal_component,
+                        tuple(measured),
+                        nan_when_unavailable=True,
+                    ),
                     _cut_counts(
                         proposal_inside[:, None],
                         combined_inside,
@@ -1948,7 +1977,6 @@ def _component_trim_pass(
                     combined_inside & viable,
                     points,
                 )
-                _ = retained.viable_volume
                 selected_diagnostics.append(retained)
             measured[proposal_component] = measuring
             if record_replay and replay is not None:
@@ -2327,6 +2355,11 @@ def trim_components(
         if uncovered.size == 0:
             break
         anchor = int(anchors[uncovered[0]])
+    # A retained cut record measures its cut on first read (see _component_trim_pass). Only the
+    # history of the selected pass is returned, so only its cuts are measured. The returned
+    # records then hold values, not functions, so the result can be pickled.
+    for diagnostic in best_diagnostics:
+        _ = diagnostic.component_measure, diagnostic.viable_volume
     if best_outcome is not None:
         start = perf_counter()
         best_regions = _apply_accepted_cuts(

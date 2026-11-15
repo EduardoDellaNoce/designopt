@@ -714,6 +714,49 @@ def test_component_trim_result_survives_pickle_round_trip() -> None:
     assert restored.residual_exclusions == 2
 
 
+def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> None:
+    """The returned cut history holds finite measures and survives a pickle round trip.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components trim 40 seeded rows in FULL mode, so the search runs several
+    passes. A retained cut record measures its cut on first read during the search. The
+    search must read the history of the selected pass before it returns, so every returned
+    record holds values and a pickle round trip keeps them.
+
+    Regression: A returned cut record that still holds a measuring function, which a pickle
+    round trip cannot store.
+    """
+    rng = np.random.default_rng(4)
+    samples = rng.uniform(0.0, 1.0, (40, 2))
+    viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    result = trim_components(samples, viable, order, regions, layout, passes=TrimmingPasses.FULL)
+    assert result.passes_completed is not None and result.passes_completed > 2
+    assert result.diagnostics
+    for diagnostic in result.diagnostics:
+        assert not callable(diagnostic.measures)
+        assert not callable(diagnostic.viable_volume_source)
+        assert np.all(np.isfinite(diagnostic.measures))
+    restored = pickle.loads(pickle.dumps(result))
+    assert [item.measures for item in restored.diagnostics] == [
+        item.measures for item in result.diagnostics
+    ]
+    assert [item.viable_volume for item in restored.diagnostics] == [
+        item.viable_volume for item in result.diagnostics
+    ]
+
+
 def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:
     """Apply injected cut and component ranking, then inspect the chosen component geometry.
 

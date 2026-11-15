@@ -239,3 +239,11 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `trim_components` with `retain_diagnostics=True` measures only the cut history of the selected pass.
+  Before, every selected cut of every pass built its temporary region and measured it at once, and the
+  history of a discarded pass was then dropped. Now a retained record measures its cut on first read,
+  and the search reads the selected history before it returns. The returned history holds the same values.
+  A custom pass chooser receives pass records whose diagnostics measure on first read.
+  An invalid measure of a custom region in a discarded pass no longer raises `ValueError`.
+  A planar trim of two 2-D components with 400 rows and four passes took 0.5 s instead of 2.7 s.
