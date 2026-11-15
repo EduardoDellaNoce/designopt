@@ -415,6 +415,31 @@ def _inside_labels(region: RegionQuery, samples: ArrayLike) -> BoolArray:
     return region.classify(samples).is_inside
 
 
+def _labels_are_row_independent(region: RegionQuery) -> bool:
+    """Return whether the label of each row of ``region`` is independent of the other rows.
+
+    Parameters
+    ----------
+    region : RegionQuery
+        Region whose label queries a caller wants to group.
+
+    Returns
+    -------
+    bool
+        True for the exact built-in box, hull, corner, and planar classes. Their labels are
+        comparisons and deficits of one row, summed in a fixed coordinate order, so a row gets
+        the same label in any call. False for every other region, also a subclass, because the
+        region protocol does not promise it. A caller may then group rows into one call only
+        when the result cannot depend on the grouping.
+    """
+    from .bounding_box import BoundingBoxRegion
+    from .convex_hull import ConvexHullRegion
+    from .corner import CornerRemovalRegion
+    from .planar import PlanarRegion
+
+    return type(region) in (BoundingBoxRegion, ConvexHullRegion, CornerRemovalRegion, PlanarRegion)
+
+
 def _with_geometric_labels[R: (PlanarRegion, CornerRemovalRegion)](
     region: R,
     evidence: FloatArray,

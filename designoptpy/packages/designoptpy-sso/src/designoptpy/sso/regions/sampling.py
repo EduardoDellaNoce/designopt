@@ -32,7 +32,13 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
 from designoptpy.core.validation import validate_integer
 
-from .base import CandidateRegion, SamplingMethod, _inside_labels, _strict_logical
+from .base import (
+    CandidateRegion,
+    SamplingMethod,
+    _inside_labels,
+    _labels_are_row_independent,
+    _strict_logical,
+)
 from .layout import ComponentLayout
 
 
@@ -1239,6 +1245,12 @@ def _region_chord(
     between the endpoint and the inside seed. It keeps the inside half after each membership
     query. For a nonconvex region, this search does not enumerate every disconnected interval
     on the line. Each sampled proposal is checked again.
+
+    A built-in region labels each row independently of the other rows of a call (see
+    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`). For such a region the
+    search queries both endpoints in one call and then bisects both sides in lockstep, with one
+    call per bisection round. Each side receives the same midpoints and labels as alone, so
+    the limits are the same. Every other region receives one row per call, side after side.
     """
     if not np.any(direction) or np.any(~np.isfinite(direction)):
         raise ValueError("direction must be finite and nonzero")
@@ -1279,7 +1291,20 @@ def _region_chord(
                 outside_t = midpoint
         return inside_t
 
-    return inside_limit(chord_lower), inside_limit(chord_upper)
+    if not _labels_are_row_independent(region):
+        return inside_limit(chord_lower), inside_limit(chord_upper)
+    limit_pair = np.array([chord_lower, chord_upper])
+    endpoint_inside = _inside_labels(region, current + limit_pair[:, None] * direction)
+    inside_pair = np.where(endpoint_inside, limit_pair, 0.0)
+    outside_pair = limit_pair.copy()
+    # Sides whose endpoint is outside; they bisect between the seed and the endpoint.
+    sides = np.flatnonzero(~endpoint_inside)
+    for _ in range(refinement_steps if sides.size else 0):
+        midpoints = inside_pair[sides] / 2.0 + outside_pair[sides] / 2.0
+        inside = _inside_labels(region, current + midpoints[:, None] * direction)
+        inside_pair[sides[inside]] = midpoints[inside]
+        outside_pair[sides[~inside]] = midpoints[~inside]
+    return float(inside_pair[0]), float(inside_pair[1])
 
 
 def _selection_distance_config(
