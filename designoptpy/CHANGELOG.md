@@ -145,3 +145,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - The seed search `run`, the product-family study, its `hull_constraint` functions, and its step 7 product models load the catalogue facets once.
   Before, each one-row evaluation and constraint call checked the catalogue files. A catalogue file that changes during one of these runs
   is no longer detected, and a missing catalogue raises when `hull_constraint` runs instead of at the first constraint call.
+- The product-family study shares the commonality searches of steps 3 and 5: one memoizing finder per component (`memoized_common_design`)
+  answers each subset of regions once. Before, step 5 searched again every subset that step 3 had searched. Covers, witnesses, stop reasons,
+  and the workflow counters do not change; the reported time of step 5 now counts only its new searches. In a small run, step 5 took 0.02 s instead of 5.6 s.
+  `component_family_search` and `commonality_heuristic` take an optional `finders` mapping.
+- Add `UavFamilyOptions.share_metaheuristic_answers` (default `False`): the genetic runs of one component in step 6 share one memoizing
+  commonality finder. Assignments and costs do not change. Tradeoff: the run times of the later runs no longer describe independent runs.
+  With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.

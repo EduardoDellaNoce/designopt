@@ -103,12 +103,15 @@ from designoptpy.sso.family import (
     AssignmentVectorization,
     CliqueGroupingResult,
     CommonalityValidationResult,
+    CommonDesignFinder,
     CommonDesignOptions,
+    CommonDesignResult,
     ExhaustiveFamilyResult,
     FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
     SubproblemResult,
     clique_compatible_groups,
+    find_common_design,
     optimize_box_product_family_exhaustive,
     optimize_component_product_family_exhaustive,
     optimize_component_product_family_metaheuristic,
@@ -293,6 +296,12 @@ class UavFamilyOptions:
         Genetic algorithm population size.
     metaheuristic_generations : int, default=20
         Largest number of genetic algorithm generations.
+    share_metaheuristic_answers : bool, default=False
+        Let the genetic algorithm runs of one component (step 6) share the answers of their
+        commonality searches. The search is deterministic, so the assignments, designs, and
+        costs do not change. The run times of the later runs then no longer describe
+        independent runs, which the run-time summary of step 6 reports; this is why the
+        default is off.
     workers : int, default=1
         Worker processes of step 2. ``1`` grows the solution spaces of the products one after
         another in this process. A larger value grows them in a process pool, at most one
@@ -340,6 +349,7 @@ class UavFamilyOptions:
     number_metaheuristic_runs: int = 5
     metaheuristic_population_size: int = 5
     metaheuristic_generations: int = 20
+    share_metaheuristic_answers: bool = False
     workers: int = 1
 
     def __post_init__(self) -> None:
@@ -1408,6 +1418,57 @@ def box_family_search(
     return FamilySearch("box", tuple(families))
 
 
+def memoized_common_design(options: CommonDesignOptions) -> CommonDesignFinder:
+    """Return a common-design finder that searches each subset of regions only once.
+
+    Parameters
+    ----------
+    options : CommonDesignOptions
+        Settings of :func:`~designoptpy.sso.family.find_common_design`, including the hull
+        constraint and its feasibility tolerance.
+
+    Returns
+    -------
+    CommonDesignFinder
+        ``finder(regions)`` returns ``find_common_design(regions, options)``. A repeated call
+        with the same region objects in the same order returns the stored result.
+
+    Notes
+    -----
+    Every family workflow starts with an empty memo, so steps 3 and 5 search the same subsets
+    of the same regions again, and so do the genetic runs of step 6. The search is
+    deterministic: a fixed start, one SLSQP solve, and one linear program after a miss. A
+    stored result therefore equals a new search; this reuse is memoization. The key is the
+    identity of the region objects in member order. The store keeps the regions, so no
+    identity can be reused while the store lives. A stored search miss stays a search miss
+    and prunes nothing. The workflow still checks each witness (exact bounds, membership,
+    score); the hull residual is checked inside ``find_common_design``. The workflow counts
+    each finder call and adds the evaluations of the returned result, so its counters keep
+    their values. Only the elapsed times fall.
+    """
+    answers: dict[tuple[int, ...], tuple[tuple[RegionQuery, ...], CommonDesignResult]] = {}
+
+    def finder(regions: Sequence[RegionQuery]) -> CommonDesignResult:
+        """Return the stored or new common-design result of these regions.
+
+        Parameters
+        ----------
+        regions : sequence of RegionQuery
+            Regions of one subset of products, in member order.
+
+        Returns
+        -------
+        CommonDesignResult
+            Result of :func:`~designoptpy.sso.family.find_common_design` with ``options``.
+        """
+        key = tuple(id(region) for region in regions)
+        if key not in answers:
+            answers[key] = (tuple(regions), find_common_design(regions, options))
+        return answers[key][1]
+
+    return finder
+
+
 def common_design_options(
     problem: UavProblem,
     name: ComponentName,
@@ -1456,6 +1517,7 @@ def component_family_search(
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     names: Sequence[ComponentName],
     settings: UavFamilyOptions,
+    finders: Mapping[ComponentName, CommonDesignFinder] | None = None,
 ) -> tuple[ComponentFamily, ...]:
     """Search the family assignments of component types inside component regions (step 3).
 
@@ -1481,6 +1543,10 @@ def component_family_search(
         Component type of each tuple.
     settings : UavFamilyOptions
         Study settings.
+    finders : mapping of ComponentName to CommonDesignFinder, optional
+        Commonality finder of each component type, for example the memoizing finders of
+        :func:`memoized_common_design` that step 5 reuses. ``None`` passes the options record
+        of :func:`common_design_options`, so the validation searches on its own.
 
     Returns
     -------
@@ -1503,7 +1569,9 @@ def component_family_search(
         started = time.perf_counter()
         validation = validate_component_commonality(
             regions,
-            common_design=common_design_options(problem, name, settings, with_constraint=True),
+            common_design=common_design_options(problem, name, settings, with_constraint=True)
+            if finders is None
+            else finders[name],
         )
         assignments: tuple[AssignmentScheme, ...] = ()
         bounds: list[tuple[FloatArray, FloatArray]] = []
@@ -2153,6 +2221,7 @@ def commonality_heuristic(
     problem: UavProblem,
     regions_by_component: Sequence[tuple[RegionQuery, ...]],
     settings: UavFamilyOptions,
+    finders: Mapping[ComponentName, CommonDesignFinder] | None = None,
 ) -> tuple[CliqueGroupingResult, ...]:
     """Estimate the fewest designs of each component with the clique heuristic (step 5).
 
@@ -2164,6 +2233,11 @@ def commonality_heuristic(
         Component region of each product, one tuple per component type.
     settings : UavFamilyOptions
         Study settings of the commonality checks.
+    finders : mapping of ComponentName to CommonDesignFinder, optional
+        Commonality finder of each component type. :func:`run` passes the memoizing finders
+        of step 3, so step 5 reads the answers of step 3 and searches only the subsets that
+        step 3 did not search; its run time then counts only those searches. ``None`` passes
+        the options record of :func:`common_design_options`, a standalone search.
 
     Returns
     -------
@@ -2181,7 +2255,9 @@ def commonality_heuristic(
     return tuple(
         clique_compatible_groups(
             regions,
-            common_design=common_design_options(problem, name, settings, with_constraint=True),
+            common_design=common_design_options(problem, name, settings, with_constraint=True)
+            if finders is None
+            else finders[name],
         )
         for name, regions in zip(COMPONENT_NAMES, regions_by_component, strict=True)
     )
@@ -2539,7 +2615,10 @@ def metaheuristic_study(
     how reproducible the random search is; they prove no global optimum. The family check of
     these runs uses the tolerance ``constraint_tolerance``, while step 3 uses the library
     default ``1e-6``, so the two searches can judge a pattern differently. Both pass the same
-    hull rows to the linear-program test.
+    hull rows to the linear-program test. With ``share_metaheuristic_answers``, the runs of one
+    component share one memoizing finder (:func:`memoized_common_design`), so a later run does
+    not repeat a commonality search of an earlier run; its run time then counts only its new
+    searches.
     """
     studies: list[ComponentMetaheuristic] = []
     genetic = AssignmentGeneticOptions(
@@ -2551,6 +2630,18 @@ def metaheuristic_study(
     ):
         runs: list[MetaheuristicFamilyResult] = []
         elapsed = np.zeros(settings.number_metaheuristic_runs)
+        common_design: CommonDesignOptions | CommonDesignFinder = common_design_options(
+            problem, name, settings, with_constraint=False
+        )
+        if settings.share_metaheuristic_answers:
+            # The family run adds the hull constraint and its tolerance to an options record,
+            # but a finder must carry them itself.
+            common_design = memoized_common_design(
+                replace(
+                    common_design_options(problem, name, settings, with_constraint=True),
+                    feasibility_tolerance=settings.constraint_tolerance,
+                )
+            )
         for index in range(settings.number_metaheuristic_runs):
             print(
                 f"Metaheuristic: component {name}, run {index + 1} of "
@@ -2573,9 +2664,7 @@ def metaheuristic_study(
                     constraint_function=hull_constraint(
                         name, data_folder=settings.feasibility_data_folder
                     ),
-                    common_design=common_design_options(
-                        problem, name, settings, with_constraint=False
-                    ),
+                    common_design=common_design,
                     rng=rng,
                     feasibility_tolerance=settings.constraint_tolerance,
                 )
@@ -3545,11 +3634,19 @@ def run(
             for index in range(len(COMPONENT_NAMES))
         ]
 
-        # Step 3: family design in the box and in the component spaces.
+        # Step 3: family design in the box and in the component spaces. One memoizing finder
+        # per component serves the commonality searches of steps 3 and 5.
         step_started = time.perf_counter()
+        finders = {
+            name: memoized_common_design(
+                common_design_options(problem, name, settings, with_constraint=True)
+            )
+            for name in COMPONENT_NAMES
+        }
         box_family = box_family_search(problem, spaces, settings)
         component_family = FamilySearch(
-            "component", component_family_search(problem, regions, COMPONENT_NAMES, settings)
+            "component",
+            component_family_search(problem, regions, COMPONENT_NAMES, settings, finders),
         )
         steps["family"] = time.perf_counter() - step_started
         print(f"Step 3: searched the families in {steps['family']:.1f} s.", flush=True)
@@ -3567,7 +3664,7 @@ def run(
         heuristic: tuple[CliqueGroupingResult, ...] | None = None
         if settings.run_commonality_heuristic:
             step_started = time.perf_counter()
-            heuristic = commonality_heuristic(problem, regions, settings)
+            heuristic = commonality_heuristic(problem, regions, settings, finders)
             steps["commonality_heuristic"] = time.perf_counter() - step_started
             print(
                 f"Step 5: estimated the fewest designs in {steps['commonality_heuristic']:.1f} s.",

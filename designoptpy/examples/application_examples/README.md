@@ -261,6 +261,12 @@ Cost searches:
   Tradeoff: the refined design lies inside the boundary by about its back-offs, so it can cost slightly more than a design on the boundary.
   The box searches use no back-off.
 - The commonality checks use a local SLSQP score search with `commonality_max_iterations` iterations; SLSQP has no evaluation limit.
+- The commonality search is deterministic, so steps 3 and 5 share one memoizing finder per component (`memoized_common_design`).
+  Step 5 then searches only the subsets that step 3 did not search; its covers, witnesses, and counters do not change, but its time counts only those searches.
+  In a small run, step 5 took 0.02 s instead of 5.6 s.
+- `share_metaheuristic_answers=True` (default off) lets the genetic runs of one component in step 6 share such a finder.
+  Their assignments and costs do not change, but the run times of the later runs then no longer describe independent runs.
+  With three runs per component in a small run, step 6 made 94 commonality searches instead of 245.
 - `family_max_evaluations=None` (default) and `individual_max_evaluations=100000` bound the pattern searches; `None` leaves the mesh and iteration limits of pattern search as the only bound.
 - Every search is local and bounded, so the enumeration of the assignments does not prove a global optimum.
 

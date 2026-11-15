@@ -22,7 +22,9 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
-from designoptpy.sso.family import AssignmentScheme
+from designoptpy.core.geometry import Box
+from designoptpy.sso.family import AssignmentScheme, CommonDesignOptions, find_common_design
+from designoptpy.sso.regions import BoundingBoxRegion
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
     component_physical_feasibility,
@@ -35,6 +37,7 @@ from examples.application_examples.uav_product_family import (
     component_hull_rows,
     grow_solution_spaces,
     hybrid_family_optimizer,
+    memoized_common_design,
     run,
 )
 from examples.application_examples.uav_product_family_figures import draw_family_figures
@@ -292,6 +295,38 @@ def test_tiny_study_gives_valid_independent_designs_no_dearer_than_the_seeds(
                 (search.total - summary.individual_total) / summary.individual_total * 100.0,
                 rtol=1e-12,
             )
+
+
+def test_memoized_common_design_returns_the_result_of_a_new_search() -> None:
+    """A memoizing commonality finder returns the result of a new search, also when repeated.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    ``find_common_design`` is deterministic, so a stored answer must equal a new search of the
+    same regions. The intervals [0.6, 1] and [0.7, 1] share [0.7, 1], so their subset has a
+    witness. The interval [0, 0.2] shares no point with [0.6, 1], so that subset has none. The
+    finder must keep both answers apart and return each one again unchanged.
+
+    Regression: a memoizing finder that returns the answer of another subset or changes one.
+    """
+    domain = Box([0.0], [1.0])
+    low, high, higher = (
+        BoundingBoxRegion(domain, Box(lower, upper))
+        for lower, upper in (([0.0], [0.2]), ([0.6], [1.0]), ([0.7], [1.0]))
+    )
+    options = CommonDesignOptions()
+    finder = memoized_common_design(options)
+    for regions in ((high, higher), (low, high), (high, higher), (low, high)):
+        assert finder(regions) == find_common_design(regions, options)
+    assert finder((high, higher)).feasible
+    assert not finder((low, high)).feasible
 
 
 def test_solution_spaces_do_not_depend_on_the_worker_count(tiny_study: UavFamilyResult) -> None:
