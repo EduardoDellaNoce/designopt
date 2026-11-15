@@ -31,6 +31,9 @@ See the [workspace documentation](../../README.md) for development and release p
 - A supplied function that another function invokes is a callback.
   An adapter changes the calling or result convention of a callback to match an interface.
 - Unavailable or unprocessed information is `None`. Numeric zero is a processed value.
+- Importing `designoptpy.core`, its geometry, or its region search loads no SciPy module.
+  A function that needs SciPy, such as a hull, a distance, or the default interpolator, imports it on its first call.
+  SciPy is a required dependency, so this changes only when its import cost is paid.
 
 ## Requirements, deficits, and scores
 
@@ -361,6 +364,8 @@ Linear-programming (LP) membership also supports segments, planes, and single-po
 It tests whether nonnegative weights that sum to one can express each query as a convex combination.
 LP membership scores are `-1` for feasible, `1` for infeasible, and `NaN` for another solver status.
 A false membership label with `NaN` is inconclusive. It does not prove that the query is outside the hull.
+With `hull_vertices_only=True`, each program uses only the hull vertices of full-dimensional generators, which describe the same convex set with fewer columns.
+This option is off by default: it is faster, but a query within the solver tolerance of the boundary can change its label or its inconclusive status.
 
 ### Distances, boundary searches, and growth
 
@@ -700,6 +705,11 @@ A context manager controls setup and cleanup for a Python `with` block.
 - An active instance cannot be entered again. After exit, the instance can be reused.
 
 ### Plotting helpers
+
+Importing `designoptpy.core.plotting` loads none of its submodules.
+Each public name loads its defining submodule on first access; this is a lazy import.
+Color conversion and level-set extraction therefore do not import the Matplotlib figure, animation, and three-dimensional axes modules.
+A color name, a resampled color map, and every figure function load Matplotlib or SciPy when they first need it.
 
 `designoptpy.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
 Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level.

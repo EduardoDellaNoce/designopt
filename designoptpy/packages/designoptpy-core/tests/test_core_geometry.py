@@ -565,6 +565,41 @@ def test_lp_membership_supports_lower_dimensional_convex_sets(
         convex_hull(generators)
 
 
+def test_lp_membership_with_hull_vertices_only_keeps_clear_labels() -> None:
+    """Check that the hull-vertex generators classify clear queries as all generators do.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The unit square is the convex hull of its four corners. The interior generators add no new
+    convex combination, so the queries at least 0.25 from the boundary keep their labels and
+    scores. A segment does not span the plane, so it has no full-dimensional hull to reduce.
+
+    Regression: The hull-vertex option must solve for the same convex set, and the polytope
+    method must accept it.
+    """
+    corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    generators = np.array([[0.5, 0.5], *corners, [0.25, 0.75], [0.6, 0.3]])
+    queries = np.array([[0.5, 0.5], [0.25, 0.25], [1.5, 0.5], [0.5, -0.25]])
+    expected = ([True, True, False, False], [-1.0, -1.0, 1.0, 1.0])
+    for result in (
+        is_in_convex_hull_linear_programming(generators, queries, hull_vertices_only=True),
+        convex_hull(generators).classify_linear_programming(queries, hull_vertices_only=True),
+    ):
+        assert_array_equal(result[0], expected[0])
+        assert_array_equal(result[1], expected[1])
+    with pytest.raises(ValueError, match="ambient dimension"):
+        is_in_convex_hull_linear_programming(
+            [[0.0, 0.0], [1.0, 0.0]], [[0.5, 0.0]], hull_vertices_only=True
+        )
+
+
 def test_facet_offsets_keep_every_hull_point_inside() -> None:
     """Check facet offsets keep every hull point inside.
 

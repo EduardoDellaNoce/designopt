@@ -91,3 +91,25 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   The free indices depend only on these fields, so the mapping computes them once at construction instead of twice per batch.
   `free_indices` still returns a new array. For a one-row batch, `expand` takes 8 us instead of 67 us.
   Results do not change. Create a new mapping to change the fixed variables.
+
+- `designoptpy.core.plotting` resolves its public names on first access. Before, importing the package or any of its
+  submodules, such as `designoptpy.core.plotting.colors`, imported the Matplotlib figure, axes, animation, and
+  three-dimensional axes modules, and `colors` imported SciPy interpolation. Now each name loads only its defining submodule,
+  and `colors` loads Matplotlib for a color name and SciPy for a resampled color map. The headless X-Ray engine
+  (`import designoptpy.sso.xray`) imports no Matplotlib, and its import falls from about 1.7 s to 1.1 s on the development
+  machine (`python -X importtime`). Tradeoff: an import error of Matplotlib or SciPy now appears at the first use of a name
+  that needs it, not at import. Names and results do not change.
+- `designoptpy.core`, `designoptpy.core.geometry`, and `designoptpy.core.regions` import SciPy inside the functions that use it:
+  `convex_hull` imports Qhull, `is_in_convex_hull_linear_programming` imports `linprog`, the distance functions import
+  `cdist`, and the default interpolator of `designoptpy.core.mapping` imports `PchipInterpolator`. Before, `import designoptpy.core`
+  and `from designoptpy.core.geometry import Box` loaded `scipy.interpolate`, `scipy.optimize`, and `scipy.spatial`.
+  Now they load no SciPy module, and the import falls from about 0.87 s to 0.20 s on the development machine
+  (`python -X importtime`). Tradeoff: an import error of SciPy now appears at the first call of a function that needs it.
+  Results do not change.
+- New option `hull_vertices_only` (default `False`) of `is_in_convex_hull_linear_programming` and
+  `ConvexPolytope.classify_linear_programming`. With it, each feasibility program uses only the vertices of the convex hull
+  of the generators instead of every generator. The vertices describe the same convex set with fewer columns: 200 queries
+  against 2000 generators in five dimensions take about 0.57 s instead of 2.0 s on the development machine. Tradeoff: the
+  solver works on another program, so a query within the feasibility tolerance of the boundary can change its label, and an
+  inconclusive status (NaN score) can appear or disappear. The free function then needs generators that span their ambient
+  dimension, and it raises the `ValueError` of `convex_hull` otherwise. The default keeps every generator and its results.

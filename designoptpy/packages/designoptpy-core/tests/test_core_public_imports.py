@@ -140,3 +140,57 @@ def test_geometry_and_regions_behave_consistently_in_either_import_order(
         "assert inside[0] <= 0.4 <= outside[0]; "
         "assert outside[0] - inside[0] <= 1e-8"
     )
+
+
+def test_color_and_level_set_names_import_without_loading_matplotlib() -> None:
+    """Check that color conversion and level-set names leave Matplotlib unloaded.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The plotting package loads a submodule only on the first access of one of its names.
+    Hexadecimal color conversion and marching tetrahedra need NumPy only, so a fresh process
+    that imports and calls them must not import Matplotlib. The headless X-Ray engine relies
+    on this for its workbook colors.
+
+    Regression: Importing a NumPy-only plotting name must not load Matplotlib.
+    """
+    _run_fresh(
+        "import sys; "
+        "from designoptpy.core.plotting import convert_hexcode_to_rgb, marching_tetrahedra; "
+        "from designoptpy.core.plotting.colors import convert_base10hexcode_to_rgb; "
+        "convert_hexcode_to_rgb('#336699'); convert_base10hexcode_to_rgb(255); "
+        "assert 'matplotlib' not in sys.modules, 'a NumPy-only plotting name loaded matplotlib'"
+    )
+
+
+def test_core_root_geometry_and_regions_import_without_loading_scipy() -> None:
+    """Check that the core root, its geometry, and its region search leave SciPy unloaded.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The functions that need SciPy import it on their first call. A fresh process that imports
+    these modules and classifies a point against a box uses NumPy only, so it must not import
+    SciPy, whose interpolation and optimization packages take most of the import time.
+
+    Regression: Importing designoptpy.core or Box must not load SciPy.
+    """
+    _run_fresh(
+        "import sys; import designoptpy.core; import designoptpy.core.regions; "
+        "from designoptpy.core.geometry import Box; Box([0.0], [1.0]).classify([[0.5]]); "
+        "loaded = sorted(name for name in sys.modules if name.split('.')[0] == 'scipy'); "
+        "assert not loaded, loaded"
+    )

@@ -17,7 +17,6 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from matplotlib import rcParams
-from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
 from matplotlib.artist import Artist, ArtistInspector
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
@@ -836,6 +835,9 @@ def save_gif_video_3d_azimuth_rotation(
             vertical_axis=vertical_axis,
         )
         return ()
+
+    # The animation module loads only for this export, as Pillow does below.
+    from matplotlib.animation import FFMpegWriter, FuncAnimation, writers
 
     if save_video and not writers.is_available("ffmpeg"):
         raise RuntimeError("video export requires an FFmpeg executable available to Matplotlib")

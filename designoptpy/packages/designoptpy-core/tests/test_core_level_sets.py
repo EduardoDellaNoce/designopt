@@ -43,3 +43,37 @@ def test_marching_tetrahedra_preserves_analytic_plane_position_and_area() -> Non
     assert np.all(vertices >= -1e-12) and np.all(vertices <= 1 + 1e-12)
     edges = np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0])
     assert_allclose(np.sum(np.linalg.norm(edges, axis=1) / 2), 1, atol=1e-12)
+
+
+def test_marching_tetrahedra_tiles_a_plane_through_grid_nodes_once() -> None:
+    """Check that a level through grid nodes gives a plane cut without duplicate vertices.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The score ``x + y`` has the level 0.5 exactly at the nodes ``(0.5, 0, z)`` and
+    ``(0, 0.5, z)``. Tetrahedra that hold such a node have a corner on the level, and the
+    other tetrahedra of the same cells are cut in their interior, so one call uses both
+    extraction paths. The cut of the plane ``x + y = 0.5`` through the grid box has the
+    area ``0.5 * sqrt(2)``. A triangle with a repeated vertex would have zero area.
+
+    Regression: A corner on the level must neither duplicate nor drop level-set triangles.
+    """
+    grids = np.meshgrid([0.0, 0.5, 1.0], [0.0, 0.3, 0.5, 1.0], [0.0, 1.0], indexing="ij")
+    faces = marching_tetrahedra(*grids, grids[0] + grids[1], 0.5)
+    vertices = np.asarray(faces)
+    assert_allclose(vertices[..., 0] + vertices[..., 1], 0.5, atol=1e-12)
+    areas = (
+        np.linalg.norm(
+            np.cross(vertices[:, 1] - vertices[:, 0], vertices[:, 2] - vertices[:, 0]), axis=1
+        )
+        / 2
+    )
+    assert np.all(areas > 1e-3)
+    assert_allclose(np.sum(areas), 0.5 * np.sqrt(2.0), atol=1e-12)

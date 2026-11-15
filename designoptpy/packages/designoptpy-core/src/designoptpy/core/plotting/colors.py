@@ -20,15 +20,15 @@ import re
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from importlib.resources import files
-from typing import Final, Literal
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
-from matplotlib import colormaps
-from matplotlib.colors import Colormap, LinearSegmentedColormap, to_rgb
 from numpy.typing import ArrayLike, NDArray
-from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
 
 from designoptpy.core.validation import validate_integer
+
+if TYPE_CHECKING:
+    from matplotlib.colors import Colormap
 
 type InterpolationMethod = Literal[
     "linear",
@@ -749,6 +749,9 @@ def convert_color_name_or_hexcode_to_rgb(
     ``'0.45'``.
     """
 
+    # Matplotlib loads on the first color name, so hexadecimal conversion stays NumPy-only.
+    from matplotlib.colors import to_rgb
+
     values = (value,) if isinstance(value, str) else value
     result = []
     for entry in values:
@@ -955,6 +958,10 @@ def _matplotlib_viridis_base(normalized_name: str, original_name: str) -> NDArra
         If Matplotlib does not provide the named color map.
     """
 
+    # Matplotlib loads only for this fallback, which packaged tables normally make unnecessary.
+    from matplotlib import colormaps
+    from matplotlib.colors import LinearSegmentedColormap
+
     colormap: Colormap
     if normalized_name in _EXTRA_VIRIDIS_ANCHORS:
         colormap = LinearSegmentedColormap.from_list(
@@ -1078,6 +1085,9 @@ def _resample_colormap(
     method, options = _parse_interpolation_options(interpolation_options)
     if levels == 1:
         return base[:1].copy()
+    # SciPy interpolation loads only for a resampling request; it is slow to import.
+    from scipy.interpolate import Akima1DInterpolator, PchipInterpolator, interp1d
+
     source = np.arange(1, base.shape[0] + 1, dtype=np.float64)
     desired = np.linspace(1.0, float(base.shape[0]), levels)
     if method == "pchip":

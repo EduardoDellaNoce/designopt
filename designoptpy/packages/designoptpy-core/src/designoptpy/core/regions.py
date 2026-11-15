@@ -15,7 +15,6 @@ from collections.abc import Callable, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.spatial.distance import cdist
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -256,6 +255,9 @@ def _distances(
     DistanceMetricError
         If the implementation yields NaN, infinity, or a negative distance.
     """
+    # SciPy loads on the first distance, so importing this module stays light.
+    from scipy.spatial.distance import cdist
+
     normalized_metric = "chebyshev" if metric.casefold() == "chebychev" else metric.casefold()
     supplied = dict(options or {})
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
@@ -549,7 +551,8 @@ def select_max_distance(
             query_points, query_points[[chosen]], metric, fixed_distance_options
         )
         np.minimum(distance, new_distance, out=distance)
-        distance[selected[: index + 1]] = -np.inf
+        # Earlier selections already hold -inf, and the running minimum keeps that value.
+        distance[chosen] = -np.inf
     return selected
 
 
@@ -606,8 +609,10 @@ def sort_min_distance(
     The default tries every input row. Reduce ``n_initial_points`` to bound traversal work at a
     possible cost in path quality. The effective count is clipped to the available rows, which
     are tried in their given order. Equal longest segments keep the earlier start, and equal
-    nearest distances choose the lower row index. The full pairwise distance matrix is kept in
-    memory, so memory grows with the square of the row count.
+    nearest distances choose the lower row index. A start therefore stops as soon as one of
+    its segments reaches the longest segment of the best earlier path, because it can no
+    longer replace that path. The full pairwise distance matrix is kept in memory, so memory
+    grows with the square of the row count.
 
     Examples
     --------
@@ -640,22 +645,28 @@ def sort_min_distance(
     best_order = np.empty(0, dtype=np.int64)
     best_path = np.empty(0, dtype=np.float64)
     for start in range(n_initial):
-        available = np.ones(n_sample, dtype=np.bool_)
-        available[start] = False
+        # 0 for an unvisited row and +inf for a visited row. Adding it to a row of finite
+        # nonnegative distances leaves the unvisited distances unchanged, so argmin selects
+        # the nearest unvisited row; a tie selects the lower row index.
+        blocked = np.zeros(n_sample, dtype=np.float64)
+        blocked[start] = np.inf
         order = np.empty(n_sample, dtype=np.int64)
         path = np.empty(n_sample, dtype=np.float64)
         order[0], path[0] = start, 0.0
         current = start
+        rejected = False
         for step in range(1, n_sample):
-            candidates = np.flatnonzero(available)
-            local = int(np.argmin(distances[current, candidates]))
-            current = int(candidates[local])
+            current = int(np.argmin(distances[current] + blocked))
             order[step] = current
             path[step] = distances[order[step - 1], current]
-            available[current] = False
-        maximum = float(np.max(path))
-        if maximum < best_max:
-            best_max, best_order, best_path = maximum, order.copy(), path.copy()
+            blocked[current] = np.inf
+            # The comparison below keeps only a strictly smaller longest segment. A segment
+            # that reaches the best longest segment therefore rejects this start already.
+            if path[step] >= best_max:
+                rejected = True
+                break
+        if not rejected:
+            best_max, best_order, best_path = float(np.max(path)), order.copy(), path.copy()
     return best_order, best_path
 
 
@@ -747,7 +758,10 @@ def region_limit_line_search(
     direction = as_samples(directions)
     if direction.shape != initial.shape or initial.shape[1] != design_space.dimension:
         raise ValueError("initial points, directions, and design space dimensions must match")
-    if not np.all(design_space.classify(initial)[0]):
+    # Membership needs no violation score. For an outside point, classify still runs first,
+    # so a point whose unit coordinate leaves the float64 range keeps its own error.
+    if not np.all(design_space.contains(initial)):
+        design_space.classify(initial)
         raise ValueError("initial points must lie inside the design space")
     if max_iterations < 1:
         raise ValueError("max_iterations must be positive")
@@ -866,18 +880,21 @@ def _nearest_distances(
 
     Notes
     -----
-    Each pairwise block holds at most 1024 query rows and 1024 reference rows, so it uses at
-    most 8 MiB of float64 distances. Running minima retain one value per query and preserve
-    dense tie behavior. Each pair distance and its minimum do not depend on the block size.
+    Each pairwise block holds at most 1024 reference rows and at most ``1024 * 1024``
+    distances, so it uses at most 8 MiB of float64 distances. The query rows of a block fill
+    this budget: one reference row allows about one million query rows in one block. Running
+    minima retain one value per query and preserve dense tie behavior. Each pair distance
+    and its minimum do not depend on the block size.
     """
-    block = 1024
+    reference_block = 1024
+    query_block = (1024 * 1024) // min(reference.shape[0], reference_block)
     result = np.full(query.shape[0], np.inf)
-    for start in range(0, query.shape[0], block):
-        stop = min(start + block, query.shape[0])
-        for reference_start in range(0, reference.shape[0], block):
+    for start in range(0, query.shape[0], query_block):
+        stop = min(start + query_block, query.shape[0])
+        for reference_start in range(0, reference.shape[0], reference_block):
             distances = _distances(
                 query[start:stop],
-                reference[reference_start : reference_start + block],
+                reference[reference_start : reference_start + reference_block],
                 metric,
                 options,
             )

@@ -16,9 +16,6 @@ from typing import overload
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.optimize import linprog
-from scipy.spatial import ConvexHull as ScipyConvexHull
-from scipy.spatial import QhullError
 
 from designoptpy.core.arrays import (
     BoolArray,
@@ -168,19 +165,21 @@ def _local_facet_projections(
     facet. A stored point therefore gets the same projection when it defines a plane position
     and when it is classified later, in any batch.
 
-    The loop runs over the coordinates only. Each pass multiplies and adds for every query row
-    and facet at once, which is vectorization: one NumPy operation replaces a Python loop over
-    facets. Every projection still receives the same operations in the same order, so the
-    rounded values equal those of a loop over facets. The allowance sums ``|d_i| * |n_i|`` with
-    the NumPy sum along the coordinate axis. That sum adds contiguous values pairwise but adds
-    strided values one after another, so its rounding depends on the memory layout. The
-    products are therefore stored in row-major (C) order first. The allowance then does not
-    depend on the layout of the queries, references, or normals. The function processes query
-    rows in blocks of about 65,536 differences. A block always holds at least one query row,
-    so one row with more facet-coordinate differences forms its own block. The block bounds the
-    temporary memory and stays in a typical processor cache, so the repeated passes over the
-    coordinates read cached data. A nonfinite value is reported at the first facet in facet
-    order, as a loop over facets would report it.
+    The loop runs over the coordinates only. Each pass forms the coordinate products
+    ``(q_i - p_i) * n_i`` for every query row and facet at once and adds them, which is
+    vectorization: one NumPy operation replaces a Python loop over facets. Every projection
+    still receives the same operations in the same order, so the rounded values equal those of
+    a loop over facets. :func:`_facet_projection_block` performs these passes, and
+    :func:`_facet_projection_range` uses it for the plane placement. The allowance sums
+    ``|d_i| * |n_i|`` with the NumPy sum along the coordinate axis. That sum adds contiguous
+    values pairwise but adds strided values one after another, so its rounding depends on the
+    memory layout. The products are therefore stored in row-major (C) order first. The
+    allowance then does not depend on the layout of the queries, references, or normals. The
+    function processes query rows in blocks of about 65,536 differences. A block always holds
+    at least one query row, so one row with more facet-coordinate differences forms its own
+    block. The block bounds the temporary memory and stays in a typical processor cache, so the
+    repeated passes over the coordinates read cached data. A nonfinite value is reported at the
+    first facet in facet order, as a loop over facets would report it.
 
     Supported numeric domain: ordinary engineering magnitudes in double precision. A
     difference ``q - p`` that overflows gives an infinite or NaN projection. The function then
@@ -204,18 +203,18 @@ def _local_facet_projections(
     block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
     # max(10, d + 2) spacings bound the rounding error gamma_(d+1) of each projection.
     rounding_factor = float(max(10, n_dimensions + 2))
+    reference_columns = np.ascontiguousarray(references.T)
+    normal_columns = np.ascontiguousarray(normals.T)
     for start in range(0, n_queries, block_rows):
         rows = slice(start, start + block_rows)
-        # An overflowing difference gives inf or NaN; the checks below report it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            # differences[q, f, i] = queries[q, i] - references[f, i]
-            differences = queries[rows, None, :] - references[None, :, :]
-            # Add the coordinate products in coordinate order, one coordinate at a time.
-            # Each pass updates every query row and facet of the block at once.
-            block = projections[rows]
-            for coordinate in range(n_dimensions):
-                block += differences[:, :, coordinate] * normals[:, coordinate]
-            if tolerances is not None:
+        projections[rows] = _facet_projection_block(
+            queries[rows], reference_columns, normal_columns
+        )
+        if tolerances is not None:
+            # An overflowing difference gives inf or NaN; the checks below report it.
+            with np.errstate(over="ignore", invalid="ignore"):
+                # differences[q, f, i] = queries[q, i] - references[f, i]
+                differences = queries[rows, None, :] - references[None, :, :]
                 # The allowance can overflow, or give 0 * inf = NaN; the check below
                 # reports it.
                 # Row-major products give the same sum order for every input layout.
@@ -281,6 +280,97 @@ def _require_finite_projections(projections: FloatArray, tolerances: FloatArray 
         "finite, outside the supported numeric domain; rescale the coordinates or "
         "pass an explicit tolerance"
     )
+
+
+def _facet_projection_block(
+    queries: FloatArray,
+    reference_columns: FloatArray,
+    normal_columns: FloatArray,
+) -> FloatArray:
+    """Project one block of query rows onto every facet in fixed coordinate order.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite query coordinates of shape ``(n_rows, n_dimensions)``.
+    reference_columns, normal_columns : numpy.ndarray
+        Facet reference points and normals, transposed to shape ``(n_dimensions, n_facets)``,
+        so each coordinate is one contiguous row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Projections ``sum_i (q_i - p_i) * n_i`` of shape ``(n_rows, n_facets)``. An
+        overflowing difference gives an infinite or NaN entry without a warning; the caller
+        checks the entries.
+
+    Notes
+    -----
+    Each pass forms the products of one coordinate for every row and facet and adds them to
+    the running sums, starting from zero, in coordinate order. This is the fixed summation
+    order that :func:`_local_facet_projections` describes. A pass reads contiguous coordinate
+    rows and needs no array of all differences.
+    """
+    projections = np.zeros((queries.shape[0], reference_columns.shape[1]), dtype=np.float64)
+    term = np.empty_like(projections)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for coordinate in range(queries.shape[1]):
+            # term[q, f] = (queries[q, i] - references[f, i]) * normals[f, i]
+            np.subtract(queries[:, coordinate, np.newaxis], reference_columns[coordinate], out=term)
+            term *= normal_columns[coordinate]
+            projections += term
+    return projections
+
+
+def _facet_projection_range(
+    queries: FloatArray,
+    references: FloatArray,
+    normals: FloatArray,
+) -> tuple[FloatArray, FloatArray]:
+    """Return the smallest and largest projection of the query rows at each facet.
+
+    Parameters
+    ----------
+    queries : numpy.ndarray
+        Finite coordinates of shape ``(n_queries, n_dimensions)``, ``n_queries >= 1``.
+    references, normals : numpy.ndarray
+        Finite facet reference points and normals of shape ``(n_facets, n_dimensions)``.
+
+    Returns
+    -------
+    smallest, largest : numpy.ndarray
+        Column minimum and maximum, shape ``(n_facets,)``, of the projections of
+        :func:`_local_facet_projections` without allowances.
+
+    Raises
+    ------
+    ValueError
+        If a projection is not finite, with the message of :func:`_local_facet_projections`.
+
+    Notes
+    -----
+    A plane placement needs only the extreme projection of each facet. This function reduces
+    each block of query rows at once, so it holds one block instead of the complete
+    query-by-facet matrix. Each projection is a property of its own row and facet, so the
+    blockwise extremes equal those of the complete matrix. When a block holds a nonfinite
+    projection, the complete computation repeats and raises, so the message names the first
+    failing facet and its first failing row over all rows.
+    """
+    block_rows = max(1, _PROJECTION_BLOCK_ELEMENTS // max(1, references.size))
+    reference_columns = np.ascontiguousarray(references.T)
+    normal_columns = np.ascontiguousarray(normals.T)
+    smallest = np.full(references.shape[0], np.inf)
+    largest = np.full(references.shape[0], -np.inf)
+    for start in range(0, queries.shape[0], block_rows):
+        block = _facet_projection_block(
+            queries[start : start + block_rows], reference_columns, normal_columns
+        )
+        if not np.all(np.isfinite(block)):
+            # The complete computation raises the ordered diagnostic of all rows.
+            _local_facet_projections(queries, references, normals, None)
+        np.minimum(smallest, np.min(block, axis=0), out=smallest)
+        np.maximum(largest, np.max(block, axis=0), out=largest)
+    return smallest, largest
 
 
 class HullConsistencyError(ValueError):
@@ -372,6 +462,10 @@ class ConvexPolytope(ImmutableArrayRecord):
     measure: float
     # Outward projection of each classification plane from the facet's first vertex.
     _plane_projections: FloatArray = field(init=False, repr=False, compare=False)
+    # First vertex of each facet, the reference point of its local projections.
+    _facet_references: FloatArray = field(init=False, repr=False, compare=False)
+    # Coordinate range ptp(points), the facet scale of the automatic tolerance.
+    _extent: FloatArray = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         """Validate hull data and place classification planes before copying the arrays.
@@ -441,14 +535,16 @@ class ConvexPolytope(ImmutableArrayRecord):
         # Place each classification plane at the stored plane or at the outermost stored point,
         # whichever lies farther out along the normal. Projections start at the first vertex.
         # The placement uses only the projections, so no rounding allowance is formed.
-        projections, _ = _local_facet_projections(points, points[facets[:, 0]], normals, None)
-        plane_projections = np.maximum(
-            np.max(projections, axis=0), -residuals[facets[:, 0], facet_columns]
-        )
+        references = points[facets[:, 0]]
+        _, largest_projections = _facet_projection_range(points, references, normals)
+        plane_projections = np.maximum(largest_projections, -residuals[facets[:, 0], facet_columns])
         object.__setattr__(self, "points", points)
         object.__setattr__(self, "facets", facets)
         object.__setattr__(self, "equations", equations)
         object.__setattr__(self, "_plane_projections", plane_projections)
+        # Every classification reuses these invariants of the stored points.
+        object.__setattr__(self, "_facet_references", references)
+        object.__setattr__(self, "_extent", extent)
         ImmutableArrayRecord.__post_init__(self)
 
     @property
@@ -524,23 +620,22 @@ class ConvexPolytope(ImmutableArrayRecord):
         if points.shape[1] != self.dimension:
             raise ValueError("sample width must match hull dimension")
         normals = self.equations[:, :-1]
-        references = self.points[self.facets[:, 0]]
         if tolerance is None:
-            # The automatic tolerance needs the hull extent. An overflow reaches the owned
-            # allowance error instead of a RuntimeWarning.
-            with np.errstate(over="ignore"):
-                extent = np.ptp(self.points, axis=0)
+            # The automatic tolerance scales with the hull extent. An infinite extent reaches
+            # the owned allowance error.
             projection, facet_tolerance = _local_facet_projections(
-                points, references, normals, extent
+                points, self._facet_references, normals, self._extent
             )
+            projection -= self._plane_projections
+            projection -= facet_tolerance
         else:
             if not np.isfinite(tolerance) or tolerance < 0.0:
                 raise ValueError("tolerance must be nonnegative and finite")
             # An explicit tolerance uses no rounding allowance, so none is formed or checked.
-            projection, _ = _local_facet_projections(points, references, normals, None)
-            facet_tolerance = np.full(projection.shape, tolerance)
-        projection -= self._plane_projections
-        return projection - facet_tolerance
+            projection, _ = _local_facet_projections(points, self._facet_references, normals, None)
+            projection -= self._plane_projections
+            projection -= tolerance
+        return projection
 
     def classify(
         self,
@@ -582,8 +677,10 @@ class ConvexPolytope(ImmutableArrayRecord):
 
         # The deficit includes the tolerance, so the score sign agrees with the label.
         deficits = self.facet_deficits(samples, tolerance=tolerance)
-        inside = np.asarray(np.all(deficits <= 0.0, axis=1), dtype=np.bool_)
-        return inside, np.max(deficits, axis=1)
+        score = np.max(deficits, axis=1)
+        # Every deficit of a row is nonpositive exactly when its largest deficit is.
+        inside = np.asarray(score <= 0.0, dtype=np.bool_)
+        return inside, score
 
     def classify_linear_programming(
         self,
@@ -591,6 +688,7 @@ class ConvexPolytope(ImmutableArrayRecord):
         *,
         tolerance: float = 1e-9,
         options: Mapping[str, object] | None = None,
+        hull_vertices_only: bool = False,
     ) -> tuple[BoolArray, FloatArray]:
         """Test whether nonnegative point weights summing to one can reconstruct each query.
 
@@ -607,6 +705,10 @@ class ConvexPolytope(ImmutableArrayRecord):
             Dictionary-like keyword/value options for SciPy ``linprog``. A supplied
             primal-feasibility tolerance (allowed error in satisfying constraints) is
             preserved.
+        hull_vertices_only : bool, default=False
+            Use only the facet vertices of this polytope as generators, which the stored
+            facets already identify. The tradeoff is that of
+            :func:`is_in_convex_hull_linear_programming`.
 
         Returns
         -------
@@ -624,8 +726,9 @@ class ConvexPolytope(ImmutableArrayRecord):
             As for :func:`is_in_convex_hull_linear_programming`.
         """
 
+        generators = self.points[np.unique(self.facets)] if hull_vertices_only else self.points
         return is_in_convex_hull_linear_programming(
-            self.points, samples, tolerance=tolerance, options=options
+            generators, samples, tolerance=tolerance, options=options
         )
 
 
@@ -680,6 +783,11 @@ def convex_hull(points: ArrayLike) -> ConvexPolytope:
         facets = np.asarray([[lower_index], [upper_index]], dtype=np.int64)
         equations = np.asarray([[-1.0, lower], [1.0, -upper]], dtype=np.float64)
         return ConvexPolytope(samples, facets, equations, float(upper - lower))
+    # SciPy loads on the first hull, so importing the geometry package stays light. The
+    # except clause below needs QhullError in this scope.
+    from scipy.spatial import ConvexHull as ScipyConvexHull
+    from scipy.spatial import QhullError
+
     try:
         # Differences from the first point keep the Qhull arithmetic local to the hull.
         hull = ScipyConvexHull(samples - samples[0])
@@ -805,30 +913,69 @@ def find_facet_reference_point_normal(
     if nonfinite_reference.size:
         raise ValueError(f"facet {int(nonfinite_reference[0])} reference point is not finite")
     dimension = vertices.shape[1]
-    normals = np.empty((indices.shape[0], dimension), dtype=np.float64)
+    n_facets = indices.shape[0]
     if dimension == 1:
-        normals.fill(1.0)
-        return np.asarray(reference, dtype=np.float64), normals
-    for row, points in enumerate(facet_points):
-        # An overflowing edge difference gives an infinite entry; the check reports it.
-        with np.errstate(over="ignore", invalid="ignore"):
-            edges = points[1:] - points[0]
-        edge_scales = np.max(np.abs(edges), axis=1)
-        if np.any(~np.isfinite(edge_scales)) or np.any(edge_scales == 0.0):
+        return np.asarray(reference, dtype=np.float64), np.ones((n_facets, 1), dtype=np.float64)
+    # The steps act on all facets at once. A stacked linear-algebra call decomposes each
+    # facet's matrix separately, so every rank and normal equals that of a loop over facets.
+    # An overflowing edge difference gives an infinite entry; the check reports it.
+    with np.errstate(over="ignore", invalid="ignore"):
+        edges = facet_points[:, 1:] - facet_points[:, :1]
+    edge_scales = np.max(np.abs(edges), axis=2)
+    edge_failed = np.any(~np.isfinite(edge_scales) | (edge_scales == 0.0), axis=1)
+    usable = np.flatnonzero(~edge_failed)
+    # Divide by the largest entry first, so the squared length cannot overflow or underflow.
+    # Unit edges make the rank test depend on edge angles, not on edge lengths.
+    scaled_edges = edges[usable] / edge_scales[usable, :, np.newaxis]
+    unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=2)[:, :, np.newaxis]
+    rank_failed = np.zeros(n_facets, dtype=np.bool_)
+    rank_failed[usable] = np.linalg.matrix_rank(unit_edges) < dimension - 1
+    full_rank = ~rank_failed[usable]
+    _, _, right = np.linalg.svd(unit_edges[full_rank], full_matrices=True)
+    candidates = right[:, -1, :]
+    magnitudes = _vector_lengths(candidates)
+    normal_failed = np.zeros(n_facets, dtype=np.bool_)
+    normal_failed[usable[full_rank]] = ~np.isfinite(magnitudes) | (
+        magnitudes <= np.finfo(float).eps
+    )
+    failed = np.flatnonzero(edge_failed | rank_failed | normal_failed)
+    if failed.size:
+        # Report the first failing facet with the first check that it fails, as a loop over
+        # the facets in order would.
+        row = int(failed[0])
+        if edge_failed[row]:
             raise ValueError(f"facet {row} is degenerate: an edge is zero or not finite")
-        # Divide by the largest entry first, so the squared length cannot overflow or
-        # underflow. Unit edges make the rank test depend on edge angles, not on edge lengths.
-        scaled_edges = edges / edge_scales[:, None]
-        unit_edges = scaled_edges / np.linalg.norm(scaled_edges, axis=1)[:, None]
-        if np.linalg.matrix_rank(unit_edges) < dimension - 1:
+        if rank_failed[row]:
             raise ValueError(f"facet {row} is degenerate")
-        _, _, right = np.linalg.svd(unit_edges, full_matrices=True)
-        normal = right[-1]
-        magnitude = float(np.linalg.norm(normal))
-        if not np.isfinite(magnitude) or magnitude <= np.finfo(float).eps:
-            raise ValueError(f"facet {row} does not define a finite nonzero normal")
-        normals[row] = normal / magnitude
+        raise ValueError(f"facet {row} does not define a finite nonzero normal")
+    normals = np.asarray(candidates / magnitudes[:, np.newaxis], dtype=np.float64)
     return np.asarray(reference, dtype=np.float64), normals
+
+
+def _vector_lengths(vectors: FloatArray) -> FloatArray:
+    """Return the Euclidean length of each row of a stack of vectors.
+
+    Parameters
+    ----------
+    vectors : numpy.ndarray
+        Real vectors of shape ``(n_vectors, n_coordinates)``, one per row.
+
+    Returns
+    -------
+    numpy.ndarray
+        Square root of the dot product of each row with itself, shape ``(n_vectors,)``.
+
+    Notes
+    -----
+    The stacked matrix product evaluates each row with the same dot-product routine as
+    ``numpy.linalg.norm`` of that row alone, so each length has the same bits as a loop over
+    the rows. ``numpy.linalg.norm(vectors, axis=1)`` sums the squares in another order and
+    can differ in the last bit.
+    """
+    return np.asarray(
+        np.sqrt(np.matmul(vectors[:, np.newaxis, :], vectors[:, :, np.newaxis])[:, 0, 0]),
+        dtype=np.float64,
+    )
 
 
 def find_convex_hull_facet_normal_inside(
@@ -888,9 +1035,10 @@ def find_convex_hull_facet_normal_inside(
     outward = np.einsum("ij,ij->i", facet_points - center, normals) > 0
     normals[outward] *= -1
     # Place each facet plane at the outermost input point along its outward direction. The
-    # placement uses only the projections, so no rounding allowance is formed.
-    inward_projection, _ = _local_facet_projections(samples, facet_points, normals, None)
-    facet_offsets = np.maximum(0.0, np.max(-inward_projection, axis=0))
+    # placement uses only the projections, so no rounding allowance is formed. The largest
+    # outward shift is the negated smallest inward projection.
+    smallest_inward, _ = _facet_projection_range(samples, facet_points, normals)
+    facet_offsets = np.maximum(0.0, -smallest_inward)
     return facet_points, normals, indices, measure, facet_offsets
 
 
@@ -1024,6 +1172,7 @@ def is_in_convex_hull_linear_programming(
     *,
     tolerance: float = 1e-9,
     options: Mapping[str, object] | None = None,
+    hull_vertices_only: bool = False,
 ) -> tuple[BoolArray, FloatArray]:
     """Classify points by solving for convex-combination weights of the hull points.
 
@@ -1038,6 +1187,16 @@ def is_in_convex_hull_linear_programming(
         Nonnegative linear-feasibility tolerance.
     options : mapping, optional
         Options forwarded to SciPy's HiGHS solver.
+    hull_vertices_only : bool, default=False
+        First reduce the generators to the vertices of their convex hull, found with
+        :func:`convex_hull`, and solve each program with these columns only. The generators
+        must then span their ambient dimension. The vertices describe the same convex set
+        with fewer columns, so each program is smaller: 200 queries against 2000 generators in
+        five dimensions ran about 3.5 times faster on the development machine, including the
+        hull computation. Tradeoff: the
+        solver works on another program, so a query within the feasibility tolerance of the
+        hull boundary can change its label, and an inconclusive solver status (NaN score) can
+        appear or disappear. The default keeps every generator.
 
     Returns
     -------
@@ -1052,7 +1211,8 @@ def is_in_convex_hull_linear_programming(
     ------
     ValueError
         If the hull has no point or no column, a point is not finite, the widths differ, or
-        ``tolerance`` is negative or not finite.
+        ``tolerance`` is negative or not finite. With ``hull_vertices_only``, also as for
+        :func:`convex_hull`, for example if the generators do not span their ambient dimension.
 
     Notes
     -----
@@ -1065,6 +1225,9 @@ def is_in_convex_hull_linear_programming(
     takes precedence over ``tolerance``.
     """
 
+    # SciPy optimization loads on the first linear-programming test.
+    from scipy.optimize import linprog
+
     generators = as_samples(hull_points, name="hull_points")
     queries = as_samples(query_points, name="query_points")
     if generators.shape[0] == 0 or generators.shape[1] == 0:
@@ -1073,6 +1236,9 @@ def is_in_convex_hull_linear_programming(
         raise ValueError("query_points width must match hull_points")
     if not np.isfinite(tolerance) or tolerance < 0.0:
         raise ValueError("tolerance must be nonnegative and finite")
+    if hull_vertices_only:
+        # Points inside the hull add columns but no new convex combinations.
+        generators = generators[np.unique(convex_hull(generators).facets)]
     # Subtract the reference first so the constraints are independent of the coordinate
     # origin.
     origin = generators[0]
