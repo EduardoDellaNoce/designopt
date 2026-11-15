@@ -685,6 +685,11 @@ def hessian(
     step product is formed, so a step whose square is subnormal or overflows stays usable.
     Tuple-valued functions produce independent result objects while sharing the same
     evaluation points.
+
+    As in :func:`gradient`, a call in which every coordinate keeps the requested stencil uses
+    one block layout for all samples. Each diagonal, gradient, and mixed entry is then
+    computed for all samples with one array statement per coordinate or coordinate pair, with
+    the same nodes, rows, weighted sums, and division order.
     """
 
     samples = as_samples(design_sample)
@@ -693,33 +698,78 @@ def hessian(
     weight_cache: dict[tuple[float, ...], tuple[FloatArray, FloatArray | None]] = {}
     steps = _step_sizes(samples, step_size, use_relative_step_size, typical_x, stencil)
     lower, upper = _resolve_bounds(samples, lower_bound, upper_bound)
-    dimension = samples.shape[1]
-    # Step 1 and step 2: fit and validate one stencil per sample and coordinate. Only these
-    # fitted stencils are checked, because only their weights enter a derivative.
-    fitted = [
-        [
-            _fit_stencil(
-                float(sample[index]),
-                float(lower[index]),
-                float(upper[index]),
-                stencil,
-                float(steps[sample_index, index]),
-                2,
-                weight_cache,
-                f"sample {sample_index}, dimension {index}",
-            )
-            for index in range(dimension)
+    n_sample, dimension = samples.shape
+    shared = _shared_stencil_nodes(samples, lower, upper, stencil, steps)
+    fitted: list[list[_CoordinateStencil | None]] = []
+    block_sizes: list[int] = []
+    if shared is None:
+        # Step 1 and step 2: fit and validate one stencil per sample and coordinate. Only these
+        # fitted stencils are checked, because only their weights enter a derivative.
+        fitted = [
+            [
+                _fit_stencil(
+                    float(sample[index]),
+                    float(lower[index]),
+                    float(upper[index]),
+                    stencil,
+                    float(steps[sample_index, index]),
+                    2,
+                    weight_cache,
+                    f"sample {sample_index}, dimension {index}",
+                )
+                for index in range(dimension)
+            ]
+            for sample_index, sample in enumerate(samples)
         ]
-        for sample_index, sample in enumerate(samples)
-    ]
-    # Step 3: evaluate the axial and mixed nodes with nonzero weights in one batched call.
-    blocks = [
-        _stencil_rows(sample, sample_stencils, include_mixed=True)
-        for sample, sample_stencils in zip(samples, fitted, strict=True)
-    ]
-    block_sizes = [block.shape[0] for block in blocks]
-    evaluation_points = np.vstack(blocks) if blocks else np.empty((0, dimension))
-    blocks.clear()
+        # Step 3: evaluate the axial and mixed nodes with nonzero weights in one batched call.
+        blocks = [
+            _stencil_rows(sample, sample_stencils, include_mixed=True)
+            for sample, sample_stencils in zip(samples, fitted, strict=True)
+        ]
+        block_sizes = [block.shape[0] for block in blocks]
+        evaluation_points = np.vstack(blocks) if blocks else np.empty((0, dimension))
+        blocks.clear()
+    else:
+        # Steps 1 and 2 passed for every coordinate with the requested stencil. Keep the nodes
+        # with a nonzero first- or second-derivative weight, base first, as _fit_stencil does.
+        fitted_steps, all_nodes = shared
+        all_first, all_second = _stencil_weights(stencil, 2, weight_cache)
+        if all_second is None:
+            raise RuntimeError("second-derivative weights were not computed")
+        used = (all_first != 0.0) | (all_second != 0.0)
+        has_base = bool(np.any(used & (stencil == 0.0)))
+        order = np.concatenate(
+            (np.flatnonzero(used & (stencil == 0.0)), np.flatnonzero(used & (stencil != 0.0)))
+        )
+        first_weights, second_weights = all_first[order], all_second[order]
+        nodes = all_nodes[:, :, order]
+        n_perturbed = nodes.shape[2] - int(has_base)
+        # Mixed entries use the nodes with a nonzero first-derivative weight, the
+        # mixed_indices of _CoordinateStencil.
+        mixed_indices = np.flatnonzero(first_weights != 0.0)
+        mixed_base = int(has_base and bool(first_weights[0] != 0.0))
+        mixed_nodes = nodes[:, :, mixed_indices[mixed_base:]]
+        n_mixed = mixed_nodes.shape[2]
+        mixed_weights = np.multiply.outer(
+            first_weights[mixed_indices], first_weights[mixed_indices]
+        ).reshape(-1)
+        n_pairs = dimension * (dimension - 1) // 2
+        axial_end = int(has_base) + dimension * n_perturbed
+        block_size = axial_end + n_pairs * n_mixed * n_mixed
+        # Step 3: the row order of _stencil_rows: base, axial nodes of each dimension, then
+        # the node grid of each pair i < j with the node of i varying slowest.
+        block = np.repeat(samples[:, None, :], block_size, axis=1)
+        for index in range(dimension):
+            start = int(has_base) + index * n_perturbed
+            block[:, start : start + n_perturbed, index] = nodes[:, index, int(has_base) :]
+        start = axial_end
+        for first_index in range(dimension):
+            for second_index in range(first_index + 1, dimension):
+                rows = slice(start, start + n_mixed * n_mixed)
+                block[:, rows, first_index] = np.repeat(mixed_nodes[:, first_index], n_mixed, 1)
+                block[:, rows, second_index] = np.tile(mixed_nodes[:, second_index], (1, n_mixed))
+                start += n_mixed * n_mixed
+        evaluation_points = block.reshape(-1, dimension)
     raw_outputs = (
         function(evaluation_points)
         if evaluation_adapter is None
@@ -729,8 +779,22 @@ def hessian(
     results: list[DerivativeResult] = []
     for function_values in outputs:
         n_output = function_values.shape[1]
-        values = np.zeros((samples.shape[0], n_output, dimension, dimension), dtype=np.float64)
-        gradient_values = np.zeros((samples.shape[0], n_output, dimension), dtype=np.float64)
+        values = np.zeros((n_sample, n_output, dimension, dimension), dtype=np.float64)
+        gradient_values = np.zeros((n_sample, n_output, dimension), dtype=np.float64)
+        if shared is not None:
+            _shared_hessian_entries(
+                function_values.reshape(n_sample, block_size, n_output),
+                has_base,
+                n_perturbed,
+                first_weights,
+                second_weights,
+                mixed_indices,
+                mixed_base,
+                mixed_weights,
+                fitted_steps,
+                values,
+                gradient_values,
+            )
         cursor = 0
         for sample_index, sample_stencils in enumerate(fitted):
             block = function_values[cursor : cursor + block_sizes[sample_index]]
@@ -1283,6 +1347,93 @@ def _fit_stencil(
         step,
         bool(np.any(used & (offsets == 0.0))),
     )
+
+
+def _shared_hessian_entries(
+    responses: FloatArray,
+    has_base: bool,
+    n_perturbed: int,
+    first_weights: FloatArray,
+    second_weights: FloatArray,
+    mixed_indices: NDArray[np.intp],
+    mixed_base: int,
+    mixed_weights: FloatArray,
+    steps: FloatArray,
+    values: FloatArray,
+    gradient_values: FloatArray,
+) -> None:
+    """Fill the Hessian and gradient entries of all samples with one shared block layout.
+
+    Parameters
+    ----------
+    responses : numpy.ndarray
+        Responses with shape ``(n_samples, block_size, n_outputs)``, row for row with the
+        evaluation rows of each sample block.
+    has_base : bool
+        Whether each block starts with the base row.
+    n_perturbed : int
+        Axial rows per dimension.
+    first_weights, second_weights : numpy.ndarray
+        Unit-step weights of the used nodes, base first, shared by every coordinate.
+    mixed_indices : numpy.ndarray
+        Indices of the used nodes with a nonzero first-derivative weight.
+    mixed_base : int
+        One when the base node is among the mixed nodes, otherwise zero.
+    mixed_weights : numpy.ndarray
+        Flattened outer product of the first-derivative weights of the mixed nodes.
+    steps : numpy.ndarray
+        Fitted steps with shape ``(n_samples, n_dimensions)``.
+    values, gradient_values : numpy.ndarray
+        Zero arrays with shapes ``(n_samples, n_outputs, n_dimensions, n_dimensions)`` and
+        ``(n_samples, n_outputs, n_dimensions)``, filled in place.
+
+    Returns
+    -------
+    None
+        The method writes every entry into ``values`` and ``gradient_values``.
+
+    Notes
+    -----
+    Each statement applies the per-sample formula of :func:`hessian` to all samples at once:
+    the same subtraction of the first stencil response, the same weights, and the same
+    division by ``h`` twice for a diagonal entry and by the smaller step first for a mixed
+    entry. Out-of-range sums give infinity or NaN, which the caller reports.
+    """
+    n_sample, _, n_output = responses.shape
+    dimension = steps.shape[1]
+    base = responses[:, :1, :] if has_base else responses[:, :0, :]
+    subsets = []
+    with np.errstate(over="ignore", invalid="ignore"):
+        # Diagonal entries and gradients: H_ii = ((v_i @ (f - f_first)) / h_i) / h_i.
+        for index in range(dimension):
+            start = int(has_base) + index * n_perturbed
+            subset = np.concatenate((base, responses[:, start : start + n_perturbed, :]), axis=1)
+            subsets.append(subset)
+            centered = subset - subset[:, :1, :]
+            step = steps[:, index, None]
+            values[:, :, index, index] = ((second_weights @ centered) / step) / step
+            gradient_values[:, :, index] = (first_weights @ centered) / step
+        # Mixed entries: H_ij = ((kron(w_i, w_j) @ (f - f_first)) / min(h)) / max(h).
+        n_mixed = mixed_indices.size - mixed_base
+        cursor = int(has_base) + dimension * n_perturbed
+        for first_index in range(dimension):
+            for second_index in range(first_index + 1, dimension):
+                # The grid of node values; a zero offset on one axis reuses the axial
+                # responses of the other axis.
+                grid = np.empty((n_sample, mixed_indices.size, mixed_indices.size, n_output))
+                grid[:, mixed_base:, mixed_base:] = responses[
+                    :, cursor : cursor + n_mixed * n_mixed
+                ].reshape(n_sample, n_mixed, n_mixed, n_output)
+                cursor += n_mixed * n_mixed
+                if mixed_base:
+                    grid[:, 0] = subsets[second_index][:, mixed_indices]
+                    grid[:, :, 0] = subsets[first_index][:, mixed_indices]
+                flat = grid.reshape(n_sample, mixed_weights.size, n_output)
+                smaller = np.minimum(steps[:, first_index], steps[:, second_index])[:, None]
+                larger = np.maximum(steps[:, first_index], steps[:, second_index])[:, None]
+                mixed = ((mixed_weights @ (flat - flat[:, :1, :])) / smaller) / larger
+                values[:, :, first_index, second_index] = mixed
+                values[:, :, second_index, first_index] = mixed
 
 
 def _shared_stencil_nodes(
