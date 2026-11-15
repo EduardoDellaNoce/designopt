@@ -1238,9 +1238,20 @@ def test_active_set_stationarity_allows_the_rounding_floor_of_the_largest_scale(
     point = np.array([-1.0, 0.0])
     empty = np.empty((0, 2))
     no_multipliers = np.empty(0)
-    assert _satisfies_stationarity(
-        hessian, linear, point, np.array([0.0, 1e-17]), empty, no_multipliers, False, 1e-10
-    )
-    assert not _satisfies_stationarity(
-        hessian, linear, point, np.array([0.0, 1e-3]), empty, no_multipliers, False, 1e-10
-    )
+    gradient = hessian @ point + linear
+    # The residual terms |H| @ |x| + |c| are [2, 0]; no constraint rows add terms.
+    scale = np.abs(hessian) @ np.abs(point) + np.abs(linear)
+    for correction, expected in ((1e-17, True), (1e-3, False)):
+        assert (
+            _satisfies_stationarity(
+                gradient,
+                np.array([0.0, correction]),
+                empty,
+                no_multipliers,
+                np.abs(point),
+                scale,
+                np.diag(hessian),
+                1e-10,
+            )
+            is expected
+        )

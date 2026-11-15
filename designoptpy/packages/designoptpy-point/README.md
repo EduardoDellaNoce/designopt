@@ -310,6 +310,8 @@ Related methods:
 - Pattern search polls coordinate directions on an adaptive mesh. It retains every poll, mesh size, objective, and violation.
   It converges when a complete unsuccessful poll reduces the mesh to `mesh_tolerance`. A fixed box converges without a poll.
   When rounding makes every poll step of a free box vanish, it reports `NO_REPRESENTABLE_PROGRESS`, because this does not prove stationarity.
+  With `complete_poll=True`, `batch_poll=True` evaluates each poll in one callback batch instead of one call per row.
+  A deterministic row-wise model gives the same run; an evaluation budget then denies the whole poll batch.
 
 ### Augmented Lagrangian and penalty/barrier
 
@@ -417,6 +419,9 @@ SQP merit and line search:
   Here `s_i = J_i @ d` for a violated inequality, `max(J_i @ d, 0)` for an active one, and zero for a satisfied one; `t_j = sign(h_j) (E_j @ d)`, or `|E_j @ d|` for `h_j = 0`.
   A step that restores feasibility while the objective rises therefore has a negative slope, as it must.
   Armijo often needs one to three merit samples instead of about nine, but it accepts the first sufficient decrease and does not minimize along the line, so steps, iteration counts, and statuses can differ.
+- The accepted endpoint reuses the objective value and residuals of the last merit trial when that trial is the endpoint; golden-section search evaluates its returned step last.
+  The numerical Hessian stencil starts from the known objective, or the known Lagrangian, of the current design. Each reuse saves one row per callback.
+  The reuse assumes a deterministic model. `reuse_observations=False` evaluates both designs again for a model that can change between calls.
 - A rejected merit search keeps the current design and stops with `NO_FEASIBLE_STEP`.
   The exception is a rejected zero step where the stopping rule passes at the unchanged feasible design.
 
@@ -458,6 +463,10 @@ Subproblem solver:
 
 - The native primal-dual interior-point solver follows the barrier parameters 1, 0.1, ... down to `subproblem_tolerance=1e-7`.
 - It takes at most `subproblem_max_iterations=200` Newton steps per parameter.
+- Each Newton step solves the reduced (n + m)-square system by default (`newton_system='full'`).
+  `newton_system='schur'` solves the smaller positive definite Schur complement by a Cholesky factorization, as Svanberg's `subsolv` does.
+  The work per step falls from `O((n + m)**3)` to `O(min(n, m)**2 * max(n, m))`. The direction is the same in exact arithmetic; the rounding differs,
+  so iterates and Newton step counts can change in the last digits, and a borderline subproblem `success` can change.
 - A nonconverged subproblem stops the run with `NUMERICAL_ERROR`.
 - Equalities enter as two linear rows.
 - A custom `subproblem_solver(objective, start, bounds, constraint)` works in `w = [x, y]` and returns `(w, success)` with `success` True, False, or None.
@@ -758,7 +767,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Least-squares stops | `gradient_tolerance` (`1e-8`), `step_tolerance` (`1e-12`), `max_iterations` (`100`) |
 | Gauss-Newton step control | `sufficient_decrease_fraction`, `step_contraction_factor`, `max_backtracks` |
 | Levenberg-Marquardt damping | `initial_damping`, `minimum_damping`, `maximum_damping`, `damping_increase`, `damping_decrease`, `acceptance_threshold`, `spectral_steps` (False) |
-| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`) |
+| Nelder-Mead | `nelder_mead(problem, options=NelderMeadOptions(...))` or `solve(problem, "nelder-mead", ...)`; `initial_step` (`0.05`), `reflection` (`1`), `expansion` (`2`), `contraction` (`0.5`), `shrink` (`0.5`), `rank_check_interval` (`1`; a larger value tests rank loss less often, see the option text) |
 | CMA-ES | `covariance_matrix_adaptation(problem, options=CovarianceMatrixAdaptationOptions(...))` or `solve(problem, "covariance-matrix-adaptation", ...)`; `population_size` (`None`: `4 + floor(3*log(n))`), `initial_step_size` (`0.2`), `rng` |
 | Nelder-Mead and CMA-ES stops | `point_tolerance` (`1e-7`), `objective_tolerance` (`1e-10`), `max_iterations` (`500` or `300`), `max_evaluations` (`10000` or `100000`); see the note below the table |
 | L-BFGS | `limited_memory_bfgs(problem, options=LimitedMemoryBFGSOptions(...))` or `solve(problem, "limited-memory-bfgs", ...)`; `memory_size` (`10`), `curvature_tolerance` (`1e-10`), `sufficient_decrease_fraction` (`1e-4`), `step_contraction_factor` (`0.5`), `max_line_search_iterations` (`40`), `max_iterations` (`200`) |
@@ -767,7 +776,7 @@ See [`solve`](src/designoptpy/point/workflow_dispatch.py) for the option contrac
 | Trust-region conjugate-gradient stop | `TrustRegionIteration.cg_stop_reason` values `"residual_tolerance"`, `"negative_curvature"`, `"trust_boundary"`, `"dimension_limit"` |
 | Sequential linear programming (SLP) | `move_limit` (`0.5`), `move_limit_update` (`0.5`), `minimum_move_limit` (`1e-6`), `initial_penalty_weight` (`1`), `optimality_tolerance` (`1e-6`), `simplex_options` (`SimplexOptions(tolerance=1e-6)`) |
 | Sequential quadratic programming (SQP) | `curvature_policy` (`"diagonal-shift"`), `minimum_subproblem_curvature` (`1e-8`), `use_bfgs` (`False`; Powell-damped update), `line_search_options` (`GoldenSectionOptions()` or `BacktrackingOptions()`), `reuse_final_derivatives` (`True`) |
-| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`) |
+| Method of moving asymptotes (MMA) | `asymptote_distance_bounds` (`(0.01, 10.0)`), `artificial_linear_cost` (`1000`), `artificial_quadratic_cost` (`1`), `subproblem_tolerance` (`1e-7`), `subproblem_max_iterations` (`200`), `newton_system` (`'full'`) |
 | Penalty and barrier | `penalty_function` (`squared_inequality_penalty`), `barrier_function` (`logarithmic_barrier`), `duality_gap_tolerance` (`1e-6`) |
 | Constrained stationarity check | `StationarityOptions` `verify` (`True`), `tolerance` (`None` = `max(sqrt(constraint_tolerance), 1e-6)`, relative to `max(1, ||pg_0||_inf)`), `active_set_tolerance` (`None` = `max(constraint_tolerance, 1e-8)`), `radius` (`1.0`), `simplex_options` |
 | Plots | `plot_objective_value_progress_nd` accepts two or more variables; `plot_population_progress(result, stage="differential_evolution")`, `stage="genetic_algorithm"`, or `stage="particle_swarm"`; `animation_options=AnimationOptions(...)`, with the slider in `AnimationOptions(slider=SliderOptions(...))` |
@@ -888,10 +897,12 @@ An affine function is a weighted sum of variables plus a constant.
 | Callback QP | `optimization_quadratic_programming` | Box | Recovered model, callback counts, and the active-set evidence |
 
 `LPBackendOptions` configures HiGHS: `method` (`"highs"`, `"highs-ds"`, or `"highs-ipm"`), `max_iterations` (default 100), and validated `backend_options`.
-`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), and `pivot_rule` (`"dantzig"`, the default, or `"bland"`).
+`SimplexOptions` belongs to the Python simplex: `max_iterations` (default 100 total pivots), `tolerance` (default `1e-10`), `pivot_rule` (`"dantzig"`, the default, or `"bland"`), and `save_tableau` (default `True`).
+`save_tableau=False` retains no pivot records: `history` is empty, `n_iterations` still counts every pivot, and the pivots and the result do not change.
 SLP solves its elastic LPs with this simplex (`SlpOptions.simplex_options`), and the final constrained stationarity check uses it too (`StationarityOptions.simplex_options`).
+The stationarity check exposes no pivot history, so it always solves its LP with `save_tableau=False`.
 `optimization_linear_programming` solves its recovered model with this simplex and accepts `SimplexOptions` as `options`.
-The simplex retains every pivot and certifies its status with relative checks.
+By default the simplex retains every pivot. It certifies its status with relative checks.
 HiGHS uses absolute tolerances, so at a small objective scale it can report a suboptimal vertex as optimal; for example, it returns x = 0 for `min -1e-8 * x` on [0, 1].
 The tradeoff is cost: dense tableaus grow with rows times columns, so solve a large coefficient model with `solve_linear_program` instead.
 

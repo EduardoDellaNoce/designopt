@@ -43,7 +43,13 @@ Optimization, and Boggs and Tolle (1995).
 
 The merit search receives the design bounds and the known merit of the current design. The known
 merit saves one objective row and one row per constraint callback in each search. The bounds keep
-every trial inside the callback domain: rounding of ``x + t * d`` cannot leave the box. A QP step
+every trial inside the callback domain: rounding of ``x + t * d`` cannot leave the box. The
+golden-section search evaluates its returned step last, so the accepted endpoint reuses the
+objective value and residuals of that trial. The numerical Hessian stencil also starts from the
+known objective, or the known Lagrangian, of the current design. Each reuse saves one objective row
+and one row per constraint callback. The reuse assumes a deterministic model;
+``SqpOptions.reuse_observations=False`` evaluates both designs again for a model that can change
+between calls. A QP step
 that passes a bound by the QP tolerance is first clipped to that bound. Otherwise its rounding-level
 outward component would limit the line to step zero and reject a useful step.
 
@@ -253,6 +259,17 @@ class SqpOptions(ImmutableArrayRecord):
         subproblem status and message, and ``SqpResult.subproblem_failure`` holds the QP result.
         Its ``tolerance`` (default 1e-10) also sets the zero-step accuracy
         ``10 * tolerance * width``.
+    reuse_observations : bool
+        Whether the method answers two requests from observations that it already holds at
+        exactly the same design, default True. First, the accepted line-search endpoint reuses
+        the objective value and residuals of the last merit trial when that trial is the
+        endpoint; golden-section search evaluates its returned step last. Second, the numerical
+        Hessian stencil uses the known objective, or the Lagrangian formed from the known
+        objective and residuals, as its center value. Each reuse saves one objective row and one
+        row per nonlinear constraint callback. The reuse assumes a deterministic model: the
+        same design gives the same values. Set False for a model that can change between calls;
+        the method then evaluates both designs again. The gradient and Jacobian stencils always
+        use the held values at the current design as their base value.
     stop_callback : StopCallback | None
         Optional callback called after each iteration. A true return value requests termination.
     """
@@ -275,6 +292,7 @@ class SqpOptions(ImmutableArrayRecord):
         default_factory=GoldenSectionOptions
     )
     quadratic_program_options: ActiveSetOptions = field(default_factory=ActiveSetOptions)
+    reuse_observations: bool = True
     stop_callback: StopCallback | None = None
 
     def __post_init__(self) -> None:
@@ -325,6 +343,7 @@ class SqpOptions(ImmutableArrayRecord):
             "use_bfgs",
             "normalize_direction",
             "reuse_final_derivatives",
+            "reuse_observations",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
@@ -636,6 +655,8 @@ def sequential_quadratic_programming(
                 # The objective scalar then gives the same Hessian without constraint rows.
                 hessian_objective = evaluator.scalar
                 hessian_rows = evaluator.values
+                # The stencil center is the current design, whose objective the loop holds.
+                center_value = current_objective_value
                 if options.use_lagrangian_quadratic_formulation and (
                     np.any(inequality_multipliers) or np.any(equality_multipliers)
                 ):
@@ -653,6 +674,12 @@ def sequential_quadratic_programming(
                         inequality_multipliers=inequality_multipliers.copy(),
                         equality_multipliers=equality_multipliers.copy(),
                     )
+                    center_value = _lagrangian_from_values(
+                        current_objective_value,
+                        current_constraints,
+                        inequality_multipliers,
+                        equality_multipliers,
+                    )
                 batched = options.derivative_policy.batch_derivative_probes
                 hessian = as_float_array(
                     finite_difference_hessian(
@@ -662,6 +689,7 @@ def sequential_quadratic_programming(
                         bounds=problem.bounds,
                         batched=batched,
                         two_probe_mixed=options.derivative_policy.two_probe_mixed_derivatives,
+                        value_at_point=center_value if options.reuse_observations else None,
                     )
                     if hessian_function is None
                     else hessian_function(hessian_objective, current.copy()),
@@ -770,12 +798,8 @@ def sequential_quadratic_programming(
                 # 7. Search along the direction with the merit function.
                 direction = step / norm if options.normalize_direction else step
                 maximum = norm if options.normalize_direction else 1.0
-                merit = partial(
-                    _merit_value,
-                    evaluator=evaluator,
-                    constraints=constraints,
-                    inequality_weights=inequality_weights.copy(),
-                    equality_weights=equality_weights.copy(),
+                merit = _MeritTrials(
+                    evaluator, constraints, inequality_weights.copy(), equality_weights.copy()
                 )
                 start_merit = _merit_from_values(
                     current_objective_value,
@@ -839,8 +863,13 @@ def sequential_quadratic_programming(
                 next_constraints = current_constraints
             else:
                 candidate = problem.bounds.clip(current + step_size * direction)[0]
-                next_objective_value = evaluator.scalar(candidate)
-                next_constraints = constraints(candidate)
+                # The merit search usually evaluated this endpoint last; reuse its observation.
+                known = merit.observation_at(candidate) if options.reuse_observations else None
+                if known is None:
+                    next_objective_value = evaluator.scalar(candidate)
+                    next_constraints = constraints(candidate)
+                else:
+                    next_objective_value, next_constraints = known
             criterion_passed = _constrained_has_converged(
                 current_objective_value,
                 next_objective_value,
@@ -988,44 +1017,99 @@ def _shift_curvature(matrix: FloatArray, minimum_curvature: float) -> tuple[Floa
     return shifted, shift
 
 
-def _merit_value(
-    point: FloatArray,
-    *,
-    evaluator: ObjectiveEvaluator,
-    constraints: ConstraintEvaluator,
-    inequality_weights: FloatArray,
-    equality_weights: FloatArray,
-) -> float:
-    """Return the evaluator scalar plus weighted absolute constraint penalties at one point.
+class _MeritTrials:
+    """Evaluate merit line-search trials and keep the observation of the last trial.
 
-    The merit uses positive inequality residuals and absolute equality residuals with the
-    captured iteration weights. This L1 merit sums constraint magnitudes to guide line search
-    while the result stores the ordinary evaluator scalar.
+    The merit search calls an instance as its scalar. Each call evaluates the objective and then
+    the residuals at the trial design, and returns the L1 merit ``f + w @ max(c, 0) + v @ abs(h)``
+    with the weights of the iteration. L1 denotes a sum of absolute magnitudes: satisfied
+    inequalities contribute zero and equality residuals contribute their absolute values. The
+    result stores the ordinary objective value, not the merit.
 
-    L1 denotes a sum of absolute magnitudes.
-    Here, satisfied inequalities contribute zero and equality residuals contribute their absolute
-    values. The value is ``f + w @ max(c, 0) + v @ abs(h)``.
+    The instance keeps the last trial design with its objective value and residuals.
+    Golden-section search evaluates its returned step last, so the accepted SQP endpoint is usually
+    that trial. :meth:`observation_at` then returns the kept values, and the endpoint needs no new
+    callback rows. The reuse of an exactly equal design keeps deterministic results unchanged.
 
     Parameters
     ----------
-    point : FloatArray
-        Design vector, shape (n_variables,).
     evaluator : ObjectiveEvaluator
         Evaluator of the scalar objective f.
     constraints : ConstraintEvaluator
         Evaluator of the inequality residuals c and equality residuals h.
     inequality_weights, equality_weights : FloatArray
         Nonnegative merit weights w and v, one per residual.
-
-    Returns
-    -------
-    float
-        L1 merit value; it is at least f when the weights are nonnegative.
     """
 
-    return _merit_from_values(
-        evaluator.scalar(point), constraints(point), inequality_weights, equality_weights
-    )
+    __slots__ = ("_constraints", "_equality_weights", "_evaluator", "_inequality_weights", "_last")
+
+    def __init__(
+        self,
+        evaluator: ObjectiveEvaluator,
+        constraints: ConstraintEvaluator,
+        inequality_weights: FloatArray,
+        equality_weights: FloatArray,
+    ) -> None:
+        """Initialize the merit scalar of one search without evaluating a design.
+
+        Parameters
+        ----------
+        evaluator : ObjectiveEvaluator
+            Evaluator of the scalar objective f; it counts the callback rows.
+        constraints : ConstraintEvaluator
+            Evaluator of the residuals c and h; it counts the callback rows.
+        inequality_weights, equality_weights : FloatArray
+            Nonnegative merit weights w and v, one per residual.
+
+        Returns
+        -------
+        None
+            The constructor stores the evaluators and weights and an empty last trial.
+        """
+        self._evaluator = evaluator
+        self._constraints = constraints
+        self._inequality_weights = inequality_weights
+        self._equality_weights = equality_weights
+        self._last: tuple[FloatArray, float, ConstraintValues] | None = None
+
+    def __call__(self, point: FloatArray) -> float:
+        """Evaluate one trial design, keep its observation, and return its L1 merit.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Trial design vector, shape (n_variables,).
+
+        Returns
+        -------
+        float
+            L1 merit value; it is at least f when the weights are nonnegative.
+        """
+        design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
+        value = self._evaluator.scalar(design)
+        residuals = self._constraints(design)
+        self._last = (design, value, residuals)
+        return _merit_from_values(
+            value, residuals, self._inequality_weights, self._equality_weights
+        )
+
+    def observation_at(self, point: FloatArray) -> tuple[float, ConstraintValues] | None:
+        """Return the objective value and residuals of the last trial when it equals ``point``.
+
+        Parameters
+        ----------
+        point : FloatArray
+            Accepted design vector, shape (n_variables,).
+
+        Returns
+        -------
+        tuple[float, ConstraintValues] | None
+            The kept objective value and one-row residuals, or None when no trial was evaluated
+            or the last trial is another design.
+        """
+        if self._last is not None and np.array_equal(self._last[0], point):
+            return self._last[1], self._last[2]
+        return None
 
 
 def _merit_slope(
@@ -1147,8 +1231,39 @@ def _lagrangian_value(
     """
 
     residuals = constraints(point)
+    return _lagrangian_from_values(
+        evaluator.scalar(point), residuals, inequality_multipliers, equality_multipliers
+    )
+
+
+def _lagrangian_from_values(
+    value: float,
+    residuals: ConstraintValues,
+    inequality_multipliers: FloatArray,
+    equality_multipliers: FloatArray,
+) -> float:
+    """Return the Lagrangian ``f + lambda @ c + mu @ h`` from values already observed.
+
+    This form needs no callback, so the Hessian stencil can start from the known value of the
+    current design. :func:`_lagrangian_value` uses the same expression after its evaluation.
+
+    Parameters
+    ----------
+    value : float
+        Evaluator scalar f of the design.
+    residuals : ConstraintValues
+        One-row inequality residuals c and equality residuals h of the design.
+    inequality_multipliers, equality_multipliers : FloatArray
+        Multipliers lambda and mu, one per residual.
+
+    Returns
+    -------
+    float
+        Lagrangian value of the design.
+    """
+
     return float(
-        evaluator.scalar(point)
+        value
         + inequality_multipliers @ residuals.inequality.reshape(-1)
         + equality_multipliers @ residuals.equality.reshape(-1)
     )

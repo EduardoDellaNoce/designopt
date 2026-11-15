@@ -151,7 +151,8 @@ class StationarityOptions(ImmutableArrayRecord):
         not depend on the radius except through rounding.
     simplex_options : SimplexOptions
         Pivot budget, tolerance, and pivot rule of the verification LP. A pivot budget that ends
-        the LP before an optimum gives STALLED.
+        the LP before an optimum gives STALLED. The check reads only the LP status and value
+        and exposes no pivot history, so it always solves the LP with ``save_tableau=False``.
     """
 
     verify: bool = True
@@ -866,7 +867,8 @@ def _is_stationary(
         np.zeros(equality.shape[0]),
         np.zeros(column_count),
         np.full(column_count, options.radius),
-        options=options.simplex_options,
+        # Only the status and the value are read, so the pivot tableaus are not saved.
+        options=replace(options.simplex_options, save_tableau=False),
     )
     slope = float(result.objective_value)
     measure = max(0.0, -slope) / options.radius if np.isfinite(slope) else float("nan")

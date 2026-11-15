@@ -77,7 +77,9 @@ coefficients. A truly unbounded problem with such a row can therefore give NUMER
 SimplexIteration retains the transformed post-pivot tableau, basis, entering column, leaving row,
 and phase. Its tableau objective belongs to the transformed phase model; its public objective uses
 the caller's model. Dense tableau storage grows with constraint, variable, and completed-pivot
-counts. The separate solve_linear_program adapter uses HiGHS and exposes no internal pivot history.
+counts. ``SimplexOptions(save_tableau=False)`` retains no pivot records; the pivots and the
+result do not change. The separate solve_linear_program adapter uses HiGHS and exposes no internal
+pivot history.
 
 A tableau is a coefficient table for constraints and the current objective.
 Slack is unused inequality allowance; surplus measures excess in a reversed inequality.
@@ -136,10 +138,10 @@ from designoptpy.point.results import (
 class SimplexOptions(ImmutableArrayRecord):
     """Configure the Python dense two-phase simplex method.
 
-    The defaults are 100 total pivots, tolerance=1e-10, and the Dantzig pivot rule. The solver
-    allows zero pivots; all phases and artificial-basis cleanup share the supplied budget. It
-    applies relative scaled feasibility and dual-certificate checks. It pivots only on material
-    reduced costs.
+    The defaults are 100 total pivots, tolerance=1e-10, the Dantzig pivot rule, and a saved
+    tableau for every pivot. The solver allows zero pivots; all phases and artificial-basis
+    cleanup share the supplied budget. It applies relative scaled feasibility and
+    dual-certificate checks. It pivots only on material reduced costs.
 
     A reduced cost is the objective-change coefficient after eliminating basic variables. A positive
     reduced cost is material in either of two cases. It exceeds ``tolerance`` times the largest
@@ -168,11 +170,19 @@ class SimplexOptions(ImmutableArrayRecord):
         Entering and leaving rule. ``'dantzig'`` (default) enters the column with the largest
         material reduced cost and breaks ratio ties by the lowest row. ``'bland'`` enters the
         lowest-index material column and breaks ratio ties by the lowest-index basic variable.
+    save_tableau : bool
+        Whether the result retains one :class:`SimplexIteration` per completed pivot, default
+        True. Each record holds the full post-pivot tableau, so one solve retains about
+        ``pivots * rows * columns`` numbers. False retains no pivot records: ``history`` is
+        empty, while ``n_iterations`` still counts every completed pivot and the pivot budget
+        keeps its meaning. The pivots, the result, and every status are the same for both
+        values.
     """
 
     max_iterations: int = 100
     tolerance: float = 1e-10
     pivot_rule: Literal["dantzig", "bland"] = "dantzig"
+    save_tableau: bool = True
 
     def __post_init__(self) -> None:
         """Validate the shared pivot budget, the certificate tolerance, and the pivot rule.
@@ -191,7 +201,8 @@ class SimplexOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError
-            If the pivot budget is not an integer or the pivot rule is not a string.
+            If the pivot budget is not an integer, the pivot rule is not a string, or
+            save_tableau is not a boolean.
         ValueError
             If the pivot budget, certificate tolerance, or pivot rule is invalid.
         """
@@ -203,6 +214,8 @@ class SimplexOptions(ImmutableArrayRecord):
             raise TypeError("pivot_rule must be 'dantzig' or 'bland'.")
         if self.pivot_rule not in ("dantzig", "bland"):
             raise ValueError("pivot_rule must be 'dantzig' or 'bland'.")
+        if not isinstance(self.save_tableau, bool):
+            raise TypeError("save_tableau must be a boolean.")
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -298,13 +311,15 @@ class _TableauSolve:
     """Store the endpoint and completed pivots from one simplex phase.
 
     The record holds the final tableau, explicit basis, status, and diagnostic message together.
-    The outer
-    solver uses completed-pivot counts to enforce the shared phase budget. ``ray`` is the proposed
-    tableau direction of an UNBOUNDED end, with one entry per tableau column, and None otherwise.
+    The outer solver uses ``pivot_count`` to enforce the shared phase budget. ``pivots`` holds one
+    snapshot per completed pivot when the tableaus are saved, and is empty otherwise. ``ray`` is
+    the proposed tableau direction of an UNBOUNDED end, with one entry per tableau column, and
+    None otherwise.
     """
 
     tableau: FloatArray
     pivots: tuple[_TableauPivot, ...]
+    pivot_count: int
     status: OptimizationStatus
     message: str
     basis: IntArray
@@ -332,7 +347,7 @@ def simplex(
     supplied SimplexOptions or its defaults. It returns original-coordinate designs and
     objectives with separate phase and termination evidence. Artificial variables construct
     feasibility before optimization of the original objective. Every completed Gauss--Jordan pivot
-    is retained as a SimplexIteration.
+    is retained as a SimplexIteration, unless ``options.save_tableau`` is False.
 
     A tableau is the constraint and objective coefficient table.
     A basis selects variables determined by the constraint equations.
@@ -368,7 +383,8 @@ def simplex(
     -------
     LinearProgrammingResult
         Returned design/objective, slack values, phase summaries, termination
-        data, and the complete Python pivot history. ``slack_values`` uses the layout of
+        data, and the complete Python pivot history (empty with ``save_tableau=False``;
+        ``n_iterations`` still counts every pivot). ``slack_values`` uses the layout of
         :func:`solve_linear_program`: ``b - A @ x`` for each inequality row, then ``x - lower``
         and ``upper - x`` for each variable. An infinite bound gives an infinite entry.
         ``phase_one_status`` is None when no artificial variables are needed, and
@@ -772,6 +788,8 @@ def _dense_two_phase_simplex(
     original_rhs = np.concatenate((shifted_rhs, shifted_equalities))
     tableau = np.column_stack((coefficients, original_rhs))
     history: list[SimplexIteration] = []
+    # Completed pivots of all phases; history holds one record per pivot only when saved.
+    pivot_count = 0
     phase_one_status = None
     phase_two_status = None
     status = OptimizationStatus.OPTIMAL
@@ -784,6 +802,7 @@ def _dense_two_phase_simplex(
         # The Phase I objective sums artificial variables in row-scaled units.
         phase_one = _solve_tableau(tableau, basis, options, objective_unit=1.0)
         tableau, basis = phase_one.tableau, phase_one.basis
+        pivot_count = phase_one.pivot_count
         history.extend(
             _simplex_iterations(
                 phase_one.pivots,
@@ -836,25 +855,27 @@ def _dense_two_phase_simplex(
                 real_columns = np.setdiff1d(np.arange(first_artificial), basis)
                 candidates = real_columns[np.abs(tableau[row, real_columns]) > options.tolerance]
                 if candidates.size:
-                    if len(history) >= options.max_iterations:
+                    if pivot_count >= options.max_iterations:
                         status = OptimizationStatus.MAX_ITERATIONS
                         message = "The maximum number of simplex pivots was reached during cleanup."
                         break
                     entering = int(candidates[0])
                     tableau = _pivot_tableau(tableau, row, entering)
                     basis[row] = entering
-                    pivot = _pivot_snapshot(tableau, basis, dimension, entering, row)
-                    history.extend(
-                        _simplex_iterations(
-                            (pivot,),
-                            phase=1,
-                            start_iteration=len(history),
-                            scaled_lower=scaled_lower,
-                            coordinate_scale=coordinate_scale,
-                            linear=linear,
-                            constant=constant,
+                    if options.save_tableau:
+                        pivot = _pivot_snapshot(tableau, basis, dimension, entering, row)
+                        history.extend(
+                            _simplex_iterations(
+                                (pivot,),
+                                phase=1,
+                                start_iteration=pivot_count,
+                                scaled_lower=scaled_lower,
+                                coordinate_scale=coordinate_scale,
+                                linear=linear,
+                                constant=constant,
+                            )
                         )
-                    )
+                    pivot_count += 1
                 elif np.all(np.abs(tableau[row, :first_artificial]) <= options.tolerance):
                     tableau = np.delete(tableau, row, axis=0)
                     basis = np.delete(basis, row)
@@ -875,20 +896,21 @@ def _dense_two_phase_simplex(
         objective_unit = 1.0 / objective_scale
         cost[:dimension] = transformed_linear / objective_scale
         tableau = _canonical_tableau(tableau, cost, basis)
-        phase_two_controls = replace(options, max_iterations=options.max_iterations - len(history))
+        phase_two_controls = replace(options, max_iterations=options.max_iterations - pivot_count)
         phase_two = _solve_tableau(tableau, basis, phase_two_controls, objective_unit)
         tableau, basis = phase_two.tableau, phase_two.basis
         history.extend(
             _simplex_iterations(
                 phase_two.pivots,
                 phase=2,
-                start_iteration=len(history),
+                start_iteration=pivot_count,
                 scaled_lower=scaled_lower,
                 coordinate_scale=coordinate_scale,
                 linear=linear,
                 constant=constant,
             )
         )
+        pivot_count += phase_two.pivot_count
         phase_two_status = phase_two.status
         status, message = phase_two.status, phase_two.message
     values = _tableau_values(tableau, basis)
@@ -977,7 +999,7 @@ def _dense_two_phase_simplex(
         status=status,
         success=status is OptimizationStatus.OPTIMAL,
         message=message,
-        n_iterations=len(history),
+        n_iterations=pivot_count,
         counts=EvaluationCounts(subproblems=2 if phase_one_status is not None else 1),
         initial_point=bounds.lower.copy(),
         initial_objective_value=float(linear @ bounds.lower + constant),
@@ -1453,20 +1475,20 @@ def _simplex_coordinate_limits(
         Nonnegative movement limit per coordinate, shape (n_variables,); infinite when no width
         or eligible row limits the coordinate.
     """
-    limits = widths.copy()
-    for rows, rhs, is_equality in (
-        (inequalities, inequality_rhs, False),
-        (equalities, equality_rhs, True),
-    ):
-        for row, value in zip(rows, rhs, strict=True):
-            if is_equality and np.all(row <= 0.0):
-                row, value = -row, -value
-            if value < 0.0 or not np.all(row >= 0.0):
-                continue
-            positive = row > 0.0
-            with np.errstate(over="ignore", divide="ignore"):
-                implied = np.nextafter(value / row[positive], np.inf)
-            limits[positive] = np.minimum(limits[positive], implied)
+    # Flip each equality row whose coefficients are all nonpositive.
+    flip = np.all(equalities <= 0.0, axis=1)
+    rows = np.vstack((inequalities, np.where(flip[:, None], -equalities, equalities)))
+    rhs = np.concatenate((inequality_rhs, np.where(flip, -equality_rhs, equality_rhs)))
+    # Keep the rows with a >= 0 and b >= 0; ``~(rhs < 0)`` keeps a NaN right side, as before.
+    eligible = ~(rhs < 0.0) & np.all(rows >= 0.0, axis=1)
+    rows, rhs = rows[eligible], rhs[eligible]
+    # Each positive coefficient implies y_i <= b / a_i; other entries imply no limit.
+    positive = rows > 0.0
+    implied = np.full(rows.shape, np.inf)
+    with np.errstate(over="ignore"):
+        np.divide(np.broadcast_to(rhs[:, None], rows.shape), rows, out=implied, where=positive)
+    implied[positive] = np.nextafter(implied[positive], np.inf)
+    limits: FloatArray = np.minimum(widths, np.min(implied, axis=0, initial=np.inf))
     return limits
 
 
@@ -1656,9 +1678,11 @@ def _pivot_tableau(tableau: FloatArray, leaving: int, entering: int) -> FloatArr
         raise FloatingPointError("The selected simplex pivot is numerically zero.")
     result = tableau.copy()
     result[leaving] /= pivot
-    for row in range(result.shape[0]):
-        if row != leaving:
-            result[row] -= result[row, entering] * result[leaving]
+    # Gauss--Jordan elimination of the entering column from all other rows at once: each row r
+    # loses result[r, entering] times the normalized pivot row. This is one rank-one update with
+    # the same product and subtraction per entry as a loop over the rows.
+    others = np.arange(result.shape[0]) != leaving
+    result[others] -= np.outer(result[others, entering], result[leaving])
     if not np.all(np.isfinite(result)):
         raise FloatingPointError("The simplex pivot produced nonfinite values.")
     return result
@@ -1691,11 +1715,13 @@ def _tableau_values(tableau: FloatArray, basis: IntArray) -> FloatArray:
 def _pivot_snapshot(
     tableau: FloatArray, basis: IntArray, dimension: int, entering: int, leaving: int
 ) -> _TableauPivot:
-    """Copy one completed pivot into an internal history record.
+    """Store one completed pivot in an internal history record.
 
-    The function retains the full tableau and basis with the first dimension transformed design
-    coordinates. It records entering/leaving indices and the transformed tableau objective for
-    later public conversion.
+    The function retains the full tableau and a copy of the basis with the first dimension
+    transformed design coordinates. It records entering/leaving indices and the transformed
+    tableau objective for later public conversion. The record shares the tableau array without a
+    copy: :func:`_pivot_tableau` returns a new array for every pivot, and no later step writes
+    into a tableau in place. The basis is copied, because the solve updates it in place.
 
     Parameters
     ----------
@@ -1711,10 +1737,10 @@ def _pivot_snapshot(
     Returns
     -------
     _TableauPivot
-        Independent copy of the pivot state.
+        Pivot state with the shared tableau and an independent basis.
     """
     return _TableauPivot(
-        tableau.copy(),
+        tableau,
         _tableau_values(tableau, basis)[:dimension],
         float(tableau[-1, -1]),
         entering,
@@ -1765,17 +1791,19 @@ def _improving_columns(
     threshold = tolerance * float(np.max(np.abs(costs))) if costs.size else 0.0
     gain_tolerance = tolerance * max(objective_unit, abs(float(tableau[-1, -1])))
     improving = nonbasic & (costs > threshold)
-    rhs = tableau[: basis.size, -1]
-    for column in np.flatnonzero(nonbasic & (costs > 0.0) & ~improving):
-        coefficient = tableau[: basis.size, column]
-        positive = coefficient > 0.0
-        maximum_step = (
-            float(np.min(np.maximum(rhs[positive], 0.0) / coefficient[positive]))
-            if np.any(positive)
-            else np.inf
-        )
-        improving[column] = (
-            not np.isfinite(maximum_step) or costs[column] * maximum_step > gain_tolerance
+    candidates = np.flatnonzero(nonbasic & (costs > 0.0) & ~improving)
+    if candidates.size:
+        # One ratio test for all small positive costs: the largest step of a column is the
+        # smallest max(rhs, 0) / coefficient over its positive coefficients, and infinity
+        # when no row blocks it.
+        coefficients = tableau[: basis.size, candidates]
+        positive = coefficients > 0.0
+        steps = np.full(coefficients.shape, np.inf)
+        rhs = np.broadcast_to(np.maximum(tableau[: basis.size, -1], 0.0)[:, None], steps.shape)
+        np.divide(rhs, coefficients, out=steps, where=positive)
+        maximum_step = np.min(steps, axis=0, initial=np.inf)
+        improving[candidates] = ~np.isfinite(maximum_step) | (
+            costs[candidates] * maximum_step > gain_tolerance
         )
     return np.flatnonzero(improving)
 
@@ -1805,8 +1833,8 @@ def _solve_tableau(
     basis : IntArray
         Basic column of each constraint row.
     options : SimplexOptions
-        Pivot budget of this phase, the relative materiality and ratio-tie tolerance, and the
-        pivot rule.
+        Pivot budget of this phase, the relative materiality and ratio-tie tolerance, the
+        pivot rule, and whether pivot snapshots are saved.
     objective_unit : float
         Tableau value of one objective unit for the materiality gain floor; see
         :func:`_improving_columns`.
@@ -1814,13 +1842,15 @@ def _solve_tableau(
     Returns
     -------
     _TableauSolve
-        Final tableau, completed pivots, status (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or
+        Final tableau, completed-pivot snapshots (empty when ``options.save_tableau`` is
+        False), the completed-pivot count, status (OPTIMAL, MAX_ITERATIONS, UNBOUNDED, or
         NUMERICAL_ERROR), message, basis, and the proposed ray of an UNBOUNDED end. The caller
         verifies this ray.
     """
     current = tableau.copy()
     current_basis = basis.copy()
     pivots: list[_TableauPivot] = []
+    pivot_count = 0
     # Design-variable columns precede slack and artificial-variable columns.
     # Retain all columns in snapshots. Select design columns for the public result.
     while True:
@@ -1829,14 +1859,16 @@ def _solve_tableau(
             return _TableauSolve(
                 current,
                 tuple(pivots),
+                pivot_count,
                 OptimizationStatus.OPTIMAL,
                 "An optimal simplex tableau was reached.",
                 current_basis,
             )
-        if len(pivots) >= options.max_iterations:
+        if pivot_count >= options.max_iterations:
             return _TableauSolve(
                 current,
                 tuple(pivots),
+                pivot_count,
                 OptimizationStatus.MAX_ITERATIONS,
                 "The maximum number of simplex pivots was reached.",
                 current_basis,
@@ -1855,6 +1887,7 @@ def _solve_tableau(
             return _TableauSolve(
                 current,
                 tuple(pivots),
+                pivot_count,
                 OptimizationStatus.UNBOUNDED,
                 "No leaving row exists for an improving direction.",
                 current_basis,
@@ -1876,14 +1909,17 @@ def _solve_tableau(
             return _TableauSolve(
                 current,
                 tuple(pivots),
+                pivot_count,
                 OptimizationStatus.NUMERICAL_ERROR,
                 str(error),
                 current_basis,
             )
         current_basis[leaving] = entering
-        pivots.append(
-            _pivot_snapshot(current, current_basis, current.shape[1] - 1, entering, leaving)
-        )
+        pivot_count += 1
+        if options.save_tableau:
+            pivots.append(
+                _pivot_snapshot(current, current_basis, current.shape[1] - 1, entering, leaving)
+            )
 
 
 def _simplex_iterations(

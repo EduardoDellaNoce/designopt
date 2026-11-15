@@ -113,6 +113,15 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Complete polling compares all qualifying directions at higher evaluation cost.
         First improvement depends on poll order and can follow a different trajectory.
         Neither policy guarantees a better global basin.
+    batch_poll : bool
+        Whether a complete poll evaluates all its rows in one callback batch, default False.
+        It requires ``complete_poll=True``, because the first-improvement poll stops early by
+        design. One batch call suits a vectorized or parallel model: it replaces up to
+        ``2 * n_variables`` calls of one row each. A deterministic row-wise model gives the same
+        values, the same accepted row, and the same row counts. Tradeoff: the batch counts
+        drop, and a problem ``evaluation_budget`` denies the whole poll batch instead of the
+        first row beyond the budget, so the rows evaluated before a budget stop can differ. A
+        stateful or noisy model can return other values in one batch.
     randomize_poll : bool
         Whether the order in which poll directions are tried is randomized
         each iteration.
@@ -133,6 +142,7 @@ class PatternSearchOptions(ImmutableArrayRecord):
     mesh_tolerance: float = 1e-6
     objective_tolerance: float = 0.0
     complete_poll: bool = False
+    batch_poll: bool = False
     randomize_poll: bool = False
     rng: Generator | int | None = None
     stop_callback: StopCallback | None = None
@@ -156,7 +166,8 @@ class PatternSearchOptions(ImmutableArrayRecord):
         Raises
         ------
         TypeError, ValueError
-            A poll control has an unsupported type or value.
+            A poll control has an unsupported type or value, or ``batch_poll`` is True without
+            ``complete_poll``.
         """
         _normalize_real_fields(self)
         validate_integer(self.max_iterations, "max_iterations", minimum=0)
@@ -174,8 +185,14 @@ class PatternSearchOptions(ImmutableArrayRecord):
             raise ValueError("mesh_tolerance must be finite and positive.")
         if self.objective_tolerance < 0.0 or not np.isfinite(self.objective_tolerance):
             raise ValueError("objective_tolerance must be finite and nonnegative.")
-        if not isinstance(self.complete_poll, bool) or not isinstance(self.randomize_poll, bool):
-            raise TypeError("complete_poll and randomize_poll must be booleans.")
+        if (
+            not isinstance(self.complete_poll, bool)
+            or not isinstance(self.batch_poll, bool)
+            or not isinstance(self.randomize_poll, bool)
+        ):
+            raise TypeError("complete_poll, batch_poll, and randomize_poll must be booleans.")
+        if self.batch_poll and not self.complete_poll:
+            raise ValueError("batch_poll requires complete_poll=True.")
         _validate_rng(self.rng)
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
@@ -281,9 +298,10 @@ def pattern_search(
     )
     evaluator = ObjectiveEvaluator(problem)
     current = problem.initial_design[0].copy()
-    current_values, initial_records = evaluator.evaluate(current)
+    # The poll reads only the merit and the constraint values, so it builds no evaluation records.
+    current_values, current_constraints = evaluator.values_and_constraints(current)
     current_objective_value = float(current_values[0])
-    current_constraints = _constraints(initial_records[0].constraints)
+    current_standing = _standing(current_objective_value, current_constraints)
     initial_objective_value = current_objective_value
     initial_point = current.copy()
     mesh_size = options.initial_mesh_size
@@ -314,29 +332,25 @@ def pattern_search(
         poll_objectives: list[float] = []
         poll_violations: list[float] = []
         poll_constraints: list[ConstraintValues] = []
+        poll_standings: list[_Standing] = []
         accepted_index: int | None = None
         best_index: int | None = None
+        # A batch poll evaluates every row in one callback call; otherwise each row is one call.
+        batch = evaluator.values_and_constraints(poll_points) if options.batch_poll else None
         for index, point in enumerate(poll_points):
-            values, records = evaluator.evaluate(point)
-            candidate_fun = float(values[0])
-            candidate_constraints = _constraints(records[0].constraints)
+            if batch is None:
+                values, candidate_constraints = evaluator.values_and_constraints(point)
+                candidate_fun = float(values[0])
+            else:
+                candidate_fun = float(batch[0][index])
+                candidate_constraints = batch[1].row(index)
+            candidate = _standing(candidate_fun, candidate_constraints)
             poll_objectives.append(candidate_fun)
             poll_constraints.append(candidate_constraints)
+            poll_standings.append(candidate)
             poll_violations.append(float(candidate_constraints.total_violation()[0]))
-            if _improves(
-                candidate_fun,
-                candidate_constraints,
-                current_objective_value,
-                current_constraints,
-                options.objective_tolerance,
-            ):
-                if best_index is None or _improves(
-                    candidate_fun,
-                    candidate_constraints,
-                    poll_objectives[best_index],
-                    poll_constraints[best_index],
-                    0.0,
-                ):
+            if _improves(candidate, current_standing, options.objective_tolerance):
+                if best_index is None or _improves(candidate, poll_standings[best_index], 0.0):
                     # Qualify against the incumbent once, then rank qualified candidates.
                     best_index = index
                 if not options.complete_poll:
@@ -351,6 +365,7 @@ def pattern_search(
             current = evaluated_points[accepted_index].copy()
             current_objective_value = poll_objectives[accepted_index]
             current_constraints = poll_constraints[accepted_index]
+            current_standing = poll_standings[accepted_index]
         history.append(
             PatternSearchIteration(
                 iteration=iteration,
@@ -412,7 +427,7 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
     """Return unique bounded positive and negative coordinate trial rows.
 
     The function scales each coordinate displacement by mesh_size times its bound width.
-    It clips proposals, omits zero motion, and removes duplicate rows.
+    It clips proposals and omits zero motion. The kept rows are distinct.
     It returns a zero-row matrix when no coordinate has nonzero bounded motion.
 
     Parameters
@@ -433,49 +448,75 @@ def _poll_points(problem: OptimizationProblem, current: FloatArray, mesh_size: f
     """
 
     scale = mesh_size * problem.bounds.width
-    points: list[FloatArray] = []
-    for index, delta in enumerate(scale):
-        if delta <= 0.0:
-            continue
-        for sign in (-1.0, 1.0):
-            candidate = current.copy()
-            candidate[index] += sign * delta
-            candidate = problem.bounds.clip(candidate)[0]
-            if not np.array_equal(candidate, current):
-                points.append(candidate)
-    if not points:
-        return np.empty((0, problem.bounds.dimension), dtype=np.float64)
-    return np.unique(np.vstack(points), axis=0)
+    coordinates = np.arange(current.size)
+    # Row i of each block is a copy of the current design with only coordinate i moved by its
+    # step, down for the minus block and up for the plus block. Clipping keeps the rows inside
+    # the bounds; a row that clipping or rounding returns to the current design is dropped.
+    minus = np.tile(current, (current.size, 1))
+    minus[coordinates, coordinates] -= scale
+    minus = problem.bounds.clip(minus)
+    plus = np.tile(current, (current.size, 1))
+    plus[coordinates, coordinates] += scale
+    plus = problem.bounds.clip(plus)[::-1]
+    # The current design lies inside the bounds, so each kept row differs from it in exactly one
+    # coordinate: lower in a minus row, higher in a plus row. The lexicographic row order is
+    # therefore the minus rows by increasing coordinate, then the plus rows by decreasing
+    # coordinate, and no two rows are equal.
+    return np.vstack(
+        (minus[np.any(minus != current, axis=1)], plus[np.any(plus != current, axis=1)])
+    )
 
 
-def _constraints(value: ConstraintValues | None) -> ConstraintValues:
-    """Return constraint values or an empty one-row constraint record.
+@dataclass(frozen=True, slots=True)
+class _Standing:
+    """Hold the ranking data of one evaluated design for the feasibility-first poll ordering.
 
-    If the evaluator supplied no constraints, the function uses ConstraintValues.empty(1).
-    This normalization gives the poll comparison the same feasibility interface in
-    both cases.
+    Attributes
+    ----------
+    objective : float
+        Scalar objective of the design.
+    feasible : bool
+        Whether every constraint meets its source tolerance.
+    violation : float
+        Summed overall violation beyond each source tolerance,
+        ``ConstraintValues.total_violation(None)``.
+    """
+
+    objective: float
+    feasible: bool
+    violation: float
+
+
+def _standing(objective: float, constraints: ConstraintValues) -> _Standing:
+    """Return the ranking data of one evaluated design.
+
+    The poll compares each candidate with the current design and with the best candidate. The
+    function computes the feasibility and the violation of a design once, so these comparisons
+    do not compute them again.
 
     Parameters
     ----------
-    value : ConstraintValues | None
-        Residuals of one design, or None when the problem has no constraints.
+    objective : float
+        Scalar objective of the design.
+    constraints : ConstraintValues
+        One-row residuals of the design. A problem without constraints gives zero-column groups,
+        which are feasible.
 
     Returns
     -------
-    ConstraintValues
-        ``value``, or an empty one-row record that is always feasible.
+    _Standing
+        Objective, feasibility under the source tolerances, and violation beyond them.
     """
 
-    return ConstraintValues.empty(1) if value is None else value
+    return _Standing(
+        objective,
+        bool(constraints.feasible()[0]),
+        # None measures the summed overall violation beyond each source tolerance.
+        float(constraints.total_violation(None)[0]),
+    )
 
 
-def _improves(
-    candidate_fun: float,
-    candidate_constraints: ConstraintValues,
-    current_objective_value: float,
-    current_constraints: ConstraintValues,
-    objective_tolerance: float,
-) -> bool:
+def _improves(candidate: _Standing, current: _Standing, objective_tolerance: float) -> bool:
     """Return whether a candidate improves the feasibility-first poll ordering.
 
     A feasible candidate beats an infeasible current design. If both are feasible, the function
@@ -491,10 +532,8 @@ def _improves(
 
     Parameters
     ----------
-    candidate_fun, current_objective_value : float
-        Scalar objective of the candidate and of the current design.
-    candidate_constraints, current_constraints : ConstraintValues
-        One-row residuals of the candidate and of the current design.
+    candidate, current : _Standing
+        Ranking data of the candidate and of the current design.
     objective_tolerance : float
         Nonnegative decrease that a feasible candidate must exceed.
 
@@ -504,18 +543,13 @@ def _improves(
         True when the candidate ranks before the current design.
     """
 
-    candidate_feasible = bool(candidate_constraints.feasible()[0])
-    current_feasible = bool(current_constraints.feasible()[0])
-    if candidate_feasible != current_feasible:
-        return candidate_feasible
-    if candidate_feasible:
-        return candidate_fun < current_objective_value - objective_tolerance
-    # None measures the summed overall violation beyond each source tolerance.
-    candidate_violation = float(candidate_constraints.total_violation(None)[0])
-    current_violation = float(current_constraints.total_violation(None)[0])
-    if candidate_violation < current_violation - np.finfo(np.float64).eps:
+    if candidate.feasible != current.feasible:
+        return candidate.feasible
+    if candidate.feasible:
+        return candidate.objective < current.objective - objective_tolerance
+    if candidate.violation < current.violation - np.finfo(np.float64).eps:
         return True
     return bool(
-        np.isclose(candidate_violation, current_violation)
-        and candidate_fun < current_objective_value - objective_tolerance
+        np.isclose(candidate.violation, current.violation)
+        and candidate.objective < current.objective - objective_tolerance
     )

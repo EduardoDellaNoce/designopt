@@ -2840,6 +2840,55 @@ def test_mma_subproblem_reaches_the_analytic_constrained_minimum() -> None:
     assert subproblem.objective_value == pytest.approx(16.0 / 15.0, abs=1e-9)
 
 
+@pytest.mark.parametrize(("dimension", "rows"), [(3, 1), (2, 4)], ids=["m_below_n", "m_above_n"])
+def test_mma_schur_newton_system_solves_the_same_subproblem(dimension: int, rows: int) -> None:
+    """The Schur-complement Newton system reaches the subproblem solution of the full system.
+
+    Parameters
+    ----------
+    dimension : int
+        Number of design variables n.
+    rows : int
+        Number of inequality rows m. The two cases select the two eliminations: dx for
+        ``m <= n`` and dlam for ``m > n``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    Both systems give the same Newton direction in exact arithmetic, so the subproblem minimizer
+    agrees up to rounding. The coefficients make every row active-capable, so the multipliers
+    enter the solution.
+
+    Regression: Prevent a wrong sign or block in the Schur elimination of the MMA Newton step.
+    """
+
+    generator = np.random.default_rng(5)
+    positive = generator.uniform(0.0, 1.0, size=(rows + 1, dimension))
+    negative = generator.uniform(0.0, 1.0, size=(rows + 1, dimension))
+    constants = np.concatenate(([0.0], -generator.uniform(0.6, 1.0, size=rows) * dimension))
+    arguments = (
+        np.full(dimension, 0.5),
+        positive,
+        negative,
+        constants,
+        np.full(dimension, -1.0),
+        np.full(dimension, 2.0),
+        np.zeros(dimension),
+        np.ones(dimension),
+    )
+    full = mma_subproblem(*arguments, options=MmaOptions(newton_system="full"))
+    schur = mma_subproblem(*arguments, options=MmaOptions(newton_system="schur"))
+    assert full.success and schur.success
+    np.testing.assert_allclose(schur.point, full.point, rtol=0.0, atol=1e-9)
+    np.testing.assert_allclose(schur.multipliers, full.multipliers, rtol=1e-7, atol=1e-9)
+    with pytest.raises(ValueError, match="newton_system"):
+        MmaOptions(newton_system="lu")  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize(
     ("positive", "negative", "candidate", "error"),
     [
@@ -3039,6 +3088,84 @@ def test_sqp_line_search_reuses_the_start_merit_and_stays_inside_the_bounds() ->
     assert sum(float(row[0]) == 0.0 for row in rows) == 1
     assert all(0.0 <= float(row[0]) <= 1.0 for row in rows)
     assert 0.0 < result.point[0] <= 1.0
+
+
+def test_sqp_observation_reuse_keeps_the_iterates_and_saves_rows() -> None:
+    """Reused endpoint and Hessian-center observations give the same run with fewer rows.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The curved inequality is active at the solution, so later iterations use the Lagrangian
+    Hessian with nonzero multipliers. The model is deterministic, so a reused observation equals a
+    fresh one: both runs visit the same designs and end with the same design and status. The
+    default run evaluates no design that the run without reuse evaluates only once, so it needs
+    fewer objective and constraint rows.
+
+    Regression: Prevent the reuse from changing SQP iterates, or the switch from restoring the
+    fresh evaluations.
+    """
+    designs: dict[bool, list[bytes]] = {True: [], False: []}
+
+    def make_problem(reuse: bool) -> OptimizationProblem:
+        """Return the curved test problem whose objective records its rows under ``reuse``.
+
+        Parameters
+        ----------
+        reuse : bool
+            Key of the row list that the objective appends to.
+
+        Returns
+        -------
+        OptimizationProblem
+            Minimize ``(x0 - 2)**2 + (x1 - 1)**2`` subject to ``x0**2 + x1**2 <= 1`` on
+            ``[-2, 2]**2``, from ``[0.5, 0]``.
+        """
+
+        def objective(points: FloatArray) -> FloatArray:
+            """Record each row and return the squared distance to ``[2, 1]``.
+
+            Parameters
+            ----------
+            points : FloatArray
+                Design rows, shape (n_rows, 2).
+
+            Returns
+            -------
+            FloatArray
+                Objective per row, shape (n_rows,).
+            """
+            designs[reuse].extend(row.tobytes() for row in points + 0.0)
+            return (points[:, 0] - 2.0) ** 2 + (points[:, 1] - 1.0) ** 2
+
+        return OptimizationProblem.from_bounds(
+            objective,
+            [0.5, 0.0],
+            [-2.0, -2.0],
+            [2.0, 2.0],
+            constraints=NonlinearConstraints(
+                inequality=lambda points: np.sum(points**2, axis=1) - 1.0
+            ),
+        )
+
+    reused = sequential_quadratic_programming(
+        make_problem(True), options=SqpOptions(max_iterations=4)
+    )
+    fresh = sequential_quadratic_programming(
+        make_problem(False), options=SqpOptions(max_iterations=4, reuse_observations=False)
+    )
+    assert reused.status is fresh.status
+    assert_array_equal(reused.point, fresh.point)
+    assert [record.objective_value for record in reused.history] == [
+        record.objective_value for record in fresh.history
+    ]
+    assert set(designs[True]) == set(designs[False])
+    assert reused.counts.objective < fresh.counts.objective
+    assert reused.counts.constraints < fresh.counts.constraints
 
 
 def test_default_penalty_inner_search_repeats_and_advances_one_generator() -> None:

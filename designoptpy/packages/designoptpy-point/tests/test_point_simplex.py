@@ -862,6 +862,50 @@ def test_simplex_artificial_cleanup_consumes_the_remaining_pivot_budget() -> Non
     np.testing.assert_allclose(solved.point, [0.0, 1.0], atol=1e-9)
 
 
+@pytest.mark.parametrize("max_iterations", [1, 2, 100])
+@pytest.mark.parametrize("lower", [[0.0, 0.0], [-np.inf, 0.0]], ids=["shifted", "free"])
+def test_simplex_without_saved_tableaus_keeps_the_result_and_the_pivot_count(
+    max_iterations: int, lower: list[float]
+) -> None:
+    """``save_tableau=False`` keeps every result field except the pivot records.
+
+    Parameters
+    ----------
+    max_iterations : int
+        Shared pivot budget. The cleanup pivot spends a budget of one, so Phase II stops with
+        MAX_ITERATIONS; two pivots solve the program; 100 leaves the budget unused.
+    lower : list[float]
+        Lower bounds. A -inf lower bound selects the split solve of a free coordinate.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The program is the cleanup program of the previous test: its equality row leaves a zero
+    artificial basic variable, so the run needs Phase I, a cleanup pivot, and Phase II. The
+    pivot count and the budget decide the status, so both settings must count the same pivots.
+
+    Regression: Prevent the unsaved path from losing pivots from ``n_iterations`` or from the
+    shared pivot budget.
+    """
+    arguments = ([0.0, -1.0], 0.0, None, None, [[-1.0, 0.0]], [0.0], lower, [np.inf, 1.0])
+    saved = simplex(*arguments, options=SimplexOptions(max_iterations=max_iterations))
+    unsaved = simplex(
+        *arguments, options=SimplexOptions(max_iterations=max_iterations, save_tableau=False)
+    )
+    assert unsaved.history == ()
+    assert len(saved.history) == saved.n_iterations
+    assert unsaved.n_iterations == saved.n_iterations
+    assert unsaved.status is saved.status
+    assert unsaved.phase_one_status is saved.phase_one_status
+    assert unsaved.phase_two_status is saved.phase_two_status
+    np.testing.assert_array_equal(unsaved.point, saved.point)
+    assert unsaved.objective_value == saved.objective_value
+
+
 def test_simplex_scaled_coordinates_keep_one_total_pivot_budget() -> None:
     """Coordinate conditioning grants no extra work after a bounded first pivot.
 

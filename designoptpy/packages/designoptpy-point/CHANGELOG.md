@@ -209,3 +209,34 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   `AugmentedLagrangianIteration.reused_rows` counts the served rows. On a two-variable problem with a circle constraint, the objective rows fell from 223 to 213 and the constraint rows from 220 to 210 over 5 outer iterations, with the same result.
   Under an evaluation budget a run can stop later. The reuse assumes a deterministic model with row-independent callbacks; set the option False for a model that can change between calls.
   `penalty_barrier` does not reuse observations yet; its subproblems evaluate every request.
+
+- `MmaOptions.newton_system` (default `'full'`, the present system) selects the linear system of each interior-point Newton step of the MMA subproblem.
+  Before, every step assembled and LU-solved the dense (n + m)-square reduced system.
+  `'schur'` eliminates the larger diagonal block and solves the positive definite `min(n, m)`-square Schur complement with a Cholesky factorization, as Svanberg's `subsolv` does.
+  The work per step falls from `O((n + m)**3)` to `O(min(n, m)**2 * max(n, m))`, for n free variables and m subproblem rows.
+  With one BLAS thread, one `mma_subproblem` solve with 300 variables and 20 rows took 0.021 s instead of 0.093 s, and one with 20 variables and 300 rows took 0.047 s instead of 0.248 s.
+  Systems with only a few variables and rows gain nothing.
+  Tradeoff: the Newton direction is the same in exact arithmetic, but the rounding differs.
+  Subproblem iterates, Newton step counts, `residual_norm`, and the outer designs can change in the last digits, and a subproblem `success` can change in a borderline case.
+  The default path now writes the two diagonal blocks by index instead of through `np.diag` temporaries; its results are bit-identical. 
+- `SqpOptions.reuse_observations` (default True) answers two requests from observations at exactly the same design.
+  Before, SQP evaluated the accepted line-search endpoint again after the merit search had evaluated it as its last trial, and the numerical Hessian stencil evaluated its center, the current design, again.
+  Now the endpoint takes the objective value and residuals of the last merit trial when that trial equals it, and the Hessian stencil starts from the held objective, or the Lagrangian formed from the held objective and residuals.
+  Iterates and statuses are unchanged for a deterministic model. False restores the fresh evaluations for a model that can change between calls.
+  Result-signal change: `counts.objective`, `counts.constraints`, and the batch counts drop by up to two objective rows and two rows per constraint callback per iteration, so a run under an evaluation budget reaches the budget later.
+  In a run with 3 variables, the objective rows fell from 77 to 73 and the constraint rows from 118 to 112.
+- `SimplexOptions.save_tableau` (default True, the present behavior) selects whether `simplex` retains one `SimplexIteration`, with its full tableau, per pivot.
+  Before, every pivot tableau was always retained, so one solve kept about `pivots * rows * columns` numbers.
+  False retains no pivot records: `history` is empty, while `n_iterations` and the shared pivot budget still count every pivot. The pivots, the result, and every status do not change.
+  With False, 10 programs with 30 variables and 20 rows took 0.140 s instead of 0.219 s, and 4 programs with 60 variables and 40 rows took 0.069 s instead of 0.184 s.
+  The final stationarity check of the constrained methods exposes no pivot history, so it now always solves its LP with `save_tableau=False`; its statuses and values do not change.
+  Each pivot also no longer copies the tableau once more for its internal snapshot.
+- `PatternSearchOptions.batch_poll` (default False) evaluates each complete poll in one callback batch. It requires `complete_poll=True`.
+  Before, every poll row was one callback call, also when the complete poll evaluated all rows anyway.
+  A deterministic row-wise model gives the same values, accepted rows, and row counts; in a run with 12 variables the objective calls fell from 4801 to 201 and the time from 1.50 s to 0.83 s.
+  Tradeoff: the batch counts drop, and a problem `evaluation_budget` denies the whole poll batch instead of the first row beyond the budget, so the rows evaluated before a budget stop can differ.
+  The poll now also reads the merit and the constraint values without building evaluation records, and it computes the feasibility and violation of each design once; results are bit-identical.
+- `NelderMeadOptions.rank_check_interval` (default 1, the present test before every update) sets how often Nelder-Mead tests its simplex for rank loss.
+  The test is one singular value decomposition, `O(d**3)` work for d free coordinates, while an ordinary update costs `O(d**2)`.
+  With k > 1 the test runs at the first update, every k updates, and after every shrink or rebuild. A run with 30 variables and 500 updates took 0.308 s with k = 10 instead of 0.393 s.
+  Tradeoff: a degenerate simplex can be detected up to k - 1 updates later, so the trajectory and the operation history can differ. The statuses keep their meaning.

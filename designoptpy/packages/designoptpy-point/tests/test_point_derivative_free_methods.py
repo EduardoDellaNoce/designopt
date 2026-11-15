@@ -333,6 +333,43 @@ def test_nelder_mead_reports_expansion_and_shrink_geometry() -> None:
         record.simplex[0, 0] = 0.0
 
 
+def test_nelder_mead_sparse_rank_checks_keep_a_nondegenerate_run() -> None:
+    """A rank check every ten updates keeps a run whose simplex never loses rank.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The weighted quadratic keeps a full-rank simplex, so the rank test never triggers a
+    rebuild. Fewer tests then change no update. The interval must be a positive integer.
+
+    Regression: Prevent the rank-check interval from changing updates when the simplex keeps its
+    rank, or from accepting a zero interval.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: np.sum((points - 0.3) ** 2 * [1.0, 2.0, 3.0], axis=1),
+        initial_design=[0.9, 0.9, 0.9],
+        lower=[-1.0] * 3,
+        upper=[1.0] * 3,
+    )
+    every = nelder_mead(problem, options=NelderMeadOptions(max_iterations=80))
+    sparse = nelder_mead(
+        problem, options=NelderMeadOptions(max_iterations=80, rank_check_interval=10)
+    )
+    assert [record.operation for record in sparse.history] == [
+        record.operation for record in every.history
+    ]
+    assert "rebuild" not in {record.operation for record in every.history}
+    np.testing.assert_array_equal(sparse.point, every.point)
+    with pytest.raises(ValueError, match="rank_check_interval"):
+        NelderMeadOptions(rank_check_interval=0)
+
+
 def test_nelder_mead_boundary_initialization_does_not_collapse() -> None:
     """A corner start explores both free dimensions rather than clipping them away.
 
@@ -1115,6 +1152,105 @@ def test_complete_poll_keeps_feasibility_and_violation_priority() -> None:
     assert result.objective_value == pytest.approx(8.0, abs=1e-12)
     np.testing.assert_allclose(result.final_constraints.inequality, [[1.7]], atol=1e-12)
     assert not result.success
+
+
+def test_batch_poll_selects_the_same_rows_with_one_call_per_poll() -> None:
+    """A batched complete poll gives the run of the row-by-row complete poll in fewer calls.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The objective is deterministic and row-wise, so one batch returns the values of single-row
+    calls. The ranking then accepts the same rows. Each poll is one objective call, plus one call
+    at the start. The first-improvement poll stops early, so it cannot batch its rows.
+
+    Regression: Prevent the batch poll from changing the accepted rows or calling per row.
+    """
+    calls: list[int] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the batch size and return a coupled quadratic.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            ``(x0 - 0.3)**2 + (x1 + 0.2)**2 + 0.5 * x0 * x1`` per row.
+        """
+        calls.append(points.shape[0])
+        return (
+            (points[:, 0] - 0.3) ** 2
+            + (points[:, 1] + 0.2) ** 2
+            + 0.5 * points[:, 0] * points[:, 1]
+        )
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [0.8, 0.8],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: points[:, [0]] - 0.5),
+    )
+    rows = pattern_search(
+        problem, options=PatternSearchOptions(complete_poll=True, max_iterations=6)
+    )
+    row_calls = len(calls)
+    calls.clear()
+    batched = pattern_search(
+        problem,
+        options=PatternSearchOptions(complete_poll=True, batch_poll=True, max_iterations=6),
+    )
+    np.testing.assert_array_equal(batched.point, rows.point)
+    for batch_record, row_record in zip(batched.history, rows.history, strict=True):
+        np.testing.assert_array_equal(batch_record.poll_objectives, row_record.poll_objectives)
+        np.testing.assert_array_equal(batch_record.accepted, row_record.accepted)
+    assert batched.counts.objective == rows.counts.objective
+    assert len(calls) == 1 + len(batched.history) < row_calls
+    with pytest.raises(ValueError, match="complete_poll"):
+        PatternSearchOptions(batch_poll=True)
+
+
+def test_poll_rows_are_distinct_and_in_lexicographic_order() -> None:
+    """A poll at a bound with a signed zero lists its distinct rows in lexicographic order.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    The start ``[1, -0, 0.5]`` lies on the upper bound of the first coordinate, so its plus row
+    clips back to the start and is dropped. Five rows remain. ``numpy.unique`` sorts rows
+    lexicographically and removes duplicates, so it must return the poll rows unchanged. The
+    untouched second coordinate keeps its signed zero.
+
+    Regression: Prevent the poll construction from changing the row order, keeping a clipped
+    duplicate of the start, or rewriting untouched coordinates.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1), [1.0, -0.0, 0.5], [-1.0] * 3, [1.0] * 3
+    )
+    result = pattern_search(
+        problem, options=PatternSearchOptions(complete_poll=True, max_iterations=1)
+    )
+    rows = result.history[0].poll_points
+    assert rows.shape == (5, 3)
+    np.testing.assert_array_equal(rows, np.unique(rows, axis=0))
+    untouched = rows[:, 1] == 0.0
+    assert np.all(np.signbit(rows[untouched, 1]))
 
 
 @pytest.mark.parametrize("complete_poll", [False, True])
