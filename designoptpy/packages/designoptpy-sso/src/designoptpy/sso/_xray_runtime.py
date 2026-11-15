@@ -34,7 +34,6 @@ from ._projection import (
     _raise_if_cancelled,
     classify_projection_evaluation,
     evaluate_projection_pair,
-    projection_row_indices,
     select_projection_evidence,
 )
 from ._xray_domain import (
@@ -42,6 +41,7 @@ from ._xray_domain import (
     XRayDomain,
     _normalize_pairs,
     _positive_integer,
+    stored_panel_masks,
     transposed_earlier,
 )
 from ._xray_export import (
@@ -810,13 +810,16 @@ class XRaySession:
             performance_active=domain._active_mask(),
             marker_colors_criterion=criterion,
         )
+        design_space, solution_box = domain.design_space, domain.solution_box
+        masks = stored_panel_masks(data.design_samples, design_space, solution_box, plan.pairs)
         projections: list[ProjectionEvaluation] = []
-        for pair_index, pair in enumerate(plan.pairs):
+        previous_mask, selected = None, None
+        for pair_index, (pair, mask) in enumerate(zip(plan.pairs, masks, strict=True)):
             _raise_if_cancelled(cancel_requested)
-            indices = projection_row_indices(
-                data.design_samples, domain.solution_box, domain.design_space, pair
-            )
-            selected = select_projection_evidence(source, indices)
+            # Pairs with the same rows share one mask; their evidence is selected once.
+            if selected is None or mask is not previous_mask:
+                selected = select_projection_evidence(source, np.flatnonzero(mask))
+                previous_mask = mask
             projections.append(
                 ProjectionEvaluation(
                     pair,
@@ -825,8 +828,8 @@ class XRaySession:
                     selected.is_good,
                     selected.is_feasible,
                     selected.requirement_violated,
-                    domain.design_space,
-                    domain.solution_box,
+                    design_space,
+                    solution_box,
                     performance_deficit=selected.evaluation.performance_deficit,
                     physical_feasibility_deficit=selected.evaluation.physical_feasibility_deficit,
                     evaluation_metadata=selected.evaluation.metadata,

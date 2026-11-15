@@ -31,7 +31,13 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core import CallableMapping
-from designoptpy.core.arrays import FloatArray, as_float_array, snapshot_value
+from designoptpy.core.arrays import (
+    BoolArray,
+    FloatArray,
+    as_float_array,
+    read_only_array,
+    snapshot_value,
+)
 from designoptpy.core.configuration import clone_configuration
 from designoptpy.core.geometry import Box
 from designoptpy.core.validation import validate_integer
@@ -1029,26 +1035,10 @@ class XRayDomain:
                 tuple(item.name for item in self.variables),
                 tuple(item.name for item in self.quantities_of_interest),
             )
-            inside_domain = np.all(
-                (data.design_samples >= self.design_space.lower)
-                & (data.design_samples <= self.design_space.upper),
-                axis=1,
+            masks = stored_panel_masks(
+                data.design_samples, self.design_space, self.solution_box, pairs
             )
-            inside_box = (data.design_samples >= self.solution_box.lower) & (
-                data.design_samples <= self.solution_box.upper
-            )
-            counts = tuple(
-                int(
-                    np.count_nonzero(
-                        inside_domain
-                        & np.all(
-                            inside_box[:, [i for i in range(len(self.variables)) if i not in pair]],
-                            axis=1,
-                        )
-                    )
-                )
-                for pair in pairs
-            )
+            counts = tuple(int(np.count_nonzero(mask)) for mask in masks)
             return XRayWorkPlan(
                 pairs=pairs,
                 samples_per_pair=0,
@@ -1522,6 +1512,60 @@ def _box_from_array(value: ArrayLike) -> Box:
     if array.ndim != 2 or array.shape[0] != 2:
         raise ValueError("box bounds must be a 2-by-dimension array")
     return Box(array[0], array[1])
+
+
+def stored_panel_masks(
+    samples: FloatArray,
+    design_space: Box,
+    solution_box: Box,
+    pairs: Sequence[tuple[int, int]],
+) -> tuple[BoolArray, ...]:
+    """Mark the stored rows of each projection panel, for every pair from one pass.
+
+    Parameters
+    ----------
+    samples : FloatArray, shape (n_rows, n_variables)
+        Finite stored design rows in variable order.
+    design_space, solution_box : Box
+        Outer bounds and solution-box bounds in variable order. The solution box lies inside
+        the design space, as :class:`XRayDomain` requires.
+    pairs : Sequence[tuple[int, int]]
+        Ordered pairs of two distinct zero-based variables.
+
+    Returns
+    -------
+    tuple[BoolArray, ...]
+        One read-only Boolean vector of length ``n_rows`` per pair, in pair order. True marks
+        a row of the panel. When every panel has the same rows, all pairs share one vector.
+
+    Notes
+    -----
+    A row belongs to the panel of pair ``(i, j)`` when it lies inside the design space and every
+    coordinate other than ``i`` and ``j`` lies inside the solution box. This is the bound rule
+    of a sampled panel, which samples ``i`` and ``j`` over the design space and the others in
+    the solution box. A coordinate inside the box also lies inside the space, because the box
+    lies inside the space.
+
+    One pass marks, for each row, the coordinates outside the solution box and counts them.
+    A row belongs to panel ``(i, j)`` exactly when its only outside coordinates are among ``i``
+    and ``j``: when its count equals the number of its outside flags at ``i`` and ``j``. The test
+    of one pair is then one comparison per row, instead of a test of every other coordinate.
+    A row with three or more outside coordinates belongs to no panel. A row inside the box
+    belongs to every panel, so without rows that have one or two outside coordinates every pair
+    shares the vector of the rows inside the box. A caller can then select their evidence once.
+    """
+    inside_space = np.all((samples >= design_space.lower) & (samples <= design_space.upper), axis=1)
+    outside = (samples < solution_box.lower) | (samples > solution_box.upper)
+    # Counts above three need no distinction, so they fit the 8-bit flags below.
+    outside_count = np.minimum(np.count_nonzero(outside, axis=1), 3).astype(np.int8)
+    if not np.any(inside_space & (outside_count >= 1) & (outside_count <= 2)):
+        shared = read_only_array(inside_space & (outside_count == 0))
+        return tuple(shared for _ in pairs)
+    # A row outside the design space gets the count -1, which no sum of two flags equals.
+    eligible_count = np.where(inside_space, outside_count, np.int8(-1))
+    # One contiguous 0/1 vector per coordinate keeps each pair test to whole-vector arithmetic.
+    flags = np.ascontiguousarray(outside.T).view(np.int8)
+    return tuple(read_only_array(eligible_count == flags[i] + flags[j]) for i, j in pairs)
 
 
 def transposed_earlier(pairs: Sequence[tuple[int, int]]) -> tuple[bool, ...]:
