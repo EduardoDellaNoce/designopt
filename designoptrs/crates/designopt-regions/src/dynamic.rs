@@ -10,7 +10,7 @@
 use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -292,7 +292,10 @@ pub struct DynamicSubsetEvidence {
 }
 
 /// Detached custom trimming state. Implementations must not share mutable semantic state on cloning.
-pub trait DynamicCutPayload {
+///
+/// The `Send + Sync` bounds let a `RegionCut` cross threads and be shared by threads, for example in
+/// a result that a worker thread returns. The wrapper only reads a retained payload through `&self`.
+pub trait DynamicCutPayload: Send + Sync {
     /// Return an independently mutable copy, or a typed failure. Never return a shallow mutable alias.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicCutPayload>>;
     /// Return the payload for checked native type recovery. No ownership or mutable reference escapes.
@@ -315,7 +318,7 @@ pub struct DynamicRegionCut {
     source_snapshot: RegionSnapshotId,
     descriptor: RegionDescriptor,
     metadata: Value,
-    payload: Rc<dyn DynamicCutPayload>,
+    payload: Arc<dyn DynamicCutPayload>,
 }
 
 impl DynamicRegionCut {
@@ -370,13 +373,21 @@ impl Serialize for DynamicRegionCut {
     }
 }
 
-/// Mutable native callbacks for one detached working region. No thread-safety bound is required.
+/// Mutable native callbacks for one detached working region.
+///
+/// The `Send + Sync` bounds let a `Region` cross threads: a worker thread can receive or return a
+/// frozen region, and threads can share the retained provider through `&self`. The wrapper calls
+/// only `clone_box`, `config_snapshot`, and `score_is_unavailable` on the retained provider; every
+/// mutable operation runs on a detached working copy, on the thread that asks for it.
+/// A provider whose callbacks must run on one thread (for example, host-language callbacks) keeps
+/// its host state on that thread and returns a `RegionError::CallbackFailure` when another thread
+/// calls it. It must not block or run the callback on the wrong thread.
 ///
 /// clone_box and config_snapshot must leave the retained provider unchanged. A clone must detach
 /// all mutable geometry, callback captures, model parameters, and proposal state that affects results.
 /// Mutable caches are allowed. Query results must not depend on an unrecorded external model revision.
 /// Providers must honor every applicable work cap before work and report only actual completed work.
-pub trait DynamicRegionProvider: Any {
+pub trait DynamicRegionProvider: Any + Send + Sync {
     /// Return an independently mutable provider copy, or a typed failure.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>>;
     /// Return copied, validated configuration metadata without executing numerical operations.
@@ -468,10 +479,13 @@ pub trait DynamicRegionProvider: Any {
 }
 
 /// Frozen native custom geometry. Clones share only retained providers that never execute callbacks.
+///
+/// Atomic reference counting (`Arc`) shares the frozen snapshot and the retained provider, so a
+/// clone costs two counter increments and the region can cross threads.
 #[derive(Clone)]
 pub struct DynamicRegion {
-    snapshot: Rc<DynamicRegionSnapshot>,
-    provider: Rc<dyn DynamicRegionProvider>,
+    snapshot: Arc<DynamicRegionSnapshot>,
+    provider: Arc<dyn DynamicRegionProvider>,
     id: RegionSnapshotId,
 }
 
@@ -517,8 +531,8 @@ impl DynamicRegion {
             .map(RegionSnapshotId)
             .map_err(|_| invalid("process-local region snapshot identities are exhausted"))?;
         Ok(Self {
-            snapshot: Rc::new(snapshot),
-            provider: Rc::from(detached),
+            snapshot: Arc::new(snapshot),
+            provider: Arc::from(detached),
             id,
         })
     }
@@ -729,8 +743,8 @@ impl DynamicRegion {
         let mut snapshot = self.snapshot.as_ref().clone();
         snapshot.definition = Some(RegionDefinition::new(samples.to_owned(), labels)?);
         Ok(Self {
-            snapshot: Rc::new(snapshot),
-            provider: Rc::clone(&self.provider),
+            snapshot: Arc::new(snapshot),
+            provider: Arc::clone(&self.provider),
             id: self.id,
         })
     }
@@ -766,7 +780,7 @@ impl DynamicRegion {
                     source_snapshot: self.id,
                     descriptor: self.descriptor().clone(),
                     metadata: proposal.metadata,
-                    payload: Rc::from(proposal.payload.clone_box()?),
+                    payload: Arc::from(proposal.payload.clone_box()?),
                 };
                 Ok(TrimmingProposal {
                     removal: proposal.removal,
@@ -996,7 +1010,10 @@ impl CandidateRegion for DynamicRegion {
 }
 
 /// Analytical score callback with an explicit detached snapshot operation.
-pub trait AnalyticalScoreProvider {
+///
+/// The `Send + Sync` bounds follow from `DynamicRegionProvider`: the analytical region retains one
+/// score provider inside its frozen provider.
+pub trait AnalyticalScoreProvider: Send + Sync {
     /// Copy all mutable score parameters and model state. Sharing immutable code is allowed.
     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>>;
     /// Return one non-NaN score per finite local sample row. Nonpositive scores define membership.

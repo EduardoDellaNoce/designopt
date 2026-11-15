@@ -1,15 +1,17 @@
 //! Protect physical compliance, numerical range errors, the batch structure, the independent
-//! validation counts, and the complete component results of the continuous-area study.
+//! validation counts, the complete component results, and the equal results of the parallel
+//! continuous-area study.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::DesignOptError;
+use designopt_core::parallel::WorkerCount;
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaConfig, ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaSearchResult,
-    ContinuousAreaStudyOptions, IterationLogLevel, area_distribution_plot, format_significant,
-    normalized_measure_plots, run_continuous_area_study, run_continuous_area_study_with_progress,
-    two_bar_continuous_area_stiffness,
+    ContinuousAreaStudy, ContinuousAreaStudyOptions, IterationLogLevel, area_distribution_plot,
+    format_significant, normalized_measure_plots, run_continuous_area_study,
+    run_continuous_area_study_with_progress, run_summary_lines, two_bar_continuous_area_stiffness,
 };
 use ndarray::{Array2, array};
 
@@ -186,6 +188,108 @@ fn area_study_keeps_the_complete_component_results() {
             assert_eq!(record.measures_after.len(), 2);
         }
     }
+}
+
+/// Return the debug text of `value` without its wall-clock fields (`elapsed_seconds` and `timings`),
+/// which differ between two runs of the same search.
+fn without_times(value: &impl std::fmt::Debug) -> String {
+    let text = format!("{value:?}");
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text.as_str();
+    while let Some(start) = ["elapsed_seconds: ", "timings: "]
+        .iter()
+        .filter_map(|field| rest.find(field).map(|index| (index, field.len())))
+        .min()
+    {
+        output.push_str(&rest[..start.0 + start.1]);
+        rest = &rest[start.0 + start.1..];
+        // Skip the value: everything up to the next comma or closing bracket at its own depth.
+        let mut depth = 0_usize;
+        let end = rest
+            .char_indices()
+            .find(|&(_, character)| match character {
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    false
+                }
+                ')' | ']' | '}' if depth > 0 => {
+                    depth -= 1;
+                    false
+                }
+                ',' | ')' | ']' | '}' => depth == 0,
+                _ => false,
+            })
+            .map_or(rest.len(), |(index, _)| index);
+        output.push('_');
+        rest = &rest[end..];
+    }
+    output.push_str(rest);
+    output
+}
+
+/// Run the study with `workers` threads and return the progress events and the study.
+fn run_with_workers(
+    options: &ContinuousAreaStudyOptions,
+    workers: usize,
+) -> (Vec<String>, ContinuousAreaStudy) {
+    let options = ContinuousAreaStudyOptions {
+        workers: WorkerCount::new(workers).unwrap(),
+        ..options.clone()
+    };
+    let mut events = Vec::new();
+    let study = run_continuous_area_study_with_progress(&options, &mut |event| {
+        events.push(match event {
+            ContinuousAreaProgress::Iteration(line) => line.to_string(),
+            ContinuousAreaProgress::Run {
+                index, count, run, ..
+            } => format!("run {index} of {count}: {:?}", run_summary_lines(run)),
+        });
+        Ok(())
+    })
+    .unwrap();
+    (events, study)
+}
+
+/// With three workers, the progress events and the complete results of every method (the library
+/// result with its regions, counters, and iteration records, the measure, and the validation) equal
+/// those of one worker, apart from wall-clock times. A callback error stops the study at the same
+/// event with the same error.
+/// Regression: a method that shares a generator or an evaluator with another method, a parallel
+/// study that keeps less evidence than the serial study, events in completion order, or a callback
+/// error that the parallel study ignores or reports at another event.
+#[test]
+fn parallel_area_study_matches_the_serial_study() {
+    let options = ContinuousAreaStudyOptions {
+        iteration_log: IterationLogLevel::All,
+        ..small_study(8)
+    };
+    let (serial_events, serial) = run_with_workers(&options, 1);
+    let (parallel_events, parallel) = run_with_workers(&options, 3);
+    assert_eq!(serial_events, parallel_events);
+    assert_eq!(serial.runs.len(), 4);
+    assert_eq!(without_times(&serial.runs), without_times(&parallel.runs));
+
+    // Stop at the fifth line: the serial and the parallel study stop there with the callback error.
+    let stopped = |workers: usize| {
+        let mut seen = Vec::new();
+        let result = run_continuous_area_study_with_progress(
+            &ContinuousAreaStudyOptions {
+                workers: WorkerCount::new(workers).unwrap(),
+                ..options.clone()
+            },
+            &mut |event| {
+                if let ContinuousAreaProgress::Iteration(line) = event {
+                    seen.push(line.to_string());
+                }
+                if seen.len() == 5 {
+                    return Err(DesignOptError::Io("stop at the fifth line".into()));
+                }
+                Ok(())
+            },
+        );
+        (seen, result.unwrap_err().to_string())
+    };
+    assert_eq!(stopped(1), stopped(3));
 }
 
 /// Significant-digit formatting follows the C `%g` rules that the progress lines use.

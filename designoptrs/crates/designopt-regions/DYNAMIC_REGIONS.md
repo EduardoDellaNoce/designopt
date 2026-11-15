@@ -2,7 +2,7 @@
 
 `DynamicRegion` retains a custom mathematical rule inside the owned `Region` enum.
 It supports native Rust callbacks without a Python runtime.
-Providers can use mutable callbacks without `Send` or `Sync` bounds.
+Providers and cut payloads are `Send + Sync`, so a `Region` and a `RegionCut` can cross threads.
 Each callback executes on a detached working copy.
 Cloned regions retain the earlier geometry and evidence.
 
@@ -21,8 +21,8 @@ Three methods are required:
 
 `DynamicRegion::new` validates the original and detached configuration snapshots.
 It rejects a clone that changes the declared snapshot.
-The wrapper then retains the detached provider behind `Rc`.
-Reference counting, abbreviated `Rc`, shares ownership of immutable retained state.
+The wrapper then retains the detached provider behind `Arc`.
+Atomic reference counting, abbreviated `Arc`, shares ownership of immutable retained state, also between threads.
 The wrapper never calls mutable numerical operations on that retained provider.
 
 Each numerical operation obtains another detached provider copy.
@@ -47,6 +47,23 @@ For example, a Python adapter can retain its original exception outside the regi
 `provider_as_any` also permits checked provider inspection for observational error recovery.
 Do not use that accessor to mutate retained logical geometry through interior mutability.
 The native crate has no Python dependency and performs no lifetime erasure or unsafe conversion.
+
+## Threads
+
+`DynamicRegionProvider`, `DynamicCutPayload`, and `AnalyticalScoreProvider` require `Send + Sync`.
+A worker thread can therefore receive a frozen region, return one in a result, or share one with other threads.
+The wrapper reads the retained provider only through `&self`: `clone_box`, `config_snapshot`, and `score_is_unavailable`.
+Every mutable operation runs on a detached working copy, on the thread that asks for the operation.
+A native Rust provider with owned data meets the bounds without extra work.
+Use `Arc` and atomic or mutex-guarded values for state that copies share, such as an observational event sink.
+
+Some callbacks can run only on one thread, the owner thread. Examples are host-language callbacks in the bindings.
+Their provider keeps the host state on the owner thread and holds only a thread-safe handle to it.
+A query on another thread returns `CallbackFailure` and runs no host code.
+The provider must not block that thread or run the callback there.
+A parallel loop therefore runs such regions on the calling thread only, or rejects them.
+`Region` is `Send` but not `Sync`, because planar and corner regions keep single-thread caches.
+A thread that needs a region of its own uses a clone.
 
 ## Snapshot data and membership certificates
 

@@ -3,9 +3,16 @@
 //! Each detached provider must return a new record from clone_region_snapshot.
 //! A provider declared stateless skips that call: its working copies share the same callbacks.
 //! The provider author must detach semantic captures. Native snapshots validate every returned rule.
+//!
+//! Threads: the host state of a provider (its record, callbacks, and error latch) stays in an
+//! `OwnerThreadCell` on the thread that created it. The provider itself then holds no host value,
+//! so a frozen region can cross threads, as `DynamicRegionProvider` requires. Every host callback
+//! still runs only on the owner thread. A query on another thread returns a `CallbackFailure`
+//! that names the owner thread, and it runs no host code.
 
 use super::regions::{geometry_options, region, region_error, region_value};
 use super::shared::*;
+use crate::host::OwnerThreadCell;
 use crate::ops::evidence::{array_value, to_value};
 use crate::*;
 use designopt_regions::*;
@@ -13,6 +20,8 @@ use ndarray::{Array1, ArrayView1, ArrayView2};
 use rand::RngCore;
 use serde_json::Value as Json;
 use std::any::Any;
+use std::rc::Rc;
+use std::sync::Arc;
 
 /// Reject undeclared protocol fields before parsing independent typed evidence.
 pub(super) fn fields(value: &Value, allowed: &[&str]) -> BridgeResult<()> {
@@ -321,6 +330,14 @@ fn measure_result(value: &Value) -> BridgeResult<MeasureEstimate> {
 fn callback_error(slot: &LatchSlot, operation: &str, error: BridgeError) -> RegionError {
     super::error_details::region_callback(slot, operation, error)
 }
+/// Report host state that is used outside its owner thread as a failure of `operation`.
+/// The error latch lives on the owner thread too, so this failure records no latch evidence.
+fn owner_thread_error(operation: &str, error: BridgeError) -> RegionError {
+    RegionError::CallbackFailure {
+        operation: operation.into(),
+        message: error.message,
+    }
+}
 /// Detached data-only custom cut payload. Numerical masks are stored separately by native code.
 #[derive(Clone)]
 struct DataCut(Json);
@@ -334,50 +351,85 @@ impl DynamicCutPayload for DataCut {
         self
     }
 }
+/// Host state of one provider: its callback record, the optional external snapshot callback,
+/// and the observational error latch. It stays on its owner thread inside an `OwnerThreadCell`.
+struct HostProviderState {
+    provider: Value,
+    clone: Option<CallbackRef>,
+    slot: LatchSlot,
+}
 /// Native custom provider adapter. Callback records replace Python's duck-typed provider holder.
 ///
 /// `stateless` is the provider author's promise that no callback keeps mutable state between calls.
-/// Then a working copy shares the same callback references and needs no snapshot host call.
+/// Then a working copy shares the same host state and needs no snapshot host call.
+/// The host state lives on its owner thread, so this adapter is `Send + Sync`; see the module notes.
 struct HostProvider {
-    provider: Value,
-    clone: Option<CallbackRef>,
+    host: Arc<OwnerThreadCell<HostProviderState>>,
     stateless: bool,
-    slot: LatchSlot,
 }
 impl HostProvider {
+    /// Keep new host state on the current thread and return its adapter.
+    fn new(state: HostProviderState, stateless: bool) -> Self {
+        Self {
+            host: Arc::new(OwnerThreadCell::new(state)),
+            stateless,
+        }
+    }
+    /// Return the host state on its owner thread, or a callback failure of `operation` elsewhere.
+    fn state(&self, operation: &str) -> RegionResult<Rc<HostProviderState>> {
+        self.host
+            .get()
+            .map_err(|error| owner_thread_error(operation, error))
+    }
+    /// Record a parse or host failure of `operation` in the error latch of the owner thread.
+    fn error(&self, operation: &str, error: BridgeError) -> RegionError {
+        match self.host.get() {
+            Ok(state) => callback_error(&state.slot, operation, error),
+            Err(wrong_thread) => owner_thread_error(operation, wrong_thread),
+        }
+    }
     /// Invoke exactly one named owner-thread callback and copy its output.
     fn invoke(&self, name: &str, values: Vec<Value>) -> RegionResult<Value> {
+        let state = self.state(name)?;
         let output = (|| {
-            let callback = required(&self.provider, name)?.as_callback()?;
-            self.slot.invoke(callback, values)
+            let callback = required(&state.provider, name)?.as_callback()?;
+            state.slot.invoke(callback, values)
         })();
-        output.map_err(|error| callback_error(&self.slot, name, error))
+        output.map_err(|error| callback_error(&state.slot, name, error))
     }
     /// Wrap returned detached provider callbacks with the unchanged explicit clone protocol.
     fn returned(&self, provider: Value) -> RegionResult<Box<dyn DynamicRegionProvider>> {
+        let state = self.state("returned_provider")?;
         provider
             .as_record()
-            .map_err(|e| callback_error(&self.slot, "returned_provider", e))?;
-        Ok(Box::new(Self {
-            provider,
-            clone: self.clone.clone(),
-            stateless: self.stateless,
-            slot: self.slot.clone(),
-        }))
+            .map_err(|e| callback_error(&state.slot, "returned_provider", e))?;
+        Ok(Box::new(Self::new(
+            HostProviderState {
+                provider,
+                clone: state.clone.clone(),
+                slot: state.slot.clone(),
+            },
+            self.stateless,
+        )))
     }
 }
 impl DynamicRegionProvider for HostProvider {
     /// Detach every mutable semantic capture through the explicit host snapshot callback.
     /// A provider declared stateless has no mutable capture to detach. Its copy shares the same
-    /// callback references, so native queries make one host call less per working copy.
+    /// host state, so native queries make one host call less per working copy.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         if self.stateless {
-            return self.returned(self.provider.clone());
+            return Ok(Box::new(Self {
+                host: Arc::clone(&self.host),
+                stateless: true,
+            }));
         }
-        let output = if let Some(callback) = &self.clone {
-            self.slot
-                .invoke(callback, vec![self.provider.clone()])
-                .map_err(|e| callback_error(&self.slot, "clone_region_snapshot", e))?
+        let state = self.state("clone_region_snapshot")?;
+        let output = if let Some(callback) = &state.clone {
+            state
+                .slot
+                .invoke(callback, vec![state.provider.clone()])
+                .map_err(|e| callback_error(&state.slot, "clone_region_snapshot", e))?
         } else {
             self.invoke("clone_region_snapshot", Vec::new())?
         };
@@ -386,7 +438,7 @@ impl DynamicRegionProvider for HostProvider {
     /// Copy and validate native configuration before a provider becomes frozen.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
         snapshot(&self.invoke("config_snapshot", Vec::new())?)
-            .map_err(|e| callback_error(&self.slot, "config_snapshot", e))
+            .map_err(|e| self.error("config_snapshot", e))
     }
     /// Copy finite query rows and require aligned actual Boolean labels and real scores.
     fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
@@ -398,7 +450,7 @@ impl DynamicRegionProvider for HostProvider {
                 score: vector(required(&value, "score")?)?,
             })
         })();
-        parsed.map_err(|e| callback_error(&self.slot, "classify", e))
+        parsed.map_err(|e| self.error("classify", e))
     }
     /// Pass a native-derived independent seed and preserve the provider's actual sampler evidence.
     fn sample(
@@ -410,18 +462,17 @@ impl DynamicRegionProvider for HostProvider {
         let values = vec![
             Value::UInt(count as u64),
             Value::UInt(rng.next_u64()),
-            to_value(options).map_err(|e| callback_error(&self.slot, "sample", e))?,
+            to_value(options).map_err(|e| self.error("sample", e))?,
         ];
-        sampling_result(&self.invoke("sample", values)?)
-            .map_err(|e| callback_error(&self.slot, "sample", e))
+        sampling_result(&self.invoke("sample", values)?).map_err(|e| self.error("sample", e))
     }
     /// Query strict optional exact measure; native code validates its ambient domain.
     fn exact_measure(&mut self, policy: &GeometryWorkPolicy) -> RegionResult<Option<f64>> {
         read(&self.invoke(
             "exact_measure",
-            vec![to_value(policy).map_err(|e| callback_error(&self.slot, "exact_measure", e))?],
+            vec![to_value(policy).map_err(|e| self.error("exact_measure", e))?],
         )?)
-        .map_err(|e| callback_error(&self.slot, "exact_measure", e))
+        .map_err(|e| self.error("exact_measure", e))
     }
     /// Preserve complete native measure controls and provider counts.
     fn measure(
@@ -432,11 +483,11 @@ impl DynamicRegionProvider for HostProvider {
         measure_result(&self.invoke(
             "measure",
             vec![
-                to_value(options).map_err(|e| callback_error(&self.slot, "measure", e))?,
-                to_value(policy).map_err(|e| callback_error(&self.slot, "measure", e))?,
+                to_value(options).map_err(|e| self.error("measure", e))?,
+                to_value(policy).map_err(|e| self.error("measure", e))?,
             ],
         )?)
-        .map_err(|e| callback_error(&self.slot, "measure", e))
+        .map_err(|e| self.error("measure", e))
     }
     /// Initialize the actual provider rule from a copied canonical native box.
     fn initialize_from_box(
@@ -448,7 +499,7 @@ impl DynamicRegionProvider for HostProvider {
             "initialize_from_box",
             vec![
                 box_value(initial),
-                to_value(policy).map_err(|e| callback_error(&self.slot, "initialize_from_box", e))?,
+                to_value(policy).map_err(|e| self.error("initialize_from_box", e))?,
             ],
         )?)
     }
@@ -462,7 +513,7 @@ impl DynamicRegionProvider for HostProvider {
             "expanded",
             vec![
                 Value::Real(rate),
-                to_value(policy).map_err(|e| callback_error(&self.slot, "expanded", e))?,
+                to_value(policy).map_err(|e| self.error("expanded", e))?,
             ],
         )?)
     }
@@ -480,12 +531,12 @@ impl DynamicRegionProvider for HostProvider {
                 array_value(&samples),
                 Value::UInt(target as u64),
                 array_value(&keep),
-                to_value(policy).map_err(|e| callback_error(&self.slot, "propose_trimming", e))?,
+                to_value(policy).map_err(|e| self.error("propose_trimming", e))?,
             ],
         )?;
         value
             .as_list()
-            .map_err(|e| callback_error(&self.slot, "propose_trimming", e))?
+            .map_err(|e| self.error("propose_trimming", e))?
             .iter()
             .map(|item| {
                 let output = (|| {
@@ -496,7 +547,7 @@ impl DynamicRegionProvider for HostProvider {
                         payload: Box::new(DataCut(metadata(required(item, "payload")?)?)),
                     })
                 })();
-                output.map_err(|e| callback_error(&self.slot, "propose_trimming", e))
+                output.map_err(|e| self.error("propose_trimming", e))
             })
             .collect()
     }
@@ -517,8 +568,7 @@ impl DynamicRegionProvider for HostProvider {
                     .downcast_ref::<DataCut>()
                     .ok_or_else(|| RegionError::InvalidInput("foreign dynamic cut payload".into()))
                     .and_then(|data| {
-                        to_value(&data.0)
-                            .map_err(|e| callback_error(&self.slot, "apply_trimmings", e))
+                        to_value(&data.0).map_err(|e| self.error("apply_trimmings", e))
                     })
             })
             .collect::<RegionResult<Vec<_>>>()?;
@@ -529,7 +579,7 @@ impl DynamicRegionProvider for HostProvider {
                 array_value(&retained),
                 Value::List(payloads),
                 Value::Bool(trial),
-                to_value(policy).map_err(|e| callback_error(&self.slot, "apply_trimmings", e))?,
+                to_value(policy).map_err(|e| self.error("apply_trimmings", e))?,
             ],
         )?)
     }
@@ -543,7 +593,7 @@ impl DynamicRegionProvider for HostProvider {
             "geometry_change",
             vec![
                 region_value(current.clone()),
-                to_value(policy).map_err(|e| callback_error(&self.slot, "geometry_change", e))?,
+                to_value(policy).map_err(|e| self.error("geometry_change", e))?,
             ],
         )?;
         let result = (|| {
@@ -567,7 +617,7 @@ impl DynamicRegionProvider for HostProvider {
                 numerical_tolerance: read(required(&value, "numerical_tolerance")?)?,
             })
         })();
-        result.map_err(|e| callback_error(&self.slot, "geometry_change", e))
+        result.map_err(|e| self.error("geometry_change", e))
     }
     /// Keep the provider's explicit containment proof. Sampled agreement never becomes a proof.
     fn geometry_subset_evidence(
@@ -579,8 +629,7 @@ impl DynamicRegionProvider for HostProvider {
             "geometry_subset_evidence",
             vec![
                 region_value(container.clone()),
-                to_value(policy)
-                    .map_err(|e| callback_error(&self.slot, "geometry_subset_evidence", e))?,
+                to_value(policy).map_err(|e| self.error("geometry_subset_evidence", e))?,
             ],
         )?;
         let result = (|| {
@@ -596,29 +645,38 @@ impl DynamicRegionProvider for HostProvider {
                 work: work(required(&value, "work")?)?,
             })
         })();
-        result.map_err(|e| callback_error(&self.slot, "geometry_subset_evidence", e))
+        result.map_err(|e| self.error("geometry_subset_evidence", e))
     }
 }
-/// Analytical callback with mandatory explicit detachment for mutable captured score state.
-struct HostAnalytical {
+/// Host state of one analytical score: the score callback, its snapshot callback, and the error latch.
+struct HostAnalyticalState {
     callback: CallbackRef,
     clone: CallbackRef,
     slot: LatchSlot,
 }
+/// Analytical callback with mandatory explicit detachment for mutable captured score state.
+/// The host state stays on its owner thread, so this score is `Send + Sync`; see the module notes.
+struct HostAnalytical {
+    host: OwnerThreadCell<HostAnalyticalState>,
+}
 impl AnalyticalScoreProvider for HostAnalytical {
     /// Obtain an independent score callback before native analytical queries.
     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
-        let value = self
+        let state = self
+            .host
+            .get()
+            .map_err(|error| owner_thread_error("clone_region_snapshot", error))?;
+        let value = state
             .slot
-            .invoke(&self.clone, vec![Value::Callback(self.callback.clone())])
-            .map_err(|e| callback_error(&self.slot, "clone_region_snapshot", e))?;
+            .invoke(&state.clone, vec![Value::Callback(state.callback.clone())])
+            .map_err(|e| callback_error(&state.slot, "clone_region_snapshot", e))?;
         let callback = value
             .as_callback()
-            .map_err(|e| callback_error(&self.slot, "clone_region_snapshot", e))?
+            .map_err(|e| callback_error(&state.slot, "clone_region_snapshot", e))?
             .clone();
-        if std::sync::Arc::ptr_eq(&callback, &self.callback) {
+        if Arc::ptr_eq(&callback, &state.callback) {
             return Err(callback_error(
-                &self.slot,
+                &state.slot,
                 "clone_region_snapshot",
                 BridgeError::invalid(
                     "region snapshots must return a separate provider holder with detached mutable state",
@@ -626,30 +684,38 @@ impl AnalyticalScoreProvider for HostAnalytical {
             ));
         }
         Ok(Box::new(Self {
-            callback,
-            clone: self.clone.clone(),
-            slot: self.slot.clone(),
+            host: OwnerThreadCell::new(HostAnalyticalState {
+                callback,
+                clone: state.clone.clone(),
+                slot: state.slot.clone(),
+            }),
         }))
     }
     /// Return real scores only. Native analytical geometry derives membership and validates NaN absence.
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
-        self.slot
-            .invoke(&self.callback, vec![array_value(&samples)])
+        let state = self
+            .host
+            .get()
+            .map_err(|error| owner_thread_error("analytical_score", error))?;
+        state
+            .slot
+            .invoke(&state.callback, vec![array_value(&samples)])
             .and_then(|value| vector(&value))
-            .map_err(|e| callback_error(&self.slot, "analytical_score", e))
+            .map_err(|e| callback_error(&state.slot, "analytical_score", e))
     }
 }
 /// Preserve access to observational callback state around native analytical geometry.
+/// The error latch stays on its owner thread; clones share it through one reference count.
 struct AnalyticalForwarder {
     inner: DynamicRegion,
-    slot: LatchSlot,
+    slot: Arc<OwnerThreadCell<LatchSlot>>,
 }
 impl DynamicRegionProvider for AnalyticalForwarder {
     /// Copy frozen native geometry; its inner provider detaches score state on each query.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         Ok(Box::new(Self {
             inner: self.inner.clone(),
-            slot: self.slot.clone(),
+            slot: Arc::clone(&self.slot),
         }))
     }
     /// Return native analytical snapshot metadata without querying score state.
@@ -666,21 +732,21 @@ impl DynamicRegionProvider for AnalyticalForwarder {
     }
 }
 /// Activate only observational callback slots through native checked provider inspection.
+/// A slot outside its owner thread stays inactive; the callbacks of that provider fail there anyway.
 pub(super) fn scoped(region: &Region, context: &CallContext) -> Activation {
     let mut activation = Activation::default();
     if let Some(region) = region.as_dynamic() {
-        if let Some(provider) = region.provider_as_any().downcast_ref::<HostProvider>() {
-            activation
-                .0
-                .push(provider.slot.scoped(&context.failure_latch));
+        if let Some(provider) = region.provider_as_any().downcast_ref::<HostProvider>()
+            && let Ok(state) = provider.host.get()
+        {
+            activation.0.push(state.slot.scoped(&context.failure_latch));
         }
         if let Some(provider) = region
             .provider_as_any()
             .downcast_ref::<AnalyticalForwarder>()
+            && let Ok(slot) = provider.slot.get()
         {
-            activation
-                .0
-                .push(provider.slot.scoped(&context.failure_latch));
+            activation.0.push(slot.scoped(&context.failure_latch));
         }
     }
     activation
@@ -691,21 +757,21 @@ fn dynamic_region(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
     provider.as_record()?;
     let slot = LatchSlot::default();
     slot.activate(context);
+    let state = HostProviderState {
+        provider,
+        clone: args
+            .optional("snapshot")
+            .map(|value| value.as_callback().cloned())
+            .transpose()?,
+        slot,
+    };
+    let stateless = args
+        .optional("stateless")
+        .map(Value::as_bool)
+        .transpose()?
+        .unwrap_or(false);
     Ok(region_value(Region::Dynamic(
-        DynamicRegion::new(Box::new(HostProvider {
-            provider,
-            clone: args
-                .optional("snapshot")
-                .map(|value| value.as_callback().cloned())
-                .transpose()?,
-            stateless: args
-                .optional("stateless")
-                .map(Value::as_bool)
-                .transpose()?
-                .unwrap_or(false),
-            slot,
-        }))
-        .map_err(region_error)?,
+        DynamicRegion::new(Box::new(HostProvider::new(state, stateless))).map_err(region_error)?,
     )))
 }
 /// Freeze native analytical membership with explicit score snapshot and optional proposal-box intersection.
@@ -721,14 +787,18 @@ fn analytical_region(args: &Args, context: &mut CallContext) -> BridgeResult<Val
     }
     let score = if let Some(score) = score {
         Some(Box::new(HostAnalytical {
-            callback: score.as_callback()?.clone(),
-            clone: clone
-                .ok_or_else(|| {
-                    BridgeError::invalid("analytical score requires an explicit snapshot callback")
-                })?
-                .as_callback()?
-                .clone(),
-            slot: slot.clone(),
+            host: OwnerThreadCell::new(HostAnalyticalState {
+                callback: score.as_callback()?.clone(),
+                clone: clone
+                    .ok_or_else(|| {
+                        BridgeError::invalid(
+                            "analytical score requires an explicit snapshot callback",
+                        )
+                    })?
+                    .as_callback()?
+                    .clone(),
+                slot: slot.clone(),
+            }),
         }) as Box<dyn AnalyticalScoreProvider>)
     } else {
         None
@@ -752,7 +822,11 @@ fn analytical_region(args: &Args, context: &mut CallContext) -> BridgeResult<Val
     )
     .map_err(region_error)?;
     Ok(region_value(Region::Dynamic(
-        DynamicRegion::new(Box::new(AnalyticalForwarder { inner, slot })).map_err(region_error)?,
+        DynamicRegion::new(Box::new(AnalyticalForwarder {
+            inner,
+            slot: Arc::new(OwnerThreadCell::new(slot)),
+        }))
+        .map_err(region_error)?,
     )))
 }
 /// Require dynamic native geometry for provider-specific operations.
@@ -844,12 +918,14 @@ fn registry_register(
                             ],
                         )
                         .map_err(|e| callback_error(&slot, "registry_restore", e))?;
-                    Ok(Box::new(HostProvider {
-                        provider,
-                        clone: clone.clone(),
-                        stateless: false,
-                        slot: slot.clone(),
-                    }) as Box<dyn DynamicRegionProvider>)
+                    Ok(Box::new(HostProvider::new(
+                        HostProviderState {
+                            provider,
+                            clone: clone.clone(),
+                            slot: slot.clone(),
+                        },
+                        false,
+                    )) as Box<dyn DynamicRegionProvider>)
                 },
             )
             .map_err(region_error)?;

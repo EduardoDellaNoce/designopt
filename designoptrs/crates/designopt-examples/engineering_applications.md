@@ -135,6 +135,10 @@ Native random generators do not reproduce NumPy sequences.
 Zero validation draws disable validation. A region that the sampler cannot fill leaves purity and interval unavailable.
 No sample-based estimate certifies every design in a continuous region.
 Use `run_continuous_area_study_with_progress` to observe the iteration records and each completed run as work occurs.
+`ContinuousAreaStudyOptions::workers` (`--threads N`, default 1) runs the methods of all runs on up to N threads. Each
+method builds its own model and generators, so the complete results do not depend on the thread count. The progress
+events keep their order and text; with more threads, the lines of one method arrive when it and every earlier method
+have ended, and the printed seconds include the wait for a processor.
 `run_summary_lines` gives one line per method of a run: the normalized measure, the termination reason, and the valid
 draws with the purity and its 95 percent Wilson interval. `normalized_measure_plots`, `area_distribution_plot`, and
 `case_comparison_plots` return the SVG figures; `summary_table` returns the comma-separated table of all runs.
@@ -246,8 +250,8 @@ line prints as it occurs. With more threads, the lines of one product or GA run 
 one have ended, so the lines keep their order and text. A printed time then includes the wait for a processor, so it
 no longer measures one product or run alone. Steps 1, 3, 4, and 5 run on one thread. With one thread,
 `metaheuristic_study` accepts component regions of every kind. With more threads, its regions must be native (box,
-convex hull, planar, or corner removal); a dynamic region is then an input error, because it cannot cross threads.
-The study itself makes planar regions.
+convex hull, planar, or corner removal); a dynamic region is then an input error, because its provider can hold
+callbacks that run only on their owner thread. The study itself makes planar regions.
 
 Shared GA assignments. `UavStudyOptions::share_metaheuristic_assignments` (`--share-ga-assignments`, default off) runs the
 GA runs of one component in order in one call of `optimize_product_family_runs`. A later run then reuses each assignment

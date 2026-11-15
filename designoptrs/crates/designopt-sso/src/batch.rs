@@ -2487,12 +2487,12 @@ fn run_component_case<E: DesignEvaluator, R: Rng + Clone>(
     })
 }
 
-/// A native region that can move to another thread.
+/// A native region of the parallel component batch.
 ///
-/// `Region` cannot move between threads (it is not `Send`), because its dynamic variant holds
-/// reference-counted provider handles (`Rc`). The four native variants hold owned data and
-/// single-thread caches only, so they can move. They cannot be shared between threads (they are not
-/// `Sync`), because their caches are `RefCell` values.
+/// A dynamic region can hold provider callbacks that run only on their owner thread, so the parallel
+/// batch accepts only the four native variants. They hold owned data and single-thread caches, so they
+/// can move between threads. They cannot be shared between threads (they are not `Sync`), because
+/// their caches are `RefCell` values.
 #[derive(Clone)]
 enum NativeRegion {
     BoundingBox(BoundingBoxRegion),
@@ -2541,8 +2541,8 @@ struct TransferableComponentRun {
 /// regions, the metrics, and the executed options; `optimization_result` is always `None`.
 /// Every options record is checked before any model evaluation.
 ///
-/// Errors: a dynamic initial region is an input error, because its provider handles cannot move to
-/// another thread. Use `iter_batch_components` for dynamic regions and for complete results.
+/// Errors: a dynamic initial region is an input error, because its provider can hold callbacks that
+/// run only on their owner thread. Use `iter_batch_components` for dynamic regions and for complete results.
 ///
 /// With one worker, the cases run on the calling thread in input order, and the batch stops at the
 /// first failure. The runs then equal the metrics-only runs of `iter_batch_components` when each new
@@ -2553,9 +2553,7 @@ struct TransferableComponentRun {
 /// so the cases share no mutable state. The stream copies the initial regions at the start of each
 /// case too, so the copies change no result. The thread schedule therefore changes no region, metric,
 /// status, or counter. Elapsed times and stage timings can change, because the threads compete for
-/// processors. A complete result holds many regions and region-dependent records, which cannot move
-/// between threads as `Region` values, so this runner keeps the metrics only. Memory holds the runs of
-/// all cases at the same time.
+/// processors. This runner keeps the metrics only. Memory holds the runs of all cases at the same time.
 #[allow(
     clippy::too_many_arguments,
     reason = "The stream inputs and the thread count are independent public controls."

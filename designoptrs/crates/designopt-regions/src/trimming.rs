@@ -1033,9 +1033,10 @@ impl<'a> PreparedTrimmingTrials<'a> {
     /// Return the hull trials of this step as a value that threads may share.
     ///
     /// Output: `None` for a region that is not a hull, and for a hull whose rows failed `validate_points`.
-    /// A `Region` can hold a dynamic provider that must stay on its thread, so it cannot cross threads.
-    /// A hull holds only arrays and options, and its prepared parts are set once behind a `OnceLock`,
-    /// so the returned value can serve several worker threads that try the proposals of one target at once.
+    /// A `Region` can cross threads, but threads cannot share one, because planar and corner regions
+    /// keep single-thread caches. A hull holds only arrays and options, and its prepared parts are set
+    /// once behind a `OnceLock`, so the returned value can serve several worker threads that try the
+    /// proposals of one target at once.
     pub fn shared_hull_trials(&self) -> Option<SharedHullTrials<'_, 'a>> {
         self.hull.as_ref().map(|hull| SharedHullTrials { hull })
     }

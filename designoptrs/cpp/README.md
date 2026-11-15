@@ -187,6 +187,8 @@ The wrapper clones callback inputs before passing them to user code.
 A clone shares the native tree until one of the values mutates, so it copies no array data.
 Native callback registration owns user data only after successful registration.
 Its final native reference releases that user data exactly once on the owner thread.
+The callbacks of a dynamic region also stay on its creating thread.
+If native code queries the region on a worker thread, that query fails, and no C++ callback runs there.
 Captured user state must remain valid while any native object retains the callback.
 Ordinary C++ allocation failure and a destructor that terminates the process remain C++ runtime limits.
 

@@ -4,8 +4,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::any::Any;
-use std::cell::Cell;
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use designopt_core::DesignBox;
@@ -51,13 +52,13 @@ impl DiskProvider {
 }
 
 /// An opaque cut whose detached copies own their complete numerical state.
-#[derive(Clone)]
-struct VerticalCut(Cell<Option<f64>>);
+/// The mutex lets an application consume the description through a shared reference.
+struct VerticalCut(Mutex<Option<f64>>);
 
 impl DynamicCutPayload for VerticalCut {
     /// Return an independent numerical cut payload.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicCutPayload>> {
-        Ok(Box::new(self.clone()))
+        Ok(Box::new(VerticalCut(Mutex::new(*self.0.lock().unwrap()))))
     }
     /// Expose this owned native payload for checked type recovery.
     fn as_any(&self) -> &dyn Any {
@@ -236,7 +237,7 @@ impl DynamicRegionProvider for DiskProvider {
         Ok(vec![DynamicTrimmingProposal {
             removal: samples.column(0).mapv(|x| x > 0.0),
             metadata: json!({"vertical_support":0.0}),
-            payload: Box::new(VerticalCut(Cell::new(Some(0.0)))),
+            payload: Box::new(VerticalCut(Mutex::new(Some(0.0)))),
         }])
     }
 
@@ -255,10 +256,15 @@ impl DynamicRegionProvider for DiskProvider {
                 .as_any()
                 .downcast_ref::<VerticalCut>()
                 .ok_or_else(|| RegionError::InvalidInput("foreign disk cut payload".into()))?;
-            let limit = cut.0.take().ok_or_else(|| RegionError::CallbackFailure {
-                operation: "apply_trimmings".into(),
-                message: "mutable cut description was already consumed".into(),
-            })?;
+            let limit =
+                cut.0
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| RegionError::CallbackFailure {
+                        operation: "apply_trimmings".into(),
+                        message: "mutable cut description was already consumed".into(),
+                    })?;
             result.limit = result.limit.min(limit);
         }
         Ok(Box::new(result))
@@ -687,21 +693,21 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
     // Share only an observational counter. Every callback records entry, including
     // snapshot preparation, so invalid controls must fail before provider work.
     #[derive(Clone)]
-    struct ObservedMeasure(std::rc::Rc<Cell<usize>>);
+    struct ObservedMeasure(Arc<AtomicUsize>);
     impl DynamicRegionProvider for ObservedMeasure {
         /// Copy the numerical provider holder and count this callback entry.
         fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             Ok(Box::new(self.clone()))
         }
         /// Return the disk fixture's finite geometry metadata and explicit measure capability.
         fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             DiskProvider::new(1.0).config_snapshot()
         }
         /// Classify finite two-column rows using the existing disk behavior.
         fn classify(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<RegionClassification> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             DiskProvider::new(1.0).classify(samples)
         }
         /// Return the existing exact disk measure and record this provider invocation.
@@ -710,17 +716,17 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
             options: &MeasureOptions,
             policy: &GeometryWorkPolicy,
         ) -> RegionResult<MeasureEstimate> {
-            self.0.set(self.0.get() + 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
             DiskProvider::new(1.0).measure(options, policy)
         }
     }
-    let callbacks = std::rc::Rc::new(Cell::new(0));
+    let callbacks = Arc::new(AtomicUsize::new(0));
     let observed = DynamicRegion::new(Box::new(ObservedMeasure(callbacks.clone()))).unwrap();
     observed
         .measure(&MeasureOptions::default(), &GeometryWorkPolicy::default())
         .unwrap();
-    assert!(callbacks.get() > 0);
-    callbacks.set(0);
+    assert!(callbacks.load(Ordering::Relaxed) > 0);
+    callbacks.store(0, Ordering::Relaxed);
     for confidence_level in [
         f64::NAN,
         f64::NEG_INFINITY,
@@ -738,7 +744,7 @@ fn provider_boundaries_enforce_work_and_numerical_contracts() {
             observed.measure(&controls, &GeometryWorkPolicy::default()),
             Err(RegionError::InvalidInput(_))
         ));
-        assert_eq!(callbacks.get(), 0);
+        assert_eq!(callbacks.load(Ordering::Relaxed), 0);
     }
     let region = DynamicRegion::new(Box::new(DiskProvider::new(1.0))).unwrap();
     assert!(region.classify(array![[f64::NAN, 0.0]].view()).is_err());

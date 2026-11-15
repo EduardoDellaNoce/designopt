@@ -36,6 +36,7 @@ GP options use original-unit standard deviations and unconstrained log-coordinat
 X-Ray schema 4 preserves typed numeric channels and portable metadata availability.
 Shared Python schemas and exports remain root-owned integration work; source descriptions do not establish qualification.
 Live Python region and model providers remain on their creating thread.
+A native region with a Python provider can cross threads, but a query outside the creating thread fails without a Python call.
 An explicit background-job factory is a separate transfer boundary.
 No binding uses an unsafe Send or Sync assertion.
 

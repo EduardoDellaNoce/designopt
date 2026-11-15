@@ -8,8 +8,8 @@ use ndarray::{Array2, ArrayView1, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::any::Any;
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::cell::Cell;
+use std::sync::{Arc, Mutex};
 
 /// Return the fixed local unit domain.
 fn domain() -> DesignBox {
@@ -17,12 +17,12 @@ fn domain() -> DesignBox {
 }
 
 /// A consumed opaque cut. Every detached clone owns its numerical cell.
-#[derive(Clone)]
-struct UpperCut(Cell<Option<f64>>);
+/// The mutex lets an application consume the description through a shared reference.
+struct UpperCut(Mutex<Option<f64>>);
 impl DynamicCutPayload for UpperCut {
     /// Return an independent payload whose consumption cannot affect a retained description.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicCutPayload>> {
-        Ok(Box::new(self.clone()))
+        Ok(Box::new(UpperCut(Mutex::new(*self.0.lock().unwrap()))))
     }
     /// Recover this fixture's typed native description.
     fn as_any(&self) -> &dyn Any {
@@ -35,7 +35,7 @@ impl DynamicCutPayload for UpperCut {
 struct IntervalProvider {
     upper: f64,
     fail_final: bool,
-    events: Rc<RefCell<Vec<&'static str>>>,
+    events: Arc<Mutex<Vec<&'static str>>>,
 }
 impl DynamicRegionProvider for IntervalProvider {
     /// Copy all numerical state. Sharing the event sink cannot change geometry or decisions.
@@ -90,7 +90,7 @@ impl DynamicRegionProvider for IntervalProvider {
                 "fixture seed starts at zero".into(),
             ));
         }
-        self.events.borrow_mut().push("initialize");
+        self.events.lock().unwrap().push("initialize");
         self.upper = seed.upper()[0];
         Ok(Box::new(self.clone()))
     }
@@ -100,7 +100,7 @@ impl DynamicRegionProvider for IntervalProvider {
         rate: f64,
         _: &GeometryWorkPolicy,
     ) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-        self.events.borrow_mut().push("grow");
+        self.events.lock().unwrap().push("grow");
         self.upper = (self.upper + rate).min(1.0);
         Ok(Box::new(self.clone()))
     }
@@ -123,7 +123,7 @@ impl DynamicRegionProvider for IntervalProvider {
         Ok(vec![DynamicTrimmingProposal {
             removal: rows.column(0).mapv(|x| x > upper),
             metadata: serde_json::json!({"upper":upper}),
-            payload: Box::new(UpperCut(Cell::new(Some(upper)))),
+            payload: Box::new(UpperCut(Mutex::new(Some(upper)))),
         }])
     }
     /// Consume detached payloads and return independent actual trial or final geometry.
@@ -136,7 +136,8 @@ impl DynamicRegionProvider for IntervalProvider {
         _: &GeometryWorkPolicy,
     ) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         self.events
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .push(if trial { "trial" } else { "final" });
         if !trial && self.fail_final {
             return Err(RegionError::GeometryUnavailable {
@@ -146,13 +147,16 @@ impl DynamicRegionProvider for IntervalProvider {
         }
         for cut in cuts {
             let payload = cut.as_any().downcast_ref::<UpperCut>().unwrap();
-            let upper = payload
-                .0
-                .take()
-                .ok_or_else(|| RegionError::CallbackFailure {
-                    operation: "cut consumption".into(),
-                    message: "shared payload was consumed".into(),
-                })?;
+            let upper =
+                payload
+                    .0
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| RegionError::CallbackFailure {
+                        operation: "cut consumption".into(),
+                        message: "shared payload was consumed".into(),
+                    })?;
             self.upper = self.upper.min(upper);
         }
         Ok(Box::new(self.clone()))
@@ -247,7 +251,7 @@ fn model(rows: ArrayView2<'_, f64>) -> Result<DesignEvaluation> {
 }
 
 /// Make an independent dynamic region with an actual interval rule and an observational event sink.
-fn initial(fail_final: bool, events: Rc<RefCell<Vec<&'static str>>>) -> Vec<Region> {
+fn initial(fail_final: bool, events: Arc<Mutex<Vec<&'static str>>>) -> Vec<Region> {
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
     let mut factory = |_: &DesignBox| {
         Ok(Region::Dynamic(DynamicRegion::new(Box::new(
@@ -271,7 +275,7 @@ fn initial(fail_final: bool, events: Rc<RefCell<Vec<&'static str>>>) -> Vec<Regi
 /// Mutable initialization, growth, trial ranking, and selected final updates preserve every retained snapshot.
 #[test]
 fn dynamic_workflow_uses_own_geometry_and_detached_final_updates() {
-    let events = Rc::new(RefCell::new(Vec::new()));
+    let events = Arc::new(Mutex::new(Vec::new()));
     let initial = initial(false, events.clone());
     let layout = ComponentLayout::new(vec![vec![0]], 1).unwrap();
     let mut draw = sampler;
@@ -305,7 +309,7 @@ fn dynamic_workflow_uses_own_geometry_and_detached_final_updates() {
         array![true, false]
     );
     for event in ["initialize", "grow", "trial", "final"] {
-        assert!(events.borrow().contains(&event));
+        assert!(events.lock().unwrap().contains(&event));
     }
 }
 
@@ -343,7 +347,7 @@ fn query_only_analytical_regions_fail_component_preflight_without_model_work() {
 /// An unavailable selected update drops only that cut, and the run status reports the incomplete search.
 #[test]
 fn unavailable_final_dynamic_update_drops_only_its_cut() {
-    let initial = initial(true, Rc::new(RefCell::new(Vec::new())));
+    let initial = initial(true, Arc::new(Mutex::new(Vec::new())));
     let mut draw = sampler;
     let mut callbacks = ComponentSsoCallbacks {
         sampler: Some(&mut draw),
@@ -374,7 +378,7 @@ fn unavailable_final_dynamic_update_drops_only_its_cut() {
 /// Provider metric identifiers and unknown work counters remain explicit even when iteration history is disabled.
 #[test]
 fn dynamic_geometry_work_survives_disabled_iteration_history() {
-    let initial = initial(false, Rc::new(RefCell::new(Vec::new())));
+    let initial = initial(false, Arc::new(Mutex::new(Vec::new())));
     let mut controls = options();
     controls.fixed_exploration_iterations = false;
     controls.exploration_geometry_tolerance = 0.11;

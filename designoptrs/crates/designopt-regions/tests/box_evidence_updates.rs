@@ -3,8 +3,8 @@
 use designopt_core::DesignBox;
 use designopt_regions::*;
 use ndarray::{ArrayView2, array};
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Return a unit-interval box region with inside evidence at 0, 0.5, and 1.
 fn interval_evidence() -> Region {
@@ -301,13 +301,13 @@ fn box_face_support_uses_projection_and_first_distance_ties() {
 /// A detached provider that fails every operation after construction, so an unintended query is observable.
 #[derive(Clone)]
 struct QueryGuard {
-    blocked: Rc<Cell<bool>>,
+    blocked: Arc<AtomicBool>,
 }
 
 impl DynamicRegionProvider for QueryGuard {
     /// Return a detached fixture before blocking. Later clone attempts return the original callback error.
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-        if self.blocked.get() {
+        if self.blocked.load(Ordering::Relaxed) {
             return Err(RegionError::CallbackFailure {
                 operation: "unexpected clone".into(),
                 message: "trial membership must not query providers".into(),
@@ -318,7 +318,7 @@ impl DynamicRegionProvider for QueryGuard {
 
     /// Describe the unit interval before blocking. Later metadata requests are forbidden.
     fn config_snapshot(&self) -> RegionResult<DynamicRegionSnapshot> {
-        if self.blocked.get() {
+        if self.blocked.load(Ordering::Relaxed) {
             return Err(RegionError::CallbackFailure {
                 operation: "unexpected snapshot".into(),
                 message: "trial membership must not query providers".into(),
@@ -347,14 +347,14 @@ impl DynamicRegionProvider for QueryGuard {
 /// Other variants return fallback before validation or provider work. Native box errors still propagate.
 #[test]
 fn trial_membership_fallback_does_not_query_other_regions_or_hide_box_input_errors() {
-    let blocked = Rc::new(Cell::new(false));
+    let blocked = Arc::new(AtomicBool::new(false));
     let dynamic = Region::Dynamic(
         DynamicRegion::new(Box::new(QueryGuard {
             blocked: blocked.clone(),
         }))
         .unwrap(),
     );
-    blocked.set(true);
+    blocked.store(true, Ordering::Relaxed);
     let domain = DesignBox::new(array![0.0], array![1.0]).unwrap();
     let others = [
         dynamic,

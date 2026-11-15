@@ -163,9 +163,9 @@ target and component. Measured per exact hull trial: about 6 to 11 percent less 
 and no change in four coordinates, where the fits dominate.
 
 `PreparedTrimmingTrials::shared_hull_trials` returns the hull trials of one step as a `SharedHullTrials` value that
-threads may share. A `Region` cannot cross threads, because its dynamic variant holds a provider that must stay on its
-thread. A hull holds only arrays and options, and its prepared parts are set once behind a `OnceLock`, so several
-threads can run the trials of one target at once. `SharedHullTrials::apply_trimmings_trial` and `apply_trimming`
+threads may share. A `Region` can cross threads, but threads cannot share one, because planar and corner regions keep
+single-thread caches. A hull holds only arrays and options, and its prepared parts are set once behind a `OnceLock`, so
+several threads can run the trials of one target at once. `SharedHullTrials::apply_trimmings_trial` and `apply_trimming`
 return the hull of the matching `PreparedTrimmingTrials` methods, bit for bit, also their errors. Component trimming
 and leanness use it for `ComponentTrimmingOptions::workers`.
 

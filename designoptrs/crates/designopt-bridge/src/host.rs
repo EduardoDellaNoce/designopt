@@ -2,14 +2,20 @@
 //!
 //! A scope becomes active only inside CallbackCell::call. It expires before
 //! that method returns. Services own their native probe and accounting rules.
+//! `OwnerThreadCell` keeps host state on its creating thread behind a handle
+//! that native values, such as a frozen dynamic region, can carry across threads.
 
 use crate::error::merge_details;
 use crate::{BridgeError, BridgeResult, ErrorKind, PlainValue, Value};
+use std::any::Any;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
+use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 
 /// The host's failure message. Language wrappers retain their original exception separately.
@@ -309,4 +315,161 @@ impl fmt::Debug for CallbackCell {
             .field("owner_thread", &self.owner_thread)
             .finish_non_exhaustive()
     }
+}
+
+/// Host state that stays on its creating thread, behind a handle that can cross threads.
+///
+/// Behavior: `new` stores a value in a table of the current thread, the owner thread, and returns
+/// a handle. `get` returns the value on the owner thread. On any other thread it returns a
+/// `WrongThread` error and reads no host state. Dropping the handle on the owner thread drops the
+/// value there. A handle that drops on another thread cannot reach the table. It queues its key,
+/// and the owner thread drops the queued values at its next `new`. Values that remain when the
+/// owner thread ends are leaked without their destructors, as the C interface does with its
+/// handles, because host destructors cannot run safely during thread teardown.
+///
+/// Theory: Rust lets a value cross threads (`Send`) or be shared by threads (`Sync`) only when every
+/// field allows it. Host callbacks and objects allow neither. The handle holds only a key and the
+/// owner thread identity, so it is `Send + Sync` without `unsafe` code, while the host value never
+/// leaves the thread-local table of its owner. This construction is called a thread-affine handle.
+/// A frozen dynamic region uses it so that native code can move the region to a worker thread,
+/// while its host callbacks still run only on the owner thread.
+pub(crate) struct OwnerThreadCell<T: 'static> {
+    key: u64,
+    owner: ThreadId,
+    // A function-pointer marker keeps the type parameter without storing a value of it,
+    // so the handle stays `Send + Sync` for every `T`.
+    value: PhantomData<fn() -> T>,
+}
+
+/// Values of the owner-thread cells of one thread. Each entry holds the value of one cell.
+struct OwnerThreadTable(RefCell<HashMap<u64, Rc<dyn Any>>>);
+
+impl Drop for OwnerThreadTable {
+    /// Leak the values that remain at thread exit. Their host destructors could reenter
+    /// thread-local storage that is already destroyed.
+    fn drop(&mut self) {
+        for (_, value) in std::mem::take(self.0.get_mut()) {
+            std::mem::forget(value);
+        }
+    }
+}
+
+thread_local! {
+    static OWNER_THREAD_VALUES: OwnerThreadTable = OwnerThreadTable(RefCell::new(HashMap::new()));
+}
+
+/// The next key of an owner-thread cell. Keys are never reused within one process.
+static NEXT_OWNER_THREAD_KEY: AtomicU64 = AtomicU64::new(1);
+/// Keys of cells that dropped outside their owner thread, with that owner thread.
+static ORPHANED_OWNER_THREAD_KEYS: Mutex<Vec<(ThreadId, u64)>> = Mutex::new(Vec::new());
+/// Number of queued keys. It lets `new` skip the queue lock when the queue is empty.
+static ORPHANED_OWNER_THREAD_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+impl<T: 'static> OwnerThreadCell<T> {
+    /// Store `value` on the current thread and return its handle.
+    /// First drop the values of this thread whose handles dropped on another thread.
+    pub(crate) fn new(value: T) -> Self {
+        let owner = thread::current().id();
+        let orphans = take_orphaned_values(owner);
+        let key = NEXT_OWNER_THREAD_KEY.fetch_add(1, Ordering::Relaxed);
+        let value: Rc<dyn Any> = Rc::new(value);
+        let stored = OWNER_THREAD_VALUES.try_with(|table| {
+            table.0.borrow_mut().insert(key, Rc::clone(&value));
+        });
+        // During thread teardown the table no longer exists. The value then leaks, as the
+        // table does with its remaining values.
+        if stored.is_err() {
+            std::mem::forget(value);
+        }
+        // Host destructors run after the table borrow has ended, so they can create cells.
+        drop(orphans);
+        Self {
+            key,
+            owner,
+            value: PhantomData,
+        }
+    }
+
+    /// Return the value on the owner thread, or a `WrongThread` error on any other thread.
+    /// The returned reference count keeps the value alive during a host call that drops the handle.
+    pub(crate) fn get(&self) -> BridgeResult<Rc<T>> {
+        if self.owner != thread::current().id() {
+            return Err(BridgeError::new(
+                ErrorKind::WrongThread,
+                "host callback state used outside its owner thread",
+            ));
+        }
+        OWNER_THREAD_VALUES
+            .try_with(|table| table.0.borrow().get(&self.key).cloned())
+            .ok()
+            .flatten()
+            .and_then(|value| value.downcast::<T>().ok())
+            .ok_or_else(|| {
+                BridgeError::new(
+                    ErrorKind::AbiMisuse,
+                    "host callback state is no longer available",
+                )
+            })
+    }
+}
+
+impl<T: 'static> Drop for OwnerThreadCell<T> {
+    /// Drop the value on its owner thread, or queue the key for the owner thread.
+    fn drop(&mut self) {
+        if self.owner == thread::current().id() {
+            // The removed value drops after the table borrow has ended.
+            let removed = OWNER_THREAD_VALUES
+                .try_with(|table| table.0.borrow_mut().remove(&self.key))
+                .ok()
+                .flatten();
+            drop(removed);
+        } else {
+            ORPHANED_OWNER_THREAD_KEYS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((self.owner, self.key));
+            ORPHANED_OWNER_THREAD_COUNT.fetch_add(1, Ordering::Release);
+        }
+    }
+}
+
+impl<T: 'static> fmt::Debug for OwnerThreadCell<T> {
+    /// Describe the key and the owner thread without reading host state.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OwnerThreadCell")
+            .field("key", &self.key)
+            .field("owner_thread", &self.owner)
+            .finish()
+    }
+}
+
+/// Remove the values of `owner` whose handles dropped on other threads, and return them.
+/// The caller drops them after every table borrow has ended.
+fn take_orphaned_values(owner: ThreadId) -> Vec<Rc<dyn Any>> {
+    if ORPHANED_OWNER_THREAD_COUNT.load(Ordering::Acquire) == 0 {
+        return Vec::new();
+    }
+    let keys: Vec<u64> = {
+        let mut queue = ORPHANED_OWNER_THREAD_KEYS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut keys = Vec::new();
+        queue.retain(|&(thread, key)| {
+            if thread == owner {
+                keys.push(key);
+                false
+            } else {
+                true
+            }
+        });
+        ORPHANED_OWNER_THREAD_COUNT.fetch_sub(keys.len(), Ordering::AcqRel);
+        keys
+    };
+    OWNER_THREAD_VALUES
+        .try_with(|table| {
+            let mut table = table.0.borrow_mut();
+            keys.iter().filter_map(|key| table.remove(key)).collect()
+        })
+        .unwrap_or_default()
 }

@@ -9,8 +9,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::any::Any;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 /// Return a positive-width scalar unit domain.
 fn unit() -> DesignBox {
@@ -360,7 +361,7 @@ struct Interval {
     upper: f64,
     fail_trial: bool,
     fail_final: bool,
-    events: Rc<RefCell<Vec<bool>>>,
+    events: Arc<Mutex<Vec<bool>>>,
 }
 impl DynamicRegionProvider for Interval {
     /// Copy every value that affects geometry. The shared event sink never affects a decision.
@@ -426,7 +427,7 @@ impl DynamicRegionProvider for Interval {
         trial: bool,
         _: &GeometryWorkPolicy,
     ) -> RegionResult<Box<dyn DynamicRegionProvider>> {
-        self.events.borrow_mut().push(trial);
+        self.events.lock().unwrap().push(trial);
         if (trial && self.fail_trial) || (!trial && self.fail_final) {
             return Err(RegionError::GeometryUnavailable {
                 status: GeometryStatus::ArithmeticUnavailable,
@@ -470,7 +471,7 @@ impl DynamicRegionProvider for Interval {
 fn unavailable_opaque_trials_and_finals_try_the_next_component() {
     for fail_trial in [true, false] {
         let mut fixture = two_components();
-        let events = Rc::new(RefCell::new(Vec::new()));
+        let events = Arc::new(Mutex::new(Vec::new()));
         fixture.regions[0] = Region::Dynamic(
             DynamicRegion::new(Box::new(Interval {
                 upper: 1.0,
@@ -510,7 +511,7 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
                 .is_inside[0]
         );
         assert_eq!(
-            *events.borrow(),
+            *events.lock().unwrap(),
             if fail_trial {
                 vec![true]
             } else {
@@ -526,7 +527,7 @@ fn unavailable_opaque_trials_and_finals_try_the_next_component() {
             upper: 1.0,
             fail_trial: false,
             fail_final: false,
-            events: Rc::new(RefCell::new(Vec::new())),
+            events: Arc::new(Mutex::new(Vec::new())),
         }))
         .unwrap(),
     );

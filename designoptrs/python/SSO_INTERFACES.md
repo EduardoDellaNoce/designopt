@@ -1662,6 +1662,8 @@ Provider authors own that explicit contract. The binding never substitutes gener
 Native construction compares original and detached configuration snapshots.
 Every later operation starts from another detached working copy.
 The retained provider never executes geometry operations or changes its logical rule.
+Provider and score callbacks run only on the Python thread that created the region.
+If native code queries the region on a worker thread, that query fails, and no Python code runs there.
 
 `immutable=True` is an opt-in declaration for providers and analytical scores that never change their own state.
 Every provider that such a provider returns must also be immutable.

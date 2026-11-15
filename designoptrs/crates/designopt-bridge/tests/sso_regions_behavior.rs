@@ -710,3 +710,108 @@ impl HostCallback for ReturnProvider {
         Ok(self.record.clone())
     }
 }
+
+/// Record in a shared flag that the host released this callback.
+struct ReleaseProbe(Rc<Cell<bool>>);
+impl HostCallback for ReleaseProbe {
+    /// Return None. The probe only observes its release.
+    fn call(&self, _args: Value, _scope: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        Ok(Value::None)
+    }
+}
+impl Drop for ReleaseProbe {
+    /// Mark the release of the callback.
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+/// Freeze a stateless host provider of the unit interval that classifies x <= 0.5 as inside.
+/// `classifications` counts the host classifications. `released` turns true when the host callbacks drop.
+fn half_interval_region(
+    registry: &Registry,
+    classifications: &Rc<Cell<usize>>,
+    released: &Rc<Cell<bool>>,
+) -> designopt_regions::Region {
+    let provider = Value::Record(vec![
+        (
+            "config_snapshot".into(),
+            Value::Callback(CallbackCell::new(ProviderCall {
+                calls: Rc::new(Cell::new(0)),
+                answer: unit_snapshot,
+            })),
+        ),
+        (
+            "classify".into(),
+            Value::Callback(CallbackCell::new(ProviderCall {
+                calls: Rc::clone(classifications),
+                answer: half_classification,
+            })),
+        ),
+        (
+            "release_probe".into(),
+            Value::Callback(CallbackCell::new(ReleaseProbe(Rc::clone(released)))),
+        ),
+    ]);
+    let region = registry
+        .call(
+            "dynamic_region",
+            &arguments(vec![provider], vec![("stateless", Value::Bool(true))]),
+        )
+        .unwrap()
+        .value;
+    region
+        .as_object()
+        .unwrap()
+        .with::<designopt_regions::Region, _>(|region| Ok(region.clone()))
+        .unwrap()
+}
+
+/// A frozen host-callback region can cross threads, but its host callbacks run only on their owner
+/// thread. A query on a worker returns a callback failure and calls no host; the owner thread can
+/// still query the region. When a worker drops the last copy, the owner thread releases the host
+/// callbacks at its next region construction.
+/// Regression: a host provider that cannot cross threads, a host callback that runs on a worker
+/// thread, or host callbacks that are never released after a worker drops their region.
+#[test]
+fn host_regions_cross_threads_but_call_hosts_only_on_their_owner_thread() {
+    use designopt_regions::{CandidateRegion, RegionError};
+    let registry = Registry::standard();
+    let classifications = Rc::new(Cell::new(0));
+    let released = Rc::new(Cell::new(false));
+    let region = half_interval_region(&registry, &classifications, &released);
+    let rows = ndarray::array![[0.25], [0.75]];
+
+    let (worker_result, region) = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                let result = region.classify(rows.view()).map(|output| output.is_inside);
+                (result, region)
+            })
+            .join()
+            .unwrap()
+    });
+    match worker_result {
+        Err(RegionError::CallbackFailure { operation, message }) => {
+            assert_eq!(operation, "classify");
+            assert!(message.contains("owner thread"), "{message}");
+        }
+        other => panic!("a worker query returned {other:?}"),
+    }
+    assert_eq!(classifications.get(), 0);
+
+    let labels = region.classify(rows.view()).unwrap().is_inside;
+    assert_eq!(labels.to_vec(), [true, false]);
+    assert_eq!(classifications.get(), 1);
+
+    std::thread::scope(|scope| {
+        scope.spawn(move || drop(region));
+    });
+    assert!(!released.get());
+    let _next = half_interval_region(
+        &registry,
+        &Rc::new(Cell::new(0)),
+        &Rc::new(Cell::new(false)),
+    );
+    assert!(released.get());
+}

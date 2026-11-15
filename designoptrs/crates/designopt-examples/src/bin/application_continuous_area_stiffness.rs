@@ -11,6 +11,12 @@
 //!
 //! The example writes no file without `--output DIRECTORY`. With it, the example writes the summary
 //! figures (SVG), the comparison figures of each run (unless `--no-case-figures`), and `Summary.csv`.
+//!
+//! `--threads N` runs the methods of all runs on up to N threads. Each method of a run starts its own
+//! generators from the seeds of the run, so the results are the same with any N. With one thread (the
+//! default), each line prints as it occurs. With more threads, the lines of one method print together
+//! when it and every earlier method have ended, in run and method order, and the printed times include
+//! the wait for a processor.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -18,6 +24,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::continuous_area_stiffness::{
     ContinuousAreaMethod, ContinuousAreaProgress, ContinuousAreaRun, ContinuousAreaStudyOptions,
@@ -81,6 +88,7 @@ fn arguments() -> Result<Option<Arguments>> {
                      --validation-samples N     Independent draws per region; 0 skips validation (default {})\n\
                      --random-trusses N         Trusses of each area figure; 0 skips it (default {})\n\
                      --iteration-log LEVEL      off, info, or all (default all)\n\
+                     --threads N                Threads of the methods of all runs; equal results (default 1)\n\
                      --output DIRECTORY         Write SVG figures and Summary.csv into DIRECTORY\n\
                      --no-case-figures          With --output, skip the figures of each run\n\
                      --case-figures             Write the figures of each run (default with --output)",
@@ -139,6 +147,11 @@ fn arguments() -> Result<Option<Arguments>> {
                         ));
                     }
                 };
+            }
+            "--threads" => {
+                options.workers = WorkerCount::new(parse(&flag, &value)?).ok_or_else(|| {
+                    DesignOptError::InvalidInput("--threads must be at least 1".into())
+                })?;
             }
             "--output" => output = Some(PathBuf::from(value)),
             _ => {

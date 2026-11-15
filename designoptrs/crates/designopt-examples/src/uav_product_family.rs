@@ -780,9 +780,9 @@ pub fn product_design_evaluator<'a>(
 
 /// Box space and component space of one product (step 2).
 ///
-/// The component space keeps its planar regions and its printed signals. A complete component SSO
-/// result holds `Region` values, which cannot move between threads, so the parallel step returns
-/// this form; `SolutionSpaceStep::regions` wraps the planar regions again.
+/// The component space keeps its planar regions and its printed signals, which the later steps use,
+/// and not the complete component SSO result. `SolutionSpaceStep::regions` wraps the planar regions
+/// again.
 #[derive(Debug, Clone)]
 pub struct ProductSolutionSpaces {
     /// Complete box SSO result. Its `candidate_box` is the box space of the product.
@@ -958,10 +958,11 @@ fn product_solution_spaces(
     })
 }
 
-/// A native component region, in a form that can move to another thread.
+/// A native component region of a parallel step 6.
 ///
-/// A `Region` cannot cross threads, because its dynamic variant holds reference-counted data.
-/// The four native variants hold owned data and single-thread caches only, so they can move.
+/// A dynamic region can hold callbacks that run only on their owner thread, so a parallel step 6
+/// accepts only the four native variants. They hold owned data and single-thread caches, so they can
+/// move to another thread.
 #[derive(Clone)]
 enum NativeRegion {
     BoundingBox(BoundingBoxRegion),
@@ -1011,7 +1012,7 @@ impl NativeCopies {
                     .map(|region| {
                         NativeRegion::from_region(region).ok_or_else(|| {
                             DesignOptError::InvalidInput(
-                                "step 6 with more than one worker needs native component regions: a dynamic region cannot cross threads, so use one worker".into(),
+                                "step 6 with more than one worker needs native component regions: a dynamic region can hold callbacks that run only on their owner thread, so use one worker".into(),
                             )
                         })
                     })
@@ -2374,7 +2375,7 @@ pub fn run_statistics(runs: &[MetaheuristicRun], exhaustive_cost: Option<f64>) -
 /// `regions[product][k]` holds the region of each product for component `k`. The study makes
 /// planar regions; with one worker, every region kind works. With more than one worker, the regions
 /// must be native (box, convex hull, planar, or corner removal). A dynamic region then returns an
-/// input error, because it holds reference-counted data that cannot cross threads.
+/// input error, because its provider can hold callbacks that run only on their owner thread.
 /// `exhaustive_costs` holds the cheapest finite cost of step 3 per component, or None.
 ///
 /// Run `r` of component `c` draws from its own stream (`metaheuristic_stream(random_seed, c, r)`)
@@ -2435,7 +2436,7 @@ pub fn metaheuristic_study(
         }
         runs
     } else {
-        // A `Region` cannot cross threads, so the threads clone the regions from native copies.
+        // A dynamic region can hold owner-thread callbacks, so the threads clone native copies only.
         let copies = NativeCopies::new(regions)?;
         map_with_progress(
             options.workers,

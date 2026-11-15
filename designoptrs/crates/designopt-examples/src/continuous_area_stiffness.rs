@@ -7,13 +7,15 @@
 //! The study runs every combination of a division count (area values per bar), a sample count,
 //! and a seed. Each run searches a box and two component solution spaces, then checks each
 //! returned region with independent designs drawn inside it. The plot functions turn the runs
-//! into SVG figures; they write no file.
+//! into SVG figures; they write no file. The methods of all runs are independent work items, so
+//! `ContinuousAreaStudyOptions::workers` can run them on several threads with the same results.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::time::Instant;
 
+use designopt_core::parallel::WorkerCount;
 use designopt_core::{
     DeficitConversionPolicy, DesignBox, DesignOptError, InterpolationCurve, InterpolationMethod,
     MappedDesignEvaluator, MappingResponse, Result, sample_box,
@@ -40,6 +42,8 @@ use designopt_sso::{
 use ndarray::{Array1, Array2, ArrayView2, Axis, Slice};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
+
+use crate::progress_blocks::{ProgressEvent, for_each_with_progress};
 
 /// The validation generator of a run starts from `(seed + 104729) mod 2^32`, apart from the search draws.
 const VALIDATION_SEED_OFFSET: u64 = 104_729;
@@ -268,6 +272,16 @@ pub struct ContinuousAreaStudyOptions {
     pub iteration_log: IterationLogLevel,
     /// Retain search histories and numerical evidence. The case figures need them. Default true.
     pub keep_diagnostics: bool,
+    /// Threads of the study. Default one worker: the serial loop, which reports each progress event as it occurs.
+    ///
+    /// One work item is one method of one run: its search and its validation. With more workers, the
+    /// items run on scoped threads. Every item builds its own problem, evaluator, and generators from the
+    /// options and the seeds of its run, so the complete results (regions, measures, statuses, counts,
+    /// histories, and validations) do not depend on the worker count. The progress events keep their
+    /// order and text: the lines of an item and then, after the last method of a run, the `Run` event
+    /// arrive when that item and every earlier item have ended. Measured seconds then include the wait
+    /// for a processor, so compare them only within one worker count.
+    pub workers: WorkerCount,
 }
 
 impl Default for ContinuousAreaStudyOptions {
@@ -292,6 +306,7 @@ impl Default for ContinuousAreaStudyOptions {
             random_truss_count: 1000,
             iteration_log: IterationLogLevel::All,
             keep_diagnostics: true,
+            workers: WorkerCount::ONE,
         }
     }
 }
@@ -452,7 +467,7 @@ pub enum ContinuousAreaProgress<'a> {
         count: usize,
         /// The completed run.
         run: &'a ContinuousAreaRun,
-        /// Wall-clock seconds of the run.
+        /// Wall-clock seconds of the run: the sum of the seconds of its methods.
         seconds: f64,
     },
 }
@@ -489,6 +504,10 @@ pub fn run_continuous_area_study(
 /// `(seed + 104729) mod 2^32`. The empirical purity is the fraction of good draws with a 95 percent Wilson
 /// interval. A finite sample estimates the purity; it does not certify every design in the region.
 /// With fixed iteration counts a termination reason describes only the last consolidation batch.
+///
+/// Threads: one work item is one method of one run, in run order and then method order. No item reads
+/// another item, so with `options.workers` above one the items run on scoped threads with the same
+/// results; see `ContinuousAreaStudyOptions::workers` for the progress events.
 pub fn run_continuous_area_study_with_progress(
     options: &ContinuousAreaStudyOptions,
     progress: &mut dyn FnMut(ContinuousAreaProgress<'_>) -> Result<()>,
@@ -503,32 +522,72 @@ pub fn run_continuous_area_study_with_progress(
             }
         }
     }
-    let mut runs = Vec::with_capacity(cases.len());
-    for (index, &(divisions, samples, seed)) in cases.iter().enumerate() {
-        let run_started = Instant::now();
-        let run = run_case(options, divisions, samples, seed, progress)?;
-        progress(ContinuousAreaProgress::Run {
-            index: index + 1,
-            count: cases.len(),
-            run: &run,
-            seconds: run_started.elapsed().as_secs_f64(),
-        })?;
-        runs.push(run);
-    }
+    // The work items in run order, then method order: (run index, method).
+    let items: Vec<(usize, ContinuousAreaMethod)> = (0..cases.len())
+        .flat_map(|case| options.methods.iter().map(move |&method| (case, method)))
+        .collect();
+    let mut runs: Vec<ContinuousAreaRun> = Vec::with_capacity(cases.len());
+    // Each item builds its own problem, evaluator, and generators from its run, so the items are independent.
+    for_each_with_progress(
+        options.workers,
+        items.len(),
+        |item, lines| {
+            let (case, method) = items[item];
+            let (divisions, samples, seed) = cases[case];
+            run_method(options, divisions, samples, seed, method, lines)
+        },
+        &mut |event| match event {
+            ProgressEvent::Line(line) => progress(ContinuousAreaProgress::Iteration(line)),
+            ProgressEvent::Finished(item, search) => {
+                let case = items[item].0;
+                if runs.len() == case {
+                    let (divisions, samples, seed) = cases[case];
+                    runs.push(ContinuousAreaRun {
+                        divisions,
+                        samples,
+                        seed,
+                        methods: Vec::with_capacity(options.methods.len()),
+                    });
+                }
+                let run = &mut runs[case];
+                run.methods.push(search);
+                if run.methods.len() < options.methods.len() {
+                    return Ok(());
+                }
+                // The last method of the run has ended: report the complete run.
+                progress(ContinuousAreaProgress::Run {
+                    index: case + 1,
+                    count: cases.len(),
+                    run,
+                    seconds: run
+                        .methods
+                        .iter()
+                        .map(|search| search.elapsed_seconds)
+                        .sum(),
+                })
+            }
+        },
+    )?;
     Ok(ContinuousAreaStudy {
         runs,
         elapsed_seconds: started.elapsed().as_secs_f64(),
     })
 }
 
-/// Run every selected method for one division count, sample count, and seed, and validate each region.
-fn run_case(
+/// Run one method for one division count, sample count, and seed, and validate its region.
+///
+/// The method builds its own problem, evaluator, and generators, so it reads nothing of another
+/// method or run. It sends its iteration lines to `progress`. An error from `progress` stops the
+/// search after that iteration and is returned. The result keeps the complete library result of
+/// the search, which can move to the calling thread.
+fn run_method(
     options: &ContinuousAreaStudyOptions,
     divisions: usize,
     samples: usize,
     seed: u64,
-    progress: &mut dyn FnMut(ContinuousAreaProgress<'_>) -> Result<()>,
-) -> Result<ContinuousAreaRun> {
+    method: ContinuousAreaMethod,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<ContinuousAreaSearch> {
     // Define the design space and the requirement.
     let dimension = 2 * divisions;
     let config = ContinuousAreaConfig::new(
@@ -631,106 +690,97 @@ fn run_case(
         ..Default::default()
     };
 
-    // Run each method from the same random state and check its region.
+    // Run the method from the common random state of the run and check its region.
     let validation_seed = (seed + VALIDATION_SEED_OFFSET) % (1_u64 << 32);
-    let mut methods = Vec::with_capacity(options.methods.len());
-    for &method in &options.methods {
-        let method_started = Instant::now();
-        // Common random numbers: every method starts a new generator from the same seed.
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        let provenance = RandomProvenance {
-            algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
-            seed,
-        };
-        let mut failure = None;
-        let (result, normalized_measure) = if method == ContinuousAreaMethod::Box {
-            let mut observe = |record: &BoxIterationRecord| {
-                report_iteration(
-                    "box",
-                    options.iteration_log,
-                    &IterationLine::from_box(record),
-                    progress,
-                    &mut failure,
-                )
-            };
-            let mut result = optimize_box_with(
-                &mut evaluator,
-                &initial,
-                &domain,
-                &box_options,
-                &mut rng,
-                &mut BoxSsoCallbacks {
-                    progress: Some(&mut observe),
-                    ..Default::default()
-                },
-            )?;
-            result.random_provenance = Some(provenance);
-            let measure = Some(result.final_measure / volume);
-            (ContinuousAreaSearchResult::Box(result), measure)
-        } else {
-            let kind = if method == ContinuousAreaMethod::Planar {
-                ComponentRegionKind::Planar
-            } else {
-                ComponentRegionKind::CornerRemoval
-            };
-            let initial_regions = study_regions(initialize_component_regions(
-                &initial,
-                &domain,
-                &layout,
-                &[kind, kind],
-                &GeometryWorkPolicy::default(),
-            )?)?;
-            let mut observe = |record: &ComponentIterationRecord| {
-                report_iteration(
-                    "component",
-                    options.iteration_log,
-                    &IterationLine::from_component(record),
-                    progress,
-                    &mut failure,
-                )
-            };
-            let mut result = optimize_components_with(
-                &mut evaluator,
-                &initial_regions,
-                &domain,
-                &layout,
-                &component_options,
-                &mut rng,
-                Some(&mut observe),
-            )?;
-            result.random_provenance = Some(provenance);
-            let measure = result.final_measure.map(|value| value / volume);
-            (ContinuousAreaSearchResult::Components(result), measure)
-        };
-        if let Some(error) = failure {
-            return Err(error);
-        }
-        let purity_region = match &result {
-            ContinuousAreaSearchResult::Box(result) => PurityRegion::Box(&result.candidate_box),
-            ContinuousAreaSearchResult::Components(result) => PurityRegion::Components {
-                regions: &result.candidate_regions,
-                layout: &layout,
-            },
-        };
-        let validation = estimate_solution_space_purity(
-            &mut evaluator,
-            purity_region,
-            options.validation_samples,
-            &mut ChaCha8Rng::seed_from_u64(validation_seed),
-        )?;
-        methods.push(ContinuousAreaSearch {
-            method,
-            result,
-            normalized_measure,
-            validation,
-            elapsed_seconds: method_started.elapsed().as_secs_f64(),
-        });
-    }
-    Ok(ContinuousAreaRun {
-        divisions,
-        samples,
+    let method_started = Instant::now();
+    // Common random numbers: every method of a run starts a new generator from the same seed.
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let provenance = RandomProvenance {
+        algorithm: "ChaCha8Rng (rand_chacha 0.9)".into(),
         seed,
-        methods,
+    };
+    let mut failure = None;
+    let (result, normalized_measure) = if method == ContinuousAreaMethod::Box {
+        let mut observe = |record: &BoxIterationRecord| {
+            report_iteration(
+                "box",
+                options.iteration_log,
+                &IterationLine::from_box(record),
+                progress,
+                &mut failure,
+            )
+        };
+        let mut result = optimize_box_with(
+            &mut evaluator,
+            &initial,
+            &domain,
+            &box_options,
+            &mut rng,
+            &mut BoxSsoCallbacks {
+                progress: Some(&mut observe),
+                ..Default::default()
+            },
+        )?;
+        result.random_provenance = Some(provenance);
+        let measure = Some(result.final_measure / volume);
+        (ContinuousAreaSearchResult::Box(result), measure)
+    } else {
+        let kind = if method == ContinuousAreaMethod::Planar {
+            ComponentRegionKind::Planar
+        } else {
+            ComponentRegionKind::CornerRemoval
+        };
+        let initial_regions = study_regions(initialize_component_regions(
+            &initial,
+            &domain,
+            &layout,
+            &[kind, kind],
+            &GeometryWorkPolicy::default(),
+        )?)?;
+        let mut observe = |record: &ComponentIterationRecord| {
+            report_iteration(
+                "component",
+                options.iteration_log,
+                &IterationLine::from_component(record),
+                progress,
+                &mut failure,
+            )
+        };
+        let mut result = optimize_components_with(
+            &mut evaluator,
+            &initial_regions,
+            &domain,
+            &layout,
+            &component_options,
+            &mut rng,
+            Some(&mut observe),
+        )?;
+        result.random_provenance = Some(provenance);
+        let measure = result.final_measure.map(|value| value / volume);
+        (ContinuousAreaSearchResult::Components(result), measure)
+    };
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    let purity_region = match &result {
+        ContinuousAreaSearchResult::Box(result) => PurityRegion::Box(&result.candidate_box),
+        ContinuousAreaSearchResult::Components(result) => PurityRegion::Components {
+            regions: &result.candidate_regions,
+            layout: &layout,
+        },
+    };
+    let validation = estimate_solution_space_purity(
+        &mut evaluator,
+        purity_region,
+        options.validation_samples,
+        &mut ChaCha8Rng::seed_from_u64(validation_seed),
+    )?;
+    Ok(ContinuousAreaSearch {
+        method,
+        result,
+        normalized_measure,
+        validation,
+        elapsed_seconds: method_started.elapsed().as_secs_f64(),
     })
 }
 
@@ -819,7 +869,7 @@ fn report_iteration(
     kind: &str,
     level: IterationLogLevel,
     line: &IterationLine,
-    progress: &mut dyn FnMut(ContinuousAreaProgress<'_>) -> Result<()>,
+    progress: &mut dyn FnMut(&str) -> Result<()>,
     failure: &mut Option<DesignOptError>,
 ) -> bool {
     let mut lines = Vec::new();
@@ -848,7 +898,7 @@ fn report_iteration(
         ));
     }
     for text in lines {
-        if let Err(error) = progress(ContinuousAreaProgress::Iteration(&text)) {
+        if let Err(error) = progress(&text) {
             *failure = Some(error);
             return true;
         }

@@ -269,6 +269,8 @@ The wrapper restores the previous task scheduling state afterward, including exc
 This keeps internal locks and yielding callbacks from migrating live handles between native calls.
 Do not change the task's sticky flag or schedule native callback work on another thread.
 An Object remains affine after a call returns. A later task can only use it on that same owner thread.
+The callbacks of a dynamic region also stay on its creating thread.
+If native code queries the region on a worker thread, that query fails, and no Julia callback runs there.
 
 Use try/finally and close for deterministic release.
 Finalizers only enqueue references. They never call C on a garbage collector's chosen thread.

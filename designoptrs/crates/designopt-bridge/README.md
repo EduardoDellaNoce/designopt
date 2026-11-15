@@ -59,6 +59,11 @@ The native construction cap does not count every membership-only trial.
 
 Objects and callbacks stay on their creating thread.
 Shared ownership does not make native state transferable to another thread.
+A frozen dynamic region is the exception: native code can move it to a worker thread.
+Its provider keeps the callback record, the callbacks, and the error latch in thread-local storage of the creating thread,
+behind a handle that can cross threads (an owner-thread cell). No `unsafe` code is involved.
+A query on another thread returns a region callback failure and runs no host code.
+A region that drops on another thread releases its host state on the owner thread at the next region construction there.
 Every callback receives a positional list and a temporary native scope.
 Foreign callback arguments are borrowed for that invocation. Clone values before retaining them.
 Scope services take raw arguments, without the outer operation envelope.

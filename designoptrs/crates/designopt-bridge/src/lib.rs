@@ -3,7 +3,9 @@
 //! Numerical work belongs to the registered family handlers. This crate binds
 //! arguments, preserves result signals, and controls object and callback access.
 //! Every object and callback is owner-thread-affine. No handle implements Send
-//! or Sync. Plain trees can cross threads through `PlainValue`.
+//! or Sync. Plain trees can cross threads through `PlainValue`. A frozen dynamic
+//! region can cross threads: its host state stays on the owner thread in an
+//! owner-thread cell, and its callbacks fail with a wrong-thread error elsewhere.
 
 #![forbid(unsafe_code)]
 

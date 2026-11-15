@@ -1,4 +1,11 @@
 //! Frozen Python region providers with explicit detached snapshots and native geometric validation.
+//!
+//! Threads: a native region must be able to cross threads, so each provider is `Send + Sync`. It
+//! holds Python objects (`Py`), which may cross threads, and an error slot behind a mutex. Python
+//! callbacks run only on the thread that created the provider, the owner thread. A native worker
+//! thread that queries the provider receives a `CallbackFailure` and runs no Python code. Without
+//! this check, the worker could wait for the Python interpreter while the owner thread waits for
+//! the worker.
 
 use super::regions::{PyCandidateRegion, geometry_options, region_error, to_python};
 use super::scalars::checked_extract;
@@ -11,9 +18,28 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::RngCore;
 use serde_json::Value;
-use std::{any::Any, cell::RefCell, rc::Rc};
+use std::any::Any;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::{self, ThreadId};
 
-pub(super) type ErrorSlot = Rc<RefCell<Option<PyErr>>>;
+/// The first original Python exception of the callbacks of one region. It never affects geometry.
+pub(super) type ErrorSlot = Arc<Mutex<Option<PyErr>>>;
+
+/// Return the exception of an error slot and leave the slot empty.
+fn take_error(errors: &ErrorSlot) -> Option<PyErr> {
+    errors.lock().unwrap_or_else(PoisonError::into_inner).take()
+}
+
+/// Return a typed callback failure when a Python callback would run outside its owner thread.
+fn check_owner(owner: ThreadId, operation: &str) -> RegionResult<()> {
+    if thread::current().id() != owner {
+        return Err(RegionError::CallbackFailure {
+            operation: operation.into(),
+            message: "Python region callback used outside its owner thread".into(),
+        });
+    }
+    Ok(())
+}
 
 /// Require one named protocol field without replacing absent evidence with invented defaults.
 fn required<'py>(dictionary: &Bound<'py, PyDict>, name: &str) -> PyResult<Bound<'py, PyAny>> {
@@ -38,8 +64,9 @@ fn fields(dictionary: &Bound<'_, PyDict>, allowed: &[&str]) -> PyResult<()> {
 /// Retain the original Python exception in an observational slot and return a typed native callback failure.
 fn callback_result<T>(errors: &ErrorSlot, operation: &str, value: PyResult<T>) -> RegionResult<T> {
     value.map_err(|error| {
-        if errors.borrow().is_none() {
-            *errors.borrow_mut() = Some(error);
+        let mut first = errors.lock().unwrap_or_else(PoisonError::into_inner);
+        if first.is_none() {
+            *first = Some(error);
         }
         RegionError::CallbackFailure {
             operation: operation.into(),
@@ -261,11 +288,13 @@ fn detached(
 ///
 /// `immutable` records the caller's declaration that the provider never changes its own state.
 /// Then a working copy shares the same Python object, and no snapshot call runs.
+/// `owner` is the thread that created the provider; its Python callbacks run only there.
 struct PythonRegionProvider {
     provider: Py<PyAny>,
     clone: Option<Py<PyAny>>,
     immutable: bool,
     errors: ErrorSlot,
+    owner: ThreadId,
 }
 impl PythonRegionProvider {
     /// Wrap a returned provider under the same explicit detachment operation, immutability declaration, and error sink.
@@ -278,15 +307,18 @@ impl PythonRegionProvider {
             provider: provider.unbind(),
             clone: self.clone.as_ref().map(|value| value.clone_ref(py)),
             immutable: self.immutable,
-            errors: Rc::clone(&self.errors),
+            errors: Arc::clone(&self.errors),
+            owner: self.owner,
         })
     }
     /// Call one Python provider method and copy its typed output before leaving the native callback frame.
+    /// Return a callback failure without a Python call outside the owner thread.
     fn invoke<T>(
         &self,
         operation: &str,
         call: impl for<'py> FnOnce(Python<'py>, &Bound<'py, PyAny>) -> PyResult<T>,
     ) -> RegionResult<T> {
+        check_owner(self.owner, operation)?;
         Python::attach(|py| {
             callback_result(&self.errors, operation, call(py, self.provider.bind(py)))
         })
@@ -680,16 +712,20 @@ impl DynamicRegionProvider for PythonRegionProvider {
 
 /// Analytical score callback whose explicit snapshot operation detaches mutable models and closure captures.
 /// A score declared immutable shares its Python object between working copies.
+/// `owner` is the thread that created the score; its Python callbacks run only there.
 struct PythonAnalyticalScore {
     callback: Py<PyAny>,
     clone: Option<Py<PyAny>>,
     immutable: bool,
     errors: ErrorSlot,
+    owner: ThreadId,
 }
 impl AnalyticalScoreProvider for PythonAnalyticalScore {
     /// Copy score state through the explicit protocol; immutable code can remain shared by the provider author.
     /// A declared immutable score skips the snapshot call and shares the same Python object.
+    /// Return a callback failure without a Python call outside the owner thread.
     fn clone_box(&self) -> RegionResult<Box<dyn AnalyticalScoreProvider>> {
+        check_owner(self.owner, "clone_region_snapshot")?;
         Python::attach(|py| {
             callback_result(
                 &self.errors,
@@ -704,7 +740,8 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
                         callback,
                         clone: self.clone.as_ref().map(|value| value.clone_ref(py)),
                         immutable: self.immutable,
-                        errors: Rc::clone(&self.errors),
+                        errors: Arc::clone(&self.errors),
+                        owner: self.owner,
                     }) as Box<dyn AnalyticalScoreProvider>)
                 })(),
             )
@@ -715,7 +752,9 @@ impl AnalyticalScoreProvider for PythonAnalyticalScore {
     /// The callback output must be an integer or real array; Boolean, complex, string, and object
     /// values are rejected. One `numpy.asarray` call and one kind check serve both the rejection
     /// and the float64 conversion, because the converted array is already an ndarray.
+    /// Return a callback failure without a Python call outside the owner thread.
     fn score(&mut self, samples: ArrayView2<'_, f64>) -> RegionResult<Array1<f64>> {
+        check_owner(self.owner, "analytical_score")?;
         Python::attach(|py| {
             callback_result(
                 &self.errors,
@@ -752,7 +791,7 @@ impl DynamicRegionProvider for AnalyticalForwarder {
     fn clone_box(&self) -> RegionResult<Box<dyn DynamicRegionProvider>> {
         Ok(Box::new(Self {
             inner: self.inner.clone(),
-            errors: Rc::clone(&self.errors),
+            errors: Arc::clone(&self.errors),
         }))
     }
     /// Copy native analytical metadata without accessing or changing retained Python score state.
@@ -785,7 +824,7 @@ pub(super) fn take_region_error<'a>(
                         .downcast_ref::<AnalyticalForwarder>()
                         .map(|value| &value.errors)
                 });
-            if let Some(error) = errors.and_then(|errors| errors.borrow_mut().take()) {
+            if let Some(error) = errors.and_then(take_error) {
                 return Some(error);
             }
         }
@@ -836,14 +875,15 @@ fn py_dynamic_region(
     #[pyo3(from_py_with = checked_extract)] immutable: bool,
 ) -> PyResult<PyCandidateRegion> {
     immutable_without_snapshot(immutable, &snapshot)?;
-    let errors = Rc::new(RefCell::new(None));
+    let errors = ErrorSlot::default();
     let result = DynamicRegion::new(Box::new(PythonRegionProvider {
         provider,
         clone: snapshot,
         immutable,
-        errors: Rc::clone(&errors),
+        errors: Arc::clone(&errors),
+        owner: thread::current().id(),
     }));
-    if let Some(error) = errors.borrow_mut().take() {
+    if let Some(error) = take_error(&errors) {
         return Err(error);
     }
     Ok(PyCandidateRegion {
@@ -881,13 +921,14 @@ fn py_analytical_region(
         },
         Ok,
     )?;
-    let errors = Rc::new(RefCell::new(None));
+    let errors = ErrorSlot::default();
     let score = score.map(|callback| {
         Box::new(PythonAnalyticalScore {
             callback,
             clone: snapshot,
             immutable,
-            errors: Rc::clone(&errors),
+            errors: Arc::clone(&errors),
+            owner: thread::current().id(),
         }) as Box<dyn AnalyticalScoreProvider>
     });
     let result = designopt_regions::analytical_region(
@@ -900,10 +941,10 @@ fn py_analytical_region(
     .and_then(|inner| {
         DynamicRegion::new(Box::new(AnalyticalForwarder {
             inner,
-            errors: Rc::clone(&errors),
+            errors: Arc::clone(&errors),
         }))
     });
-    if let Some(error) = errors.borrow_mut().take() {
+    if let Some(error) = take_error(&errors) {
         return Err(error);
     }
     Ok(PyCandidateRegion {
@@ -958,7 +999,7 @@ impl PyRegionRegistry {
     fn new() -> Self {
         Self {
             inner: RegionRegistry::new(),
-            errors: Rc::new(RefCell::new(None)),
+            errors: ErrorSlot::default(),
         }
     }
     /// Register a restore callback receiving copied snapshot data and returning an actual independently snapshot-capable provider.
@@ -974,7 +1015,7 @@ impl PyRegionRegistry {
         #[pyo3(from_py_with = checked_extract)] immutable: bool,
     ) -> PyResult<()> {
         immutable_without_snapshot(immutable, &snapshot)?;
-        let errors = Rc::clone(&self.errors);
+        let errors = Arc::clone(&self.errors);
         self.inner
             .register(key, version, move |configuration| {
                 Python::attach(|py| {
@@ -989,7 +1030,8 @@ impl PyRegionRegistry {
                                 provider: provider.unbind(),
                                 clone: snapshot.as_ref().map(|value| value.clone_ref(py)),
                                 immutable,
-                                errors: Rc::clone(&errors),
+                                errors: Arc::clone(&errors),
+                                owner: thread::current().id(),
                             })
                                 as Box<dyn DynamicRegionProvider>)
                         })(),
@@ -1001,7 +1043,7 @@ impl PyRegionRegistry {
     /// Restore through an explicitly registered matching key/version; native code requires exact declared snapshot agreement.
     fn restore(&mut self, metadata: &PyRegionMetadata) -> PyResult<PyCandidateRegion> {
         let result = self.inner.restore(&metadata.inner);
-        if let Some(error) = self.errors.borrow_mut().take() {
+        if let Some(error) = take_error(&self.errors) {
             return Err(error);
         }
         Ok(PyCandidateRegion {

@@ -92,9 +92,9 @@ After a failure, cases above the failed case can also have run. Their outputs ar
 Memory holds the runs of all cases at the same time.
 
 `run_batch_components_parallel` has two limits.
-A dynamic initial region is an input error, because its provider handles (`Rc`) cannot move to another thread.
+A dynamic initial region is an input error, because its provider can hold callbacks that run only on their owner thread.
 Every run is metrics-only: it holds the final regions, the metrics, and the executed options,
-and `optimization_result` is `None`. A complete result holds many region records that cannot move between threads.
+and `optimization_result` is `None`.
 Use `iter_batch_components` for dynamic regions and for complete results.
 
 The Python and bridge batch functions take Python or host callbacks, which run on the calling thread only.

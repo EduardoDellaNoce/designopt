@@ -45,6 +45,11 @@ Wrong-thread release marks an intentional leak in diagnostics.
 Unreleased handles also leak when their owner thread exits.
 This avoids host destructors reentering thread-local storage during its destruction.
 
+A frozen dynamic region (`dynamic_region`, `analytical_region`) is native geometry that native code can move to a worker
+thread. Its provider record and callbacks stay in thread-local storage of the creating thread, behind a thread-safe handle.
+A query on another thread fails with a callback error that names the owner thread, and no host callback runs there.
+Native parallel loops run such regions on the calling thread only, or reject them.
+
 Object retain/release counts are atomic. Owner affinity still applies.
 Input handles are borrowed and shared before native work or host calls.
 Value handles share their tree through a reference count. A clone or an input share costs O(1).
