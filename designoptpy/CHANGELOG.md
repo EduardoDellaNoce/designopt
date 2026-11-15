@@ -182,3 +182,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   tolerances, and the candidate records hold the check of the assembled design instead of a joint search output. Step 6 keeps the joint search.
   On regions of 10 iterations with 100 samples, the component cost searches of step 3 took about 22 s instead of 47 s with equal or lower costs,
   and the box family about 2.5 s instead of 4.3 s with equal costs.
+- `uav_seed_search.repair_seed` keeps the deficits of the last `d + 2` distinct rows of its phase I repair, keyed by their exact bits.
+  Before, it kept only the last row, so the forward-difference step in the margin `s`, which leaves the design unchanged,
+  evaluated the base design again in every iteration. The repaired designs, margins, and solver statuses do not change.
+  Result-signal change: the repair makes about one model evaluation fewer per iteration; on the five stored starts,
+  755 to 1017 instead of 799 to 1078 model evaluations.

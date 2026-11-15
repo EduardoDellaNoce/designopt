@@ -75,7 +75,7 @@ _LOGGER = logging.getLogger(__name__)
 #: Default solver controls of :func:`repair_seed`: SciPy Sequential Least Squares Programming
 #: (SLSQP) with at most 60 iterations. SLSQP has no evaluation limit, so the iteration limit
 #: sets the work. On the five stored starts of :func:`uav_problem`, 60 SLSQP iterations used
-#: 815 to 1094 model evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit
+#: 755 to 1017 model evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit
 #: with qualified designs.
 DEFAULT_REPAIR_OPTIONS = ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 60})
 
@@ -529,11 +529,14 @@ def repair_seed(
     (SQP) algorithm. SQP can start on the constraint boundary and follows the active
     constraints.
 
-    SLSQP estimates the constraint derivatives by forward differences, so each iteration
-    costs about ``d + 2`` model evaluations. It has no evaluation limit, so its iteration
-    limit ``maxiter`` sets the work. The constraint callback reuses the last evaluation for
-    an identical row. On the five stored starts of :func:`uav_problem`, the default 60
-    iterations used 815 to 1094 model evaluations. The Racer, Surveyor, and Spot-sprayer repairs
+    SLSQP estimates the constraint derivatives by forward differences: one row per design
+    coordinate and one step in ``s``, which leaves the design unchanged. The constraint
+    callback keeps the deficits of the last ``d + 2`` distinct rows and reuses them for an
+    identical row (exact reuse of a deterministic model), so the step in ``s`` costs no model
+    evaluation. Each iteration then costs about ``d + 1`` model evaluations. SLSQP has no
+    evaluation limit, so its iteration limit ``maxiter`` sets the work. On the five stored
+    starts of :func:`uav_problem`, the default 60 iterations used 755 to 1017 model
+    evaluations. The Racer, Surveyor, and Spot-sprayer repairs
     reached the iteration limit with qualified designs. The independent check, not the solver
     status or the work limit, decides whether a repaired design qualifies.
 
@@ -552,11 +555,13 @@ def repair_seed(
     controls = DEFAULT_REPAIR_OPTIONS if options is None else options
     width = upper_bound - lower_bound
     dimension = width.size
-    last_row: list[FloatArray] = []
-    last_deficit: list[FloatArray] = []
+    # Deficits of the most recent distinct rows, keyed by their exact bits, oldest first. One
+    # forward-difference sweep evaluates the base row and d perturbed rows, then asks for the
+    # base row again when it perturbs s; d + 2 rows cover that sweep.
+    recent: dict[bytes, FloatArray] = {}
 
     def deficits(scaled: FloatArray) -> FloatArray:
-        """Return the bridged deficits of one scaled row, reusing an identical last row.
+        """Return the bridged deficits of one scaled row, reusing a recent identical row.
 
         Parameters
         ----------
@@ -568,17 +573,19 @@ def repair_seed(
         FloatArray
             One-dimensional performance and physical deficit vector for the reconstructed
             physical design.
-            An identical last input reuses the last array. Infinite rejection signals are
-            bridged to finite values for the repair solver.
+            A row with the same bits as one of the last ``d + 2`` evaluated rows reuses its
+            array. Infinite rejection signals are bridged to finite values for the repair solver.
         """
-        if last_row and np.array_equal(last_row[0], scaled):
-            return last_deficit[0]
+        key = np.ascontiguousarray(scaled, dtype=np.float64).tobytes()
+        if key in recent:
+            return recent[key]
         # coerce_evaluation converts every documented evaluator result form to DesignEvaluation.
         raw = evaluator.evaluate((lower_bound + scaled * width)[None, :])
         evaluation = coerce_evaluation(raw, 1)
         deficit: FloatArray = bridged_deficits(evaluation)[0]
-        last_row[:] = [scaled.copy()]
-        last_deficit[:] = [deficit]
+        if len(recent) >= dimension + 2:
+            del recent[next(iter(recent))]
+        recent[key] = deficit
         return deficit
 
     def largest_deficit(points: FloatArray) -> FloatArray:

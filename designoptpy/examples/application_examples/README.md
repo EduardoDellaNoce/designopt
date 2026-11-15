@@ -222,7 +222,8 @@ The keyword `battery_voltage` (default 24 V) sets the bound and the battery ener
 - The repair minimizes the largest requirement deficit with SciPy Sequential Least Squares Programming (SLSQP).
   This is the phase I feasibility problem of constrained optimization.
 - SLSQP has no evaluation limit, so the default limit of 60 iterations sets the work.
-- On the five stored starts, the repair used 815 to 1094 model evaluations and qualified every start.
+- On the five stored starts, the repair used 755 to 1017 model evaluations and qualified every start.
+  The repair keeps the deficits of the last `d + 2` rows, so the difference step in the margin `s` reuses the unchanged design instead of a new model call.
 - Only the independent check qualifies a design. The solver status never does.
 - `uav_problem()` also holds the production volumes, the economies-of-scale exponent `-0.01`, and the complexity cost 3,500,000 per distinct component design.
 - The racer needs at least 60 m/s and the surveyor at least 50 min of hover time.

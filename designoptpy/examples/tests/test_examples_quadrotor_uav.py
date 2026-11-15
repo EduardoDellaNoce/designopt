@@ -24,6 +24,7 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
+from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.sso import MappingEvaluationMetadata
 from examples.application_examples.quadrotor_uav import (
     QUADROTOR_COMPONENTS,
@@ -44,6 +45,7 @@ from examples.application_examples.quadrotor_uav import (
 from examples.application_examples.uav_seed_search import (
     SeedRepair,
     bridged_deficits,
+    repair_seed,
     uav_problem,
     uav_seed_search,
     uav_variant_evaluator,
@@ -885,6 +887,60 @@ def test_stored_failing_start_is_repaired_and_checked_independently(variant: int
     assert final_residual is not None
     assert np.all(final_residual <= 0.0)
     assert np.all((problem.design_lower <= seed) & (seed <= problem.design_upper))
+
+
+def test_phase_one_repair_evaluates_each_design_once() -> None:
+    """Three repair iterations from the stored racer start evaluate no design twice.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    SLSQP differences each of the 13 design coordinates and the margin ``s``. The step in
+    ``s`` leaves the design unchanged, so the repair must answer it from the deficits of the
+    base design, and every model row must then be a new design. Three iterations end at the
+    iteration limit, so no stationarity check adds rows.
+
+    Regression: the step in the margin ``s`` evaluating the unchanged base design again.
+    """
+    problem = uav_problem()
+    inner = uav_variant_evaluator(problem, 2)
+    rows: list[bytes] = []
+
+    class RecordingEvaluator:
+        """Record every evaluated design row and forward it to the racer evaluator."""
+
+        def evaluate(self, designs: ArrayLike) -> object:
+            """Record the rows of one call, then evaluate them.
+
+            Parameters
+            ----------
+            designs : array_like of shape (n_samples, 13)
+                Physical design rows of the repair.
+
+            Returns
+            -------
+            object
+                The result of the racer evaluator for these rows.
+            """
+            values = np.asarray(designs, dtype=np.float64)
+            rows.extend(row.tobytes() for row in values)
+            return inner.evaluate(values)
+
+    repair_seed(
+        cast(DesignEvaluator, RecordingEvaluator()),
+        problem.initial_designs[2],
+        problem.design_lower,
+        problem.design_upper,
+        options=ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 3}),
+    )
+    assert len(rows) > 3 * 13
+    assert len(set(rows)) == len(rows)
 
 
 @pytest.mark.parametrize("attempts,seeds", [(-1, 1), (1, 0), (1.5, 1), (True, 1)])
