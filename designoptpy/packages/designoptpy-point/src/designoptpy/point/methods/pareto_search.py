@@ -1090,14 +1090,11 @@ def _constrained_ranking(
     infeasible_indices = np.flatnonzero(~feasible)
     if infeasible_indices.size:
         order = infeasible_indices[np.argsort(violation[infeasible_indices], kind="stable")]
-        dense_rank = next_rank
-        previous = -np.inf
-        for index in order:
-            if previous > -np.inf and not np.isclose(violation[index], previous):
-                dense_rank += 1
-            ranks[index] = dense_rank
-            crowding[index] = -violation[index]
-            previous = violation[index]
+        sorted_violation = violation[order]
+        # A sorted violation that is not close to its predecessor starts a new dense level.
+        new_level = ~np.isclose(sorted_violation[1:], sorted_violation[:-1])
+        ranks[order] = next_rank + np.concatenate(([0], np.cumsum(new_level)))
+        crowding[order] = -sorted_violation
     return ranks, crowding
 
 
