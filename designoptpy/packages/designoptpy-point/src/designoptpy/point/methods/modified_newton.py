@@ -24,8 +24,10 @@ The reduced system minimizes the quadratic model with the active coordinates fix
 projected-Newton step of Bertsekas, so the unit step stays meaningful at active bounds.
 
 Bound-aware finite differences are the defaults. Analytic gradient and Hessian callbacks can
-replace them. When gradient_step equals hessian_step and no callback is supplied, the gradient
-comes from the probes of the Hessian stencil and costs no extra row.
+replace them. When gradient_step equals hessian_step, no callback is supplied, and the
+first-derivative stencil is the default three-point one, the gradient comes from the probes of
+the Hessian stencil and costs no extra row. The Hessian stencil gives the three-point gradient,
+so the two-point stencil keeps its own gradient sweep.
 
 The solver projects the direction at active bounds, optionally normalizes it, and applies bounded
 golden-section search. After every gradient evaluation, before the Hessian and the line search,
@@ -326,10 +328,12 @@ def modified_newton(
     message = "Maximum iterations reached."
     stationarity_scale: float | None = None
     stagnant = False
-    # With equal steps and no callbacks, the Hessian stencil also supplies the gradient.
+    # With equal steps and no callbacks, the Hessian stencil also supplies the gradient. Its
+    # diagonal probes give the three-point gradient, so a two-point gradient needs its own sweep.
     shared_stencil = (
         gradient_function is None
         and hessian_function is None
+        and options.first_derivative_stencil == "three-point"
         and _same_derivative_steps(options, current.size)
     )
     try:

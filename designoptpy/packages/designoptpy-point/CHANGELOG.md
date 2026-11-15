@@ -172,6 +172,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and `DerivativePolicy`, the new keyword `stencil` of `finite_difference_gradient` and `finite_difference_jacobian`, and the constant `TWO_POINT_GRADIENT_STEP` (`sqrt(eps)`).
   Before, every numerical first derivative used a three-point stencil with two probes per free variable.
   `"two-point"` uses a one-sided difference with one probe per free variable. The final stationarity checks and the Hessians keep three-point stencils.
+  Modified Newton takes the gradient from its Hessian stencil, at equal `gradient_step` and `hessian_step`, only for `"three-point"`; with `"two-point"` it makes its own gradient sweep.
   With the matching step, SLP on a three-variable problem with a sphere constraint fell from 129 to 81 objective rows and from 130 to 82 constraint rows, with the same 16 iterations and status.
   Tradeoff: the truncation error grows from `O(h**2)` to `O(h)`, so iterates, counts, and statuses near a tolerance can change.
 - New option `adaptive_initial_step` (default False) in `LocalOptions` (steepest descent and conjugate gradient) and `LimitedMemoryBFGSOptions`.

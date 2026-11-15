@@ -1195,7 +1195,7 @@ Callback cost:
   The two-probe formula adds `h_i h_j f_iijj / 4` to the truncation error, and its worst-case rounding error is about three times larger, so the default keeps the four corners.
 - `finite_difference_gradient`, `finite_difference_jacobian`, and `finite_difference_hessian` take a known value at `x` as `value_at_point` and then make no callback there.
 - `finite_difference_gradient_and_hessian` returns the gradient from the diagonal probes of one Hessian stencil, so the gradient costs no extra callback.
-  Modified Newton uses it when no derivative callback is supplied and `gradient_step` equals `hessian_step`.
+  Modified Newton uses it when no derivative callback is supplied, `gradient_step` equals `hessian_step`, and `first_derivative_stencil` is `"three-point"`.
 
 Probe batches:
 

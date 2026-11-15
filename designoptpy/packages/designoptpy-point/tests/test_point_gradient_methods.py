@@ -862,6 +862,43 @@ def test_modified_newton_rejects_a_hessian_of_wrong_width_or_asymmetry() -> None
         )
 
 
+def test_modified_newton_with_equal_steps_uses_the_selected_gradient_stencil() -> None:
+    """Equal gradient and Hessian steps keep the selected first-derivative stencil.
+
+    No explicit inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    For f = x**3 at x = 1 with the step h = 1e-4 inside [-2, 2], the central difference is
+    ``3 + h**2 = 3.00000001`` and the forward difference ``3 + 3 h + h**2 = 3.00030001``. Equal
+    steps let the three-point gradient come from the Hessian stencil. The two-point stencil
+    must give its own forward difference, not the central value of that stencil.
+
+    Regression: Prevent modified Newton from replacing a selected two-point gradient with the
+    three-point gradient of the shared Hessian stencil.
+    """
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 3, [1.0], [-2.0], [2.0]
+    )
+    expected = {"three-point": 3.00000001, "two-point": 3.00030001}
+    for stencil, gradient in expected.items():
+        result = modified_newton(
+            problem,
+            options=LocalOptions(
+                first_derivative_stencil=stencil,
+                gradient_step=1e-4,
+                hessian_step=1e-4,
+                max_iterations=1,
+            ),
+        )
+        assert result.history[0].gradient[0] == pytest.approx(gradient, abs=1e-8)
+
+
 @pytest.mark.parametrize("scale", [1.0, 1e-16, 1e-200, 1e150])
 def test_positive_objective_scale_preserves_normalized_motion(scale: float) -> None:
     """Multiplying x squared by a positive constant preserves the normalized half-unit move.
