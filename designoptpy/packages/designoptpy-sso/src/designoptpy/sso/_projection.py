@@ -520,9 +520,17 @@ def classify_projection_evaluation(
                 np.argmax(active_performance[bad_indices], axis=1) + 1
             )
         else:
-            for index in bad_indices:
-                violated = np.flatnonzero(active_performance[index] > 0.0)
-                requirement_violated[index] = int(rng.choice(violated)) + 1
+            # One uniform integer draw per bad row selects one of its violated requirements. The
+            # draws give the same values in the same order as one rng.choice call per row, so
+            # seeded marker colors do not depend on this array form. A bad row has at least one
+            # violated requirement.
+            violated = active_performance[bad_indices] > 0.0
+            pick = rng.integers(0, np.count_nonzero(violated, axis=1))
+            # The selected requirement is the first column whose running count of violated
+            # columns exceeds the drawn index.
+            requirement_violated[bad_indices] = (
+                np.argmax(np.cumsum(violated, axis=1) > pick[:, None], axis=1) + 1
+            )
     requirement_violated[model_rejected] = 0
     return ProjectionPairEvaluation(
         samples,

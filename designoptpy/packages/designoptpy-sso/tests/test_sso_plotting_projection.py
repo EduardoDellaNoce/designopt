@@ -22,6 +22,7 @@ from matplotlib.figure import Figure
 
 from designoptpy.core import DeficitScoringPolicy, DesignEvaluation, MappingResult
 from designoptpy.core.geometry import Box
+from designoptpy.sso._projection import classify_projection_evaluation
 from designoptpy.sso.models import ProjectionEvaluation
 from designoptpy.sso.plotting import (
     SelectiveProjectionPlotResult,
@@ -1799,3 +1800,41 @@ def test_projection_formatter_failure_preserves_borrowed_figure() -> None:
         figure.canvas.draw()
     finally:
         plt.close(figure)
+
+
+def test_random_marker_colors_keep_the_seeded_choice_of_one_draw_per_bad_row() -> None:
+    """The random marker criterion keeps the seeded marker of one ``rng.choice`` per bad row.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Forty rows repeat four deficit patterns: two, zero, three, and one violated performance
+    requirements. Each bad row gets one violated requirement, uniformly at random. A
+    reference generator with the same seed draws one ``rng.choice`` over the violated
+    columns of each bad row, in row order. The marker index is that column plus one, and zero
+    for a good row.
+
+    Regression: A random marker draw that changes the seeded marker colors or selects a
+    satisfied requirement.
+    """
+    performance = np.array(
+        [[1.0, -1.0, 2.0], [-1.0, -1.0, -1.0], [3.0, 4.0, 5.0], [-2.0, 0.5, -1.0]] * 10
+    )
+    result = classify_projection_evaluation(
+        np.zeros((40, 2)),
+        DesignEvaluation(performance, np.empty((40, 0))),
+        np.random.default_rng(7),
+        marker_colors_criterion="random",
+    )
+    reference = np.random.default_rng(7)
+    expected = [
+        int(reference.choice(np.flatnonzero(row > 0.0))) + 1 if np.any(row > 0.0) else 0
+        for row in performance
+    ]
+    np.testing.assert_array_equal(result.requirement_violated, expected)
