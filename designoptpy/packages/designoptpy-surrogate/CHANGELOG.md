@@ -262,3 +262,45 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   depends only on the design matrix, so it does not change. Explicit `initial_parameters` keep one solve per fallback
   output. Reason: the seed solves of 20 outputs take 0.12 ms instead of 1.5 ms with 200 rows in 5 variables, and
   1.4 ms instead of 11 ms with 2,000 rows in 10 variables.
+- `scipy_uncertainty_optimizer` and `scipy_internal_acquisition_optimizer` option `batched_gradient` (default False).
+  Before, SciPy estimated every gradient by a forward difference with one one-row acquisition call per moved
+  coordinate, and every call paid the fixed cost of a model prediction. With the option, the optimizer builds the point
+  and its moved rows with SciPy's step rule (the absolute step `eps` of the method and the same bound handling) and
+  predicts them in one call. L-BFGS-B receives the value and the gradient from that call. SLSQP keeps one-row calls for
+  its line-search values; each gradient and each constraint Jacobian is one call. Other methods raise `ValueError` with
+  the option. `predictor_rows` counts every predicted row. Measured with a fitted Gaussian process (80 training rows,
+  6 design variables, 10 starts): `scipy_uncertainty_optimizer` 0.66 s -> 0.14 s, `sample_limit_optimal_acquisition`
+  0.59 s -> 0.26 s, `sample_exploration_optimal_acquisition` 0.57 s -> 0.22 s. Tradeoff: a batched prediction can round
+  differently from a one-row prediction, so designs, iteration counts, and a marginal convergence flag can change in the
+  last digits. With the option, the L-BFGS-B limit `maxfun` counts calls instead of rows.
+- `plot_top_down_iteration_progress` options `measure_indices` and `iterations` (default None, all). Before, the function
+  always drew one figure per output and retained snapshot, up to 30 rounds times the output count, and every 3-D figure
+  extracted its isosurfaces. Now a caller can select zero-based outputs and iteration numbers; the other figures, their
+  grid predictions, and their isosurface extractions are skipped. The figures keep the order by output, then by
+  iteration. An iteration number without a record, an output index outside the outputs, or a selection without any
+  model snapshot raises `ValueError`.
+- Interface change: the figure of `plot_data_scatter_full` holds only the axes of the plotted pairs. Before, the function
+  created the complete square grid of axes and hid the unused ones, so `figure.axes` also held hidden axes. Now a
+  GridSpec defines the grid and only the used cells get an axes, in row-major grid order. The rendered picture is the
+  same pixel for pixel. Reason: the hidden axes were created and laid out but never drawn. With 9 data columns, the
+  default grid creates 36 instead of 64 axes, and creation plus drawing of a 12 x 12 inch figure took 3.3 s instead of
+  3.9 s.
+- `cross_validate` option `refit_all_rows` (default True). Interface change: `CrossValidationResult.model` is now
+  `TrainableModel | None`. Before, every call ended with a fit on all rows, the largest of the `folds + 1` fits. With
+  `refit_all_rows=False`, the call skips that fit and returns `model=None`; the predictions and the fold metrics do not
+  change. When `n_predictors` is omitted, the aggregate adjusted R-squared then uses the predictor count of the fold
+  models, and it is unavailable (NaN) when the fold counts differ or one is missing.
+- `cross_validate` option `executor` (default None). With None, the fits run one after another on the calling thread,
+  as before. With a `concurrent.futures.Executor`, the function submits every fold fit and the all-rows fit first and
+  then collects the models in fold order, so the results do not change for a deterministic model. The fit job is a
+  module-level function, so a process pool can run it with a picklable model factory. A fold progress message then
+  marks the collection of its model. Measured with five Gaussian-process fold fits (48 rows, 3 design variables):
+  sequential 66 s, five processes 18 s, five threads 83 s. Tradeoff: a factory that draws from a shared random
+  generator gives order-dependent models under concurrency.
+- `CascadeForwardSurrogate` option `warm_start` (default False). Before, every `update` refitted from the seeded
+  Glorot start, as it still does by default. With `warm_start=True`, an `update` starts L-BFGS-B from the fitted
+  weights when their shapes match the topology. Reason: one added row moves the optimum only a little. Measured with 40
+  rows, 2 inputs, and 2 outputs: ten one-row updates took 0.54 s with 27 to 124 iterations each instead of 5.6 s with
+  387 to 500. Tradeoff: the loss is not convex, so the network can end in another local minimum and depends on the
+  update history; the test error of the measurement was 0.0061 instead of 0.0053. A Generator `rng` does not advance at
+  a warm-started update. `fit` and the `fit_failures` rule do not change.

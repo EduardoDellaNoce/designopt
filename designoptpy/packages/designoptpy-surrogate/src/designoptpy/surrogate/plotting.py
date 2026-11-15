@@ -24,6 +24,7 @@ from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike
 
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
+from designoptpy.core.validation import validate_integer
 from designoptpy.surrogate.model_protocols import (
     SurrogateModel,
     _mean_prediction,
@@ -116,8 +117,8 @@ def plot_data_scatter_full(
         row counts. Vectors are promoted to one-column matrices. NaN and infinite
         values pass validation and reach Matplotlib unchanged.
     skip_lower_triangle : bool, default=True
-        Hide self-comparisons and the redundant lower half when true; when
-        false, hide only self-comparisons.
+        Leave out self-comparisons and the redundant lower half when true; when
+        false, leave out only self-comparisons.
     design_variable_names, measure_names : sequence of str, optional
         Display labels with one entry per corresponding data column. Indexed
         default labels are generated when omitted.
@@ -128,8 +129,8 @@ def plot_data_scatter_full(
     Returns
     -------
     matplotlib.figure.Figure
-        Newly created square subplot grid. Unused axes are hidden rather than
-        removed.
+        Newly created figure with a square grid layout. ``figure.axes`` holds one axes
+        per plotted pair, in row-major grid order. The unused grid cells hold no axes.
 
     Raises
     ------
@@ -139,12 +140,19 @@ def plot_data_scatter_full(
 
     Notes
     -----
-    Combine design and measure columns in one scatter grid. Hide self-comparisons and
-    the configured redundant triangle to reduce repeated views.
+    Combine design and measure columns in one scatter grid. Leave out self-comparisons
+    and the configured redundant triangle to reduce repeated views.
 
     A scatter matrix shows pairs of data columns as point plots. Opacity controls how
     transparent the markers appear.
     The caller receives the new figure and is responsible for closing it.
+
+    A grid specification (GridSpec) defines the cells, and the function adds an axes only
+    to a used cell. With ``k`` data columns and the default upper triangle, the grid has
+    ``(k - 1)**2`` cells and ``k * (k - 1) / 2`` used cells. An empty cell draws nothing,
+    so the picture is the same as with hidden axes in every cell, while the figure
+    creates and lays out fewer axes. With 9 columns, the default grid creates 36 axes
+    instead of 64.
     """
 
     designs = _matrix(design_samples, "design_samples")
@@ -156,13 +164,9 @@ def plot_data_scatter_full(
     data = np.column_stack((designs, outputs))
     names = (*x_names, *y_names)
     grid_size = data.shape[1] - int(skip_lower_triangle)
-    figure, axes = plt.subplots(
-        grid_size,
-        grid_size,
-        squeeze=False,
-        layout="constrained",
-    )
+    figure = plt.figure(layout="constrained")
     try:
+        grid = figure.add_gridspec(grid_size, grid_size)
         options: dict[str, object] = {"s": 18, "alpha": 0.75}
         options.update(scatter_options or {})
         for y_index in range(data.shape[1]):
@@ -173,14 +177,12 @@ def plot_data_scatter_full(
                 column = x_index - int(skip_lower_triangle)
                 if row >= grid_size or column < 0 or column >= grid_size:
                     continue
-                axis = axes[row, column]
-                axis.scatter(data[:, x_index], data[:, y_index], **options)
+                axis = figure.add_subplot(grid[row, column])
+                # Matplotlib types each scatter keyword; the caller options are untyped.
+                axis.scatter(data[:, x_index], data[:, y_index], **cast(dict[str, Any], options))
                 axis.set_xlabel(names[x_index])
                 axis.set_ylabel(names[y_index])
                 axis.grid(True, alpha=0.2)
-        for axis in axes.flat:
-            if not axis.has_data():
-                axis.set_visible(False)
         return figure
     except BaseException:
         plt.close(figure)
@@ -368,8 +370,10 @@ def plot_top_down_iteration_progress(
     lower_boundary_options: dict[str, object] | None = None,
     upper_boundary_options: dict[str, object] | None = None,
     plot_domain: str = "training",
+    measure_indices: Sequence[int] | None = None,
+    iterations: Sequence[int] | None = None,
 ) -> tuple[Figure, ...]:
-    """Plot every measure/iteration boundary from top-down active learning.
+    """Plot every selected measure/iteration boundary from top-down active learning.
 
     Parameters
     ----------
@@ -392,27 +396,43 @@ def plot_top_down_iteration_progress(
         properties in two dimensions and surface-collection properties in three.
     plot_domain : {"training", "design_space"}, default="training"
         Training extrema or the full design-space box, consistently in 2-D/3-D.
+    measure_indices : sequence of int, optional
+        Zero-based output columns to plot. None (the default) plots every output.
+    iterations : sequence of int, optional
+        Iteration numbers, as stored in ``TopDownIteration.iteration``, to plot. None
+        (the default) plots every iteration. A selected iteration without a model
+        snapshot still has no figure.
 
     Returns
     -------
     tuple of matplotlib.figure.Figure
-        One newly created figure per measure and iteration having a fitted model
-        with retained designs. A round without a model update holds no snapshot, so it
-        has no figure. Absent model snapshots raise ValueError.
+        One newly created figure per selected measure and selected iteration having a
+        fitted model with retained designs. A round without a model update holds no
+        snapshot, so it has no figure. The figures are ordered by measure, then by
+        iteration in the order of ``result.iterations``; the order of a selection does
+        not change this order, and a repeated entry adds no figure. Absent model
+        snapshots raise ValueError.
 
     Raises
     ------
     ValueError
         If resolutions, plot_domain, design dimension, or retained snapshots are invalid.
+        If a measure index lies outside the output columns, if an iteration number
+        matches no record, or if no selected iteration holds a model snapshot.
+    TypeError
+        If a measure index or an iteration number is not an integer.
 
     Notes
     -----
     Both dimensional routes use the same selected plot domain. Retain full
     models or model checkpoints during training to draw progress boundaries.
     If rendering fails, close figures created here. The caller owns returned figures.
-    The call creates one figure for each output and each retained snapshot. Each
-    snapshot predicts ``interpolation_points**2`` or ``isosurface_points**3`` grid
-    designs once, and the cache keeps these predictions until the call returns.
+    The call creates one figure for each selected output and each selected retained
+    snapshot. Each snapshot predicts ``interpolation_points**2`` or
+    ``isosurface_points**3`` grid designs once, and the cache keeps these predictions
+    until the call returns. Unselected snapshots are not predicted, and unselected
+    outputs get no isosurface extraction. A selection therefore reduces the figure
+    count, the open-figure memory, and the plotting work in proportion.
 
     The function uses each retained pre-update model to predict finite response limits
     over the selected plotting domain. It shows the training designs of the model and the
@@ -446,6 +466,23 @@ def plot_top_down_iteration_progress(
     dimension = result.design_space.dimension
     if dimension not in (2, 3):
         raise ValueError("top-down progress plots require two or three design variables")
+    measure_count = result.measures.shape[1]
+    selected_measures = set(range(measure_count))
+    if measure_indices is not None:
+        selected_measures = {
+            validate_integer(index, "measure_indices", minimum=0) for index in measure_indices
+        }
+        if any(index >= measure_count for index in selected_measures):
+            raise ValueError(f"measure_indices must lie below the output count {measure_count}")
+    records = result.iterations
+    if iterations is not None:
+        wanted = {validate_integer(number, "iterations") for number in iterations}
+        missing = wanted - {record.iteration for record in records}
+        if missing:
+            raise ValueError(f"iterations {sorted(missing)} match no iteration record")
+        records = tuple(record for record in records if record.iteration in wanted)
+        if not any(record.model_before_update is not None for record in records):
+            raise ValueError("the selected iterations hold no model snapshot")
     training_style: dict[str, object] = {
         "s": 28,
         "facecolors": "none",
@@ -471,10 +508,10 @@ def plot_top_down_iteration_progress(
     volume_cache: dict[int, tuple[tuple[np.ndarray, ...], np.ndarray]] = {}
     figures: list[Figure] = []
     try:
-        for measure_index in range(result.measures.shape[1]):
+        for measure_index in sorted(selected_measures):
             lower_limit = result.lower_limits[measure_index]
             upper_limit = result.upper_limits[measure_index]
-            for record_index, record in enumerate(result.iterations):
+            for record_index, record in enumerate(records):
                 model = record.model_before_update
                 if model is None or model.design_samples is None:
                     continue

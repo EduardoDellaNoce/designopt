@@ -361,6 +361,9 @@ Training uses every accepted row and minimizes the mean squared error.
 `l2_regularization` (default 0) optionally adds a squared-weight penalty.
 This is L2 regularization, also called weight decay.
 It reduces overfitting on noisy data and biases the weights toward zero.
+Each `fit` and, by default, each `update` start L-BFGS-B from the seeded random start, so equal data give equal networks.
+`warm_start=True` (default False) starts an `update` from the fitted weights instead.
+It needs far fewer iterations, but the loss is not convex, so the network can end in another local minimum and then depends on the update history.
 
 ## Classification
 
@@ -648,6 +651,11 @@ On a fixed box, whose lower and upper bounds are equal, SciPy skips the optimiza
 The SciPy optimizers then return the only design with `optimizer_iterations=None`.
 With a constraint, `scipy_internal_acquisition_optimizer` accepts only SLSQP (the default), trust-constr, COBYLA, or COBYQA.
 Other SciPy methods ignore constraints with only a warning, so the optimizer rejects them before any acquisition call.
+Without a gradient function, SciPy estimates each gradient by forward differences, with one one-row acquisition call per moved coordinate.
+The optimizer option `batched_gradient=True` (default False; L-BFGS-B and SLSQP only) builds the same rows with SciPy's step and bound rule and predicts them in one call.
+The constraint Jacobian of `scipy_internal_acquisition_optimizer` is batched the same way.
+This removes the fixed cost of most model calls; `predictor_rows` still counts every predicted row.
+The option is off by default, because a batched prediction can round differently from a one-row prediction, so designs and iteration counts can change in the last digits.
 The directional line optimizer divides each direction by its largest coordinate magnitude before its norm.
 This keeps huge and tiny finite directions on the same bounded search ray.
 
@@ -777,7 +785,11 @@ A training-weight covariance matrix is subset on both training-row axes.
 Every held-out fold needs positive diagnostic weight. The check runs before any model is created or fitted.
 `fit_metadata` follows each training fold, and `fit_adapter` supports other fitting interfaces.
 Each `CrossValidationFold` retains its data, fitted model, predictions, and metrics; `save_only_performance_metrics=True` omits these records.
-The result model is always refitted to all observations.
+By default, the result model is refitted to all observations, the largest of the `folds + 1` fits.
+`refit_all_rows=False` skips that fit for metrics-only callers and returns `model=None`.
+The aggregate adjusted R-squared then uses the predictor count of the fold models; it is unavailable when the fold counts differ.
+`executor` (default None, sequential) runs the fold fits and the all-rows fit concurrently; results are collected in fold order.
+Use a process pool for Python-heavy fits, such as the Gaussian process; its `model_factory` and `fit_adapter` must be picklable.
 `logging_level` reports one progress record per fold. `None`, the default, or `"off"` reports none.
 
 `ModelSelectionPolicy` configures GP validation partitions and scoring.
@@ -842,6 +854,8 @@ The three-dimensional default scores 68,921 designs.
 Three-dimensional surfaces use `designoptpy.core.plotting.marching_tetrahedra`, which interpolates linearly along grid edges and is exact for an affine score.
 `plot_top_down_iteration_progress` (in `designoptpy.surrogate.plotting`) draws requirement boundaries for two- and three-dimensional design spaces.
 It returns one new figure per measure and iteration that has a fitted model.
+The options `measure_indices` (zero-based outputs) and `iterations` (iteration numbers) select a subset; None, the default, plots all.
+A selection skips the grid predictions and isosurface extractions of the other figures. The figures keep the order by measure, then by iteration.
 Functions that create figures close them if rendering fails. The caller owns and closes returned figures.
 
 ## Regression metric behavior

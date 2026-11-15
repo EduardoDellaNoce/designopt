@@ -1269,6 +1269,38 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
     assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
 
 
+@pytest.mark.parametrize("skip_lower_triangle,pairs", [(True, 3), (False, 6)])
+def test_scatter_matrix_holds_one_axes_per_plotted_pair(
+    skip_lower_triangle: bool, pairs: int
+) -> None:
+    """Three data columns give 3 upper-triangle pairs, or 6 off-diagonal pairs.
+
+    Parameters
+    ----------
+    skip_lower_triangle : bool
+        Case value: ``True`` or ``False``.
+    pairs : int
+        Expected number of plotted column pairs: ``3 * 2 / 2`` or ``3 * 2``.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: Prevent the scatter matrix from adding empty axes to its figure or from
+    losing a plotted pair.
+    """
+    figure = plot_data_scatter_full(
+        np.array([[0.0, 1.0], [1.0, 0.0]]),
+        np.array([2.0, 3.0]),
+        skip_lower_triangle=skip_lower_triangle,
+    )
+    assert len(figure.axes) == pairs
+    assert all(axis.has_data() for axis in figure.axes)
+
+
 def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     """Scatter, held-out prediction, and section plots all reproduce y = 2x + 3.
 
@@ -1537,6 +1569,38 @@ def test_three_dimensional_progress_plot_renders_multi_output_histories() -> Non
         else:
             pytest.fail("a response figure lost its paired analytic boundaries")
     assert {(0.5, 1.5), (0.4, 1.25)} <= observed_pairs
+
+
+def test_progress_plot_draws_only_the_selected_measures_and_iterations() -> None:
+    """Output 2 at iterations 3 and 1 gives two figures, in measure and record order.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The fixture has two outputs and three rounds with snapshots, so the default draws six
+    figures. The selection keeps one output and two rounds. The figure order follows the
+    records, not the order of the selection. An iteration number that no record holds is an
+    input error, not an empty selection.
+
+    Regression: Prevent the progress selections from drawing unselected figures, losing the
+    documented order, or silently ignoring a mistyped iteration number.
+    """
+    result = multi_output_result(2)
+    figures = plot_top_down_iteration_progress(
+        result, interpolation_points=4, measure_indices=[1], iterations=[3, 1]
+    )
+    titles = [figure.axes[0].get_title() for figure in figures]
+    assert titles == ["Iteration 1; Measure 2", "Iteration 3; Measure 2"]
+    with pytest.raises(ValueError, match="iterations"):
+        plot_top_down_iteration_progress(result, interpolation_points=4, iterations=[4])
+    with pytest.raises(ValueError, match="measure_indices"):
+        plot_top_down_iteration_progress(result, interpolation_points=4, measure_indices=[2])
 
 
 def test_isosurface_points_are_validated() -> None:
