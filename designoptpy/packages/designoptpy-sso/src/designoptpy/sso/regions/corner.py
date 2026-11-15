@@ -2152,6 +2152,13 @@ def corner_removal_candidates(
             # coordinate. A corner without such evidence gets infinity.
             relevant = allowed_sample & (limiting_dimension == dimension)
             nearest = np.min(np.where(relevant, maximum_distance, np.inf), axis=0)
+            # NumPy resolves a tie of -0.0 and 0.0 by the order of its reduction. This column
+            # minimum and a minimum of the gathered rows of one corner visit the rows in other
+            # orders, so a zero minimum is taken again from the gathered rows. A zero
+            # displacement then keeps the sign of the per-corner search. The sign reaches an
+            # anchor only when the target coordinate is -0.0.
+            for column in np.flatnonzero(nearest == 0.0):
+                nearest[column] = np.min(maximum_distance[relevant[:, column], column])
             available = nearest * scale[dimension]
             bound = slack_to_bound[:, dimension]
             # The sample bound caps the displacement. The bound wins only when it is smaller,
