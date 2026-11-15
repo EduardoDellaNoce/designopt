@@ -574,6 +574,9 @@ def _best_latin_hypercube(
             seed=rng,
         )
         candidate = np.asarray(sampler.random(n=number_samples), dtype=np.float64)
+        if options.iterations == 1:
+            # A ranking needs two candidates; the only candidate is kept without a score.
+            return candidate
         quality = _latin_hypercube_quality(candidate, options.criterion)
         if best is None or quality > best_quality:
             best = candidate
