@@ -1824,8 +1824,8 @@ class XRayController:
         if folder.exists():
             raise FileExistsError(f"X-Ray save destination already exists: {folder}")
         with self._export_layout():
-            self._admit_save_canvases()
-            self._write_export(folder)
+            extents = self._admit_save_canvases()
+            self._write_export(folder, extents)
         self.runtime.save_directory = root
         self._set_status(f"Saved to {folder}")
         return folder
@@ -1881,13 +1881,16 @@ class XRayController:
             self._background = None
             cast(Any, figure.canvas).draw()
 
-    def _write_export(self, folder: Path) -> None:
+    def _write_export(self, folder: Path, extents: Mapping[tuple[int, int], Bbox]) -> None:
         """Write the images, the results table, and the archive into a new export folder.
 
         Parameters
         ----------
         folder : pathlib.Path
             New timestamped destination. A staged folder receives the files first.
+        extents : Mapping[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, from
+            :meth:`_admit_save_canvases`.
 
         Returns
         -------
@@ -1901,7 +1904,7 @@ class XRayController:
             for ring in markers:
                 ring.set_visible(False)
             try:
-                self._save_images(staging)
+                self._save_images(staging, extents)
             finally:
                 for ring, visible in zip(markers, shown, strict=True):
                     ring.set_visible(visible)
@@ -1958,15 +1961,17 @@ class XRayController:
         self.refresh(evaluate=False)
         self._set_status("Optimization result discarded: current box and projections preserved")
 
-    def _admit_save_canvases(self) -> None:
+    def _admit_save_canvases(self) -> dict[tuple[int, int], Bbox]:
         """Validate the size and resolution of every export image of a save before writing.
 
         No explicit inputs.
 
         Returns
         -------
-        None
-            No return value.
+        dict[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, keyed by its pair, from one draw of
+            the export layout at the current figure resolution. A projection without a box has
+            no entry. The images of the save crop these boxes.
 
         Raises
         ------
@@ -1977,7 +1982,9 @@ class XRayController:
         Notes
         -----
         Validating every image first means that a save with an invalid image size fails
-        before any file is written. No pixel or memory limit applies.
+        before any file is written. No pixel or memory limit applies. The layout does not
+        change until the save ends, so the image writer uses these boxes and needs no second
+        draw. The selection rings are clipped to their axes, so they cannot enlarge a box.
         """
         self._admit_canvas()
         dpi = self.render_policy.export_dpi
@@ -1988,17 +1995,20 @@ class XRayController:
             float(figure_size[1]),
             dpi=dpi,
         )
+        extents: dict[tuple[int, int], Bbox] = {}
         if self.axes:
             self.figure.canvas.draw()
             renderer = cast(Any, self.figure.canvas).get_renderer()
-            for axes in self.axes.values():
+            for pair, axes in self.axes.items():
                 bbox = axes.get_tightbbox(renderer)
                 if bbox is None:
                     continue
                 extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
                 self.render_policy.plan(1, extent.width, extent.height, dpi=dpi)
+                extents[pair] = extent
+        return extents
 
-    def _save_images(self, folder: Path) -> None:
+    def _save_images(self, folder: Path, extents: Mapping[tuple[int, int], Bbox]) -> None:
         """Save the combined figure and one cropped Portable Network Graphics (PNG) image per axes.
 
         The method renders the whole figure once at ``render_policy.export_dpi``, which
@@ -2012,6 +2022,9 @@ class XRayController:
         ----------
         folder : pathlib.Path
             Existing staging folder that receives the images.
+        extents : Mapping[tuple[int, int], Bbox]
+            Tight bounding box of each projection in inches, from
+            :meth:`_admit_save_canvases`. A pair without a box gets no image.
 
         Returns
         -------
@@ -2031,9 +2044,10 @@ class XRayController:
 
         Each projection image holds the pixels of the render inside the tight bounding box of
         its axes. This box is the smallest rectangle around the axes, its labels, and its tick
-        labels. The box comes from a draw at the current figure resolution and is converted to
-        export pixels. Its corner is rounded to the nearest pixel, and its width and height
-        are truncated, as Matplotlib sizes an image with ``bbox_inches``. A crop therefore
+        labels. The box comes from the draw of ``_admit_save_canvases`` at the current figure
+        resolution and is converted to export pixels. Its corner is rounded to the nearest
+        pixel, and its width and height are truncated, as Matplotlib sizes an image with
+        ``bbox_inches``. A crop therefore
         matches a separate ``savefig(..., bbox_inches=extent)`` render to within half a pixel
         of position, and it costs no second render.
 
@@ -2062,17 +2076,12 @@ class XRayController:
             mpimg.imsave(folder / "projections.png", image, format="png", origin="upper", dpi=dpi)
         else:
             self.figure.savefig(folder / "projections.png", dpi=dpi)
-        if not self.axes:
-            return
-        self.figure.canvas.draw()
-        renderer = cast(Any, self.figure.canvas).get_renderer()
         names = tuple(item.name for item in self.domain.variables)
         used_filenames: set[str] = set()
-        for pair, axes in self.axes.items():
-            bbox = axes.get_tightbbox(renderer)
-            if bbox is None:
+        for pair in self.axes:
+            extent = extents.get(pair)
+            if extent is None:
                 continue
-            extent = bbox.transformed(self.figure.dpi_scale_trans.inverted())
             x_name = _filename_component(names[pair[0]])
             y_name = _filename_component(names[pair[1]])
             stem = f"plot_axis_x-{x_name}_y-{y_name}"
