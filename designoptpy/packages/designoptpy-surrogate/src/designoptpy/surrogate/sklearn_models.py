@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray, IntArray
+from designoptpy.core.validation import validate_integer
 
 if TYPE_CHECKING:
     from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
@@ -1243,13 +1244,39 @@ class SklearnRegressorSurrogate:
     estimator : scikit-learn regressor
         Unfitted template estimator, pipeline, or search wrapper. Each fit clones it
         once per output.
+    search_interval : int or None, default=1
+        Number of :meth:`update` calls per hyperparameter search of a search wrapper.
+        1 searches again at every update, as :meth:`fit` does. An integer ``k > 1``
+        searches at every ``k``-th update. None searches in no update. An update without
+        a search refits a clone of each output's ``best_estimator_`` from the last search
+        on the combined rows: one estimator fit per output instead of about 251 with the
+        default randomized search. The option applies only when every fitted model
+        exposes ``best_estimator_``; another estimator is refitted from the template at
+        every update. :meth:`fit` always searches. Tradeoff: the reused hyperparameters
+        belong to the earlier rows, and the automatic ranges depend on the row count and
+        the response spread, so a new search can choose better settings. Predictions and
+        the designs that a learning loop selects can then change. The option reaches
+        trainers that call :meth:`update`, such as ``train_top_down`` and
+        ``train_bayesian_uncertainty``, but not ``train_active``, which fits a new model
+        in every round.
 
     Attributes
     ----------
     design_samples, measures : ndarray or None
         Accepted finite training data, one row per sample. None before fitting.
     fitted_models : tuple
-        Fitted per-output estimators.
+        Fitted per-output estimators that predict.
+    last_search_models : tuple
+        Fitted per-output models of the last fit or searching update.
+    search_rows : int
+        Accepted training rows of the last fit or searching update. 0 before fitting.
+
+    Raises
+    ------
+    ValueError
+        If ``search_interval`` is not None or a positive integer.
+    TypeError
+        If ``search_interval`` has a non-integer type.
 
     Notes
     -----
@@ -1265,14 +1292,41 @@ class SklearnRegressorSurrogate:
     """
 
     estimator: Any
+    search_interval: int | None = 1
     design_samples: FloatArray | None = field(default=None, init=False)
     measures: FloatArray | None = field(default=None, init=False)
+    search_rows: int = field(default=0, init=False)
     _models: list[Any] = field(default_factory=list, init=False, repr=False)
+    _searches: list[Any] = field(default_factory=list, init=False, repr=False)
+    # Updates since the last search; search_interval reads it.
+    _updates_since_search: int = field(default=0, init=False, repr=False)
     _sample_weight: FloatArray | None = field(default=None, init=False, repr=False)
     _fit_metadata: FitMetadataPolicy = field(
         default_factory=FitMetadataPolicy, init=False, repr=False
     )
     _uncertainty_support: tuple[bool, ...] = field(default=(), init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate the search interval.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+
+        Raises
+        ------
+        ValueError
+            If ``search_interval`` is not None or a positive integer.
+        TypeError
+            If ``search_interval`` has a non-integer type.
+        """
+        if self.search_interval is not None:
+            self.search_interval = validate_integer(
+                self.search_interval, "search_interval", minimum=1
+            )
 
     @property
     def fitted_models(self) -> tuple[Any, ...]:
@@ -1283,11 +1337,31 @@ class SklearnRegressorSurrogate:
         Returns
         -------
         tuple
-            Fitted estimator for each output measure. Search wrappers expose
-            their ``cv_results_`` and ``best_params_`` attributes here.
+            Fitted estimator for each output measure, the one that predicts. Search
+            wrappers expose their ``cv_results_`` and ``best_params_`` attributes here.
+            After an update without a search (``search_interval``), the entries are the
+            refitted best estimators; :attr:`last_search_models` keeps the search.
         """
 
         return tuple(self._models)
+
+    @property
+    def last_search_models(self) -> tuple[Any, ...]:
+        """Return the fitted per-output models of the last fit or searching update.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        tuple
+            After a fit and after an update that searched, the entries equal
+            :attr:`fitted_models`. After an update without a search, they are the search
+            wrappers of the last search. Their ``cv_results_``, ``best_params_``, and
+            ``best_score_`` then describe the :attr:`search_rows` earlier rows, not the
+            current training rows.
+        """
+
+        return tuple(self._searches)
 
     def fit(
         self,
@@ -1326,6 +1400,41 @@ class SklearnRegressorSurrogate:
         Cloning creates a new unfitted estimator with the same settings. Metadata is
         additional fitting data or controls. Estimator errors propagate unchanged.
         """
+        self._fit_rows(design_samples, measures, sample_weight, fit_metadata, None)
+        self._searches = list(self._models)
+        self.search_rows = cast(FloatArray, self.design_samples).shape[0]
+        self._updates_since_search = 0
+        return self
+
+    def _fit_rows(
+        self,
+        design_samples: FloatArray,
+        measures: FloatArray,
+        sample_weight: FloatArray | None,
+        fit_metadata: FitMetadataPolicy | None,
+        templates: Sequence[Any] | None,
+    ) -> None:
+        """Filter the rows and fit one clone per output.
+
+        Parameters
+        ----------
+        design_samples, measures, sample_weight, fit_metadata
+            Training data and options with the rules of :meth:`fit`.
+        templates : sequence of estimators or None
+            One fitted or unfitted estimator per output whose clone the method fits.
+            None clones the configured ``estimator`` for every output.
+
+        Returns
+        -------
+        None
+            No return value. The fitted state is installed only after every output fit
+            succeeds.
+
+        Raises
+        ------
+        ValueError
+            As stated in :meth:`fit`.
+        """
         from sklearn.base import clone
 
         x = _real_numeric_array(design_samples, "design_samples")
@@ -1348,7 +1457,7 @@ class SklearnRegressorSurrogate:
             raise ValueError("no finite training samples are available")
         models = []
         for index in range(y.shape[1]):
-            estimator = clone(self.estimator)
+            estimator = clone(self.estimator if templates is None else templates[index])
             models.append(estimator.fit(x, y[:, index], **metadata.keywords(estimator, weights)))
         self._models = models
         self._sample_weight = None if weights is None else weights.copy()
@@ -1356,7 +1465,6 @@ class SklearnRegressorSurrogate:
         self._uncertainty_support = tuple(_supports_return_std(model) for model in self._models)
         self.design_samples = x.copy()
         self.measures = y.copy()
-        return self
 
     def update(
         self,
@@ -1394,6 +1502,13 @@ class SklearnRegressorSurrogate:
         -----
         The combined data keep the new rows as supplied, so weights and row metadata
         stay aligned with them. :meth:`fit` then removes rows with NaN or infinite values.
+
+        By default (``search_interval=1``), the update refits the template on the combined
+        rows, including its hyperparameter search. With ``search_interval=k``, only every
+        ``k``-th update searches; None searches in no update. An update without a search
+        refits a clone of each output's ``best_estimator_`` from the last search, when
+        every fitted model has one. :attr:`last_search_models` and :attr:`search_rows`
+        then keep the last search.
         """
         if self.design_samples is None or self.measures is None:
             return self.fit(
@@ -1421,11 +1536,25 @@ class SklearnRegressorSurrogate:
         new_metadata = (fit_metadata or FitMetadataPolicy()).subset(
             np.arange(x.shape[0]), x.shape[0]
         )
+        combined_x = np.vstack((self.design_samples, x))
+        combined_y = np.vstack((self.measures, y))
+        combined_metadata = self._fit_metadata.appended(new_metadata)
+        # The search runs at every search_interval-th update. Between searches, each output
+        # refits the best configuration of the last search, when its model has one.
+        updates = self._updates_since_search + 1
+        interval = self.search_interval
+        if (interval is None or updates < interval) and all(
+            hasattr(model, "best_estimator_") for model in self._searches
+        ):
+            templates = [model.best_estimator_ for model in self._searches]
+            self._fit_rows(combined_x, combined_y, combined_weights, combined_metadata, templates)
+            self._updates_since_search = updates
+            return self
         return self.fit(
-            np.vstack((self.design_samples, x)),
-            np.vstack((self.measures, y)),
+            combined_x,
+            combined_y,
             sample_weight=combined_weights,
-            fit_metadata=self._fit_metadata.appended(new_metadata),
+            fit_metadata=combined_metadata,
         )
 
     def predict(
@@ -1593,6 +1722,7 @@ def hyperparameter_search_surrogate(
     *,
     method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
 ) -> SklearnRegressorSurrogate:
     """Wrap an estimator in cross-validated grid or randomized model search.
 
@@ -1618,6 +1748,10 @@ def hyperparameter_search_surrogate(
         Options forwarded to ``GridSearchCV`` or ``RandomizedSearchCV``.
         Both searches supply ``error_score="raise"`` and ``cv=5`` unless overridden.
         Random search also supplies ``n_iter=50`` and ``random_state=0`` unless overridden.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
 
     Returns
     -------
@@ -1643,6 +1777,9 @@ def hyperparameter_search_surrogate(
     selection. Increase it to explore more configurations. Neither guarantees a better
     fit or an exhaustive search. The zero random seed reproduces configuration choices
     for the same inputs.
+    ``search_options={"n_jobs": k}`` reaches the scikit-learn search unchanged, which then
+    fits its candidates in ``k`` processes. ``search_interval`` skips the search in
+    updates between searches.
 
     scikit-learn's own default ``error_score=nan`` records a failed candidate fit as a
     warning and keeps searching. The search then returns a fitted model even when a
@@ -1658,7 +1795,7 @@ def hyperparameter_search_surrogate(
     """
 
     return SklearnRegressorSurrogate(
-        _search_estimator(estimator, parameter_space, method, search_options)
+        _search_estimator(estimator, parameter_space, method, search_options), search_interval
     )
 
 
@@ -1668,6 +1805,7 @@ def _surrogate_with_optional_search(
     parameter_space: ParameterSpace | Literal["auto"] | None,
     search_method: Literal["grid", "random"],
     search_options: Mapping[str, object] | None,
+    search_interval: int | None,
 ) -> SklearnRegressorSurrogate:
     """Return a direct estimator adapter or its cross-validated search wrapper.
 
@@ -1685,6 +1823,9 @@ def _surrogate_with_optional_search(
         ``"random"``, because its ranges are continuous distributions.
     search_options : mapping or None
         Options for the search object.
+    search_interval : int or None
+        Updates per search of the adapter; see
+        :attr:`SklearnRegressorSurrogate.search_interval`.
 
     Returns
     -------
@@ -1699,18 +1840,21 @@ def _surrogate_with_optional_search(
     """
 
     if parameter_space is None:
-        return SklearnRegressorSurrogate(estimator)
+        return SklearnRegressorSurrogate(estimator, search_interval)
     if isinstance(parameter_space, str):
         if parameter_space != "auto":
             raise ValueError("parameter_space must be a mapping, 'auto', or None")
         if search_method != "random":
             raise ValueError("parameter_space='auto' requires search_method='random'")
-        return SklearnRegressorSurrogate(_AutoSearchRegressor(estimator, family, search_options))
+        return SklearnRegressorSurrogate(
+            _AutoSearchRegressor(estimator, family, search_options), search_interval
+        )
     return hyperparameter_search_surrogate(
         estimator,
         parameter_space,
         method=search_method,
         search_options=search_options,
+        search_interval=search_interval,
     )
 
 
@@ -1719,6 +1863,7 @@ def regression_tree_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a scikit-learn decision-tree regression surrogate.
@@ -1737,6 +1882,10 @@ def regression_tree_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``DecisionTreeRegressor``.
 
@@ -1769,6 +1918,7 @@ def regression_tree_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1777,6 +1927,7 @@ def ensemble_tree_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a random-forest ensemble regression surrogate.
@@ -1797,6 +1948,10 @@ def ensemble_tree_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``RandomForestRegressor``; overrides the default
         ``n_estimators=100`` and ``random_state=0`` when supplied.
@@ -1833,6 +1988,7 @@ def ensemble_tree_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1841,6 +1997,7 @@ def kernel_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized random-feature kernel surrogate.
@@ -1868,6 +2025,10 @@ def kernel_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options of the kernel learner:
 
@@ -1923,6 +2084,7 @@ def kernel_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -1931,6 +2093,7 @@ def svm_regression_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized support-vector regression surrogate.
@@ -1955,6 +2118,10 @@ def svm_regression_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``SVR``; ``kernel="rbf"`` is the default.
 
@@ -1993,6 +2160,7 @@ def svm_regression_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 
@@ -2001,6 +2169,7 @@ def neural_network_surrogate(
     parameter_space: ParameterSpace | Literal["auto"] | None = "auto",
     search_method: Literal["grid", "random"] = "random",
     search_options: Mapping[str, object] | None = None,
+    search_interval: int | None = 1,
     **estimator_options: object,
 ) -> SklearnRegressorSurrogate:
     """Create a standardized multilayer-perceptron regression surrogate.
@@ -2027,6 +2196,10 @@ def neural_network_surrogate(
         defaults ``n_iter=50``, ``cv=5``, ``random_state=0``, and
         ``error_score="raise"``; ``"auto"`` also sets
         ``scoring="neg_mean_squared_error"``.
+    search_interval : int or None, default=1
+        Number of ``update`` calls per search; see
+        :attr:`SklearnRegressorSurrogate.search_interval`. None searches in no update and
+        refits the last best configuration instead. The default searches at every update.
     **estimator_options : object
         Options forwarded to ``MLPRegressor``. Wrapper defaults are
         ``hidden_layer_sizes=(10,)``, ``activation="tanh"``, ``alpha=0.0``, ``solver="lbfgs"``,
@@ -2096,6 +2269,7 @@ def neural_network_surrogate(
         parameter_space,
         search_method,
         search_options,
+        search_interval,
     )
 
 

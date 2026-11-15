@@ -95,6 +95,12 @@ Cost of the default search:
 - Randomized search tries 50 configurations, each scored by 5-fold cross-validated mean squared error, and refits the best one.
 - That is about 251 estimator fits per output for every fit and update.
 - `parameter_space=None` fits once without search. This is much cheaper but untuned.
+- `search_interval=k` (factories and `SklearnRegressorSurrogate`, default 1) searches only at every `k`-th update; `None` searches in no update.
+  An update without a search refits a clone of each output's `best_estimator_` on all rows: one fit per output.
+  `fitted_models` then holds the refitted estimators. `last_search_models` and `search_rows` keep the last search and its row count.
+  Tradeoff: the reused settings belong to the earlier rows, so a new search can choose better ones.
+  `train_active` fits a new model in every round, so the option does not reach it.
+- `search_options={"n_jobs": k}` reaches the scikit-learn search unchanged, which then fits its candidates in `k` processes.
 
 Other factories:
 

@@ -89,3 +89,13 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (0.08 s with the warm start). Tradeoff: a kept family can be worse than a new selection, and a warm start can end in
   another local optimum, so predictions and the designs of a learning loop can change. The defaults keep the full selection.
   `train_active` fits a new model in every round, so the options do not reach it.
+- `SklearnRegressorSurrogate` and its search factories (`hyperparameter_search_surrogate`, `regression_tree_surrogate`,
+  `ensemble_tree_surrogate`, `kernel_surrogate`, `svm_regression_surrogate`, `neural_network_surrogate`) accept
+  `search_interval` (default 1): the number of `update` calls per hyperparameter search; `None` searches in no update.
+  Old behavior: every update repeated the search, about 251 estimator fits per output with the default randomized search.
+  New behavior with the option on: an update between searches refits a clone of each output's `best_estimator_` on all rows.
+  `fitted_models` then holds these refitted estimators; the new `last_search_models` and `search_rows` keep the last search
+  and its row count. Reason: one update of an 81-row, 3-variable, 2-output model took 1.16 s (tree) and 3.23 s (kernel)
+  and takes 0.002 s and 0.043 s without the search. Tradeoff: the reused settings belong to the earlier rows, so predictions
+  and the designs of a learning loop can change. The default keeps the full search. `train_active` fits a new model in every
+  round, so the option does not reach it.

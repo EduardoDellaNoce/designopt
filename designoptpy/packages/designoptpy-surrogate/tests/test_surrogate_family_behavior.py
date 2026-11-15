@@ -2203,6 +2203,55 @@ def test_sklearn_factory_can_search_hyperparameters() -> None:
     assert np.mean((prediction - y) ** 2) < 0.1 * np.var(y)
 
 
+def test_sklearn_update_between_searches_refits_the_last_best_configuration() -> None:
+    """An update between searches refits the best setting of the last search on all rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    With ``search_interval=2``, the first update runs no search. Its model is a tree with the
+    last best depth, fitted on all 20 rows, so it predicts like a tree with that depth fitted
+    directly. The last search and its row count stay available. The second update searches
+    again on all 22 rows, so its fitted model is a search wrapper again.
+
+    Regression: Prevent an update without a search from searching, from using another setting,
+    or from hiding the diagnostics of the last search.
+    """
+    from sklearn.tree import DecisionTreeRegressor
+
+    x = np.linspace(-1.0, 1.0, 22)[:, None]
+    y = (x[:, 0] ** 2)[:, None]
+    order = np.r_[0:22:2, 1:22:2]
+    model = regression_tree_surrogate(
+        random_state=0,
+        parameter_space={"max_depth": [1, 2, 3]},
+        search_method="grid",
+        search_options={"cv": 3},
+        search_interval=2,
+    ).fit(x[order[:18]], y[order[:18]])
+    search = model.fitted_models[0]
+    depth = search.best_params_["max_depth"]
+    model.update(x[order[18:20]], y[order[18:20]])
+    assert not hasattr(model.fitted_models[0], "cv_results_")
+    assert model.fitted_models[0].get_params()["max_depth"] == depth
+    assert model.last_search_models == (search,)
+    assert model.search_rows == 18
+    reference = DecisionTreeRegressor(random_state=0, max_depth=depth).fit(
+        x[order[:20]], y[order[:20], 0]
+    )
+    np.testing.assert_array_equal(model.predict(x).mean[:, 0], reference.predict(x))
+    model.update(x[order[20:]], y[order[20:]])
+    assert hasattr(model.fitted_models[0], "cv_results_")
+    assert model.last_search_models == model.fitted_models
+    assert model.search_rows == 22
+
+
 def test_sklearn_search_raises_when_a_candidate_setting_fails() -> None:
     """A tree depth of 0 is invalid, so the grid search raises instead of skipping it.
 
