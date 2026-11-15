@@ -258,7 +258,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   and seeded later iterations can then differ at rounding level.
   Measured (median, same results in each case): growth plus one detailed check, 60 cuts, 10 of them redundant, in 4 coordinates, 68 to 25 ms;
   three cut-adding detailed updates of 40 cuts in 4 coordinates, 6 to 2 solver calls and 32 to 14 ms;
-  four rounds of growth, detailed update, and sampling box with 48 cuts in 4 coordinates, 102 to 41 ms;
+  four rounds of growth, detailed update, and sampling box with 40 tangent and 8 farther cuts in 4 coordinates, 102 to 41 ms;
   the first sampling box after four unread updates in 5 coordinates, 10 to 8 solver calls.
 - The screened planar redundancy proof (`redundancy_proof="screened"`, the default) recomputes the weak-duality bound of each later test
   of a joint program after a removal, from the solver multipliers of the cuts that remain. Before, each later test that its point did not keep
