@@ -27,6 +27,7 @@ from designoptpy.point.adapters import (
     scipy_differential_evolution,
     scipy_minimize,
 )
+from designoptpy.point.differentiation import DerivativePolicy
 from designoptpy.point.methods.constrained import StationarityOptions
 from designoptpy.point.problem import (
     Bounds,
@@ -973,3 +974,102 @@ def test_scipy_success_at_a_stationary_design_reports_converged() -> None:
         result = scipy_minimize(bounded, options=ScipyMinimizeOptions(method=method))
         assert_allclose(result.point, [1.0, 0.5], atol=1e-3)
         assert result.status is OptimizationStatus.CONVERGED and result.success
+
+
+def test_scipy_stationarity_check_uses_the_derivative_policy() -> None:
+    """The derivative policy sets the steps and the probe batches of the SciPy check.
+
+    This test takes no arguments.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the required behavior changes.
+
+    Notes
+    -----
+    SLSQP minimizes (x - 0.3)**2 + (y - 0.4)**2 subject to x + y <= 0.5 on [0, 1]**2 to
+    (0.2, 0.3), a stationary design, and sends one design per callback call. With the policy
+    steps 1e-3 and probe batches, each derivative sweep of the check sends its four central
+    probes, at offsets of 1e-3 from the returned design, in one call to the objective and one
+    to the constraint. The model treats its rows independently, so the SciPy run and the
+    CONVERGED verdict are those of the default policy. A budget that leaves room for only three
+    rows of the last batch denies that sweep as a whole: none of its probes reaches a callback,
+    and the run reports MAX_EVALUATIONS within the budget.
+
+    Regression: Prevent the SciPy adapter from ignoring ScipyMinimizeOptions.derivative_policy
+    in the stationarity check, from changing the verdict with batched probes, or from spending
+    part of a denied probe batch.
+    """
+    calls: list[tuple[str, FloatArray]] = []
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Record the design rows and return the bowl value of each row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            One value per row, shape (n_rows,).
+        """
+        calls.append(("objective", points.copy()))
+        return (points[:, 0] - 0.3) ** 2 + (points[:, 1] - 0.4) ** 2
+
+    def inequality(points: FloatArray) -> FloatArray:
+        """Record the design rows and return the residual of x + y <= 0.5.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Design rows, shape (n_rows, 2).
+
+        Returns
+        -------
+        FloatArray
+            One residual per row, shape (n_rows, 1).
+        """
+        calls.append(("inequality", points.copy()))
+        return points[:, :1] + points[:, 1:2] - 0.5
+
+    problem = OptimizationProblem(
+        objective,
+        [[0.0, 0.0]],
+        Bounds([0.0, 0.0], [1.0, 1.0]),
+        NonlinearConstraints(inequality=inequality),
+    )
+    policy = DerivativePolicy(
+        gradient_relative_step=1e-3, jacobian_relative_step=1e-3, batch_derivative_probes=True
+    )
+    default = scipy_minimize(problem)
+    assert all(points.shape[0] == 1 for _, points in calls)
+    calls.clear()
+    batched = scipy_minimize(problem, options=ScipyMinimizeOptions(derivative_policy=policy))
+    assert default.status is batched.status is OptimizationStatus.CONVERGED
+    np.testing.assert_array_equal(batched.point, default.point)
+    batches = [index for index, (_, points) in enumerate(calls) if points.shape[0] > 1]
+    final_sweeps = {
+        kind
+        for kind, points in (calls[index] for index in batches)
+        if np.max(np.abs(points - batched.point)) < 1e-2
+    }
+    assert final_sweeps == {"objective", "inequality"}
+    for index in batches:
+        offsets = np.abs(calls[index][1] - batched.point)
+        if np.max(offsets) < 1e-2:
+            assert_allclose(np.sort(offsets[offsets > 0.0]), [1e-3] * 4, rtol=1e-9)
+
+    last = batches[-1]
+    rows_before = sum(points.shape[0] for _, points in calls[:last])
+    budget = rows_before + calls[last][1].shape[0] - 1
+    calls.clear()
+    limited = scipy_minimize(
+        replace(problem, evaluation_budget=EvaluationBudget(total=budget)),
+        options=ScipyMinimizeOptions(derivative_policy=policy),
+    )
+    assert limited.status is OptimizationStatus.MAX_EVALUATIONS
+    assert limited.counts.objective + limited.counts.constraints <= budget
+    assert sum(points.shape[0] > 1 for _, points in calls) == len(batches) - 1
