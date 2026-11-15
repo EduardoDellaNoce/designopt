@@ -1601,6 +1601,72 @@ def _proposal_ranking(
         return None
 
 
+def _proposal_membership(
+    region: CandidateRegion,
+    component: int,
+    local: FloatArray,
+    members: BoolArray,
+    labels: BoolArray,
+    remove_index: int,
+    trial: _TrialRegion,
+    work: _TrimWork,
+    proposal_cache: _ProposalCache | None,
+    *,
+    exact_masks: bool = False,
+) -> tuple[BoolArray, BoolArray | None] | None:
+    """Return the component membership of one ranked proposal, or None when the pass drops it.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Component region of the proposal.
+    component : int
+        Zero-based component index.
+    local : FloatArray, shape (n_samples, n_local)
+        Component-coordinate rows of the search.
+    members : BoolArray, shape (n_samples,)
+        Current membership of the component before the proposal.
+    labels : BoolArray, shape (n_samples,)
+        Current members without the rows of the proposal mask.
+    remove_index : int
+        Rejected row that the proposal must remove.
+    trial : _TrialRegion
+        Builder of the trial copy of the proposal. A region without a stated trial membership
+        builds it here.
+    work : _TrimWork
+        Owner of the shortcut-trial count and of the reasons of unavailable trials.
+    proposal_cache : _ProposalCache or None
+        Cache of stated trial memberships.
+    exact_masks : bool, default=False
+        The region has exact proposal masks, so ``labels`` is the membership.
+
+    Returns
+    -------
+    tuple[BoolArray, BoolArray | None] or None
+        The membership in the component after the proposal, and the same array when the region
+        stated it (the full update of a selected proposal must confirm it), else None. The
+        function returns None when the trial is unavailable or rejected, or when the proposal
+        keeps the rejected row.
+    """
+    if exact_masks:
+        # The mask gives the trial membership; the region is built only on demand.
+        return labels, None
+    # A region that states the trial membership defers its trial region.
+    membership, from_shortcut = _trial_membership(region, component, local, labels, proposal_cache)
+    if from_shortcut:
+        work.shortcut_trials += 1
+    membership_is_stated = membership is not None
+    if membership is None:
+        proposal = trial()
+        if proposal is None:
+            return None
+        membership = proposal.classify(local).is_inside
+    component_inside = members & membership
+    if component_inside[remove_index]:
+        return None
+    return component_inside, component_inside if membership_is_stated else None
+
+
 def _component_trim_pass(
     points: FloatArray,
     viable: BoolArray,
@@ -1708,15 +1774,17 @@ def _component_trim_pass(
     same region and labels reuses the stored membership; anchored passes repeat many trials
     of earlier passes.
 
-    **Count-matrix selection.** With exact masks and the built-in ``preserve_viable_cut_cost``,
-    the ranking of a proposal is five of its counts. One call of :func:`_cut_counts` gives the
-    counts of all proposals of a component as a matrix. The pass then takes, among the
-    anchor-keeping proposals and separately among the others, the first lexicographic maximum
-    of those five columns (:func:`_first_lexicographic_maximum`). This is the proposal that a
-    loop over the proposals keeps under the first-tie rule, so the offers are the same. Only
-    these at most two offers get a :class:`CutDiagnostics` record. Every proposal still adds
-    one to ``work.completed``. A custom ``cut_cost`` and a region without exact masks keep the
-    loop.
+    **Count-matrix selection.** With the built-in ``preserve_viable_cut_cost``, the ranking of a
+    proposal is five of its counts. The pass first decides the membership of every proposal:
+    from its mask, or from its trial for a region without exact masks, in proposal order. One
+    call of :func:`_cut_counts` then gives the counts of all kept proposals of a component as a
+    matrix. The pass takes, among the anchor-keeping proposals and separately among the others,
+    the first lexicographic maximum of those five columns (:func:`_first_lexicographic_maximum`).
+    This is the proposal that a loop over the proposals keeps under the first-tie rule, so the
+    offers are the same. Only these at most two offers get a :class:`CutDiagnostics` record.
+    Every proposal still adds one to ``work.completed``. The built-in ranking records no
+    unavailable geometry, so the reasons keep the order of the trials. A custom ``cut_cost``
+    can read measures, so it keeps the loop that ranks each proposal right after its trial.
 
     **One update per trim.** A selected cut with an exact mask only joins the accepted cuts of
     the pass, because the proposals of such a region do not read its cuts. The region stays
@@ -1865,41 +1933,81 @@ def _component_trim_pass(
                 bool, tuple[tuple[float, ...], object, CutDiagnostics, BoolArray, BoolArray | None]
             ]
             best_by_anchor = {}
-            # The exact masks give the memberships of every proposal, so one call counts the
-            # rows of all of them.
             all_labels = inside_component[:, component][:, None] & ~removal_masks
-            mask_counts = (
-                _cut_counts(
-                    all_labels, combined_inside, viable, exclude, inside_component[:, component]
-                )
-                if exact_masks
-                else None
-            )
-            if mask_counts is not None and cut_cost is preserve_viable_cut_cost:
-                # The built-in ranking reads only counts, so the count matrix decides the best
-                # anchor-keeping and the best anchor-violating proposal (see Notes). Only these
-                # offers get a record. Every proposal still counts as completed work.
+            if cut_cost is preserve_viable_cut_cost:
+                # The built-in ranking reads only counts. The pass decides the membership of
+                # every proposal, counts the rows of all of them in one call, and lets the count
+                # matrix decide the best anchor-keeping and the best anchor-violating proposal
+                # (see Notes). Only these offers get a record. Every proposal counts as completed.
                 work.completed += len(payloads)
+                kept: list[int] = []
+                columns: list[BoolArray] = []
+                stated: list[BoolArray | None] = []
+                trials: list[_TrialRegion | None] = []
+                if exact_masks:
+                    # The masks give the memberships of every proposal.
+                    kept = list(range(len(payloads)))
+                    memberships = all_labels
+                    stated = [None] * len(payloads)
+                    trials = [None] * len(payloads)
+                else:
+                    for candidate_index, cut in enumerate(payloads):
+                        trial = _TrialRegion(
+                            region,
+                            local,
+                            all_labels[:, candidate_index],
+                            (*accepted[component], cut),
+                            work,
+                        )
+                        decided = _proposal_membership(
+                            region,
+                            component,
+                            local,
+                            inside_component[:, component],
+                            all_labels[:, candidate_index],
+                            int(remove_index),
+                            trial,
+                            work,
+                            proposal_cache,
+                        )
+                        if decided is not None:
+                            kept.append(candidate_index)
+                            columns.append(decided[0])
+                            stated.append(decided[1])
+                            trials.append(trial)
+                    memberships = (
+                        np.column_stack(columns)
+                        if columns
+                        else np.empty((points.shape[0], 0), dtype=bool)
+                    )
+                mask_counts = _cut_counts(
+                    memberships, combined_inside, viable, exclude, inside_component[:, component]
+                )
+                # A proposal violates the anchor when it removes the anchor from this
+                # component's membership (see Notes).
                 keeps_anchor_of = (
-                    all_labels[anchor]
+                    memberships[anchor]
                     if anchor is not None and inside_component[anchor, component]
-                    else np.ones(len(payloads), dtype=bool)
+                    else np.ones(len(kept), dtype=bool)
                 )
                 ranking_values = mask_counts[:, _DEFAULT_CUT_RANKING_COLUMNS]
                 for keeps_anchor in (True, False):
                     rows = np.flatnonzero(keeps_anchor_of == keeps_anchor)
                     if not rows.size:
                         continue
-                    candidate_index = _first_lexicographic_maximum(ranking_values, rows)
+                    position = _first_lexicographic_maximum(ranking_values, rows)
+                    candidate_index = kept[position]
                     cut = payloads[candidate_index]
                     labels = all_labels[:, candidate_index]
-                    trial = _TrialRegion(region, local, labels, (*accepted[component], cut), work)
+                    offer_trial = trials[position] or _TrialRegion(
+                        region, local, labels, (*accepted[component], cut), work
+                    )
                     diagnostic = _cut_diagnostic(
                         component,
                         cut,
-                        _measure_on_demand(trial, component, regions_before),
-                        mask_counts[candidate_index],
-                        labels,
+                        _measure_on_demand(offer_trial, component, regions_before),
+                        mask_counts[position],
+                        memberships[:, position],
                         joint_viable,
                         points,
                     )
@@ -1908,36 +2016,38 @@ def _component_trim_pass(
                         cut,
                         diagnostic,
                         labels,
-                        None,
+                        stated[position],
                     )
             else:
+                # A custom ranking can read measures and record unavailable geometry, so the
+                # pass ranks each proposal right after its trial, in proposal order. The exact
+                # masks give the memberships of every proposal, so one call counts all of them.
+                exact_counts = (
+                    _cut_counts(
+                        all_labels, combined_inside, viable, exclude, inside_component[:, component]
+                    )
+                    if exact_masks
+                    else None
+                )
                 for candidate_index, cut in enumerate(payloads):
                     work.completed += 1
                     labels = all_labels[:, candidate_index]
                     trial = _TrialRegion(region, local, labels, (*accepted[component], cut), work)
-                    expected_membership: BoolArray | None = None
-                    if exact_masks:
-                        # The mask gives the trial membership; the region is built only on demand.
-                        component_inside = labels
-                    else:
-                        # A region that states the trial membership defers its trial region.
-                        membership, from_shortcut = _trial_membership(
-                            region, component, local, labels, proposal_cache
-                        )
-                        if from_shortcut:
-                            work.shortcut_trials += 1
-                        membership_is_stated = membership is not None
-                        if membership is None:
-                            proposal = trial()
-                            if proposal is None:
-                                continue
-                            membership = proposal.classify(local).is_inside
-                        component_inside = inside_component[:, component] & membership
-                        if membership_is_stated:
-                            # The full update of a selected proposal must confirm this membership.
-                            expected_membership = component_inside
-                        if component_inside[remove_index]:
-                            continue
+                    decided = _proposal_membership(
+                        region,
+                        component,
+                        local,
+                        inside_component[:, component],
+                        labels,
+                        int(remove_index),
+                        trial,
+                        work,
+                        proposal_cache,
+                        exact_masks=exact_masks,
+                    )
+                    if decided is None:
+                        continue
+                    component_inside, expected_membership = decided
                     # A proposal violates the anchor when it removes the anchor from this
                     # component's membership (see Notes).
                     keeps_anchor = (
@@ -1945,22 +2055,19 @@ def _component_trim_pass(
                         or not inside_component[anchor, component]
                         or bool(component_inside[anchor])
                     )
-                    counts = (
-                        mask_counts[candidate_index]
-                        if mask_counts is not None
+                    diagnostic = _cut_diagnostic(
+                        component,
+                        cut,
+                        _measure_on_demand(trial, component, regions_before),
+                        exact_counts[candidate_index]
+                        if exact_counts is not None
                         else _cut_counts(
                             component_inside[:, None],
                             combined_inside,
                             viable,
                             exclude,
                             inside_component[:, component],
-                        )[0]
-                    )
-                    diagnostic = _cut_diagnostic(
-                        component,
-                        cut,
-                        _measure_on_demand(trial, component, regions_before),
-                        counts,
+                        )[0],
                         component_inside,
                         joint_viable,
                         points,
