@@ -6,7 +6,9 @@
 The module evaluates every design row with a 13-variable model.
 Five catalogue convex hulls determine component feasibility scores.
 Each evaluation checks the catalogue files and reads a file only when it is new or changed.
-An alternate data folder can replace them.
+An alternate data folder can replace them. A caller that evaluates many small batches can load
+the facets once (:func:`component_hull_facets`) and pass them as ``hulls`` or ``hull``; such a
+caller does not detect a catalogue file that changes during its run.
 Importing the module reads no catalogue files.
 The README in ``data/quadrotor_catalogues`` states the data source, the file format, and the
 data license.
@@ -413,6 +415,7 @@ def component_physical_feasibility(
     designs: ArrayLike,
     *,
     data_folder: Path | None = None,
+    hull: tuple[FloatArray, FloatArray] | None = None,
 ) -> FloatArray:
     """Return signed catalogue-hull scores for each component design.
 
@@ -432,6 +435,12 @@ def component_physical_feasibility(
     data_folder : pathlib.Path, optional
         Directory that contains compatible ``<component>_facets.csv`` files.
         By default the adjacent catalogue snapshots are used.
+    hull : tuple of ndarray, optional
+        Preloaded facet points and normals of this component, from
+        :func:`component_hull_facets`. ``None`` (default) checks the catalogue file in every
+        call. Preloaded facets skip the file check, which is the larger part of the cost of a
+        one-row call, but a change of the catalogue file during the run is then not detected.
+        ``data_folder`` is not read when ``hull`` is given.
 
     Returns
     -------
@@ -461,8 +470,10 @@ def component_physical_feasibility(
     definition = QUADROTOR_COMPONENTS[component]
     width = definition.columns.stop - definition.columns.start
     samples = _component_samples(designs, width, f"{component} designs")
-    folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
-    points, normals = _load_hull(component, folder)
+    if hull is None:
+        folder = _DEFAULT_DATA_FOLDER if data_folder is None else Path(data_folder)
+        hull = _load_hull(component, folder)
+    points, normals = hull
     _, score = is_in_convex_hull_with_facet_normal(points, normals, samples)
     return score
 
@@ -473,6 +484,7 @@ def quadrotor_uav_model(
     *,
     feasibility_data_folder: Path | None = None,
     battery_voltage: float = 24.0,
+    hulls: Mapping[ComponentName, tuple[FloatArray, FloatArray]] | None = None,
 ) -> QuadrotorResult:
     """Return quadrotor performance measures and component catalogue feasibility scores.
 
@@ -526,6 +538,13 @@ def quadrotor_uav_model(
         Positive finite real scalar supply voltage in volts ``[V]``. It sets the no-load
         speed bound ``Kv * battery_voltage / 60`` and the battery energy
         ``capacity * battery_voltage``.
+    hulls : mapping, optional
+        Preloaded facet points and normals of all five components, keyed by component name,
+        for example ``{name: component_hull_facets(name) for name in QUADROTOR_COMPONENTS}``.
+        ``None`` (default) checks the five catalogue files in every call. Preloaded hulls skip
+        these file checks, which matters for callers with one row per call, but a change of a
+        catalogue file during the run is then not detected. ``feasibility_data_folder`` is not
+        read when ``hulls`` is given.
 
     Returns
     -------
@@ -580,11 +599,14 @@ def quadrotor_uav_model(
         raise ValueError("battery_voltage must be a positive finite real scalar")
     voltage = float(voltage_value)
 
+    # The full matrix is validated above, so each component block is scored directly.
+    folder = _DEFAULT_DATA_FOLDER if feasibility_data_folder is None else feasibility_data_folder
     feasibility = np.column_stack(
         [
-            component_physical_feasibility(
-                name, samples[:, definition.columns], data_folder=feasibility_data_folder
-            )
+            is_in_convex_hull_with_facet_normal(
+                *(_load_hull(name, Path(folder)) if hulls is None else hulls[name]),
+                samples[:, definition.columns],
+            )[1]
             for name, definition in QUADROTOR_COMPONENTS.items()
         ]
     )
@@ -657,6 +679,7 @@ def drone_individual_design_model(
     economies_of_scale_factor: float,
     feasibility_data_folder: Path | None = None,
     battery_voltage: float = 24.0,
+    hulls: Mapping[ComponentName, tuple[FloatArray, FloatArray]] | None = None,
 ) -> IndividualDesignResult:
     """Return fleet component costs, quadrotor performance, and catalogue feasibility.
 
@@ -683,6 +706,9 @@ def drone_individual_design_model(
     battery_voltage : float, default=24.0
         Positive finite real scalar supply voltage in volts, forwarded to
         :func:`quadrotor_uav_model`. It bounds the motor speed and sets the battery energy.
+    hulls : mapping, optional
+        Preloaded catalogue facets, forwarded to :func:`quadrotor_uav_model`. ``None``
+        (default) checks the catalogue files in every call.
 
     Returns
     -------
@@ -720,6 +746,7 @@ def drone_individual_design_model(
         payload_mass,
         feasibility_data_folder=feasibility_data_folder,
         battery_voltage=battery_voltage,
+        hulls=hulls,
     )
     units = float(number_units)
     costs = np.column_stack(

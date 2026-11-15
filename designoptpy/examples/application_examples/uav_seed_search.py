@@ -28,7 +28,7 @@ from __future__ import annotations
 import functools
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,9 +54,19 @@ from designoptpy.point.adapters import ScipyMinimizeOptions
 from designoptpy.sso import MappingEvaluationMetadata, MappingEvaluator
 
 if TYPE_CHECKING or __package__:
-    from .quadrotor_uav import quadrotor_uav_model
+    from .quadrotor_uav import (
+        QUADROTOR_COMPONENTS,
+        ComponentName,
+        component_hull_facets,
+        quadrotor_uav_model,
+    )
 else:
-    from quadrotor_uav import quadrotor_uav_model
+    from quadrotor_uav import (
+        QUADROTOR_COMPONENTS,
+        ComponentName,
+        component_hull_facets,
+        quadrotor_uav_model,
+    )
 
 type FloatArray = NDArray[np.float64]
 
@@ -300,6 +310,7 @@ def uav_variant_evaluator(
     variant: int,
     *,
     feasibility_data_folder: Path | None = None,
+    hulls: Mapping[ComponentName, tuple[FloatArray, FloatArray]] | None = None,
 ) -> MappingEvaluator:
     """Return the deficit evaluator of one product.
 
@@ -315,6 +326,11 @@ def uav_variant_evaluator(
         Zero-based product row of ``problem``.
     feasibility_data_folder : pathlib.Path, optional
         Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
+    hulls : mapping, optional
+        Preloaded catalogue facets of the five components, passed to
+        :func:`quadrotor_uav_model`. ``None`` (default) checks the catalogue files in every
+        evaluation. Preloaded facets make one-row evaluations faster, but the evaluator then
+        does not detect a catalogue file that changes during the run.
 
     Returns
     -------
@@ -344,6 +360,7 @@ def uav_variant_evaluator(
         payload=float(problem.payloads[variant]),
         battery_voltage=problem.battery_voltage,
         feasibility_data_folder=feasibility_data_folder,
+        hulls=hulls,
     )
     return MappingEvaluator(
         responses,
@@ -358,6 +375,7 @@ def _product_responses(
     payload: float,
     battery_voltage: float,
     feasibility_data_folder: Path | None,
+    hulls: Mapping[ComponentName, tuple[FloatArray, FloatArray]] | None,
 ) -> tuple[FloatArray, FloatArray]:
     """Return the quadrotor performance measures and catalogue-hull scores of one product.
 
@@ -372,6 +390,8 @@ def _product_responses(
         Supply voltage in volts.
     feasibility_data_folder : pathlib.Path or None
         Alternate catalogue folder, passed to :func:`quadrotor_uav_model`.
+    hulls : mapping or None
+        Preloaded catalogue facets, passed to :func:`quadrotor_uav_model`.
 
     Returns
     -------
@@ -384,6 +404,7 @@ def _product_responses(
         payload,
         feasibility_data_folder=feasibility_data_folder,
         battery_voltage=battery_voltage,
+        hulls=hulls,
     )
     return result.performance, result.physical_feasibility
 
@@ -773,7 +794,9 @@ def run(
     Notes
     -----
     The function writes one INFO progress record before and one after each product search
-    to the logger of this module.
+    to the logger of this module. It loads the catalogue facets once at its start, because
+    the repairs call the model with one row at a time; a catalogue file that changes during
+    the run is not detected.
     """
 
     with (
@@ -784,12 +807,14 @@ def run(
         if archive is not None:
             print(f"Run folder: {archive.path}")
         problem = uav_problem()
+        hulls = {
+            name: component_hull_facets(name, data_folder=feasibility_data_folder)
+            for name in QUADROTOR_COMPONENTS
+        }
         results: list[UavSeedSearchResult] = []
         for variant, name in enumerate(problem.variant_names):
             _LOGGER.info("Checking the stored starting design of product %s", name)
-            evaluator = uav_variant_evaluator(
-                problem, variant, feasibility_data_folder=feasibility_data_folder
-            )
+            evaluator = uav_variant_evaluator(problem, variant, hulls=hulls)
             result = uav_seed_search(
                 evaluator,
                 problem.design_lower,

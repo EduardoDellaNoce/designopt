@@ -26,9 +26,11 @@ from numpy.typing import ArrayLike
 from designoptpy.core import DesignEvaluation, DesignEvaluator
 from designoptpy.sso import MappingEvaluationMetadata
 from examples.application_examples.quadrotor_uav import (
+    QUADROTOR_COMPONENTS,
     QuadrotorResult,
     QuadrotorSpeedDiagnostics,
     battery_cost,
+    component_hull_facets,
     component_physical_feasibility,
     drone_individual_design_model,
     esc_cost,
@@ -916,4 +918,36 @@ def test_invalid_seed_search_budget_raises(attempts: int | float, seeds: int) ->
             maximum_attempts=cast(int, attempts),
             number_seeds=cast(int, seeds),
             initial_samples=[[0.2, 0.1]],
+        )
+
+
+def test_preloaded_hulls_give_the_scores_of_the_catalogue_files() -> None:
+    """Preloaded catalogue facets give the same scores and measures as the per-call file check.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    ``component_hull_facets`` returns the facets that the file check loads, and the model
+    scores the blocks of the validated design matrix with them. Both paths therefore apply the
+    same arithmetic to the same values, so the results must be equal exactly.
+
+    Regression: preloaded hulls that change a feasibility score or a performance measure.
+    """
+    designs = uav_problem().initial_designs
+    hulls = {name: component_hull_facets(name) for name in QUADROTOR_COMPONENTS}
+    checked = quadrotor_uav_model(designs, 100.0)
+    preloaded = quadrotor_uav_model(designs, 100.0, hulls=hulls)
+    np.testing.assert_array_equal(preloaded.physical_feasibility, checked.physical_feasibility)
+    np.testing.assert_array_equal(preloaded.performance, checked.performance)
+    for name, definition in QUADROTOR_COMPONENTS.items():
+        block = designs[:, definition.columns]
+        np.testing.assert_array_equal(
+            component_physical_feasibility(name, block, hull=hulls[name]),
+            component_physical_feasibility(name, block),
         )

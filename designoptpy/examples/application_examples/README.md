@@ -313,6 +313,10 @@ Use `feasibility_data_folder` to select another compatible catalogue directory.
 - Each evaluation checks the status of the catalogue files and reads a file only when it is new or changed.
 - The model keeps the facets of the files that it read, keyed by path, file identity, size, and modification time.
   An edited or replaced file changes that key, so it takes effect at the next evaluation.
+- The file check is the larger part of the cost of a one-row evaluation.
+  A caller can therefore load the facets once with `component_hull_facets` and pass them as `hulls` (the model functions and `uav_variant_evaluator`) or `hull` (`component_physical_feasibility`).
+  The seed search, the product-family study, and its hull constraints load the facets once at their start, so they do not detect a catalogue file that changes during their run.
+  With preloaded facets, a one-row model evaluation took about 1.3 ms instead of 2.0 ms, and a one-row hull score about 0.14 ms instead of 0.38 ms.
 - Each catalogue stores a convex hull, the smallest convex region that encloses the component-property points of the catalogue.
 - Read the [catalogue-hull limitation](data/quadrotor_catalogues/README.md) when you interpret physical feasibility scores.
   Hull membership does not establish commercial availability.

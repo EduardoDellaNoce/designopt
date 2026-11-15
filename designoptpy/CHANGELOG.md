@@ -136,3 +136,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   import Matplotlib and the plotting views only when a figure is requested. Before, every import of these scripts loaded them.
   An import without figures took about 1.2 to 1.8 s instead of 2.1 to 2.6 s. Numbers and figures do not change;
   an environment without a working Matplotlib now fails at the first figure request, not at import.
+- Add the option `hulls` to `quadrotor_uav.quadrotor_uav_model`, `drone_individual_design_model`, and `uav_seed_search.uav_variant_evaluator`,
+  and the option `hull` to `component_physical_feasibility`: preloaded catalogue facets from `component_hull_facets`.
+  `None` (the default) keeps the file check of every evaluation. Preloaded facets skip it, but do not detect a catalogue file
+  that changes during the run. `quadrotor_uav_model` also scores the blocks of its validated design matrix without validating each block again.
+  A one-row model evaluation took about 1.3 ms with preloaded facets instead of 2.1 ms; a one-row hull score about 0.14 ms instead of 0.39 ms.
+  Scores and measures do not change.
+- The seed search `run`, the product-family study, its `hull_constraint` functions, and its step 7 product models load the catalogue facets once.
+  Before, each one-row evaluation and constraint call checked the catalogue files. A catalogue file that changes during one of these runs
+  is no longer detected, and a missing catalogue raises when `hull_constraint` runs instead of at the first constraint call.

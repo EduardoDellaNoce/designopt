@@ -620,7 +620,16 @@ def hull_constraint(
         ``constraint(block)`` maps one component design of shape ``(width,)`` with positive
         finite values to a residual array of shape ``(1,)``: the largest hull facet deficit.
         A nonpositive value lies inside the hull.
+
+    Notes
+    -----
+    The function loads the facets once (:func:`~quadrotor_uav.component_hull_facets`), and
+    every call of the constraint reuses them. The family searches call the constraint with
+    one row at a time, so the file check per call of the model functions would be most of
+    its cost. The constraint therefore does not detect a catalogue file that changes during
+    the run; a missing or invalid catalogue raises when this function runs.
     """
+    facets = component_hull_facets(component, data_folder=data_folder)
 
     def constraint(block: FloatArray) -> FloatArray:
         """Return the hull deficit of one component design.
@@ -636,7 +645,7 @@ def hull_constraint(
             Largest facet deficit, shape ``(1,)``; nonpositive inside the hull.
         """
         return component_physical_feasibility(
-            component, np.asarray(block, dtype=np.float64)[None, :], data_folder=data_folder
+            component, np.asarray(block, dtype=np.float64)[None, :], hull=facets
         )
 
     return constraint
@@ -2774,7 +2783,9 @@ class _ProductModel:
         variant : int
             Zero-based product row.
         data_folder : pathlib.Path or None
-            Catalogue folder of the model.
+            Catalogue folder of the model. Its facets load once here: the searches call the
+            model with one row at a time, and a file check per call would dominate. A
+            catalogue file that changes during the search is not detected.
 
         Returns
         -------
@@ -2783,7 +2794,9 @@ class _ProductModel:
         """
         self.problem = problem
         self.variant = variant
-        self.data_folder = data_folder
+        self.hulls = {
+            name: component_hull_facets(name, data_folder=data_folder) for name in COMPONENT_NAMES
+        }
         self._key = b""
         self._costs = np.zeros(len(COMPONENT_NAMES))
         self._performance = np.zeros(5)
@@ -2811,8 +2824,8 @@ class _ProductModel:
                 payload_mass=float(self.problem.payloads[self.variant]),
                 number_units=int(self.problem.number_units[self.variant]),
                 economies_of_scale_factor=self.problem.economies_of_scale_factor,
-                feasibility_data_folder=self.data_folder,
                 battery_voltage=self.problem.battery_voltage,
+                hulls=self.hulls,
             )
             self._key = key
             self._costs = result.performance[0, : len(COMPONENT_NAMES)]
@@ -3498,10 +3511,13 @@ def run(
             "with Ctrl+C and call run(FAST_FIRST_RUN).",
             flush=True,
         )
+        # The catalogue facets load once; a file that changes during the run is not detected.
+        hulls = {
+            name: component_hull_facets(name, data_folder=settings.feasibility_data_folder)
+            for name in COMPONENT_NAMES
+        }
         evaluators = tuple(
-            uav_variant_evaluator(
-                problem, variant, feasibility_data_folder=settings.feasibility_data_folder
-            )
+            uav_variant_evaluator(problem, variant, hulls=hulls)
             for variant in range(len(problem.variant_names))
         )
         seed_sequence = np.random.SeedSequence(settings.random_seed)
