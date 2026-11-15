@@ -97,9 +97,29 @@ class XRaySampleData(ImmutableArrayRecord):
     ) -> XRaySampleData:
         """Return rows in the requested named variable and quantity order.
 
-        Both sequences must name exactly the stored columns. Initially unnamed columns
-        bind in their existing order. Unknown, missing, or repeated names raise
-        ``ValueError``. Numeric rows keep their order and physical measures stay aligned.
+        Parameters
+        ----------
+        variable_names, quantity_names : Sequence[str]
+            Requested column order. Both sequences must name exactly the stored columns.
+            Initially unnamed columns bind in their existing order.
+
+        Returns
+        -------
+        XRaySampleData
+            This record itself when its names already have the requested order. Otherwise a
+            new record with the columns reordered. Numeric rows keep their order, and the
+            physical measures stay aligned.
+
+        Raises
+        ------
+        ValueError
+            If a name is unknown, missing, or repeated.
+
+        Notes
+        -----
+        The record is frozen and its arrays are independent read-only copies, so an aligned
+        caller can share this record. Sharing removes one copy and one validation scan of
+        every stored array for each domain snapshot and projection request.
         """
         variables = _column_names(variable_names, self.design_samples.shape[1], required=True)
         quantities = _column_names(
@@ -111,6 +131,8 @@ class XRaySampleData(ImmutableArrayRecord):
             raise ValueError(
                 "stored column names must match the design-variable and quantity records"
             )
+        if self.variable_names == variables and self.quantity_names == quantities:
+            return self
         return XRaySampleData(
             self.design_samples[:, [source_variables.index(name) for name in variables]],
             self.performance_measures[:, [source_quantities.index(name) for name in quantities]],
