@@ -552,7 +552,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   membership call per bisection round, and one proposal test serve every chain that still needs its current transition.
   Each chain keeps its transition and retry rule, so the sampling distribution is the same; `attempted_count` still
   counts drawn directions, and `batches` counts chains. It requires the default chord locator, because a
-  `boundary_locator` takes one point per call; the combination raises `ValueError`. Measured (median, 200 chains of
+  `boundary_locator` takes one point per call; the combination raises `ValueError`. Only the exact built-in box, hull,
+  corner, and planar regions receive grouped membership calls. Every other region, also a subclass, can label a row by
+  the other rows of a call, so its chord search and proposal test still query one row per call, and the chains stay
+  independent. Measured (median, 200 chains of
   three steps): planar region with 20 cuts in 3 coordinates, 2,077 to 23 ms; planar region with 60 cuts in
   5 coordinates, 2,315 to 59 ms; corner region, 894 to 16 ms; fitted hull in 3 coordinates, 2,660 to 79 ms.
   Tradeoff: the generator is read in another order (all directions of a round, then all chord positions), so the same

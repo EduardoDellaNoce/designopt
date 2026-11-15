@@ -14,6 +14,7 @@ from collections.abc import Callable, Mapping
 
 import numpy as np
 import pytest
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.geometry import Box
@@ -24,6 +25,7 @@ from designoptpy.sso import (
     ComponentLayout,
     PlanarCut,
     PlanarRegion,
+    RegionClassification,
     RegionDefinition,
     SamplingControls,
     SamplingResult,
@@ -1336,3 +1338,99 @@ def test_batch_chains_walks_all_chains_together_with_the_same_counts() -> None:
             boundary_locator=fixed_chord,
             batch_chains=True,
         )
+
+
+class _BelowCallMeanRegion(BoundingBoxRegion):
+    """Box region whose label also depends on the other rows of a call.
+
+    A row is inside when it lies in the box and its first coordinate is at most the mean first
+    coordinate of the call. A call with one row therefore labels exactly the box.
+    """
+
+    def classify(self, samples: ArrayLike) -> RegionClassification:
+        """Label the rows in the box and at most at the mean first coordinate of the call.
+
+        Parameters
+        ----------
+        samples : array_like
+            Finite rows with two columns.
+
+        Returns
+        -------
+        RegionClassification
+            Labels, and the score -1 inside and +1 outside.
+        """
+        points = np.asarray(samples, dtype=float)
+        in_box = BoundingBoxRegion.classify(self, points).is_inside
+        inside = in_box & (points[:, 0] <= np.mean(points[:, 0]))
+        return RegionClassification(inside, np.where(inside, -1.0, 1.0))
+
+
+def test_batch_chains_keeps_chains_independent_for_a_custom_region() -> None:
+    """Check that ``batch_chains`` gives a custom region one row per membership call.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the batched walk from grouping the membership rows of a region whose
+    labels can depend on the other rows of a call, which couples the chains and changes the
+    transition distribution.
+
+    The custom region labels one row by the unit square alone. Every chain starts at the seed
+    ``(0.5, 0.5)`` and walks one transition along ``(1, 0)``. With one row per call, the chord
+    spans the square, and every first proposal is accepted, in both walk modes: 200 drawn
+    directions for 200 chains, and no unchanged seed. A grouped proposal test labels a row
+    outside when it lies above the mean of its companions, so many chains would need a second
+    attempt or keep their seed.
+    """
+    unit = Box(np.zeros(2), np.ones(2))
+    region = _BelowCallMeanRegion(
+        unit, unit, definition=RegionDefinition(np.array([[0.5, 0.5]]), np.array([True]))
+    )
+    layout = ComponentLayout((np.array([0, 1]),), 2)
+
+    def along_first_axis(
+        box: Box, count: int, rng: np.random.Generator, **options: object
+    ) -> FloatArray:
+        """Return ``count`` copies of the direction ``(1, 0)``.
+
+        Parameters
+        ----------
+        box : Box
+            Centered direction box; unused.
+        count : int
+            Number of direction rows.
+        rng : numpy.random.Generator
+            Generator; unused.
+        **options : object
+            Sampler options; none are expected.
+
+        Returns
+        -------
+        FloatArray, shape (count, 2)
+            Rows ``(1, 0)``.
+        """
+        del box, rng, options
+        return np.tile([1.0, 0.0], (count, 1))
+
+    for flag in (False, True):
+        result = sample_set_hit_and_run(
+            (region,),
+            layout,
+            200,
+            np.random.default_rng(3),
+            number_candidate_samples=200,
+            steps_per_sample=1,
+            maximum_direction_attempts=2,
+            sampler=along_first_axis,
+            selection="random",
+            batch_chains=flag,
+        )
+        assert result.attempted_count == 200
+        assert not np.any(np.all(result.samples == [0.5, 0.5], axis=1))

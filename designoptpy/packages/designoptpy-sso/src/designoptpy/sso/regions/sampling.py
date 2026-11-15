@@ -1066,6 +1066,9 @@ def sample_set_hit_and_run(
         sampler with correlated rows. Cancellation is checked once per round. It requires
         the default chord locator, because ``boundary_locator`` takes one point per call.
         ``attempted_count`` still counts drawn directions, and ``batches`` counts chains.
+        Only the exact built-in box, hull, corner, and planar regions receive grouped
+        membership calls. Every other region, also a subclass, can label a row by the other
+        rows of a call, so it receives one row per call, as in the chain-by-chain walk.
     cancellation : callable or None
         Cooperative zero-argument predicate checked before owned sampling work.
 
@@ -1545,9 +1548,21 @@ def _advance_chains_together(
     independent and keep their own retry rule, so each chain has the same distribution as
     in the chain-by-chain walk. The generator is read in another order: all directions of a
     round, then all chord positions. So the same seed gives other samples.
+
+    The grouped membership calls of the chord search and the proposal test need a region
+    that labels each row independently of the other rows of a call (see
+    :func:`~designoptpy.sso.regions.base._labels_are_row_independent`). Every other region,
+    also a subclass of a built-in class, receives one row per membership call, chain after
+    chain, as in the chain-by-chain walk (:func:`_region_chord`). Its labels then do not
+    depend on the other chains, so the chains stay independent. Such a region saves only the
+    work of the grouped direction draws.
     """
     free_coordinates = box.upper > box.lower
     direction_box = Box(-np.ones(box.dimension), np.ones(box.dimension))
+    # A region other than the exact built-in classes can label a row by the other rows of its
+    # call. It gets one row per call, as in the chain-by-chain walk, so the chains stay
+    # independent of each other.
+    row_independent = _labels_are_row_independent(region)
     attempted = 0
     # A chain runs until one of its transitions fails all its attempts.
     running = np.ones(chains.shape[0], dtype=bool)
@@ -1579,9 +1594,19 @@ def _advance_chains_together(
             if np.any(current < box.lower) or np.any(current > box.upper):
                 raise ValueError("current must lie within the chord box")
             # Stage 2: locate the chord of every usable direction.
-            chord_lower, chord_upper = _region_chords(
-                region, current, direction, box, boundary_refinement_steps
-            )
+            if row_independent:
+                chord_lower, chord_upper = _region_chords(
+                    region, current, direction, box, boundary_refinement_steps
+                )
+            else:
+                limits = np.array(
+                    [
+                        _region_chord(region, point, unit, box, boundary_refinement_steps)
+                        for point, unit in zip(current, direction, strict=True)
+                    ],
+                    dtype=float,
+                ).reshape(-1, 2)
+                chord_lower, chord_upper = limits[:, 0], limits[:, 1]
             # Stage 3: propose one uniform position on each chord.
             left = np.clip(current + chord_lower[:, None] * direction, box.lower, box.upper)
             right = np.clip(current + chord_upper[:, None] * direction, box.lower, box.upper)
@@ -1593,7 +1618,12 @@ def _advance_chains_together(
                 np.where(left <= right, fraction, 1.0 - fraction),
             )
             # Stage 4: accept the proposals inside the region.
-            accepted = _inside_labels(region, proposal)
+            if row_independent:
+                accepted = _inside_labels(region, proposal)
+            else:
+                accepted = np.array(
+                    [_inside_labels(region, row[None, :])[0] for row in proposal], dtype=bool
+                )
             chains[rows[accepted]] = proposal[accepted]
             pending = np.setdiff1d(pending, rows[accepted], assume_unique=True)
         # A chain without this transition after all its attempts ends at its current point.
