@@ -103,6 +103,37 @@ def test_evidence_refresh_and_growth_leave_detailed_check_cadence_unchanged() ->
     assert parallel.redundancy_check_count == 1
 
 
+@pytest.mark.parametrize("margin", [-1.0, float("nan")])
+def test_update_checks_the_margin_only_when_the_detailed_proof_runs(margin: float) -> None:
+    """Reject an invalid redundancy margin only when two cuts reach the detailed proof.
+
+    Parameters
+    ----------
+    margin : float
+        Negative or unavailable margin selected by pytest.
+
+    Returns
+    -------
+    None
+        No return value. Failed assertions report a regression.
+
+    Notes
+    -----
+    The cadence of one makes every cut-adding update a detailed opportunity. A duplicate of the
+    only cut leaves one cut after the equal-normal rule, so no proof runs and the update keeps
+    that cut. A second cut with another normal reaches the proof, which reads the margin.
+
+    Regression: Prevents an update from raising the margin error when the equal-normal rule
+    leaves a single cut and no proof runs.
+    """
+    bounds = Box([0, 0], [1, 1])
+    cut = PlanarCut([0.4, 0], [1, 0], [1, 1])
+    region = PlanarRegion(bounds, cuts=(cut,), sampling_bounds=bounds, check_redundancy_cadence=1)
+    assert region.updated((cut,), redundancy_margin=margin).cuts == (cut,)
+    with pytest.raises(ValueError, match="redundancy_margin must be finite and nonnegative"):
+        region.updated((PlanarCut([0, 0.4], [0, 1], [1, 1]),), redundancy_margin=margin)
+
+
 @pytest.mark.parametrize("tolerance", [None, 0.0, 0.02])
 def test_updated_and_grown_bounds_match_independent_reconstruction(
     tolerance: float | None,

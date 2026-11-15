@@ -1644,7 +1644,9 @@ class PlanarRegion(ImmutableArrayRecord):
         ------
         ValueError
             The region is uninitialized and no new row lies in the domain and on the retained
-            side of every cut, so no envelope exists (see :meth:`generated`).
+            side of every cut, so no envelope exists (see :meth:`generated`). Also raised when
+            the detailed check runs with at least two cuts after the equal-normal rule and
+            ``redundancy_margin`` is negative or not finite.
 
         Notes
         -----
@@ -1708,6 +1710,14 @@ class PlanarRegion(ImmutableArrayRecord):
             detailed = (
                 opportunity and detailed_redundancy and self.perform_detailed_redundancy_check
             )
+            if detailed and not (np.isfinite(redundancy_margin) and redundancy_margin >= 0):
+                # Only the proof reads the margin, and the proof needs two cuts after the
+                # equal-normal rule. An invalid margin therefore raises its error only when
+                # two cuts survive that rule.
+                combined, witnesses = prune_planar_cuts(
+                    combined, self.bounds, detailed=False, witnesses=witnesses
+                )
+                detailed = len(combined) > 1
             # One call applies the equal-normal rule and, when the check runs, the detailed
             # proof. The proof needs at least two cuts after the equal-normal rule. The margin
             # matters only for the proof; zero is a valid placeholder otherwise.
