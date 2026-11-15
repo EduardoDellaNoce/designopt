@@ -1381,6 +1381,7 @@ Bounded subproblems:
   With it, each solve keeps the cost and the residuals of every design that the solver requested, keyed by the exact design bits,
   and a check at the same design reads them instead of new calls. Region membership and the tolerance tests still run fresh.
 - The reuse assumes deterministic regions and callbacks whose values depend on the design alone; results are then identical.
+  The memo stores its own copies of the residual arrays, so a callback may write every result into one output buffer.
   Set `reuse_observations=False` for fully independent checks or for a model that can change between calls.
 
 Clique grouping has several candidate searches. `AUTO` selects one by the input variant count:

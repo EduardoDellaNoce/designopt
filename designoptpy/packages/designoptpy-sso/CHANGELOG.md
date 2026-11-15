@@ -437,6 +437,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Before, these checks called every callback again, independently of the solver, and the default SciPy optimizer also evaluated
   the cost once more at its result. One `family_constraint_function` call per design now also serves both its inequality and its
   equality part. Region membership and the tolerance tests still run fresh. Results are identical for deterministic callbacks.
+  The memo stores its own copies of the residual arrays, so a callback that writes every result into one output buffer cannot
+  change a stored observation.
   Result-signal change: cost, constraint, and family constraint callbacks run fewer times. `reuse_observations=False` restores
   fully independent checks.
 - Add `reuse_search_misses: bool = False` to `optimize_component_product_family_exhaustive`,

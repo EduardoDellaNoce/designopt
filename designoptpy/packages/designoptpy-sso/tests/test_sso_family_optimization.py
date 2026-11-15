@@ -2389,6 +2389,99 @@ def test_start_and_proposal_checks_are_independent_only_without_observation_reus
     assert fresh.evidence.candidate.rejection_reason == "invalid-cost"
 
 
+def test_observation_reuse_keeps_residuals_of_a_callback_that_reuses_its_buffer() -> None:
+    """A family constraint that writes every result into one buffer keeps its true residuals.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default observation reuse from storing a reference to a callback
+    buffer. The next call then overwrote the stored equality residual of an earlier design, and
+    the check accepted an infeasible proposal.
+
+    The equality residual is ``x - 0.1``, so only the start ``0.1`` is feasible. The optimizer
+    evaluates the proposal ``0.8`` first and the start second, so the buffer holds the start's
+    residual zero when the checks run. The proposal has the lower cost but must stay rejected.
+    """
+    buffer = np.zeros(1)
+
+    def family_constraint(
+        design: FloatArray, assignment: AssignmentScheme
+    ) -> tuple[FloatArray, FloatArray]:
+        """Write the equality residual ``x - 0.1`` into the shared buffer and return it.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Design of one coordinate.
+        assignment : AssignmentScheme
+            Grouping; unused.
+
+        Returns
+        -------
+        tuple[FloatArray, FloatArray]
+            No inequality residuals, and the shared buffer as the equality residuals.
+        """
+        del assignment
+        buffer[0] = design[0] - 0.1
+        return np.empty(0), buffer
+
+    def optimizer(
+        objective: Callable[[FloatArray], float],
+        initial: FloatArray,
+        lower: FloatArray,
+        upper: FloatArray,
+        constraint: Callable[[FloatArray], FloatArray] | None,
+        equality_constraint: Callable[[FloatArray], FloatArray] | None,
+    ) -> SubproblemResult:
+        """Evaluate the equality at the proposal 0.8 and then at the start, and propose 0.8.
+
+        Parameters
+        ----------
+        objective : callable
+            Raw family cost.
+        initial : FloatArray
+            Start design.
+        lower, upper : FloatArray
+            Bounds; unused.
+        constraint : callable or None
+            Inequality residuals; unused.
+        equality_constraint : callable or None
+            Equality residuals of the family constraint.
+
+        Returns
+        -------
+        SubproblemResult
+            The proposal 0.8 with its cost.
+        """
+        del lower, upper, constraint
+        assert equality_constraint is not None
+        proposal = np.array([0.8])
+        equality_constraint(proposal)
+        equality_constraint(initial)
+        return SubproblemResult(proposal, objective(proposal))
+
+    result = optimize_box_product_family_exhaustive(
+        lambda design, assignment: -float(design[0]),
+        np.array([[[0.0]], [[1.0]]]),
+        optimizer=optimizer,
+        assignment_schemes_by_component=((AssignmentScheme((0,)),),),
+        initial_designs_by_component=(([0.1],),),
+        family_constraint_function=family_constraint,
+    )
+    optimization = result.components[0].candidates[0].optimization
+    assert np.array_equal(optimization.design, [0.1])
+    assert optimization.evidence is not None and optimization.evidence.candidate is not None
+    assert optimization.evidence.candidate.rejection_reason == "nonlinear-equality"
+    assert np.array_equal(optimization.evidence.candidate.equality, [0.8 - 0.1])
+
+
 @pytest.mark.parametrize("kind", ["box", "component"])
 def test_dropped_diagnostics_keep_every_exhaustive_design_and_cost(kind: str) -> None:
     """Without solver output and evidence, every candidate keeps its design and cost.
