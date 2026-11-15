@@ -27,6 +27,7 @@ from designoptpy.core.arrays import (
     ImmutableArrayRecord,
     as_float_array,
     as_output_group,
+    snapshot_value,
 )
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import Bounds, _as_real_scalar
@@ -515,18 +516,17 @@ def extract_quadratic_coefficients(
     descriptors: list[tuple[tuple[int, float], ...]] = [()]
     for dimension in free:
         descriptors.extend((((dimension, 1.0),), ((dimension, -1.0),)))
-    pairs: list[tuple[int, int]] = []
+    # The pair rows follow in the row-major order of the upper triangle, np.triu_indices(n, 1).
     for first in range(len(free) - 1):
         for second in range(first + 1, len(free)):
             descriptors.append(((free[first], 1.0), (free[second], 1.0)))
-            pairs.append((first, second))
     outputs, evaluation = _probe_outputs(
         function, descriptors, center, scale, controls, evaluation_adapter
     )
     # A list comprehension adds no stack frame, so a resolution warning points at the caller.
     models = [
         _transform_quadratic(
-            _quadratic_coefficients_from_values(values, len(free), pairs),
+            _quadratic_coefficients_from_values(values, len(free)),
             center,
             scale,
             free,
@@ -540,7 +540,6 @@ def extract_quadratic_coefficients(
 def _quadratic_coefficients_from_values(
     values: FloatArray,
     n_dimension: int,
-    pairs: Sequence[tuple[int, int]],
     evaluation: CoefficientEvaluation | None = None,
 ) -> QuadraticCoefficients:
     """Recover a symmetric quadratic model from structured probe values.
@@ -563,12 +562,10 @@ def _quadratic_coefficients_from_values(
     ----------
     values : FloatArray
         Probe outputs, shape (n_probes, n_outputs). Row 0 is the center. Then each coordinate
-        gives the rows ``+e_i`` and ``-e_i``, and each pair in ``pairs`` gives one row
-        ``e_i + e_j``.
+        gives the rows ``+e_i`` and ``-e_i``, and each pair ``i < j`` gives one row
+        ``e_i + e_j``, in the row-major order of the upper triangle (``np.triu_indices``).
     n_dimension : int
         Number of probed (free) coordinates.
-    pairs : Sequence[tuple[int, int]]
-        Coordinate pairs ``(i, j)`` with ``i < j``, in probe order.
     evaluation : CoefficientEvaluation | None
         Retained probe evidence to attach to the model, or None.
 
@@ -580,21 +577,18 @@ def _quadratic_coefficients_from_values(
     """
     n_output = values.shape[1]
     constant = values[0].copy()
+    # Probe rows: 1, 3, 5, ... hold f(+e_i), 2, 4, 6, ... hold f(-e_i), then one row per pair.
+    positive = values[1 : 1 + 2 * n_dimension : 2]
+    negative = values[2 : 2 + 2 * n_dimension : 2]
+    first, second = np.triu_indices(n_dimension, k=1)
     linear = np.empty((n_output, n_dimension), dtype=np.float64)
+    linear[:] = ((positive - negative) / 2.0).T
     quadratic = np.zeros((n_output, n_dimension, n_dimension), dtype=np.float64)
-    cursor = 1
-    positive_values = np.empty((n_dimension, n_output), dtype=np.float64)
-    for dimension in range(n_dimension):
-        positive, negative = values[cursor], values[cursor + 1]
-        cursor += 2
-        positive_values[dimension] = positive
-        linear[:, dimension] = (positive - negative) / 2.0
-        quadratic[:, dimension, dimension] = ((positive - constant) + (negative - constant)) / 2.0
-    for first, second in pairs:
-        cross_total = values[cursor] - positive_values[first] - positive_values[second] + constant
-        cursor += 1
-        quadratic[:, first, second] = cross_total / 2.0
-        quadratic[:, second, first] = cross_total / 2.0
+    diagonal = np.arange(n_dimension)
+    quadratic[:, diagonal, diagonal] = (((positive - constant) + (negative - constant)) / 2.0).T
+    cross_total = values[1 + 2 * n_dimension :] - positive[first] - positive[second] + constant
+    quadratic[:, first, second] = (cross_total / 2.0).T
+    quadratic[:, second, first] = (cross_total / 2.0).T
     return QuadraticCoefficients(linear, constant, quadratic, evaluation=evaluation)
 
 
@@ -764,18 +758,35 @@ def _probe_outputs(
         The number of output groups or a group width changes between batches.
     """
     count = len(descriptors)
+    # Flatten the descriptors once: entry k moves coordinate ``coordinates[k]`` of probe row
+    # ``rows[k]`` by ``factors[k] * scale[coordinate]``. The rows ascend.
+    rows = np.array(
+        [row for row, descriptor in enumerate(descriptors) for _ in descriptor], dtype=np.intp
+    )
+    coordinates = np.array(
+        [coordinate for descriptor in descriptors for coordinate, _ in descriptor], dtype=np.intp
+    )
+    factors = np.array(
+        [factor for descriptor in descriptors for _, factor in descriptor], dtype=np.float64
+    )
     parts: list[list[FloatArray]] | None = None
-    traces: list[CoefficientEvaluation] = []
+    retained_points: list[FloatArray] = []
+    retained_metadata: list[object] = []
     for start in range(0, count, options.batch_size):
-        chunk = descriptors[start : start + options.batch_size]
-        points = np.tile(center, (len(chunk), 1))
-        for row, descriptor in enumerate(chunk):
-            for coordinate, factor in descriptor:
-                points[row, coordinate] += factor * scale[coordinate]
+        stop = min(start + options.batch_size, count)
+        points = np.tile(center, (stop - start, 1))
+        first, last = np.searchsorted(rows, (start, stop))
+        # np.add.at adds the moves in descriptor order, also when a probe moves one coordinate
+        # twice.
+        np.add.at(
+            points,
+            (rows[first:last] - start, coordinates[first:last]),
+            factors[first:last] * scale[coordinates[first:last]],
+        )
         if options.bounds is not None:
             # Remove rounding-level excursions of the midpoint arithmetic beyond a bound.
             points = options.bounds.clip(points)
-        outputs, trace = _evaluate_outputs_with_trace(function, points, adapter)
+        outputs, metadata = _evaluate_outputs_with_metadata(function, points, adapter)
         if parts is None:
             parts = [[] for _ in outputs]
         if len(parts) != len(outputs):
@@ -785,15 +796,18 @@ def _probe_outputs(
                 raise ValueError("function output widths must remain stable between probe batches")
             part.append(values)
         if options.retain_probes:
-            traces.append(trace)
+            # Snapshot the metadata now: an adapter can reuse one mutable object per batch.
+            retained_points.append(points)
+            retained_metadata.append(snapshot_value(metadata))
     assert parts is not None
     combined = tuple(np.vstack(part) for part in parts)
     evaluation = None
-    if traces:
+    if options.retain_probes:
+        # One record holds the stacked probe rows; one batch keeps its metadata unwrapped.
         evaluation = CoefficientEvaluation(
-            np.vstack([trace.points for trace in traces]),
+            np.vstack(retained_points),
             combined,
-            traces[0].metadata if len(traces) == 1 else tuple(trace.metadata for trace in traces),
+            retained_metadata[0] if len(retained_metadata) == 1 else tuple(retained_metadata),
         )
     return combined, evaluation
 
@@ -1747,7 +1761,7 @@ def _evaluate_outputs(
     """
     parts: list[list[FloatArray]] | None = None
     for start in range(0, points.shape[0], options.batch_size):
-        outputs, _ = _evaluate_outputs_with_trace(
+        outputs, _ = _evaluate_outputs_with_metadata(
             function, points[start : start + options.batch_size], adapter
         )
         if parts is None:
@@ -1764,16 +1778,16 @@ def _evaluate_outputs(
     return tuple(np.vstack(part) for part in parts)
 
 
-def _evaluate_outputs_with_trace(
+def _evaluate_outputs_with_metadata(
     function: BatchedFunction | Sequence[BatchedFunction],
     points: FloatArray,
     adapter: FunctionEvaluationAdapter | None,
-) -> tuple[tuple[FloatArray, ...], CoefficientEvaluation]:
-    """Evaluate callbacks while retaining structured probes and adapter metadata.
+) -> tuple[tuple[FloatArray, ...], object]:
+    """Evaluate callbacks and return their outputs with the adapter metadata.
 
-    The function evaluates callbacks directly or through the supplied adapter and retains
-    physical probe evidence. It combines callback sequences as output columns and preserves tuple
-    outputs as separate groups.
+    The function evaluates callbacks directly or through the supplied adapter. It combines
+    callback sequences as output columns and preserves tuple outputs as separate groups. It
+    builds no probe record; a caller that retains probes builds one record for all batches.
 
     Parameters
     ----------
@@ -1788,8 +1802,9 @@ def _evaluate_outputs_with_trace(
     -------
     outputs : tuple[FloatArray, ...]
         One finite matrix per output group, shape (n_samples, n_columns).
-    evaluation : CoefficientEvaluation
-        The design rows, the outputs, and the adapter metadata.
+    metadata : object
+        Adapter metadata: one value (None without metadata) for one callback, or a tuple with
+        one entry per callback of a sequence.
 
     Raises
     ------
@@ -1811,8 +1826,7 @@ def _evaluate_outputs_with_trace(
                 metadata.append(None)
             values.append(_normalize_output(raw_item, points.shape[0]))
         outputs = (np.asarray(np.column_stack(values), dtype=np.float64),)
-        evaluation = CoefficientEvaluation(points, outputs, tuple(metadata))
-        return outputs, evaluation
+        return outputs, tuple(metadata)
     raw = function(points) if adapter is None else adapter(function, points)
     metadata_value: object | None = None
     if isinstance(raw, FunctionEvaluation):
@@ -1820,7 +1834,7 @@ def _evaluate_outputs_with_trace(
         raw = raw.values
     raw_outputs = raw if isinstance(raw, tuple) else (raw,)
     results = tuple(_normalize_output(value, points.shape[0]) for value in raw_outputs)
-    return results, CoefficientEvaluation(points, results, metadata_value)
+    return results, metadata_value
 
 
 def _normalize_output(value: object, number_points: int) -> FloatArray:
