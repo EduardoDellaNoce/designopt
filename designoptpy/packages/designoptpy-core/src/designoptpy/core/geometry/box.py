@@ -245,22 +245,30 @@ class Box(ImmutableArrayRecord):
         -----
         Dimensions whose bounds have the same sign use ``lower + u * (upper - lower)``, whose
         side length cannot overflow. Opposite-sign dimensions use the convex combination
-        ``(1 - u) * lower + u * upper``.
+        ``(1 - u) * lower + u * upper``. Each form is computed only when a dimension uses it.
+        The end points are then assigned exactly: ``lower + 0 * length`` gives ``+0.0`` for a
+        lower bound of ``-0.0``, and ``lower + length`` can differ from ``upper`` by rounding.
         """
 
         unit = as_samples(unit_samples, name="unit_samples")
         if unit.shape[1] != self.dimension or np.any(unit < 0.0) or np.any(unit > 1.0):
             raise ValueError("unit_samples must have box width and lie in [0, 1]")
-        result = (1.0 - unit) * self.lower + unit * self.upper
         same_sign = ((self.lower >= 0.0) & (self.upper >= 0.0)) | (
             (self.lower <= 0.0) & (self.upper <= 0.0)
         )
-        result[:, same_sign] = self.lower[same_sign] + unit[:, same_sign] * (
-            self.upper[same_sign] - self.lower[same_sign]
-        )
-        result[unit == 0.0] = np.broadcast_to(self.lower, unit.shape)[unit == 0.0]
-        result[unit == 1.0] = np.broadcast_to(self.upper, unit.shape)[unit == 1.0]
-        result[:, self.lower == self.upper] = self.lower[self.lower == self.upper]
+        if np.all(same_sign):
+            result = self.lower + unit * (self.upper - self.lower)
+        else:
+            result = (1.0 - unit) * self.lower + unit * self.upper
+            if np.any(same_sign):
+                result[:, same_sign] = self.lower[same_sign] + unit[:, same_sign] * (
+                    self.upper[same_sign] - self.lower[same_sign]
+                )
+        np.copyto(result, self.lower, where=unit == 0.0)
+        np.copyto(result, self.upper, where=unit == 1.0)
+        fixed = self.lower == self.upper
+        if np.any(fixed):
+            result[:, fixed] = self.lower[fixed]
         return np.asarray(result, dtype=np.float64)
 
     def unit_coordinates(self, samples: ArrayLike) -> FloatArray:
