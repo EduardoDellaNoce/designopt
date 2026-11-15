@@ -1376,6 +1376,8 @@ Commonality validation and restricted assignments:
   An empty pattern matrix returns no assignment schemes.
 - The genetic assignment trace starts with the initial population at index zero.
   Later entries keep the cumulative best evaluated cost, even when the population loses its best member with `elite_count=0`.
+- `AssignmentGeneticOptions.reuse_elite_costs=True` (default) lets each elite keep its cost instead of a new objective call.
+  An elite is an unchanged copy, so a deterministic objective gives the same search. Set `False` for an objective that can change between calls.
 
 Exhaustive optimizers:
 

@@ -288,3 +288,8 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   (`"certified-infeasible-subset"`), so an exhaustive assignment can lose its cost solve from the midpoint; `subset_results` and
   `cache_entries` gain cores that no traversal requested; `failed_superset_prunes` rises; and `common_design_evaluations` and
   `design_point_evaluations` fall. A core whose new test does not certify it costs one linear program and stores nothing.
+- Add `AssignmentGeneticOptions.reuse_elite_costs: bool = True`.
+  Before, the genetic assignment search called the objective again for every elite, although an elite is an unchanged copy.
+  Now each elite keeps its cost. Costs, history, selection, and the random stream are unchanged for a deterministic objective.
+  Result-signal change: `AssignmentGeneticOutput.evaluations` falls by `elite_count` per generation, for example from 1,010 to 910
+  objective calls with the default options. Set `reuse_elite_costs=False` for an objective that can change between calls.

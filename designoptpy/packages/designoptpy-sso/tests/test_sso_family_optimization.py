@@ -3092,6 +3092,80 @@ def test_native_assignment_ga_reports_observed_objective_work() -> None:
     assert np.all(np.diff(output.best_cost_history) <= 1e-12)
 
 
+def test_reused_elite_costs_keep_the_genetic_search_and_save_elite_calls() -> None:
+    """An elite keeps its cost: the search is unchanged, with one call less per elite.
+
+    No call-time inputs.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the default elite-cost reuse from changing the genetic search, and
+    prevents ``evaluations`` from counting calls that did not run.
+
+    The objective is deterministic and draws no random numbers, so both runs see the same
+    costs and the same random stream. Ten generations with two elites save twenty calls.
+    """
+
+    def run(reuse: bool) -> tuple[AssignmentMetaheuristicResult, int]:
+        """Run the seeded genetic search and count the objective calls.
+
+        Parameters
+        ----------
+        reuse : bool
+            Value of ``reuse_elite_costs``.
+
+        Returns
+        -------
+        tuple[AssignmentMetaheuristicResult, int]
+            The result and the number of objective calls.
+        """
+        calls = 0
+
+        def objective(values: NDArray[np.int64]) -> float:
+            """Return a separable integer cost and count the call.
+
+            Parameters
+            ----------
+            values : ndarray of int64
+                Chromosome of four genes in ``[0, 3]``.
+
+            Returns
+            -------
+            float
+                Squared distance to ``(1, 2, 0, 3)``.
+            """
+            nonlocal calls
+            calls += 1
+            return float(np.sum((values - np.array([1, 2, 0, 3])) ** 2))
+
+        result = genetic_assignment_metaheuristic(
+            objective,
+            np.zeros(4, dtype=np.int64),
+            np.full(4, 3, dtype=np.int64),
+            options=AssignmentGeneticOptions(
+                population_size=6, generations=10, elite_count=2, reuse_elite_costs=reuse
+            ),
+            rng=7,
+        )
+        return result, calls
+
+    reused, reused_calls = run(True)
+    fresh, fresh_calls = run(False)
+    assert isinstance(reused.output, AssignmentGeneticOutput)
+    assert isinstance(fresh.output, AssignmentGeneticOutput)
+    assert np.array_equal(reused.assignment_values, fresh.assignment_values)
+    assert np.array_equal(reused.output.best_cost_history, fresh.output.best_cost_history)
+    assert np.array_equal(reused.output.final_population, fresh.output.final_population)
+    assert np.array_equal(reused.output.final_costs, fresh.output.final_costs)
+    assert (reused.output.evaluations, fresh.output.evaluations) == (reused_calls, fresh_calls)
+    assert fresh_calls - reused_calls == 20
+
+
 @pytest.mark.parametrize("bounds", [[0.5], [True], [np.nan], [2**63]])
 def test_genetic_bounds_reject_nonintegral_or_out_of_range_inputs(
     bounds: list[float | int | bool],
