@@ -192,3 +192,7 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   with its poll matrix in the result. A positive limit keeps only the latest records (`PatternSearchOptions.history_limit`).
   Designs, costs, and evaluation counts do not change; only the stored diagnostics are shorter. The default keeps every record.
   In the component family of step 3 on regions of 10 iterations with 100 samples, a limit of 1 kept 11 of 1,047 records.
+- `uav_product_family_figures` draws each box as one line artist: the edges of a box share one line, separated by NaN rows,
+  and the corner pairs of the edges are computed once per width. Before, each box was 4 (2-D) or 12 (3-D) line artists,
+  each found by testing all 16 or 64 corner pairs. The drawn edges and the axis limits do not change; a dash pattern can
+  start an edge at another phase.

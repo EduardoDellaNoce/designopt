@@ -16,6 +16,7 @@ imports Matplotlib.
 
 from __future__ import annotations
 
+import functools
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -421,7 +422,7 @@ def _rgb(color: Color) -> tuple[float, float, float]:
 
 
 def _draw_box(axes: Axes, lower: FloatArray, upper: FloatArray, color: Color, style: str) -> None:
-    """Draw the edges of an axis-aligned box into 2-D or 3-D axes.
+    """Draw the edges of an axis-aligned box into 2-D or 3-D axes as one line artist.
 
     Parameters
     ----------
@@ -440,17 +441,50 @@ def _draw_box(axes: Axes, lower: FloatArray, upper: FloatArray, color: Color, st
         No return value.
     """
     width = lower.size
+    corners, edges = _box_edges(width)
+    points = np.where(corners == 1, upper, lower)
+    # One line holds every edge: the two end corners of each edge, then a NaN row. Matplotlib
+    # draws no segment to or from a NaN row, so the edges stay separate. A dash pattern can
+    # start each edge at another phase than a separate line would.
+    segments = np.full((len(edges), 3, width), np.nan)
+    segments[:, 0] = points[edges[:, 0]]
+    segments[:, 1] = points[edges[:, 1]]
+    path = segments.reshape(-1, width)
+    if width == 3 and isinstance(axes, Axes3D):
+        axes.plot(path[:, 0], path[:, 1], path[:, 2], color=color, ls=style)
+    else:
+        axes.plot(path[:, 0], path[:, 1], color=color, ls=style)
+
+
+@functools.cache
+def _box_edges(width: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
+    """Return the corners and the edges of a box with ``width`` coordinates.
+
+    Parameters
+    ----------
+    width : int
+        Number of box coordinates, 2 or 3 in the figures.
+
+    Returns
+    -------
+    corners : ndarray of shape (2**width, width)
+        One row per corner: 0 selects the lower bound of a coordinate, 1 the upper bound.
+    edges : ndarray of shape (width * 2**(width - 1), 2)
+        Corner index pairs that differ in exactly one coordinate: 4 edges in two dimensions,
+        12 in three. The function computes them once per width (read-only arrays).
+    """
     corners = np.array(np.meshgrid(*[(0, 1)] * width, indexing="ij")).reshape(width, -1).T
-    for first in corners:
-        for second in corners:
-            if np.sum(first != second) == 1 and tuple(first) < tuple(second):
-                points = np.vstack(
-                    [np.where(corner == 1, upper, lower) for corner in (first, second)]
-                )
-                if width == 3 and isinstance(axes, Axes3D):
-                    axes.plot(points[:, 0], points[:, 1], points[:, 2], color=color, ls=style)
-                else:
-                    axes.plot(points[:, 0], points[:, 1], color=color, ls=style)
+    edges = [
+        (first, second)
+        for first in range(len(corners))
+        for second in range(first + 1, len(corners))
+        if np.sum(corners[first] != corners[second]) == 1
+    ]
+    pairs = np.array(edges, dtype=np.int64)
+    # The cache shares these arrays between calls, so they are read-only.
+    corners.setflags(write=False)
+    pairs.setflags(write=False)
+    return corners, pairs
 
 
 def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -> Axes:
