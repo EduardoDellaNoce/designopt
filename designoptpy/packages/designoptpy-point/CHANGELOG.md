@@ -354,3 +354,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   continue further and return another design or status, and a stateful constraint callback sees fewer calls. The residual values are
   the same. A combined callback still runs once per group request. In a two-variable run with both groups (6 initial designs,
   6 iterations, 30 trial starts), the constraint rows fell from 4952 to 2488 and the run time from 1.60 s to 0.82 s, with the same design.
+- `GaussianProcess.predict` of `bayesian_optimization` computes the latent variance in the whitened form `s2 - ||L^-1 k||**2`
+  with one forward triangular solve. Before, it used `s2 - k' K^-1 k` with a full Cholesky solve (a forward and a backward solve).
+  The analytic acquisition gradient uses the same variance and one backward solve for `K^-1 k`.
+  Result-signal change: the deviations change in the last digits (relative change at most 2.4e-11 at 200 training rows), and the
+  means do not change. Acquisition scores and SLSQP paths can differ in low-order digits, so seeded runs can differ.
+  Reason: the variance needs only the forward solve. With 200 training rows the variance solve took 43 instead of 136 microseconds
+  for one query and 665 instead of 984 microseconds for 400 queries.

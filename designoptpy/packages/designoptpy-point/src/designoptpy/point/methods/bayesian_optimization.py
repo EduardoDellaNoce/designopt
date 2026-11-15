@@ -115,7 +115,7 @@ from typing import Any, Literal, Protocol
 import numpy as np
 from numpy.random import Generator
 from numpy.typing import ArrayLike
-from scipy.linalg import cho_factor, cho_solve
+from scipy.linalg import cho_factor, cho_solve, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
@@ -1307,8 +1307,14 @@ class GaussianProcess(ImmutableArrayRecord):
         The default uncertainty_kind='response' adds observation noise to latent posterior variance.
         For 'latent', the method reports the variance of the underlying process instead. It clips
         small negative calculated latent variances to zero before taking square roots.
-        Cross-covariance and the fitted Cholesky solve condition predictions on the stored
+        Cross-covariance and the fitted Cholesky factor condition predictions on the stored
         observations.
+
+        The latent variance uses the whitened form ``s2 - ||L^-1 k||**2``. Here ``K = L L'`` is
+        the Cholesky factorization of the training covariance and ``k`` the cross-covariance of
+        a query. The form equals ``s2 - k' K^-1 k``, because ``k' K^-1 k = (L^-1 k)' (L^-1 k)``.
+        It needs one forward triangular solve instead of a forward and a backward solve. Its
+        rounding differs from the product form in the last digits.
 
         Posterior predictions condition the model on the stored observations.
         Cross-covariance measures dependence between query and training designs.
@@ -1344,8 +1350,9 @@ class GaussianProcess(ImmutableArrayRecord):
             self._standardized_points, standardized_query, self.length_scale
         )
         standardized_mean = self._beta + cross.T @ self._alpha
-        solved = cho_solve(self._factor, cross, check_finite=False)
-        variance = np.maximum(self.signal_variance - np.sum(cross * solved, axis=0), 0.0)
+        # Whitened cross-covariance L^-1 k: one forward solve with the lower Cholesky factor.
+        whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
+        variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
         if uncertainty_kind == "response":
             variance = variance + self.noise
         return GaussianProcessPrediction(
@@ -1420,7 +1427,9 @@ class GaussianProcess(ImmutableArrayRecord):
         ``dk_i/dx = k_i * (U_i - u) / (l**2 * scale)``. The standardized mean
         ``beta + k' alpha`` has the gradient ``alpha' dk/dx``. The standardized latent variance
         ``v = s2 - k' K^-1 k`` has the gradient ``-2 (K^-1 k)' dk/dx``, because ``K`` is
-        symmetric. The response scaling multiplies the mean gradient by ``std_y``. The deviation
+        symmetric. The method computes ``v = s2 - ||L^-1 k||**2`` as :meth:`predict` does, and
+        then ``K^-1 k = L'^-1 (L^-1 k)`` with one backward solve for the gradient. The response
+        scaling multiplies the mean gradient by ``std_y``. The deviation
         ``std_y * sqrt(v)`` has the gradient ``std_y * (dv/dx) / (2 * sqrt(v))`` for ``v > 0``.
 
         Parameters
@@ -1445,9 +1454,12 @@ class GaussianProcess(ImmutableArrayRecord):
             self._standardized_points, standardized_query, self.length_scale
         )
         standardized_mean = self._beta + cross.T @ self._alpha
-        solved = cho_solve(self._factor, cross, check_finite=False)
-        raw_variance = self.signal_variance - np.sum(cross * solved, axis=0)
-        variance = np.maximum(raw_variance, 0.0)
+        # The whitened form of predict, then the backward solve that gives K^-1 k.
+        whitened = solve_triangular(self._factor[0], cross, lower=True, check_finite=False)
+        solved = solve_triangular(
+            self._factor[0], whitened, lower=True, trans="T", check_finite=False
+        )
+        variance = np.maximum(self.signal_variance - np.sum(whitened * whitened, axis=0), 0.0)
         mean = float(
             np.asarray(
                 self._response_mean + self._response_scale * standardized_mean, dtype=np.float64
