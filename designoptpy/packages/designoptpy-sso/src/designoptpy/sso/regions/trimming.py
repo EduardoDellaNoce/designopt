@@ -129,7 +129,8 @@ class CornerTrimmingOptions:
         nonzero variable ranges then have equal weight when selecting limiting
         faces. A zero span uses working scale one. Geometry can change.
     use_vectorized_operations : bool, default=False
-        If False, process one corner at a time with smaller coordinate workspace.
+        If False, loop over the coordinates and keep a running maximum of the
+        sample-by-corner distances, so no temporary array has a coordinate axis.
         If True, use sample-by-corner-by-coordinate temporary arrays.
         Both give the same masks and cuts and retain sample-by-corner distances and removal
         masks. The direct :func:`~designoptpy.sso.regions.corner.corner_removal_candidates`

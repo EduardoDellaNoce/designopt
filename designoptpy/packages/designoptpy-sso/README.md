@@ -527,8 +527,9 @@ Each region owns its proposal options and interprets its selected proposal descr
 
 Vectorized corner operations:
 
-- `CornerTrimmingOptions.use_vectorized_operations` and the direct `corner_removal_candidates` helper default to `False`, so they process one corner at a time.
-  This reduces coordinate workspace.
+- `CornerTrimmingOptions.use_vectorized_operations` and the direct `corner_removal_candidates` helper default to `False`.
+  They then loop over the coordinates and keep a running maximum of the sample-by-corner distances.
+  No temporary array has a coordinate axis, which reduces the workspace.
 - `True` uses sample-by-corner-by-coordinate temporary arrays.
 - Both modes give the same masks and cuts and retain sample-by-corner distances and removal masks.
 

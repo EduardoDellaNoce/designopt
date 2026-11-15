@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
-from functools import reduce
+from functools import lru_cache, reduce
 from itertools import product
 from math import fsum, prod
 
@@ -30,6 +30,7 @@ from designoptpy.core.arrays import (
     ImmutableArrayRecord,
     as_float_array,
     as_vector,
+    read_only_array,
 )
 from designoptpy.core.geometry import Box, grow_box
 from designoptpy.core.validation import validate_integer
@@ -102,6 +103,31 @@ class CornerCut(ImmutableArrayRecord):
         object.__setattr__(self, "anchor", anchor)
         object.__setattr__(self, "corner_direction", direction)
         ImmutableArrayRecord.__post_init__(self)
+
+    @classmethod
+    def _from_checked(cls, anchor: FloatArray, corner_direction: BoolArray) -> CornerCut:
+        """Return a cut from read-only vectors that already passed the checks of the constructor.
+
+        Proposal generation builds all corner cuts of one target at once and checks their
+        anchors together (see :func:`corner_removal_candidates`). This path skips the per-cut
+        checks and copies; each field holds the numbers that the constructor would store.
+
+        Parameters
+        ----------
+        anchor : FloatArray
+            Read-only finite nonempty float vector.
+        corner_direction : BoolArray
+            Read-only Boolean vector with the shape of ``anchor``.
+
+        Returns
+        -------
+        CornerCut
+            Cut that stores the supplied vectors without copying them.
+        """
+        cut = object.__new__(cls)
+        object.__setattr__(cut, "anchor", anchor)
+        object.__setattr__(cut, "corner_direction", corner_direction)
+        return cut
 
     @property
     def signed_anchor(self) -> FloatArray:
@@ -856,9 +882,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
         keeps a larger containing box and never changes membership.
     trimming_options : CornerTrimmingOptions
         Read-only validated removal-proposal settings owned by this region.
-        By default, proposals process one corner at a time to reduce coordinate workspace,
-        as the direct :func:`corner_removal_candidates` helper does.
-        Sample-by-corner distances and masks remain allocated.
+        By default, proposals loop over the coordinates with sample-by-corner arrays, so no
+        array has a coordinate axis, as the direct :func:`corner_removal_candidates` helper
+        does. Sample-by-corner distances and masks remain allocated.
     """
 
     bounds: Box
@@ -1478,8 +1504,9 @@ class CornerRemovalRegion(ImmutableArrayRecord):
     ) -> tuple[BoolArray, tuple[object, ...]]:
         """Propose removals using this region's validated trimming options.
 
-        By default, the proposals process one corner at a time to reduce coordinate workspace.
-        Sample-by-corner distances and masks remain allocated. The direct
+        By default, the proposals loop over the coordinates with sample-by-corner arrays, so
+        no array has a coordinate axis. Sample-by-corner distances and masks remain allocated.
+        The direct
         :func:`corner_removal_candidates` helper has the same default.
 
         Parameters
@@ -1737,6 +1764,27 @@ def all_corner_directions(dimension: int) -> tuple[BoolArray, ...]:
     )
 
 
+@lru_cache(maxsize=32)
+def _corner_direction_table(dimension: int) -> BoolArray:
+    """Return all corner orientations of one dimension as one read-only matrix.
+
+    Parameters
+    ----------
+    dimension : int
+        Positive number of design coordinates.
+
+    Returns
+    -------
+    BoolArray, shape (2**dimension, dimension)
+        The rows of :func:`all_corner_directions`, in the same order. The order decides ties
+        between proposals in component trimming, so it must stay the order of
+        :func:`itertools.product`. The matrix is read-only, because every caller shares it.
+    """
+    table = np.array(all_corner_directions(dimension), dtype=bool).reshape(-1, dimension)
+    table.setflags(write=False)
+    return table
+
+
 def corner_cut_candidates(
     remove: ArrayLike,
     keep: ArrayLike,
@@ -1837,9 +1885,10 @@ def corner_removal_candidates(
         limiting faces and retained geometry. A zero span uses working scale one.
     use_vectorized_operations : bool, default=False
         If True, use arrays with axes (samples, corners, coordinates). Coordinate workspace
-        grows as their product. If False, process one corner at a time, with workspace
-        samples times coordinates. Both give the same masks and cuts and retain
-        sample-by-corner distances and masks. The default matches :class:`CornerTrimmingOptions`.
+        grows as their product. If False, loop over the coordinates and keep a running
+        maximum of the sample-by-corner distances, with workspace samples times corners. Both
+        give the same masks and cuts and retain sample-by-corner distances and masks. The
+        default matches :class:`CornerTrimmingOptions`.
 
     Returns
     -------
@@ -1899,7 +1948,7 @@ def corner_removal_candidates(
         return np.empty((points.shape[0], 0), dtype=bool), ()
     remove = points[remove_index]
     if mode == "all":
-        directions = np.asarray(all_corner_directions(points.shape[1]), dtype=bool)
+        directions = _corner_direction_table(points.shape[1])
     else:
         directions = (remove >= np.mean(points[keep], axis=0))[None, :]
     sign = np.where(directions, -1.0, 1.0)
@@ -1911,65 +1960,104 @@ def corner_removal_candidates(
             "corner trimming span is outside the floating-point range"
         )
     scale = np.where(scale != 0, scale, 1.0)
-    anchors = np.broadcast_to(remove, directions.shape).copy()
 
-    def distances(current_anchors: FloatArray) -> tuple[FloatArray, np.ndarray]:
-        """Return cut distances and their limiting dimensions.
+    def distances(
+        current_anchors: FloatArray | None, *, limiting: bool
+    ) -> tuple[FloatArray, np.ndarray | None]:
+        """Return the largest scaled directed distance of every sample and cut.
+
+        The directed distance of a sample on one coordinate is
+        ``(sample - anchor) * sign / scale``. The largest one over the coordinates is negative
+        exactly when the cut removes the sample. Its coordinate is the limiting face.
 
         Parameters
         ----------
-        current_anchors : FloatArray
-            Corner anchor coordinates with one anchor per row.
+        current_anchors : FloatArray or None
+            Corner anchors with one anchor per row. ``None`` means that every anchor is the
+            target row. The first pass then subtracts and scales each coordinate once for all
+            corners, because only the signs differ between corners. A sign of +1 or -1 is exact
+            and commutes with the rounded division, so the distances keep their bits.
+        limiting : bool
+            Whether to return the limiting coordinates.
 
         Returns
         -------
-        tuple[FloatArray, np.ndarray]
-            Per-sample/cut distances and limiting-dimension indices.
+        tuple[FloatArray, np.ndarray | None]
+            Sample-by-cut largest distances and, if ``limiting``, the first coordinate with
+            that distance (as :func:`numpy.argmax` returns it); otherwise ``None``.
         """
-        if not use_vectorized_operations:
-            distances_by_cut = []
-            dimensions_by_cut = []
-            for anchor, cut_sign in zip(current_anchors, sign, strict=True):
-                per_cut = (points - anchor) * cut_sign / scale
-                distances_by_cut.append(np.max(per_cut, axis=1))
-                dimensions_by_cut.append(np.argmax(per_cut, axis=1))
-            return np.column_stack(distances_by_cut), np.column_stack(dimensions_by_cut)
-        per_dimension = (
-            (points[:, None, :] - current_anchors[None, :, :])
-            * sign[None, :, :]
-            / scale[None, None, :]
-        )
-        return np.max(per_dimension, axis=2), np.argmax(per_dimension, axis=2)
+        if use_vectorized_operations:
+            anchor_rows = (
+                np.broadcast_to(remove, directions.shape)
+                if current_anchors is None
+                else current_anchors
+            )
+            per_dimension = (
+                (points[:, None, :] - anchor_rows[None, :, :])
+                * sign[None, :, :]
+                / scale[None, None, :]
+            )
+            return (
+                np.max(per_dimension, axis=2),
+                np.argmax(per_dimension, axis=2) if limiting else None,
+            )
+        # Running maximum over the coordinates of the sample-by-cut distances. A distance that
+        # is strictly larger moves the limiting coordinate, so ties keep the first coordinate
+        # as argmax does. numpy.maximum keeps the later operand of a tie, as the row maximum
+        # of the other form does, so the stored maxima are the same bits.
+        maximum = np.empty((points.shape[0], sign.shape[0]))
+        first_limit = np.zeros(maximum.shape, dtype=np.intp) if limiting else None
+        for coordinate in range(points.shape[1]):
+            if current_anchors is None:
+                distance = ((points[:, coordinate] - remove[coordinate]) / scale[coordinate])[
+                    :, None
+                ] * sign[None, :, coordinate]
+            else:
+                distance = (
+                    (points[:, coordinate, None] - current_anchors[None, :, coordinate])
+                    * sign[None, :, coordinate]
+                    / scale[coordinate]
+                )
+            if coordinate == 0:
+                maximum[...] = distance
+                continue
+            if first_limit is not None:
+                first_limit[distance > maximum] = coordinate
+            np.maximum(maximum, distance, out=maximum)
+        return maximum, first_limit
 
-    maximum_distance, limiting_dimension = distances(anchors)
+    maximum_distance, limiting_dimension = distances(None, limiting=True)
+    assert limiting_dimension is not None
+    anchors = np.broadcast_to(remove, directions.shape).copy()
     if trimming_slack < 1:
         slack_to_bound = (upper - remove) * (sign > 0) + (remove - lower) * (sign < 0)
         allowed_sample = maximum_distance >= 0
         if consider_only_keep_in_slack:
             allowed_sample &= keep[:, None]
         allowed_slack = np.empty(directions.shape, dtype=float)
-        for candidate in range(directions.shape[0]):
-            for dimension in range(points.shape[1]):
-                relevant = allowed_sample[:, candidate] & (
-                    limiting_dimension[:, candidate] == dimension
-                )
-                available = (
-                    float(np.min(maximum_distance[relevant, candidate])) * scale[dimension]
-                    if np.any(relevant)
-                    else np.inf
-                )
-                allowed_slack[candidate, dimension] = min(
-                    available,
-                    slack_to_bound[candidate, dimension],
-                )
+        for dimension in range(points.shape[1]):
+            # For each corner, the nearest allowed evidence whose limiting face is this
+            # coordinate. A corner without such evidence gets infinity.
+            relevant = allowed_sample & (limiting_dimension == dimension)
+            nearest = np.min(np.where(relevant, maximum_distance, np.inf), axis=0)
+            available = nearest * scale[dimension]
+            bound = slack_to_bound[:, dimension]
+            # The sample bound caps the displacement. The bound wins only when it is smaller,
+            # so a NaN bound (an overflowed span) leaves the evidence distance.
+            allowed_slack[:, dimension] = np.where(bound < available, bound, available)
         allowed_slack = np.where(np.isfinite(allowed_slack), allowed_slack, 0.0)
         anchors = remove + (1 - trimming_slack) * allowed_slack * sign
-        maximum_distance, _ = distances(anchors)
+        maximum_distance, _ = distances(anchors, limiting=False)
     if not (np.all(np.isfinite(maximum_distance)) and np.all(np.isfinite(anchors))):
         raise TrimmingGeometryUnavailableError(
             "corner trimming arithmetic is outside the floating-point range"
         )
+    # The finite check above covers every anchor, and the directions are Boolean, so the cuts
+    # skip the per-cut checks of the constructor.
+    anchors = read_only_array(anchors, dtype=np.float64)
+    directions = read_only_array(directions, dtype=bool)
     cuts = tuple(
-        CornerCut(anchor, direction) for anchor, direction in zip(anchors, directions, strict=True)
+        CornerCut._from_checked(anchor, direction)
+        for anchor, direction in zip(anchors, directions, strict=True)
     )
     return np.asarray(maximum_distance < 0, dtype=bool), cuts
