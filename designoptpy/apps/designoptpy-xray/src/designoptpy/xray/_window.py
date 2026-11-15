@@ -2413,6 +2413,9 @@ class XRayWindow(QMainWindow):
         notice.addWidget(self._notice_buttons)
         self._fit_notice_buttons()
         layout.addWidget(self.notice_frame)
+        # Qt parses a style sheet and polishes the widgets again at each assignment, so the
+        # notice assigns its color sheets only when its state changes.
+        self._notice_state: str | None = None
         self.show_freshness("No samples are shown.", "neutral")
         self.legend_strip = LegendStrip()
         layout.addWidget(self.legend_strip)
@@ -2862,6 +2865,12 @@ class XRayWindow(QMainWindow):
         self.progress_bar.hide()
         frame_layout.addWidget(self.progress_bar)
         layout.addWidget(self._status_frame, 1)
+        self.status_field.setStyleSheet(
+            "QLabel { background: transparent; border: none; padding: 0 2px; }"
+        )
+        # The last shown status and border, so a repeated status changes no widget.
+        self._shown_status: tuple[str, str, int] | None = None
+        self._status_border: str | None = None
         self.show_status("Ready.", None)
         if domain.sample_data is not None:
             self.data_points_label = _label(f"Data points: {domain.sample_data.number_rows:,}")
@@ -3271,6 +3280,12 @@ class XRayWindow(QMainWindow):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        A drag repeats the same status at each pointer move. A status equal to the shown one,
+        at the same field width, changes no widget: the text, the style sheet, the icon, and the
+        fitted height are already in place. A width change refits the height.
         """
         main = text if rich else html.escape(text)
         second = detail if rich else html.escape(detail)
@@ -3286,16 +3301,19 @@ class XRayWindow(QMainWindow):
                 f'<span style="color:{_STATUS_TEXT.get(color, color)};"><b>{lead}{dot}</b></span>'
                 f"{joint}{rest}"
             )
-        content = main if not second else f"{main}<br>{second}"
-        self.status_field.setText(content.replace("\n", "<br>"))
+        content = (main if not second else f"{main}<br>{second}").replace("\n", "<br>")
         border = _NEUTRAL_BORDER if color is None else color
-        self._status_frame.setStyleSheet(
-            "QFrame#statusFrame { background: #fafafa; border: 1px solid #d9dce0; "
-            f"border-left: 4px solid {border}; border-radius: 3px; }}"
-        )
-        self.status_field.setStyleSheet(
-            "QLabel { background: transparent; border: none; padding: 0 2px; }"
-        )
+        shown = (content, border, self.status_field.width())
+        if shown == self._shown_status:
+            return
+        self._shown_status = shown
+        self.status_field.setText(content)
+        if border != self._status_border:
+            self._status_border = border
+            self._status_frame.setStyleSheet(
+                "QFrame#statusFrame { background: #fafafa; border: 1px solid #d9dce0; "
+                f"border-left: 4px solid {border}; border-radius: 3px; }}"
+            )
         icon = {
             ERROR_COLOR: QStyle.StandardPixmap.SP_MessageBoxCritical,
             WARNING_COLOR: QStyle.StandardPixmap.SP_MessageBoxWarning,
@@ -3481,17 +3499,24 @@ class XRayWindow(QMainWindow):
         -------
         None
             No return value.
+
+        Notes
+        -----
+        The color style sheets depend only on ``state``, so they are assigned only when the
+        state changes. A drag that keeps the state then repolishes no widget.
         """
-        background, border, color = _NOTICE_COLORS[state]
         self.freshness_label.setText(text)
         self.freshness_label.setToolTip(tooltip)
-        self.notice_frame.setStyleSheet(
-            f"QFrame#notice {{ background: {background}; border: 1px solid {border}; "
-            "border-radius: 4px; }"
-        )
-        self.freshness_label.setStyleSheet(
-            f"QLabel {{ color: {color}; padding: 4px 0px; font-weight: 600; }}"
-        )
+        if state != self._notice_state:
+            self._notice_state = state
+            background, border, color = _NOTICE_COLORS[state]
+            self.notice_frame.setStyleSheet(
+                f"QFrame#notice {{ background: {background}; border: 1px solid {border}; "
+                "border-radius: 4px; }"
+            )
+            self.freshness_label.setStyleSheet(
+                f"QLabel {{ color: {color}; padding: 4px 0px; font-weight: 600; }}"
+            )
         self.buttons["revert"].setVisible(revert)
         self._reserve_text_heights()
 
