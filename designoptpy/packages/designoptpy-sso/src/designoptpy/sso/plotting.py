@@ -2600,6 +2600,9 @@ def plot_component_evolution(
     initial_options: Mapping[str, Any] | None = None,
     grown_options: Mapping[str, Any] | None = None,
     trimmed_options: Mapping[str, Any] | None = None,
+    step_size: float | None = None,
+    maximum_grid_points: int | None = 2_000_000,
+    membership_batch_size: int | None = 10_000,
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
     save_options: Mapping[str, Any] | None = None,
@@ -2650,6 +2653,21 @@ def plot_component_evolution(
         Graphics properties for the grown candidate region.
     trimmed_options : Mapping[str, Any] | None
         Graphics properties for the trimmed candidate region.
+    step_size : float | None
+        Grid step of every drawn region, as a fraction of each plotted interval, in
+        ``(0, 1]``. ``None`` selects the :func:`plot_region` default: 0.001 for one or two
+        coordinates (1,002,001 grid nodes in two dimensions) and 0.01 for three coordinates
+        (1,030,301 nodes). A larger step classifies fewer nodes, about ``step_size ** -k``
+        for ``k`` coordinates, so the plot is faster. The tradeoff is resolution: features
+        narrower than the step can be missed, and a curved boundary can move by up to one
+        grid step. Affine boundaries stay exact away from vertices. Labels, result signals,
+        and random streams do not change.
+    maximum_grid_points : int | None
+        Positive cap on the queried grid nodes of one region, default 2,000,000. A larger
+        count raises ``ValueError``; increase ``step_size``. ``None`` removes the cap.
+    membership_batch_size : int | None
+        Positive maximum number of rows of one membership query, default 10,000. ``None``
+        classifies every grid node in one query. It changes only time and memory.
     save_folder : str | Path | None
         Directory in which figures are saved; ``None`` disables saving.
     close_after_saving : bool
@@ -2699,6 +2717,9 @@ def plot_component_evolution(
 
     For a geometry-only history, retain only the two candidate-region snapshots when running
     optimization, then call ``plot_component_evolution(result, plot_evaluated_points=False)``.
+    For a quick overview of many iterations, pass a coarser grid, for example
+    ``plot_component_evolution(result, step_size=0.004)``: each two-dimensional region then
+    classifies 63,001 grid nodes instead of 1,002,001.
     """
 
     if grid_style not in {"major", "minor", "both"}:
@@ -2804,6 +2825,9 @@ def plot_component_evolution(
                     plot_region(
                         axes,
                         cast(CandidateRegion, regions[component]),
+                        step_size=step_size,
+                        maximum_grid_points=maximum_grid_points,
+                        membership_batch_size=membership_batch_size,
                         **style,
                     )
                 acceptable = record.is_acceptable

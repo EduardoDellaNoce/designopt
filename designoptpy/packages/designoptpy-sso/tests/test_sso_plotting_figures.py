@@ -1835,6 +1835,38 @@ def test_evolution_consumes_independent_acceptable_mask() -> None:
     np.testing.assert_allclose(classified[0.8], to_rgba("#eca864"), atol=1e-12)
 
 
+def test_evolution_grid_controls_reach_every_drawn_region() -> None:
+    """The evolution grid step and node cap apply to each drawn region state.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    The retained component is one-dimensional. The default step 0.001 queries 1,001 nodes,
+    so a cap of ten nodes rejects it. The step 0.25 queries five nodes, which the same cap
+    admits, and the retained interval [0.2, 0.8] is still drawn.
+
+    Regression: The evolution plot ignores its grid controls and classifies the default grid.
+    """
+    with pytest.raises(ValueError, match="maximum_grid_points"):
+        plot_component_evolution(evolution_result(), maximum_grid_points=10)
+    figures = plot_component_evolution(
+        evolution_result(), step_size=0.25, maximum_grid_points=10, plot_evaluated_points=False
+    )
+    intervals = [
+        line.get_xdata() for figure in figures for axes in figure.axes for line in axes.lines
+    ]
+    assert any(
+        np.shape(values) == (2,) and np.allclose(values, [0.2, 0.8], atol=1e-12)
+        for values in intervals
+    )
+
+
 def test_evolution_missing_evidence_fails_before_figures() -> None:
     """The default policy never creates partial graphics from missing requested evidence.
 

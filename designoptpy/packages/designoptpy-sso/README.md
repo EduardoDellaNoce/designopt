@@ -1442,6 +1442,8 @@ Grid limits:
 `plot_component_evolution` needs evidence that the compact defaults do not keep.
 Set `save_candidate_regions_before_trim=True` and `save_candidate_regions_after_trim=True` before the run for geometry. Also set `save_evaluated_samples=True` and `save_is_acceptable=True` to plot sample points.
 The plot supports one to three coordinates per component. Close generated figures after use.
+Its `step_size`, `maximum_grid_points`, and `membership_batch_size` set the grid of every drawn region, with the defaults of `plot_region`.
+Up to three regions are drawn per figure, so a coarser step, such as 0.004 (63,001 two-dimensional nodes instead of 1,002,001), speeds up a long history at the cost of resolution.
 Metric plotters return figures and close only figures that they created when a step fails. No plotter calls `show`.
 The batch comparison and sensitivity views are unmanaged `Figure` objects: pyplot does not register them, so they need no closing.
 The per-run views of `plot_batch_box_metrics` and `plot_batch_component_metrics` are pyplot figures; their `close_after_saving` closes them after saving.

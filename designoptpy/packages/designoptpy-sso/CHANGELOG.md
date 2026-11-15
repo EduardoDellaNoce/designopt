@@ -239,3 +239,10 @@ The [README](README.md) states the method, the options, the result signals, and 
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+- Add `step_size`, `maximum_grid_points`, and `membership_batch_size` to `plot_component_evolution`.
+  Before, every drawn region used the fixed `plot_region` grid (1,002,001 nodes in two dimensions), and a grid key
+  reached `plot_region` only as an undocumented entry of `initial_options`, `grown_options`, or `trimmed_options`.
+  Now one documented control sets the grid of every drawn region. The defaults keep the earlier grid.
+  A grid key in a state option mapping now raises `TypeError`; pass the keyword instead.
+  Tradeoff: a coarser step is faster (two components, three iterations: 3.1 s at the default, 0.32 s at 0.004),
+  but it can miss narrow features and move a curved boundary by up to one grid step.
