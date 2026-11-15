@@ -499,6 +499,10 @@ Proposal limits:
 
 - `sample_all_feasible` requests only the remaining rows and unused proposal allowance.
 - Each `sample_individual_feasible` batch holds `number_samples` proposals, limited by the optional `maximum_refill_batch_size` and the unused allowance. This tolerates acceptance near `1/1000` with the default 1000 batches, instead of near `ln(number_samples)/1000`. The tradeoff is more membership tests per filled sample at high acceptance.
+- `adaptive_batch_size=True` (default `False`) in `sample_individual_feasible` and `sample_all_feasible` uses one rule for later batches: the proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch, which holds `number_samples` proposals.
+  The individual sampler then tests fewer unused proposals at high acceptance; in an example at 90 percent acceptance, 1134 instead of 2000.
+  The joint sampler, whose default batches hold only the designs still needed, then needs fewer batches at low acceptance; in an example at 0.8 percent joint acceptance, 115 instead of 694.
+  Seeded draws, `attempted_count`, `batches`, and the point of a sampling limit change, so the option is off by default.
 - Accepted rows and padding are a prefix of the proposal stream: rows after the last needed accepted row are tested and not used. The padding count does not depend on the batch size.
 - For both samplers, `controls.maximum_evaluations` limits all generated proposals in the operation.
   `controls` is a `SamplingControls` record. See [Custom callbacks](#custom-callbacks).

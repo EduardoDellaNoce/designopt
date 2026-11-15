@@ -409,6 +409,39 @@ def _sample_from_method(
     return points
 
 
+def _adaptive_batch_rows(need: int, full: int, tested: int, accepted: int) -> int:
+    """Return the need-sized rows of a later rejection batch for ``adaptive_batch_size``.
+
+    Parameters
+    ----------
+    need : int
+        Positive number of accepted rows still missing.
+    full : int
+        Positive size of the first batch, the largest batch of the rule.
+    tested : int
+        Proposals that this sampler tested so far for the same request.
+    accepted : int
+        Proposals among ``tested`` that were accepted.
+
+    Returns
+    -------
+    int
+        ``ceil(need * tested / accepted)``, the proposals that fill the need at the observed
+        acceptance fraction, clipped to ``[1, full]``. ``full`` when no proposal was accepted
+        yet, so a sampler without acceptance evidence keeps its first batch size.
+
+    Notes
+    -----
+    The expected acceptance of a batch of this size equals the need. A batch therefore fills
+    the need in about half of the cases, and the rows after the last needed accepted row stay
+    few. A low acceptance fraction gives the full batch, so the rule never makes a batch larger
+    than the first one. The integer form avoids rounding of the fraction.
+    """
+    if accepted == 0:
+        return full
+    return max(1, min(full, -(-need * tested // accepted)))
+
+
 def sample_all_feasible(
     regions: Sequence[CandidateRegion],
     layout: ComponentLayout,
@@ -421,6 +454,7 @@ def sample_all_feasible(
     sampler: SamplingMethod | None = None,
     sampling_method_options: Mapping[str, object] | None = None,
     cancellation: Callable[[], bool] | None = None,
+    adaptive_batch_size: bool = False,
 ) -> SamplingResult:
     """Rejection-sample complete designs feasible in every component region.
 
@@ -453,6 +487,13 @@ def sample_all_feasible(
         Hard proposal-batch limit.
     sample_design_space : bool, default=False
         Sample full region bounds instead of tighter sampling boxes.
+    adaptive_batch_size : bool, default=False
+        If false, every batch holds the designs still needed. If true, a later batch holds
+        the designs expected to fill the need at the joint acceptance fraction observed so
+        far, at most ``number_samples`` (see :func:`_adaptive_batch_rows`). At low joint
+        acceptance this needs fewer batches. Tradeoff: more designs are drawn after the
+        last needed one, so the generator ends in another state and later seeded draws,
+        ``attempted_count``, ``batches``, and the point of a sampling limit change.
     sampler : callable, optional
         Proposal sampler returning ``(batch_size, layout.dimension)``.
     sampling_method_options : mapping, optional
@@ -484,6 +525,7 @@ def sample_all_feasible(
     if not layout.require_complete:
         raise ValueError("all-feasible sampling requires a complete component partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    adaptive_batch_size = _strict_logical(adaptive_batch_size, "adaptive_batch_size")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
     number_samples, maximum_batches, _ = _validate_sampling_limits(number_samples, maximum_batches)
@@ -516,6 +558,10 @@ def sample_all_feasible(
     limit = "maximum_batches"
     while need > 0 and batches < maximum_batches:
         batch_size = need
+        if adaptive_batch_size and batches:
+            batch_size = _adaptive_batch_rows(
+                need, number_samples, attempted // tests_per_proposal, number_samples - need
+            )
         if maximum_evaluations is not None:
             batch_size = min(batch_size, (maximum_evaluations - attempted) // tests_per_proposal)
         if batch_size <= 0:
@@ -574,6 +620,7 @@ def sample_individual_feasible(
     sampling_method_options: Mapping[str, object] | None = None,
     cancellation: Callable[[], bool] | None = None,
     require_complete_component_partition: bool = True,
+    adaptive_batch_size: bool = False,
 ) -> SamplingResult:
     """Sample each component independently, then assemble complete design rows.
 
@@ -621,6 +668,15 @@ def sample_individual_feasible(
         Optional positive cap on the proposals of one batch. A smaller cap saves membership
         tests at high acceptance and needs more batches at low acceptance. ``None`` sets no
         cap, so one batch holds ``number_samples`` proposals.
+    adaptive_batch_size : bool, default=False
+        If false, every batch holds the full batch size. If true, the first batch of a
+        component keeps that size, and a later batch holds the proposals expected to fill
+        the remaining need at the acceptance fraction observed in that component, at most the
+        full size (see :func:`_adaptive_batch_rows`). At high acceptance this tests fewer
+        proposals that are not used. Tradeoff: fewer proposals are drawn, so the generator
+        ends in another state and later seeded draws, ``attempted_count``, ``batches``, and the
+        work charged to the caps change. More batches can be needed, so ``maximum_batches``
+        can stop a request that the default fills.
     sample_design_space : bool
         Sample each outer design box instead of its current proposal box. Region membership still
         determines accepted rows.
@@ -668,6 +724,7 @@ def sample_individual_feasible(
     if require_complete_component_partition and not complete:
         raise ValueError("components must form a complete zero-based partition")
     sample_design_space = _strict_logical(sample_design_space, "sample_design_space")
+    adaptive_batch_size = _strict_logical(adaptive_batch_size, "adaptive_batch_size")
     maximum_evaluations = _require_sampling_controls(controls).maximum_evaluations
     maximum_padding = controls.maximum_padding
     number_samples, maximum_batches, maximum_evaluations_per_component = _validate_sampling_limits(
@@ -708,6 +765,10 @@ def sample_individual_feasible(
         limit = "maximum_batches"
         while need and batches < maximum_batches:
             batch_size = requested_batch_size
+            if adaptive_batch_size and batches:
+                batch_size = _adaptive_batch_rows(
+                    need, requested_batch_size, attempted, number_samples - need
+                )
             if maximum_evaluations is not None:
                 batch_size = min(batch_size, maximum_evaluations - attempted_total - attempted)
                 if batch_size <= 0:

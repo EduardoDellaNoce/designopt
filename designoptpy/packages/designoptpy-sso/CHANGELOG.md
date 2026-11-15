@@ -256,3 +256,12 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   0.8 ms (box) and from 32 ms to 5 ms (hull). Tradeoff (solution quality): a later mixed-label update can no longer
   keep an earlier interior row, so a box can shrink and hull facets can move, and the relaxed sampling box of a
   positive `sampling_box_slack` and `plot_envelope` see fewer outside rows. The default keeps every row.
+- Add `adaptive_batch_size: bool = False` to `sample_individual_feasible` and `sample_all_feasible`. Before, every
+  batch of the individual sampler held the full request, and every batch of the joint sampler held only the designs
+  still needed. With the option, both samplers keep their first batch and size each later batch by one rule: the
+  proposals expected to fill the remaining need at the acceptance fraction observed so far, at most the first batch.
+  In examples, the individual sampler at 90 percent acceptance tested 1134 instead of 2000 proposals, and the joint
+  sampler at 0.8 percent joint acceptance needed 115 instead of 694 batches. Tradeoff: seeded draws,
+  `attempted_count`, `batches`, and the point of a sampling limit change; the individual sampler can need more
+  batches. The default keeps the present batches. The `random_sample` function of `designoptpy.core` has no such
+  option yet.
