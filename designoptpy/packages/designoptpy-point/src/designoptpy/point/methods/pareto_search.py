@@ -614,7 +614,8 @@ def nondominated_mask(objectives: ArrayLike, *, tolerance: float = 0.0) -> np.nd
     if tolerance < 0.0 or not np.isfinite(tolerance):
         raise ValueError("tolerance must be finite and nonnegative.")
     # A row never dominates itself, so every row can compete with every row, itself included.
-    return _dominator_counts(values, values, tolerance) == 0
+    mask: np.ndarray = _dominator_counts(values, values, tolerance) == 0
+    return mask
 
 
 _DOMINANCE_BLOCK_PAIRS = 2**20
@@ -1262,9 +1263,7 @@ def _update_archive(
     objectives = objectives[unique_indices]
     # Old archive pairs stay nondominated, so only the pairs with a new row are tested.
     keep = np.empty(objectives.shape[0], dtype=bool)
-    keep[~is_new] = (
-        _dominator_counts(objectives[is_new], objectives[~is_new], front_tolerance) == 0
-    )
+    keep[~is_new] = _dominator_counts(objectives[is_new], objectives[~is_new], front_tolerance) == 0
     keep[is_new] = _dominator_counts(objectives, objectives[is_new], front_tolerance) == 0
     selected = np.flatnonzero(keep)
     if archive_size_limit is not None and selected.size > archive_size_limit:
