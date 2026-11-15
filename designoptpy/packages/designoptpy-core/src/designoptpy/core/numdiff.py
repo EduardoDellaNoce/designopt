@@ -46,6 +46,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.lib.stride_tricks import sliding_window_view
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.arrays import (
@@ -232,9 +233,10 @@ def signal_derivative(
     ``step**2`` is never formed, so it cannot underflow or overflow by itself.
 
     All interior samples use the same centered stencil. Their weighted sums are computed
-    together, as one array statement per stencil offset, in the offset order of the sum of one
-    sample. Only the ``n_point - 1`` samples near the two ends need their own shifted
-    stencils, one sample at a time.
+    together, as one stacked matrix product with one dot product per sample. Each dot product
+    is the one that a single sample uses, so the floating-point summation order and every
+    value stay those of the sample-by-sample computation. Only the ``n_point - 1`` samples
+    near the two ends need their own shifted stencils, one sample at a time.
     """
 
     signal = as_vector(signal_values, name="signal_values")
@@ -292,12 +294,15 @@ def signal_derivative(
     # subtracts the value at its own sample, the stencil offset zero.
     centered = stencil_weights(np.arange(-half, half + 1))
     n_interior = signal.size - n_point + 1
-    reference = signal[half : half + n_interior]
-    interior = np.zeros(n_interior, dtype=np.float64)
     # Out-of-range sums give infinity or NaN; the check below raises ValueError for them.
     with np.errstate(over="ignore", invalid="ignore"):
-        for offset, weight in enumerate(centered):
-            interior += weight * (signal[offset : offset + n_interior] - reference)
+        # One row per interior sample: its n_point stencil values minus its own value.
+        windows = sliding_window_view(signal, n_point)
+        differences = windows - signal[half : half + n_interior, None]
+        # The stacked product forms one weights-times-column dot product per row. It is the
+        # same product, with the same summation order, as the per-sample
+        # `coefficients @ column` of _weighted_derivative.
+        interior = np.matmul(centered, differences[:, :, None])[:, 0]
         for step_value in steps:
             interior = interior / step_value
     result[half : half + n_interior] = interior

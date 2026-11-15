@@ -1171,3 +1171,96 @@ def test_uniform_translated_signal_retains_the_affine_derivative(origin: float) 
     coordinates = origin + np.arange(5, dtype=np.float64)
     result = signal_derivative([2, 5, 8, 11, 14], coordinates, n_point=3)
     assert_allclose(result, [3, 3, 3, 3, 3], rtol=1e-12, atol=1e-12)
+
+
+def _signal_derivative_one_sample_at_a_time(
+    signal: np.ndarray, step: float, n_point: int
+) -> np.ndarray:
+    """Return the first signal derivative from one weighted dot product per sample.
+
+    Parameters
+    ----------
+    signal : numpy.ndarray
+        Finite one-dimensional samples, at least ``n_point`` of them.
+    step : float
+        Positive uniform sample spacing.
+    n_point : int
+        Odd stencil size of at least three.
+
+    Returns
+    -------
+    numpy.ndarray
+        One derivative per sample. Each sample subtracts its own value from its stencil values,
+        forms the dot product with the stencil weights, and divides by ``step``. Entries that
+        leave the float64 range are infinite or NaN.
+    """
+    half = n_point // 2
+    result = np.empty_like(signal)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for index in range(signal.size):
+            start = min(max(index - half, 0), signal.size - n_point)
+            weights = finite_difference_coefficients(np.arange(n_point) + start - index, 1)
+            result[index] = weights @ (signal[start : start + n_point] - signal[index]) / step
+    return result
+
+
+def _large_stencil_signal_near_float64_max() -> tuple[np.ndarray, float]:
+    """Return a signal and subnormal step whose 17-point derivative nearly reaches float64 max.
+
+    No input arguments.
+
+    Returns
+    -------
+    tuple of numpy.ndarray and float
+        49 samples that are zero except for 15 normal draws, and the subnormal step
+        ``0x0.99ac7110730abp-1022``. The derivative at sample 22 is about ``-1.797e308``.
+    """
+    signal = np.zeros(49)
+    signal[17:32] = np.random.default_rng(0).normal(size=(6, 15))[-1]
+    return signal, float.fromhex("0x0.99ac7110730abp-1022")
+
+
+@pytest.mark.filterwarnings("ignore:finite-difference Vandermonde:RuntimeWarning")
+@pytest.mark.parametrize(
+    ("signal", "step"),
+    [
+        (np.random.default_rng(0).normal(size=31), 1.0),
+        _large_stencil_signal_near_float64_max(),
+    ],
+    ids=["random", "near_float64_max"],
+)
+def test_large_stencil_signal_derivative_keeps_each_sample_weighted_sum(
+    signal: np.ndarray, step: float
+) -> None:
+    """Check that a 17-point signal derivative equals one weighted dot product per sample.
+
+    Parameters
+    ----------
+    signal : numpy.ndarray
+        Finite signal with 31 or 49 samples.
+    step : float
+        Positive uniform spacing; the second case uses a subnormal step.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The interior samples are computed together, but each value must stay the dot product of
+    one sample. The second case has a derivative within rounding of the float64 maximum, so
+    the summation order decides between a finite result and ``ValueError``. The function
+    raises only when one of the per-sample values leaves the float64 range.
+
+    Regression: Before, an offset-by-offset interior sum of a 17-point stencil changed the
+    last digits, and the second case raised ``ValueError`` at sample 22 instead of returning
+    finite values.
+    """
+    expected = _signal_derivative_one_sample_at_a_time(signal, step, 17)
+    nonfinite = np.flatnonzero(~np.isfinite(expected))
+    if nonfinite.size:
+        with pytest.raises(ValueError, match=f"sample {int(nonfinite[0])} is not finite"):
+            signal_derivative(signal, step, n_point=17)
+    else:
+        assert_array_equal(signal_derivative(signal, step, n_point=17), expected)
