@@ -214,7 +214,7 @@ class ParetoSearchOptions(ImmutableArrayRecord):
     hypervolume_target : float | None
         Positive finite hypervolume, in the product of the objective units. After an archive
         update, including the initial archive, an archive hypervolume of at least this value stops
-        the run with OBJECTIVE_THRESHOLD. The final archive check recomputes the hypervolume, and
+        the run with OBJECTIVE_THRESHOLD. The final hypervolume belongs to the checked archive, and
         success requires that it still reaches the target. Give it together with
         ``hypervolume_reference_point``. Default None (no target).
     hypervolume_options : HypervolumeOptions
@@ -507,7 +507,9 @@ def pareto_search(
         """
         return target is not None and hypervolume is not None and hypervolume >= target
 
-    if reaches_target(archive_hypervolume(archive_objectives)):
+    # The hypervolume is a function of the archive rows, so an unchanged archive reuses it.
+    last_hypervolume = archive_hypervolume(archive_objectives)
+    if reaches_target(last_hypervolume):
         status = OptimizationStatus.OBJECTIVE_THRESHOLD
         message = "The initial archive reached the hypervolume target."
 
@@ -603,7 +605,12 @@ def pareto_search(
                 current_nondominated[feasible_indices] = nondominated_mask(
                     objectives[feasible], tolerance=options.front_tolerance
                 )
-            hypervolume = archive_hypervolume(archive_objectives)
+            hypervolume = (
+                last_hypervolume
+                if np.array_equal(previous_front, archive_objectives)
+                else archive_hypervolume(archive_objectives)
+            )
+            last_hypervolume = hypervolume
             history.append(
                 ParetoIteration(
                     iteration=iteration,
@@ -656,13 +663,15 @@ def pareto_search(
             if problem.constraints is not None:
                 constraint_count += archive_designs.shape[0]
             qualified = problem.domain_contains(archive_designs) & archive_constraints.feasible()
-            archive_designs = archive_designs[qualified]
-            archive_objectives = archive_objectives[qualified]
+            if not np.all(qualified):
+                archive_designs = archive_designs[qualified]
+                archive_objectives = archive_objectives[qualified]
+                last_hypervolume = archive_hypervolume(archive_objectives)
 
     # The archive stall and a hypervolume target that the checked archive still reaches are a
     # success. A budget or callback stop is never a success. A nonempty archive after such a stop
     # remains usable evidence through the feasible property, not through success.
-    final_hypervolume = archive_hypervolume(archive_objectives) if qualification_available else None
+    final_hypervolume = last_hypervolume if qualification_available else None
     if status in (OptimizationStatus.OBJECTIVE_THRESHOLD, OptimizationStatus.CONVERGED):
         if archive_designs.shape[0] == 0:
             status = OptimizationStatus.INFEASIBLE
@@ -1594,6 +1603,9 @@ def _front_change(previous: FloatArray, current: FloatArray) -> float:
     """
     if previous.shape != current.shape or previous.size == 0:
         return np.inf
+    # Equal rows in equal order are at distance zero; the trees would give the same zero.
+    if np.array_equal(previous, current):
+        return 0.0
     forward = np.max(cKDTree(current).query(previous)[0])
     reverse = np.max(cKDTree(previous).query(current)[0])
     return float(max(forward, reverse))
