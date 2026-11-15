@@ -22,10 +22,12 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.point import LocalOptions
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
+from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
 from designoptpy.point.problem import NonlinearConstraints, OptimizationProblem
 from designoptpy.point.results import GradientOptimizationResult, OptimizationStatus
@@ -1139,3 +1141,98 @@ def test_lbfgs_retention_switches_keep_the_run_and_drop_the_record_arrays() -> N
         assert lean_record.gradient.size == lean_record.search_direction.size == 0
         assert lean_record.line_search is None
         assert lean_record.evaluation is None
+
+
+@pytest.mark.parametrize("method", ["modified_newton", "trust_region"])
+def test_hessian_from_gradient_differences_costs_no_objective_rows(method: str) -> None:
+    """A Hessian from differences of a supplied gradient uses gradient calls only.
+
+    Parameters
+    ----------
+    method : str
+        Newton-type solver of the case: ``"modified_newton"`` or ``"trust_region"``.
+
+    Returns
+    -------
+    None
+        No return value. Assertions raise if the documented behavior changes.
+
+    Notes
+    -----
+    The quadratic x0**2 + 3 x0 x1 + 4 x1**2 has the Hessian [[2, 3], [3, 8]]. Differences of its
+    exact gradient (2 x0 + 3 x1, 3 x0 + 8 x1) recover that matrix to rounding, with two gradient
+    calls per variable. The run then makes the objective rows of a run with the exact Hessian
+    callback: the start and the trial designs, no Hessian stencil. The option without a gradient callback is an input error.
+
+    Regression: Prevent the gradient-difference Hessian from using objective rows, from losing
+    symmetry, or from accepting a run without a gradient callback.
+    """
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: x[:, 0] ** 2 + 3.0 * x[:, 0] * x[:, 1] + 4.0 * x[:, 1] ** 2,
+        initial_design=[1.0, -2.0],
+        lower=[-5.0, -5.0],
+        upper=[5.0, 5.0],
+    )
+    calls = 0
+
+    def gradient(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Count one call and return the exact gradient of the quadratic.
+
+        Parameters
+        ----------
+        _scalar : Callable[[FloatArray], float]
+            Solver scalar; unused, because the gradient is analytic.
+        x : FloatArray
+            Design, shape (2,).
+
+        Returns
+        -------
+        FloatArray
+            ``(2 x0 + 3 x1, 3 x0 + 8 x1)``.
+        """
+        nonlocal calls
+        calls += 1
+        return np.array([2.0 * x[0] + 3.0 * x[1], 3.0 * x[0] + 8.0 * x[1]])
+
+    def exact_hessian(_scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Return the exact Hessian of the quadratic.
+
+        Parameters
+        ----------
+        _scalar : Callable[[FloatArray], float]
+            Solver scalar; unused.
+        x : FloatArray
+            Design, shape (2,); unused, because the Hessian is constant.
+
+        Returns
+        -------
+        FloatArray
+            ``[[2, 3], [3, 8]]``.
+        """
+        return np.array([[2.0, 3.0], [3.0, 8.0]])
+
+    if method == "modified_newton":
+        result = modified_newton(
+            problem, options=LocalOptions(hessian_from_gradient=True), gradient_function=gradient
+        )
+        gradient_calls = calls
+        exact = modified_newton(problem, gradient_function=gradient, hessian_function=exact_hessian)
+        with pytest.raises(ValueError, match="hessian_from_gradient requires"):
+            modified_newton(problem, options=LocalOptions(hessian_from_gradient=True))
+    else:
+        result = trust_region(
+            problem,
+            options=TrustRegionOptions(hessian_from_gradient=True),
+            gradient_function=gradient,
+        )
+        gradient_calls = calls
+        exact = trust_region(problem, gradient_function=gradient, hessian_function=exact_hessian)
+        with pytest.raises(ValueError, match="hessian_from_gradient requires"):
+            trust_region(problem, options=TrustRegionOptions(hessian_from_gradient=True))
+    assert result.success
+    assert_allclose(result.point, [0.0, 0.0], atol=1e-6)
+    assert_allclose(result.history[0].hessian, [[2.0, 3.0], [3.0, 8.0]], rtol=1e-8)
+    assert result.counts.hessian is not None and result.counts.gradient is not None
+    assert result.counts.gradient == gradient_calls
+    assert gradient_calls >= result.counts.hessian * 2 * 2
+    assert result.counts.objective == exact.counts.objective

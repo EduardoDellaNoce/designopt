@@ -309,6 +309,14 @@ class LocalOptions(ImmutableArrayRecord):
         rounding error ``O(eps / h**2)``, which ``h`` near ``eps**(1/4)`` balances against its
         truncation error. When ``gradient_step`` and ``hessian_step`` are equal, modified Newton
         takes the gradient from the Hessian probes and saves the gradient probes.
+    hessian_from_gradient : bool
+        False (default) estimates a missing modified-Newton Hessian from objective values with
+        the second-order stencil, about ``2 n**2`` objective rows. True differences the supplied
+        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
+        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
+        includes these gradient calls. It requires ``gradient_function`` and no
+        ``hessian_function``; otherwise the solver raises ValueError. Tradeoff: the Hessian then
+        has other truncation and rounding errors, so iterates, counts, and statuses can change.
     two_probe_mixed_derivatives : bool
         False (default) estimates each mixed entry of the modified-Newton Hessian with four corner
         probes per pair of central coordinates. True uses the two-probe mixed formula of
@@ -386,6 +394,7 @@ class LocalOptions(ImmutableArrayRecord):
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     two_probe_mixed_derivatives: bool = False
+    hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
@@ -445,6 +454,7 @@ class LocalOptions(ImmutableArrayRecord):
             "batch_derivative_probes",
             "two_probe_mixed_derivatives",
             "adaptive_initial_step",
+            "hessian_from_gradient",
         ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")

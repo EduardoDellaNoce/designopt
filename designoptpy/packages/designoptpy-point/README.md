@@ -1188,6 +1188,9 @@ Method options set other steps:
 - `LocalOptions` exposes `gradient_step`, `hessian_step`, and `typical_x` for the four line-search methods.
   `TrustRegionOptions` (`gradient_step`, `hessian_step`, `typical_x`) and `LimitedMemoryBFGSOptions` (`gradient_step`, `typical_x`) use the same names and defaults.
 - The trust-region Hessian stencil reuses the current objective value, as the gradient stencil does.
+- `hessian_from_gradient=True` (default False) in `LocalOptions` (modified Newton) and `TrustRegionOptions` differences a supplied `gradient_function` instead:
+  two gradient calls per free variable and no objective row, symmetrized, with `counts.gradient` including these calls.
+  It requires `gradient_function` and no `hessian_function`. The Hessian then has other truncation and rounding errors, so iterates and statuses can change.
 - The augmented Lagrangian `gradient_step` defaults to 1e-6.
 - Quasi-Newton exposes the inverse BFGS `curvature_tolerance`, default 1e-12, through `LocalOptions`. It rejects an update with too little curvature.
   `LocalOptions.inverse_update_form="rank-two"` (default `"product"`) evaluates the same update with one matrix-vector product instead of two dense matrix products, `O(n**2)` instead of `O(n**3)` work.

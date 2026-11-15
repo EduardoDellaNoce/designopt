@@ -42,6 +42,7 @@ from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
 from designoptpy.point.differentiation import (
     FirstDerivativeStencil,
     finite_difference_gradient,
+    finite_difference_jacobian,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.line_search import GoldenSectionOptions
@@ -604,6 +605,81 @@ def _first_trial_options(
     if not np.isfinite(estimate) or estimate <= 0.0:
         return options
     return replace(options, initial_step=float(estimate))
+
+
+def _gradient_difference_hessian(
+    objective: Callable[[FloatArray], float],
+    point: FloatArray,
+    gradient: FloatArray,
+    gradient_function: GradientFunction,
+    relative_step: float | FloatArray,
+    typical_x: float | FloatArray,
+    bounds: Bounds,
+) -> tuple[FloatArray, int]:
+    """Approximate the Hessian by bound-aware differences of a supplied gradient.
+
+    Column j is the three-point difference of the gradient along coordinate j, for example
+    ``(g(x + h e_j) - g(x - h e_j)) / (2 h)`` inside the box. The Jacobian of an exact gradient is
+    the Hessian, so this costs two gradient calls per free coordinate and no objective row. The
+    differences of rows and columns carry other truncation and rounding errors, so the matrix is
+    not exactly symmetric; the function returns its symmetric part ``0.5 * J + 0.5 * J.T``.
+    Halving before the addition keeps every finite entry finite.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float]
+        Solver scalar that ``gradient_function`` differentiates.
+    point : FloatArray
+        Design inside ``bounds``, shape (n_variables,).
+    gradient : FloatArray
+        Gradient at ``point``, the base value of the stencil.
+    gradient_function : GradientFunction
+        Analytic ``(scalar, point) -> gradient`` callback.
+    relative_step, typical_x : float | FloatArray
+        Step controls of the differences, one scalar or one value per variable.
+    bounds : Bounds
+        Design box; every probe stays inside it.
+
+    Returns
+    -------
+    hessian : FloatArray
+        Symmetric matrix, shape (n_variables, n_variables).
+    gradient_calls : int
+        Number of gradient callback calls of the stencil.
+
+    Raises
+    ------
+    ValueError
+        A gradient is not one finite value per variable, or a difference is not finite.
+    """
+    calls = 0
+
+    def probe_gradient(design: FloatArray) -> FloatArray:
+        """Count one gradient call and return the validated gradient at ``design``.
+
+        Parameters
+        ----------
+        design : FloatArray
+            Probe design, shape (n_variables,).
+
+        Returns
+        -------
+        FloatArray
+            Gradient at ``design``, shape (n_variables,).
+        """
+        nonlocal calls
+        calls += 1
+        return _gradient(objective, design, relative_step, gradient_function, bounds)
+
+    jacobian = finite_difference_jacobian(
+        probe_gradient,
+        point,
+        relative_step=relative_step,
+        typical_x=typical_x,
+        bounds=bounds,
+        value_at_point=gradient,
+    )
+    return 0.5 * jacobian + 0.5 * jacobian.T, calls
 
 
 def _evaluate_design(

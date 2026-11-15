@@ -90,6 +90,7 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _gradient,
+    _gradient_difference_hessian,
     _has_converged,
     _normalize_if_requested,
     _project_direction,
@@ -300,10 +301,17 @@ def modified_newton(
     ValueError
         The Hessian callback returns a matrix with another shape, a value that is not finite, or
         an asymmetry above ``1e-8 * max|H|``, or no finite identity shift makes the
-        free-coordinate block positive definite.
+        free-coordinate block positive definite, or ``options.hessian_from_gradient`` is set
+        without ``gradient_function`` or together with ``hessian_function``.
     """
 
     options = LocalOptions() if options is None else options
+    if options.hessian_from_gradient and (
+        gradient_function is None or hessian_function is not None
+    ):
+        raise ValueError(
+            "hessian_from_gradient requires gradient_function and no hessian_function."
+        )
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -380,6 +388,19 @@ def modified_newton(
                 )
                 break
             iteration = completed_iterations + 1
+            if hessian is None and options.hessian_from_gradient:
+                assert gradient_function is not None
+                hessian, gradient_calls = _gradient_difference_hessian(
+                    evaluator.scalar,
+                    current,
+                    gradient,
+                    gradient_function,
+                    options.gradient_step,
+                    options.typical_x,
+                    problem.bounds,
+                )
+                gradient_evaluations += gradient_calls
+                hessian_evaluations += 1
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(

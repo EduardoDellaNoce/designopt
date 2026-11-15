@@ -168,3 +168,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   formed as `(s / t) / t` with `t = hypot(s, sqrt(damping))`, with the rank rule of `lstsq`.
   For a 400-by-60 Jacobian a trial after a rejection took 0.02 ms instead of 2.3 ms; the decomposition costs about 5 ms, two augmented solves.
   Tradeoff: the step is the same in exact arithmetic only, so a borderline acceptance or damping update can change, and results at extreme scales can differ beyond rounding.
+- New option `hessian_from_gradient` (default False) in `LocalOptions` (modified Newton) and `TrustRegionOptions`.
+  Before, a missing Hessian always came from the objective stencil, about `2 n**2` objective rows, also when the caller supplied an analytic gradient.
+  With the option, the Hessian is the symmetrized three-point difference of `gradient_function`: two gradient calls per free variable and no objective row.
+  `counts.gradient` then includes these gradient calls. The option without `gradient_function`, or with `hessian_function`, raises `ValueError`.
+  Modified Newton on 6-variable Rosenbrock with an analytic gradient fell from 1481 to 185 objective rows with the same 18 iterations and status.
+  Tradeoff: the Hessian has other truncation and rounding errors, so iterates, counts, and statuses can change.

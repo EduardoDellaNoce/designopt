@@ -72,6 +72,7 @@ from designoptpy.point.methods._gradient import (
     _budget_message,
     _evaluate_design,
     _gradient,
+    _gradient_difference_hessian,
     _projected_gradient,
     _single_initial_point,
 )
@@ -121,6 +122,14 @@ class TrustRegionOptions(ImmutableArrayRecord):
         value per design variable; default ``1e-4``. A second difference has rounding error
         ``O(eps / h**2)``, which a step near ``eps**(1/4)`` balances against its truncation
         error ``O(h**2)``.
+    hessian_from_gradient : bool
+        False (default) estimates a missing Hessian from objective values with the second-order
+        stencil, about ``2 n**2`` objective rows. True differences the supplied
+        ``gradient_function`` instead, with the step ``gradient_step``: two gradient calls per
+        free coordinate and no objective row. The result is symmetrized, and ``counts.gradient``
+        includes these gradient calls. It requires ``gradient_function`` and no
+        ``hessian_function``; otherwise the solver raises ValueError. Tradeoff: the Hessian then
+        has other truncation and rounding errors, so iterates, counts, and statuses can change.
     two_probe_mixed_derivatives : bool
         False (default) estimates each mixed entry of the trust-region Hessian with four corner
         probes per pair of central coordinates. True uses the two-probe mixed formula of
@@ -181,6 +190,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     gradient_step: float | FloatArray = DEFAULT_GRADIENT_STEP
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     two_probe_mixed_derivatives: bool = False
+    hessian_from_gradient: bool = False
     typical_x: float | FloatArray = 1.0
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
     batch_derivative_probes: bool = False
@@ -240,7 +250,11 @@ class TrustRegionOptions(ImmutableArrayRecord):
             raise ValueError("cg_tolerance must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
-        for name in ("batch_derivative_probes", "two_probe_mixed_derivatives"):
+        for name in (
+            "batch_derivative_probes",
+            "two_probe_mixed_derivatives",
+            "hessian_from_gradient",
+        ):
             if not isinstance(getattr(self, name), bool):
                 raise TypeError(f"{name} must be a boolean.")
         if self.first_derivative_stencil not in ("three-point", "two-point"):
@@ -337,8 +351,20 @@ def trust_region(
         ``hessian`` counts Hessian evaluations: the first one and one after each accepted step
         that does not stop the run. When the budget denies the initial evaluation, the result
         holds the initial design with a NaN objective and MAX_EVALUATIONS.
+
+    Raises
+    ------
+    ValueError
+        A derivative callback returns an invalid value, or ``options.hessian_from_gradient`` is
+        set without ``gradient_function`` or together with ``hessian_function``.
     """
     options = TrustRegionOptions() if options is None else options
+    if options.hessian_from_gradient and (
+        gradient_function is None or hessian_function is not None
+    ):
+        raise ValueError(
+            "hessian_from_gradient requires gradient_function and no hessian_function."
+        )
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -387,6 +413,19 @@ def trust_region(
                     )
                     break
 
+            if hessian is None and options.hessian_from_gradient:
+                assert gradient_function is not None
+                hessian, gradient_calls = _gradient_difference_hessian(
+                    evaluator.scalar,
+                    current,
+                    gradient,
+                    gradient_function,
+                    options.gradient_step,
+                    options.typical_x,
+                    problem.bounds,
+                )
+                gradient_count += gradient_calls
+                hessian_count += 1
             if hessian is None:
                 hessian = as_float_array(
                     finite_difference_hessian(
