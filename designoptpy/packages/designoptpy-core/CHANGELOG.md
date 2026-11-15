@@ -68,3 +68,11 @@ The [README](README.md) states each contract, its theory, and its limits.
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `designoptpy.core.plotting` resolves its public names on first access. Before, importing the package or any of its
+  submodules, such as `designoptpy.core.plotting.colors`, imported the Matplotlib figure, axes, animation, and
+  three-dimensional axes modules, and `colors` imported SciPy interpolation. Now each name loads only its defining submodule,
+  and `colors` loads Matplotlib for a color name and SciPy for a resampled color map. The headless X-Ray engine
+  (`import designoptpy.sso.xray`) imports no Matplotlib, and its import falls from about 1.7 s to 1.1 s on the development
+  machine (`python -X importtime`). Tradeoff: an import error of Matplotlib or SciPy now appears at the first use of a name
+  that needs it, not at import. Names and results do not change.

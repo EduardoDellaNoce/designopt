@@ -690,6 +690,11 @@ A context manager controls setup and cleanup for a Python `with` block.
 
 ### Plotting helpers
 
+Importing `designoptpy.core.plotting` loads none of its submodules.
+Each public name loads its defining submodule on first access; this is a lazy import.
+Color conversion and level-set extraction therefore do not import the Matplotlib figure, animation, and three-dimensional axes modules.
+A color name, a resampled color map, and every figure function load Matplotlib or SciPy when they first need it.
+
 `designoptpy.core.plotting.marching_tetrahedra(first, second, third, scores, level)` returns the triangles of a level set of a three-dimensional grid score, and `crosses_level(scores, level)` tests whether the grid scores reach the level.
 Marching tetrahedra splits each grid cube into six tetrahedra and interpolates linearly along the edges that cross the level.
 The triangles therefore lie exactly on the plane of an affine score.

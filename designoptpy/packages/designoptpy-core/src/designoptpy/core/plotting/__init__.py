@@ -5,42 +5,55 @@
 
 The functions apply changes to the supplied figure or axes. Local formatting preserves
 application defaults. The caller controls when its figures are closed or removed.
+
+Importing this package loads no submodule. Each public name loads its defining submodule on
+first access, for example ``from designoptpy.core.plotting import color_palette_tol``. This
+is a lazy import. A program that needs only color conversion or level-set extraction
+therefore does not import the Matplotlib figure, axes, animation, and three-dimensional
+axes modules. A missing plotting dependency raises its ImportError at the first access of a
+name that needs it.
 """
 
-from designoptpy.core.plotting.colors import (
-    SSO_COLORS,
-    color_palette_ibm,
-    color_palette_okabe_ito,
-    color_palette_tol,
-    colormap_cmocean,
-    colormap_viridis,
-    convert_base10hexcode_to_rgb,
-    convert_color_name_or_hexcode_to_rgb,
-    convert_hexcode_to_rgb,
-    is_hex_color,
-    sso_color,
-)
-from designoptpy.core.plotting.figures import (
-    activate_graphics_object,
-    format_figure_text,
-    legend_valid,
-    save_figure,
-    save_gif_video_3d_azimuth_rotation,
-    save_print_figure,
-    set_figure_size,
-    style_axes,
-)
-from designoptpy.core.plotting.geometry import (
-    plot_circle_2d,
-    plot_convex_hull_1d,
-    plot_convex_hull_2d,
-    plot_convex_hull_3d,
-    plot_ellipse_2d,
-    plot_ellipsoid_3d,
-    plot_line_with_shaded_region,
-    plot_sphere_3d,
-)
-from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from designoptpy.core.plotting.colors import (
+        SSO_COLORS,
+        color_palette_ibm,
+        color_palette_okabe_ito,
+        color_palette_tol,
+        colormap_cmocean,
+        colormap_viridis,
+        convert_base10hexcode_to_rgb,
+        convert_color_name_or_hexcode_to_rgb,
+        convert_hexcode_to_rgb,
+        is_hex_color,
+        sso_color,
+    )
+    from designoptpy.core.plotting.figures import (
+        activate_graphics_object,
+        format_figure_text,
+        legend_valid,
+        save_figure,
+        save_gif_video_3d_azimuth_rotation,
+        save_print_figure,
+        set_figure_size,
+        style_axes,
+    )
+    from designoptpy.core.plotting.geometry import (
+        plot_circle_2d,
+        plot_convex_hull_1d,
+        plot_convex_hull_2d,
+        plot_convex_hull_3d,
+        plot_ellipse_2d,
+        plot_ellipsoid_3d,
+        plot_line_with_shaded_region,
+        plot_sphere_3d,
+    )
+    from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
 
 __all__: list[str] = [
     "SSO_COLORS",
@@ -73,3 +86,87 @@ __all__: list[str] = [
     "sso_color",
     "style_axes",
 ]
+
+# Submodule that defines each public name.
+_SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
+    "colors": (
+        "SSO_COLORS",
+        "color_palette_ibm",
+        "color_palette_okabe_ito",
+        "color_palette_tol",
+        "colormap_cmocean",
+        "colormap_viridis",
+        "convert_base10hexcode_to_rgb",
+        "convert_color_name_or_hexcode_to_rgb",
+        "convert_hexcode_to_rgb",
+        "is_hex_color",
+        "sso_color",
+    ),
+    "figures": (
+        "activate_graphics_object",
+        "format_figure_text",
+        "legend_valid",
+        "save_figure",
+        "save_gif_video_3d_azimuth_rotation",
+        "save_print_figure",
+        "set_figure_size",
+        "style_axes",
+    ),
+    "geometry": (
+        "plot_circle_2d",
+        "plot_convex_hull_1d",
+        "plot_convex_hull_2d",
+        "plot_convex_hull_3d",
+        "plot_ellipse_2d",
+        "plot_ellipsoid_3d",
+        "plot_line_with_shaded_region",
+        "plot_sphere_3d",
+    ),
+    "level_sets": ("crosses_level", "marching_tetrahedra"),
+}
+_EXPORT_SUBMODULE: dict[str, str] = {
+    name: submodule for submodule, names in _SUBMODULE_EXPORTS.items() for name in names
+}
+
+# Type checkers read the static imports above, so they do not see this function. A module
+# ``__getattr__`` would otherwise make every misspelled name a valid attribute for them.
+if not TYPE_CHECKING:
+
+    def __getattr__(name: str) -> object:
+        """Load the submodule that defines a public name and return that name.
+
+        Parameters
+        ----------
+        name : str
+            Attribute name that the package namespace does not hold yet.
+
+        Returns
+        -------
+        object
+            The public function or constant. The package stores it, so later accesses do
+            not call this function again.
+
+        Raises
+        ------
+        AttributeError
+            If ``name`` is not a public name of this package.
+        """
+        submodule = _EXPORT_SUBMODULE.get(name)
+        if submodule is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        value = getattr(importlib.import_module(f"{__name__}.{submodule}"), name)
+        globals()[name] = value
+        return value
+
+
+def __dir__() -> list[str]:
+    """List the package attributes, including the public names not loaded yet.
+
+    No input arguments.
+
+    Returns
+    -------
+    list of str
+        Sorted names of the loaded attributes and of every name in ``__all__``.
+    """
+    return sorted({*globals(), *__all__})
