@@ -112,3 +112,7 @@ Each component distribution and the X-Ray application has its own changelog:
   Runtime distributions exclude the quadrotor catalogue snapshots in `examples/`.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) describes the checks and the release procedure.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

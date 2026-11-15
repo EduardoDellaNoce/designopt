@@ -87,3 +87,7 @@ The `designoptpy.sso.xray` engine of `designoptpy-sso` performs the calculations
   The `--evaluator` target runs with the permissions of the current process. Use trusted workbooks and evaluator modules.
 
 The [README](README.md) states the controller behavior, the exports, and the input limits.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

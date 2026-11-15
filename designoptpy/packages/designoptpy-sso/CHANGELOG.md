@@ -235,3 +235,7 @@ The [README](README.md) states the method, the options, the result signals, and 
   `optimization_options`. Before, some of these raised `TypeError`. The supplied `sample_data`, the evaluator of the
   domain (from `evaluator` or from `domain_configuration`), and an inherited `sampling_method` keep `TypeError`: the
   reader checks them first.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

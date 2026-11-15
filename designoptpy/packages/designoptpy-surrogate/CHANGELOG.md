@@ -62,3 +62,7 @@ A surrogate predicts expensive response measures from evaluated designs. Import 
   An unavailable uncertainty threshold does not imply trust in a prediction.
 
 The [README](README.md) states the models, the active-learning rules, the budgets, and the supported numeric domain.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

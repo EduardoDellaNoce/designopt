@@ -64,3 +64,7 @@ This distribution is the shared foundation of the DesignOptPy family. Import it 
   `derivative_with_low_pass_filter` names its initial interpolation degree `startup_polynomial_degree`.
 
 The [README](README.md) states each contract, its theory, and its limits.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

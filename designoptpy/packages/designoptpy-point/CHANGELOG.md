@@ -111,3 +111,7 @@ This distribution provides point optimization: the search for one best design. I
 - Limits: only the LP and QP solvers certify infeasibility.
 
 The [README](README.md) states the problem, the solver choices, the result signals, and the solver option defaults.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.

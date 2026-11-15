@@ -37,3 +37,7 @@ This distribution provides truss analysis, plotting, and parametric design model
   A response that is not finite raises `ValueError`. The dense rigidity check of a block with `m` bars and `n` free coordinates costs `O(m n**2)` operations.
 
 The [README](README.md) states the mechanical model, the result signals, and the supported numeric domain.
+
+### Performance work from the audit of 2026-11-11
+
+These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
