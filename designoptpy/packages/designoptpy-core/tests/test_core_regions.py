@@ -587,6 +587,130 @@ def test_region_line_search_brackets_the_analytic_boundary(
     assert outside[0] - inside[0] <= width
 
 
+@pytest.mark.parametrize("first_search", ["bracketing", "linear"])
+def test_region_line_search_batched_ladder_gives_the_sequential_brackets(
+    first_search: str,
+) -> None:
+    """The one-call probe ladder returns the brackets of the sequential first search.
+
+    Parameters
+    ----------
+    first_search : str
+        Case value: ``'bracketing'``, ``'linear'``.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    The rays cross the unit disk boundary early, late, or never, and one ray has a zero
+    direction. The last case has the box ``[0, M]`` for the largest float ``M``, the origin
+    ``M / 2``, and the direction 3: the sequential search crosses at its first probe, while
+    the later probes of the full ladder overflow. The ladder then falls back to the
+    sequential search.
+
+    Regression: The batched first search changed a bracket, or raised for a ladder probe
+    that the sequential search never evaluates.
+    """
+    space = Box([-2.0, -2.0], [2.0, 2.0])
+    origins = np.array([[0.0, 0.0], [0.9, 0.0], [0.0, 0.0], [-1.5, -1.5], [0.2, 0.1]])
+    directions = np.array([[1.0, 0.0], [1.0, 0.2], [0.3, -0.7], [-1.0, 0.0], [0.0, 0.0]])
+
+    def criterion(points: np.ndarray) -> np.ndarray:
+        """Return True inside the closed unit disk.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Ray points, one per row.
+
+        Returns
+        -------
+        numpy.ndarray
+            One Boolean per row.
+        """
+        return np.sum(points**2, axis=1) <= 1.0
+
+    sequential = region_limit_line_search(
+        criterion, origins, directions, space, first_search=first_search
+    )
+    batched = region_limit_line_search(
+        criterion, origins, directions, space, first_search=first_search, batch_first_search=True
+    )
+    assert_array_equal(batched[0], sequential[0])
+    assert_array_equal(batched[1], sequential[1])
+    largest = np.finfo(float).max
+    wide = Box([0.0], [largest])
+    options = {"first_search": first_search}
+    expected = region_limit_line_search(
+        lambda points: points[:, 0] <= largest / 2, [[largest / 2]], [[3.0]], wide, **options
+    )
+    fallback = region_limit_line_search(
+        lambda points: points[:, 0] <= largest / 2,
+        [[largest / 2]],
+        [[3.0]],
+        wide,
+        batch_first_search=True,
+        **options,
+    )
+    assert_array_equal(fallback[0], expected[0])
+    assert_array_equal(fallback[1], expected[1])
+
+
+def test_region_line_search_uses_supplied_initial_states() -> None:
+    """A supplied start state replaces the criterion row of each initial point.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    One ray searched with its known start state evaluates one criterion row fewer and
+    returns the same bracket. A state must be one Boolean per ray, and it needs a criterion.
+
+    Regression: The search evaluated the initial points again although the caller supplied
+    their states, or accepted a malformed state.
+    """
+    rows: list[int] = []
+
+    def criterion(points: np.ndarray) -> np.ndarray:
+        """Record the row count and return True for x <= 0.6.
+
+        Parameters
+        ----------
+        points : numpy.ndarray
+            Ray points, one per row.
+
+        Returns
+        -------
+        numpy.ndarray
+            One Boolean per row.
+        """
+        rows.append(points.shape[0])
+        return points[:, 0] <= 0.6
+
+    space = Box([0.0], [1.0])
+    plain = region_limit_line_search(criterion, [[0.2]], [[1.0]], space)
+    plain_rows = sum(rows)
+    rows.clear()
+    known = region_limit_line_search(
+        criterion, [[0.2]], [[1.0]], space, initial_state=np.array([True])
+    )
+    assert sum(rows) == plain_rows - 1
+    assert_array_equal(known[0], plain[0])
+    assert_array_equal(known[1], plain[1])
+    with pytest.raises(ValueError, match="one entry per ray"):
+        region_limit_line_search(criterion, [[0.2]], [[1.0]], space, initial_state=[1])
+    with pytest.raises(ValueError, match="requires a region criterion"):
+        region_limit_line_search(None, [[0.2]], [[1.0]], space, initial_state=np.array([True]))
+
+
 def test_region_line_search_with_zero_direction_has_no_outside_step() -> None:
     """Check region line search with zero direction has no outside step.
 

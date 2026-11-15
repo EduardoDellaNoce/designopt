@@ -668,6 +668,8 @@ def region_limit_line_search(
     max_iterations: int = 20,
     first_search: str = "bracketing",
     tolerance: float | None = None,
+    initial_state: ArrayLike | None = None,
+    batch_first_search: bool = False,
 ) -> tuple[FloatArray, FloatArray | None]:
     """Search bounded rays for an interval with different membership states at its endpoints.
 
@@ -697,6 +699,24 @@ def region_limit_line_search(
         probes only the box boundary before refinement.
     tolerance : float, optional
         Positive absolute step-width stopping tolerance for bisection.
+    initial_state : array_like of bool, shape (n_rays,), optional
+        Known criterion states at the initial points. None (the default) evaluates the
+        criterion at the initial points. A caller that already evaluated these points
+        passes their states and saves one criterion call. The states must be the values
+        that the criterion returns for these points; a wrong state gives a wrong bracket.
+        It requires a ``region_criterion``.
+    batch_first_search : bool, default=False
+        Evaluate the complete probe ladder of the first search in one criterion call,
+        instead of one call per probe step. The ladder has the same probe steps, built by
+        the same recurrence, and the search takes the first state change of each ray, so
+        the brackets are the same. Bisection is unchanged. This needs a row-independent
+        criterion: the state of a point must not depend on the other rows of the call.
+        Tradeoff: a default search makes at most 22 calls instead of 42, but the ladder
+        also evaluates the probes after an early state change, which the sequential
+        search skips, so it evaluates more rows. If a point of the full ladder is not
+        finite, the search falls back to the sequential first search, which evaluates
+        only the probes it needs. ``first_search="none"`` has one probe, so the option
+        changes nothing there.
 
     Returns
     -------
@@ -716,9 +736,11 @@ def region_limit_line_search(
         direction is not finite. Also if an initial point lies outside the design space.
         Also if ``max_iterations`` is not positive or ``first_search`` names no strategy.
         Also if ``tolerance`` is not positive and finite, or the criterion does not return one
-        Boolean per sample. Also if a distance to a box face along a nonzero direction
-        component, a box-boundary step, or a ray point ``initial + step * direction`` is not
-        finite. Rescale the coordinates or the direction in that case.
+        Boolean per sample. Also if ``initial_state`` is not one Boolean per ray, or it is
+        given without a ``region_criterion``. Also if a distance to a box face along a
+        nonzero direction component, a box-boundary step, or a ray point
+        ``initial + step * direction`` is not finite. Rescale the coordinates or the
+        direction in that case.
 
     Notes
     -----
@@ -757,6 +779,13 @@ def region_limit_line_search(
         raise ValueError("first_search must be 'bracketing', 'linear', or 'none'")
     if tolerance is not None and (not np.isfinite(tolerance) or tolerance <= 0.0):
         raise ValueError("tolerance must be positive and finite")
+    known_state = None
+    if initial_state is not None:
+        if region_criterion is None:
+            raise ValueError("initial_state requires a region criterion")
+        known_state = np.asarray(initial_state)
+        if known_state.dtype != np.bool_ or known_state.shape != (initial.shape[0],):
+            raise ValueError("initial_state must be a boolean vector with one entry per ray")
     # Distance from each point to the box face that its direction component approaches.
     with np.errstate(over="ignore", invalid="ignore"):
         relevant = np.where(
@@ -779,38 +808,53 @@ def region_limit_line_search(
     if region_criterion is None:
         return maximum, None
 
-    initial_state = _criterion_state(region_criterion, initial)
-    lower = np.zeros(initial.shape[0], dtype=np.float64)
+    initial_state = (
+        _criterion_state(region_criterion, initial) if known_state is None else known_state
+    )
     mode = first_search.casefold()
     if mode == "bracketing":
         # At most 52 halvings: smaller steps are not resolvable relative to the boundary step.
-        upper = np.ldexp(maximum, -min(max_iterations, 52))
+        first_probe = np.ldexp(maximum, -min(max_iterations, 52))
         increments = None
     elif mode == "linear":
         increments = maximum / max_iterations
-        upper = increments.copy()
+        first_probe = increments.copy()
     else:
         increments = None
-        upper = maximum.copy()
-    current = _ray_state(region_criterion, initial, upper, direction)
-    has_boundary = current != initial_state
-    active = (~has_boundary) & (upper < maximum)
-    for _ in range(max_iterations):
-        if not np.any(active):
-            break
-        lower[active] = upper[active]
-        if mode == "bracketing":
-            upper[active] = np.minimum(2.0 * upper[active], maximum[active])
-        elif mode == "linear" and increments is not None:
-            upper[active] = np.minimum(upper[active] + increments[active], maximum[active])
-        else:
-            upper[active] = maximum[active]
-        active_indices = np.flatnonzero(active)
-        current[active] = _ray_state(
-            region_criterion, initial[active], upper[active], direction[active]
+        first_probe = maximum.copy()
+    batched = None
+    if batch_first_search and mode != "none":
+        batched = _batched_first_search(
+            region_criterion,
+            initial,
+            direction,
+            initial_state,
+            _probe_ladder(first_probe, maximum, increments, max_iterations),
         )
-        has_boundary[active_indices] = current[active_indices] != initial_state[active_indices]
+    if batched is not None:
+        lower, upper, has_boundary = batched
+    else:
+        lower = np.zeros(initial.shape[0], dtype=np.float64)
+        upper = first_probe
+        current = _ray_state(region_criterion, initial, upper, direction)
+        has_boundary = current != initial_state
         active = (~has_boundary) & (upper < maximum)
+        for _ in range(max_iterations):
+            if not np.any(active):
+                break
+            lower[active] = upper[active]
+            if mode == "bracketing":
+                upper[active] = np.minimum(2.0 * upper[active], maximum[active])
+            elif mode == "linear" and increments is not None:
+                upper[active] = np.minimum(upper[active] + increments[active], maximum[active])
+            else:
+                upper[active] = maximum[active]
+            active_indices = np.flatnonzero(active)
+            current[active] = _ray_state(
+                region_criterion, initial[active], upper[active], direction[active]
+            )
+            has_boundary[active_indices] = current[active_indices] != initial_state[active_indices]
+            active = (~has_boundary) & (upper < maximum)
     lower[~has_boundary] = maximum[~has_boundary]
     upper[~has_boundary] = maximum[~has_boundary]
     outside = np.full(initial.shape[0], np.nan, dtype=np.float64)
@@ -835,6 +879,103 @@ def region_limit_line_search(
         lower[has_boundary] = low
         outside[has_boundary] = high
     return lower, outside
+
+
+def _probe_ladder(
+    first_probe: FloatArray,
+    maximum: FloatArray,
+    increments: FloatArray | None,
+    max_iterations: int,
+) -> FloatArray:
+    """Return every first-search probe step of each ray, as the sequential search forms them.
+
+    Parameters
+    ----------
+    first_probe : numpy.ndarray of shape (n_rays,)
+        First probe step of each ray.
+    maximum : numpy.ndarray of shape (n_rays,)
+        Box-boundary step of each ray.
+    increments : numpy.ndarray of shape (n_rays,) or None
+        Step increment of the linear search. None doubles each step (bracketing).
+    max_iterations : int
+        Maximum number of probe steps after the first.
+
+    Returns
+    -------
+    numpy.ndarray of shape (n_rays, n_probes)
+        Probe steps in search order. A ray stops at its box-boundary step; the entries
+        after its last probe are NaN.
+
+    Notes
+    -----
+    The recurrence is the one of the sequential search: ``min(2 * step, maximum)`` for
+    bracketing and ``min(step + increment, maximum)`` for the linear search. The probe
+    steps are therefore bit-identical to the steps that the sequential search evaluates.
+    """
+    probes = [first_probe]
+    active = first_probe < maximum
+    for _ in range(max_iterations):
+        if not np.any(active):
+            break
+        step = np.full(first_probe.shape, np.nan)
+        previous = probes[-1]
+        if increments is None:
+            step[active] = np.minimum(2.0 * previous[active], maximum[active])
+        else:
+            step[active] = np.minimum(previous[active] + increments[active], maximum[active])
+        probes.append(step)
+        active &= step < maximum
+    return np.column_stack(probes)
+
+
+def _batched_first_search(
+    criterion: RegionCriterion,
+    origins: FloatArray,
+    directions: FloatArray,
+    initial_state: BoolArray,
+    ladder: FloatArray,
+) -> tuple[FloatArray, FloatArray, BoolArray] | None:
+    """Evaluate a complete probe ladder in one criterion call and bracket the first change.
+
+    Parameters
+    ----------
+    criterion : callable
+        Row-independent region predicate, as for :func:`_criterion_state`.
+    origins, directions : numpy.ndarray of shape (n_rays, n_dimensions)
+        Ray origins and directions.
+    initial_state : numpy.ndarray of bool, shape (n_rays,)
+        Criterion state at each origin.
+    ladder : numpy.ndarray of shape (n_rays, n_probes)
+        Probe steps from :func:`_probe_ladder`; NaN marks no probe.
+
+    Returns
+    -------
+    tuple or None
+        ``(lower, upper, has_boundary)``: for each ray with a state change, the probe step
+        before the first change (0 for the first probe) and the step of the first change.
+        The entries of rays without a change are not used by the caller. None when a
+        ladder point is not finite; the caller then runs the sequential first search.
+
+    Notes
+    -----
+    The ray points use the expression of :func:`_ray_state`, so each point has the bits of
+    the point that the sequential search evaluates at the same step.
+    """
+    rays, columns = np.nonzero(~np.isnan(ladder))
+    steps = ladder[rays, columns]
+    with np.errstate(over="ignore", invalid="ignore"):
+        points = np.multiply(directions[rays], steps[:, None])
+        np.add(points, origins[rays], out=points)
+    if not np.all(np.isfinite(points)):
+        return None
+    changed = np.zeros(ladder.shape, dtype=np.bool_)
+    changed[rays, columns] = _criterion_state(criterion, points) != initial_state[rays]
+    has_boundary = np.any(changed, axis=1)
+    first = np.argmax(changed, axis=1)
+    index = np.arange(ladder.shape[0])
+    upper = ladder[index, first]
+    lower = np.where(first > 0, ladder[index, np.maximum(first - 1, 0)], 0.0)
+    return lower, upper, has_boundary
 
 
 def _nearest_distances(
@@ -980,9 +1121,12 @@ def _ray_state(
     The exact ray point lies inside the finite box, because the step never exceeds the box
     limit. Rounding of ``step * direction`` at a face near the float64 limit can still
     overflow. The check keeps an infinite coordinate from reaching the predicate.
+    The points are formed in one buffer: the product, then the sum in place. Products and
+    sums commute exactly, so the points equal ``origins + steps * directions``.
     """
     with np.errstate(over="ignore", invalid="ignore"):
-        points = origins + steps[:, None] * directions
+        points = np.multiply(directions, steps[:, None])
+        np.add(points, origins, out=points)
     if not np.all(np.isfinite(points)):
         raise ValueError(
             "a ray point is not finite, outside the float64 range; rescale the coordinates"

@@ -68,3 +68,17 @@ The [README](README.md) states each contract, its theory, and its limits.
 ### Performance work from the audit of 2026-11-11
 
 These entries come from the performance audit of 2026-11-11 and its update of 2026-11-13.
+
+- `region_limit_line_search` option `initial_state` (default `None`). With `None`, the search evaluates the criterion at
+  the initial points, as before. With one Boolean per ray, it uses these states and makes no criterion call for the
+  initial points. Reason: the two-ray surrogate samplers search the same starts twice and can predict each start once.
+  The states must be the criterion values at these points; a wrong state gives a wrong bracket. The hit-and-run chain
+  keeps its origin call.
+- `region_limit_line_search` option `batch_first_search` (default `False`). With `True`, the search evaluates the complete
+  probe ladder of its first search in one criterion call and takes the first state change of each ray. The ladder uses
+  the recurrence of the sequential search, so the probe steps and the brackets are the same, and bisection is unchanged.
+  Reason: a default search then makes at most 22 instead of 42 criterion calls, which helps a cheap criterion with few
+  rows; 200 searches of 2 rays with a disk criterion made 4,400 instead of 8,239 calls (335 ms instead of 431 ms).
+  Tradeoff: the ladder also evaluates the probes after an early state change, so it evaluates more rows (16,800 instead
+  of 16,409 in that case), and it needs a row-independent criterion. If a point of the full ladder is not finite, the
+  search falls back to the sequential first search, which evaluates only the probes that it needs.
