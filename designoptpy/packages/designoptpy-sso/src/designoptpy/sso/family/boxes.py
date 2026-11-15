@@ -42,6 +42,7 @@ from designoptpy.sso.family.search_adapters import (
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
+    CERTIFIED_INFEASIBLE_GROUP_RESULT,
     BoxExhaustiveResult,
     ExhaustiveFamilyResult,
     FamilyConstraint,
@@ -49,9 +50,9 @@ from designoptpy.sso.family.search_state import (
     FamilyOptimizationCandidate,
     FamilyStopReason,
     SearchDiagnostics,
-    SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
+    _retained,
 )
 
 
@@ -399,6 +400,8 @@ def optimize_box_product_family_exhaustive(
     cancellation_function: Callable[[], bool] | None = None,
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
+    keep_solver_output: bool = True,
+    keep_evidence: bool = True,
 ) -> BoxExhaustiveResult:
     """Optimize the shared designs of every requested assignment, independently per component.
 
@@ -472,6 +475,14 @@ def optimize_box_product_family_exhaustive(
         values depend on the design alone. Results are then identical, and only the callback
         calls drop. Set False for fully independent checks, for a model that can change
         between calls, or for a callback that must see every request.
+    keep_solver_output : bool, default=True
+        Whether each solved candidate keeps the raw optimizer output in ``output``. False
+        stores ``None`` there, so a large enumeration keeps the assignment, the design, the
+        cost, and the evidence only. Results and statuses do not change.
+    keep_evidence : bool, default=True
+        Whether each candidate keeps its verification evidence (``SubproblemEvidence`` with
+        the check records of the start and the proposal). False stores ``None``, also for
+        assignments without a solve, so the rejection reasons are lost. Results do not change.
 
     Returns
     -------
@@ -505,6 +516,8 @@ def optimize_box_product_family_exhaustive(
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     tolerance = _validate_feasibility_tolerance(feasibility_tolerance)
     reuse = _validate_reuse_observations(reuse_observations)
+    if not isinstance(keep_solver_output, bool) or not isinstance(keep_evidence, bool):
+        raise TypeError("keep_solver_output and keep_evidence must be booleans")
     schemes_by_component: tuple[Iterable[AssignmentScheme], ...]
     if assignment_schemes_by_component is None:
         schemes_by_component = tuple(iter_assignment_schemes(values.shape[2]) for _ in components)
@@ -559,11 +572,7 @@ def optimize_box_product_family_exhaustive(
                     bounds,
                 )
             if bounds is None:
-                optimization = SubproblemResult(
-                    None,
-                    np.inf,
-                    evidence=SubproblemEvidence("none", reason="certified-infeasible-group"),
-                )
+                optimization = CERTIFIED_INFEASIBLE_GROUP_RESULT
             else:
                 lower, upper = bounds
                 start = (
@@ -616,6 +625,9 @@ def optimize_box_product_family_exhaustive(
                     feasibility_tolerance=tolerance,
                     reuse_observations=reuse,
                 )
+            optimization = _retained(
+                optimization, keep_solver_output=keep_solver_output, keep_evidence=keep_evidence
+            )
             candidates.append(FamilyOptimizationCandidate(assignment, optimization))
         component_results.append(
             ExhaustiveFamilyResult(

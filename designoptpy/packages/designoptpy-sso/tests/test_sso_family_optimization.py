@@ -32,6 +32,7 @@ from designoptpy.sso.family import (
     CommonDesignOptions,
     CommonDesignResult,
     ExhaustiveFamilyResult,
+    FamilyOptimizationCandidate,
     MetaheuristicFamilyResult,
     SearchOutcome,
     SubproblemResult,
@@ -2386,6 +2387,69 @@ def test_start_and_proposal_checks_are_independent_only_without_observation_reus
     assert fresh.design is None
     assert fresh.evidence is not None and fresh.evidence.candidate is not None
     assert fresh.evidence.candidate.rejection_reason == "invalid-cost"
+
+
+@pytest.mark.parametrize("kind", ["box", "component"])
+def test_dropped_diagnostics_keep_every_exhaustive_design_and_cost(kind: str) -> None:
+    """Without solver output and evidence, every candidate keeps its design and cost.
+
+    Parameters
+    ----------
+    kind : str
+        Workflow selected by pytest: the box or the component exhaustive route.
+
+    Returns
+    -------
+    None
+        No return value. Assertions report a failure through pytest.
+
+    Notes
+    -----
+    Regression: Prevents the retention options from changing a result, and prevents them from
+    keeping the diagnostics that they drop.
+
+    The variant intervals ``[0, 0.4]`` and ``[0.6, 1]`` do not intersect, so the assignment
+    ``(0, 0)`` has no solve and the assignment ``(0, 1)`` has one.
+    """
+
+    def run(keep: bool) -> tuple[FamilyOptimizationCandidate, ...]:
+        """Run the selected route with both retention options set to ``keep``.
+
+        Parameters
+        ----------
+        keep : bool
+            Value of ``keep_solver_output`` and ``keep_evidence``.
+
+        Returns
+        -------
+        tuple[FamilyOptimizationCandidate, ...]
+            Candidates in traversal order.
+        """
+        settings = {"keep_solver_output": keep, "keep_evidence": keep}
+        cost = lambda design, assignment: float(np.sum((design - 0.5) ** 2))  # noqa: E731
+        if kind == "box":
+            boxes = np.array([[[0.0, 0.6]], [[0.4, 1.0]]])
+            return (
+                optimize_box_product_family_exhaustive(cost, boxes, **settings)
+                .components[0]
+                .candidates
+            )
+        regions = [
+            BoxRegion(np.array([0.0]), np.array([0.4])),
+            BoxRegion(np.array([0.6]), np.array([1.0])),
+        ]
+        return optimize_component_product_family_exhaustive(cost, regions, **settings).candidates
+
+    kept, dropped = run(True), run(False)
+    assert [entry.assignment for entry in kept] == [entry.assignment for entry in dropped]
+    for full, lean in zip(kept, dropped, strict=True):
+        assert full.optimization.cost == lean.optimization.cost
+        assert (full.optimization.design is None) == (lean.optimization.design is None)
+        if full.optimization.design is not None:
+            assert np.array_equal(full.optimization.design, lean.optimization.design)
+            assert full.optimization.output is not None
+        assert full.optimization.evidence is not None
+        assert lean.optimization.output is None and lean.optimization.evidence is None
 
 
 def test_search_miss_reuse_keeps_outcomes_and_searches_each_missed_group_once() -> None:

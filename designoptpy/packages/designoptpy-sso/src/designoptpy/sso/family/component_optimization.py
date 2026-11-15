@@ -69,6 +69,7 @@ from designoptpy.sso.family.search_adapters import (
     scipy_bounded_optimizer,
 )
 from designoptpy.sso.family.search_state import (
+    CERTIFIED_INFEASIBLE_GROUP_RESULT,
     ExhaustiveFamilyResult,
     FamilyConstraint,
     FamilyCostFunction,
@@ -78,6 +79,7 @@ from designoptpy.sso.family.search_state import (
     SubproblemEvidence,
     SubproblemResult,
     VariantConstraint,
+    _retained,
 )
 from designoptpy.sso.regions import RegionQuery
 
@@ -187,6 +189,8 @@ def optimize_component_product_family_exhaustive(
     feasibility_tolerance: float = DEFAULT_FEASIBILITY_TOLERANCE,
     reuse_observations: bool = True,
     reuse_search_misses: bool = False,
+    keep_solver_output: bool = True,
+    keep_evidence: bool = True,
 ) -> ExhaustiveFamilyResult:
     """Solve the shared-design subproblem of every requested component-family assignment.
 
@@ -285,6 +289,14 @@ def optimize_component_product_family_exhaustive(
         find fewer witnesses (a solution-quality tradeoff). A reused miss counts in
         ``cache_hits``, so ``common_design_evaluations`` and ``design_point_evaluations``
         fall. A miss never prunes a group and never enters ``subset_results``.
+    keep_solver_output : bool, default=True
+        Whether each solved candidate keeps the raw optimizer output in ``output``. False
+        stores ``None`` there, so a large enumeration keeps the assignment, the design, the
+        cost, and the evidence only. Results and statuses do not change.
+    keep_evidence : bool, default=True
+        Whether each candidate keeps its verification evidence (``SubproblemEvidence`` with
+        the check records of the start and the proposal). False stores ``None``, also for
+        assignments without a solve, so the rejection reasons are lost. Results do not change.
 
     Returns
     -------
@@ -316,6 +328,8 @@ def optimize_component_product_family_exhaustive(
     """
     if not regions:
         raise ValueError("at least one component candidate region is required")
+    if not isinstance(keep_solver_output, bool) or not isinstance(keep_evidence, bool):
+        raise TypeError("keep_solver_output and keep_evidence must be booleans")
     problem = _ComponentFamilyProblem.start(
         regions,
         cost_function,
@@ -331,6 +345,7 @@ def optimize_component_product_family_exhaustive(
         reuse_observations,
         reuse_search_misses,
     )
+    problem.keep_solver_output, problem.keep_evidence = keep_solver_output, keep_evidence
     evaluation_budget = _validate_evaluation_budget(evaluation_budget, "evaluation_budget")
     if assignment_bounds is not None and assignment_schemes is None:
         raise ValueError("assignment_bounds requires explicit assignment_schemes")
@@ -561,6 +576,8 @@ class _ComponentFamilyProblem:
     feasibility_tolerance: float
     dimension: int
     reuse_observations: bool
+    keep_solver_output: bool = True
+    keep_evidence: bool = True
 
     @classmethod
     def start(
@@ -741,10 +758,10 @@ class _ComponentFamilyProblem:
                 common = search.evaluate(members)
                 bounds = search.group_bounds(members)
                 if common.certified_infeasible or bounds is None:
-                    result = SubproblemResult(
-                        None,
-                        np.inf,
-                        evidence=SubproblemEvidence("none", reason="certified-infeasible-group"),
+                    result = _retained(
+                        CERTIFIED_INFEASIBLE_GROUP_RESULT,
+                        keep_solver_output=self.keep_solver_output,
+                        keep_evidence=self.keep_evidence,
                     )
                     memo.store_subproblem(assignment, result)
                     return result
@@ -831,6 +848,13 @@ class _ComponentFamilyProblem:
             membership=self._membership(assignment),
             feasibility_tolerance=self.feasibility_tolerance,
             reuse_observations=self.reuse_observations,
+        )
+        # The retention options apply before the memo stores the result, so the memo of a
+        # large enumeration holds no dropped diagnostics either.
+        result = _retained(
+            result,
+            keep_solver_output=self.keep_solver_output,
+            keep_evidence=self.keep_evidence,
         )
         if result.design is not None:
             memo.store_subproblem(assignment, result)

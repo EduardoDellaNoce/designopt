@@ -300,3 +300,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   Now each elite keeps its cost. Costs, history, selection, and the random stream are unchanged for a deterministic objective.
   Result-signal change: `AssignmentGeneticOutput.evaluations` falls by `elite_count` per generation, for example from 1,010 to 910
   objective calls with the default options. Set `reuse_elite_costs=False` for an objective that can change between calls.
+- Add `keep_solver_output: bool = True` and `keep_evidence: bool = True` to `optimize_component_product_family_exhaustive` and
+  `optimize_box_product_family_exhaustive`. Before, every candidate kept the raw SciPy result and the check records of its start and
+  proposal, and memory grew with the processed assignments. With the options off, `output` and `evidence` are `None` in the
+  candidates and in the per-call memo; designs, costs, and statuses do not change. For example, the retained memory of a box
+  enumeration of seven variants and two components falls from 2.5 MB to 0.7 MB.
+- Assignments with a certified-infeasible group now share one read-only `SubproblemResult` record instead of a new equal record
+  each. `SubproblemResult` compares by identity, so two such candidates now compare equal.

@@ -1389,6 +1389,9 @@ Exhaustive optimizers:
 - Exhaustive box and component family optimizers accept `evaluation_budget` and `cancellation_function`.
 - `evaluation_budget` limits the processed assignments across all components of one operation. The value `0` returns an empty partial result.
 - Every processed assignment is retained, including reused answers and unavailable assignments.
+- `keep_solver_output=False` and `keep_evidence=False` (both default `True`) drop the raw optimizer output and the verification evidence
+  of each candidate, also in the per-call memo, so a large enumeration keeps the assignment, the design, and the cost only.
+  Assignments with a certified-infeasible group share one read-only result record.
 - `cancellation_function` is a caller-supplied function checked between assignments.
   The optimizer checks the budget and the function between subproblems. They do not limit calls inside a continuous solver.
 - Automatic enumeration generates the assignments one at a time, so a budget stops before all assignments exist.
