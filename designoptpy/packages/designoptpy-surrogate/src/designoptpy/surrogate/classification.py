@@ -413,7 +413,9 @@ class SklearnSvmClassifier:
         Raises
         ------
         ValueError
-            If ``designs`` is not a finite matrix with the training width.
+            If ``designs`` is not a finite matrix with the training width, or the estimator
+            returns nonfinite scores or not one score per query row. The messages are
+            those of :meth:`predict` for the same scores.
 
         Notes
         -----
@@ -428,11 +430,18 @@ class SklearnSvmClassifier:
         estimator ``predict``, whose labels a score does not need, so a two-class fit
         evaluates its kernel once per query.
         """
-        _, score = self._standardized_scores(designs)
+        samples, score = self._standardized_scores(designs)
+        rows = samples.shape[0]
+        # Report malformed scores with the messages of predict. A two-class fit has one
+        # estimator label per query, so there a misaligned score fails the label alignment.
+        if np.any(~np.isfinite(score)) or (self.one_class_label is None and score.shape != (rows,)):
+            raise ValueError("classification labels and distances must be finite and aligned")
+        if score.shape != (rows,):
+            raise ValueError("classification_batch must match query rows")
         return -score if self.one_class_label is False else score
 
     def _standardized_scores(self, designs: FloatArray) -> tuple[FloatArray, FloatArray]:
-        """Validate and standardize designs, then return them with the estimator scores.
+        """Validate and standardize designs, then return them with the raw estimator scores.
 
         Parameters
         ----------
@@ -444,14 +453,16 @@ class SklearnSvmClassifier:
         -------
         samples : ndarray of shape (n_samples, n_dimensions)
             The designs in the standardized coordinates of the estimator.
-        distance : ndarray of shape (n_samples,)
-            Finite estimator decision scores in the estimator's sign convention.
+        distance : ndarray
+            Flattened estimator decision scores in the estimator's sign convention. The
+            function does not check their finiteness or their count, so each caller
+            reports a malformed score vector with its own messages and in its own order.
 
         Raises
         ------
         ValueError
-            If ``designs`` is not a finite matrix with the training width, or the
-            estimator returns nonfinite or misaligned scores.
+            If ``designs`` is not a finite matrix with the training width, or the scores
+            are not real numbers.
         """
         samples = _real_numeric_array(designs, "designs")
         if samples.ndim != 2 or samples.shape[1] != self.design_samples.shape[1]:
@@ -464,10 +475,6 @@ class SklearnSvmClassifier:
             samples = (samples - self.center) / self.scale
         decision_function = cast(Any, self.estimator).decision_function
         distance = _real_numeric_array(decision_function(samples), "boundary_distance").reshape(-1)
-        if np.any(~np.isfinite(distance)):
-            raise ValueError("classification labels and distances must be finite and aligned")
-        if distance.shape != (samples.shape[0],):
-            raise ValueError("classification_batch must match query rows")
         return samples, distance
 
     @property
@@ -526,14 +533,15 @@ class SklearnSvmClassifier:
         prediction is converted to Boolean.
         """
         samples, distance = self._standardized_scores(designs)
-        if distance.shape[0] == 0:
+        if samples.shape[0] == 0:
             return ClassificationPrediction(np.empty(0, dtype=bool), np.empty(0))
+        # The labels come first; the prediction record then checks the scores against them.
         if self.one_class_label is not None:
             predicted = np.where(distance >= 0, self.one_class_label, not self.one_class_label)
         else:
             predicted = _binary_labels(cast(Any, self.estimator).predict(samples))
         return validate_classification_batch(
-            ClassificationPrediction(predicted, distance), distance.shape[0]
+            ClassificationPrediction(predicted, distance), samples.shape[0]
         )
 
 

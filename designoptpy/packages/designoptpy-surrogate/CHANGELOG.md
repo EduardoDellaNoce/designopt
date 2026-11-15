@@ -203,5 +203,6 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Result-signal change: `SklearnSvmClassifier.decision_function` calls only the estimator decision function. Before, it
   called `predict`, which also ran the estimator `predict` for a two-class fit and validated its labels, which the score
   does not use. Now a two-class fit evaluates its kernel once per query, and `decision_function` no longer raises for
-  non-binary estimator labels. The scores do not change. On a 201 x 201 grid with 66 support vectors it took 198 ms
-  instead of 542 ms.
+  non-binary estimator labels. The scores do not change. Nonfinite or misaligned scores raise the messages that
+  `predict` gives for them; an error that only the estimator labels caused no longer occurs. `predict` keeps its
+  validation order and messages. On a 201 x 201 grid with 66 support vectors it took 198 ms instead of 542 ms.
