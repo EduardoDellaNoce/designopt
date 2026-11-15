@@ -213,8 +213,10 @@ def _tetrahedra_triangles(
     at once. A tetrahedron is regular when its corner data are finite, no corner score
     equals the level, and every two crossings lie farther apart than the duplicate
     tolerance. Its crossings are then the crossed edges in edge order, and each crossing
-    is distinct, so the batch arithmetic needs no duplicate test. Every other tetrahedron
-    goes through :func:`_tetrahedron_intersections`, the reference for one tetrahedron.
+    is distinct, so the batch arithmetic needs no duplicate test. A regular tetrahedron
+    without a crossing adds nothing, and the batch steps skip it before any interpolation
+    or extent, as the reference does. Every other tetrahedron goes through
+    :func:`_tetrahedron_intersections`, the reference for one tetrahedron.
     The batch path uses the same elementwise floating-point operations as the reference,
     so both paths give the same crossing coordinates.
 
@@ -229,11 +231,18 @@ def _tetrahedra_triangles(
     regular = np.all(np.isfinite(relative_scores) & (relative_scores != 0.0), axis=1)
     regular &= np.all(np.isfinite(points), axis=(1, 2))
     candidates = np.flatnonzero(regular)
-    candidate_points = points[candidates]
     start_scores = relative_scores[candidates][:, _EDGE_STARTS]
     end_scores = relative_scores[candidates][:, _EDGE_ENDS]
     # No end score is zero here, so an edge crosses exactly when its end signs differ.
     crossed = np.signbit(start_scores) != np.signbit(end_scores)
+    # A regular tetrahedron without a crossing adds no polygon, and its vertex count stays
+    # zero. As in the reference, no crossing and no extent of it is computed.
+    with_crossing = np.any(crossed, axis=1)
+    candidates = candidates[with_crossing]
+    start_scores = start_scores[with_crossing]
+    end_scores = end_scores[with_crossing]
+    crossed = crossed[with_crossing]
+    candidate_points = points[candidates]
     magnitude = np.maximum(np.abs(start_scores), np.abs(end_scores))
     start_scaled = np.abs(start_scores) / magnitude
     end_scaled = np.abs(end_scores) / magnitude
@@ -322,7 +331,9 @@ def _tetrahedron_intersections(
     intersections: list[FloatArray] = []
     response_scale = max(float(np.max(np.abs(scores))), abs(level)) or 1.0
     relative_scores = scores / response_scale - level / response_scale
-    tolerance = 64 * np.finfo(float).eps * np.max(np.ptp(points, axis=0))
+    # The extent is computed at the first crossing. A tetrahedron without a crossing then
+    # never forms it, so its coordinate range cannot overflow there.
+    tolerance: float | None = None
     for first_index, second_index in _TETRAHEDRON_EDGES:
         first_score = relative_scores[first_index]
         second_score = relative_scores[second_index]
@@ -338,6 +349,8 @@ def _tetrahedron_intersections(
         first_scaled, second_scaled = abs(first_score) / magnitude, abs(second_score) / magnitude
         fraction = first_scaled / (first_scaled + second_scaled)
         intersection = (1.0 - fraction) * points[first_index] + fraction * points[second_index]
+        if tolerance is None:
+            tolerance = float(64 * np.finfo(float).eps * np.max(np.ptp(points, axis=0)))
         if not any(
             np.max(np.abs(intersection - existing)) <= tolerance for existing in intersections
         ):

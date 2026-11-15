@@ -9,6 +9,8 @@ The extracted triangles must therefore lie on the plane and tile its cut through
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 from numpy.testing import assert_allclose
 
@@ -77,3 +79,29 @@ def test_marching_tetrahedra_tiles_a_plane_through_grid_nodes_once() -> None:
     )
     assert np.all(areas > 1e-3)
     assert_allclose(np.sum(areas), 0.5 * np.sqrt(2.0), atol=1e-12)
+
+
+def test_constant_score_on_a_wide_grid_returns_no_triangles_without_warnings() -> None:
+    """Check that a constant score on the level gives no triangles and no warning.
+
+    No input arguments.
+
+    Returns
+    -------
+    None
+        No value.
+
+    Notes
+    -----
+    Every corner score equals the level, so no tetrahedron edge has a crossing. The first
+    axis spans ``-1e308`` to ``1e308``. Both bounds are finite, but their difference leaves
+    the float64 range. The tetrahedron extent is needed only for a crossing, so the call
+    must not form it, and RuntimeWarning is an error here.
+
+    Regression: Before, the duplicate tolerance was computed before any crossing, and each
+    tetrahedron raised "overflow encountered in subtract" although no triangle exists.
+    """
+    grids = np.meshgrid([-1e308, 1e308], [0.0, 1.0], [0.0, 1.0], indexing="ij")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        assert marching_tetrahedra(*grids, np.zeros((2, 2, 2)), 0.0) == []
