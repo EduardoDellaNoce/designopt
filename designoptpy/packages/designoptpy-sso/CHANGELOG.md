@@ -643,15 +643,17 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
 - Add the X-Ray domain option `batch_across_pairs: bool = False`, the session form of the `batch_across_pairs` keyword of
   `evaluate_selective_projection`. Before, `XRaySession.compute_projections` made at least one evaluator call per evaluated
   pair. With the option, it draws the samples of every pair that needs new samples first, in pair order, evaluates them in
-  batches of `maximum_evaluation_batch_size` rows that span pairs, labels them once, and splits the rows by pair.
+  batches of `maximum_evaluation_batch_size` rows that span pairs, splits the rows by pair, and labels each pair by itself.
   Transposed and copied pairs keep their rules, and the cancellation check still runs before each batch. The option
   requires a row-independent evaluator. Tradeoffs: with the `"random"` marker criterion the random stream and the markers
   change; the progress callback reports the pairs after the last batch; the samples of all evaluated pairs are in memory at
-  once; the metadata of a pair holds its rows of the known arrays, `source_row_indices`, and `source_evaluation`, the one
-  combined `DesignEvaluation` with the complete evaluator metadata, which every pair shares. With the default `"worst"`
-  criterion the samples, deficits, and labels do not change. Threads over pairs are not offered. With 8 variables, 28
-  pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the evaluator calls drop from 28 to 9 and
-  one update from 1.44 s to 0.65 s.
+  once; the metadata of a pair holds read-only copies of its rows of the known arrays, `source_row_indices`, and
+  `source_evaluation_metadata`, one shared record with a read-only snapshot of the complete combined evaluator metadata,
+  as in `evaluate_selective_projection`. Every pair refers to the same record, so a later change of an evaluator buffer
+  does not change the retained evidence, and `mapping_auxiliary_output` of `session_record()` reads this snapshot.
+  With the default `"worst"` criterion the samples, deficits, and labels do not change. Threads over pairs are not
+  offered. With 8 variables, 28 pairs, 3,000 samples per pair, and a model with a fixed cost of 10 ms per call, the
+  evaluator calls drop from 28 to 9 and one update from 1.44 s to 0.65 s.
 - Fix a scalar normalization factor in evaluator metadata that is neither a mapping nor a data class, for example
   `SimpleNamespace(performance_normalization_factor=1.0)`. Before, the X-Ray option `batch_across_pairs`, the
   `batch_across_pairs` keyword of `evaluate_selective_projection`, and its `design_samples` mode raised `IndexError`

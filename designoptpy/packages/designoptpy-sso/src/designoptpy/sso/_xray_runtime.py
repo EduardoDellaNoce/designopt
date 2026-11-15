@@ -32,6 +32,7 @@ from designoptpy.core.geometry import Box
 
 from ._projection import (
     ProjectionPairEvaluation,
+    SharedEvaluationMetadata,
     _raise_if_cancelled,
     classify_projection_evaluation,
     evaluate_projection_batches,
@@ -39,6 +40,7 @@ from ._projection import (
     projection_box,
     projection_samples,
     row_aligned_metadata,
+    select_evaluation_rows,
 )
 from ._xray_domain import (
     _DEFAULT_SAMPLES_PER_PLOT,
@@ -490,7 +492,7 @@ def _evaluate_across_pairs(
     admit_arrays: Callable[[Mapping[str, tuple[int, np.dtype[Any]]]], None],
     cancel_requested: Callable[[], bool] | None,
 ) -> dict[tuple[int, int], ProjectionPairEvaluation]:
-    """Sample all pairs, evaluate their rows in batches that span pairs, label them once.
+    """Sample all pairs, evaluate their rows in batches that span pairs, label each pair.
 
     Parameters
     ----------
@@ -523,18 +525,27 @@ def _evaluate_across_pairs(
     -------
     dict[tuple[int, int], ProjectionPairEvaluation]
         The rows, deficits, and labels of each pair, as :func:`evaluate_projection_pair`
-        gives them. The metadata of a pair is a dictionary: the known numeric arrays of its
-        rows, ``source_row_indices`` (its rows in the combined evaluation), and
-        ``source_evaluation``, the one combined ``DesignEvaluation`` that every pair holds,
-        with the complete evaluator metadata of every batch. Empty without pairs.
+        gives them. The metadata of a pair is a dictionary
+        (:func:`designoptpy.sso._projection.select_evaluation_rows`): read-only copies of its
+        rows of the known numeric arrays, ``source_row_indices`` (its rows in the combined
+        evaluation), and ``source_evaluation_metadata``, one
+        :class:`~designoptpy.sso._projection.SharedEvaluationMetadata` record with a read-only
+        snapshot of the complete evaluator metadata of every batch. Every pair holds the same
+        record. Empty without pairs.
 
     Notes
     -----
     The samples of each pair are drawn in pair order from ``rng``, as the per-pair loop draws
-    them, so with the ``"worst"`` criterion the samples are the same. The labels are computed
-    once for all rows, so the ``"random"`` criterion draws its markers after all samples, and
-    the random stream changes. A batch holds rows of several pairs, so the deficits of a row
-    must not depend on the other rows of its batch.
+    them, so with the ``"worst"`` criterion the samples are the same. Each pair is then
+    labeled by itself, as in the per-pair loop, but after all samples, so the ``"random"``
+    criterion draws its markers after all samples, and the random stream changes. A batch
+    holds rows of several pairs, so the deficits of a row must not depend on the other rows
+    of its batch.
+
+    The evaluator metadata is borrowed from the evaluator, which can change its arrays
+    later. The shared record copies the supported containers and arrays once, so a later
+    change of an evaluator buffer does not change the retained evidence, and the retained
+    metadata grows with the evaluated rows, not with the pairs times the rows.
     """
     if not pairs:
         return {}
@@ -558,36 +569,19 @@ def _evaluate_across_pairs(
         admit_arrays=admit_arrays,
         cancel_requested=cancel_requested,
     )
-    labels = classify_projection_evaluation(
-        stacked,
-        evaluation,
-        rng,
-        requirement_space=requirement_space,
-        performance_active=performance_active,
-        marker_colors_criterion=marker_colors_criterion,
-    )
-    arrays = row_aligned_metadata(evaluation)
+    # Every pair refers to one snapshot of the combined metadata instead of its own copy.
+    shared_metadata = SharedEvaluationMetadata(evaluation.metadata)
     split: dict[tuple[int, int], ProjectionPairEvaluation] = {}
     for index, pair in enumerate(pairs):
         rows = np.arange(index * number_samples, (index + 1) * number_samples)
-        metadata: dict[str, object] = {
-            "source_row_indices": rows,
-            **{name: array[rows] for name, array in arrays.items()},
-            "source_evaluation": evaluation,
-        }
-        split[pair] = ProjectionPairEvaluation(
+        # Classify each pair by itself, as the per-pair loop does.
+        split[pair] = classify_projection_evaluation(
             drawn[index],
-            DesignEvaluation(
-                evaluation.performance_deficit[rows],
-                evaluation.physical_feasibility_deficit[rows],
-                metadata,
-            ),
-            labels.score[rows],
-            labels.is_good[rows],
-            labels.is_feasible[rows],
-            labels.requirement_violated[rows],
-            labels.model_rejected[rows],
-            labels.performance_active,
+            select_evaluation_rows(evaluation, rows, source_metadata=shared_metadata),
+            rng,
+            requirement_space=requirement_space,
+            performance_active=performance_active,
+            marker_colors_criterion=marker_colors_criterion,
         )
     return split
 
@@ -957,7 +951,7 @@ class XRaySession:
         bound edit, every pair draws new samples.
 
         With ``batch_across_pairs``, the pairs that need new samples are drawn first, in pair
-        order, evaluated in batches that span pairs, and labeled once (see
+        order, evaluated in batches that span pairs, and then labeled pair by pair (see
         :func:`_evaluate_across_pairs`). The cancellation check still runs before each batch,
         transposed and copied pairs keep their rules, and the progress callback reports the
         pairs after the last batch, when they are labeled.

@@ -32,9 +32,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 
-from designoptpy.core import DesignEvaluation
 from designoptpy.core.configuration import capture_configuration
 
+from ._projection import SharedEvaluationMetadata
 from .models import (
     BoxOptimizationResult,
     BoxSsoOptions,
@@ -209,8 +209,8 @@ def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
         is absent. A projection evaluated in several batches stores the metadata of each
         batch in ``batch_metadata``; it returns a tuple with the entry of each batch, in
         batch order. A projection of batches that span pairs (``batch_across_pairs``) reads
-        the combined evaluation in its ``source_evaluation`` entry, so it returns the entries
-        of every batch of that evaluation.
+        the read-only snapshot of the combined metadata in its ``source_evaluation_metadata``
+        record, so it returns the entries of every batch of that evaluation.
     """
 
     def entry(metadata: object, name: str) -> object | None:
@@ -219,10 +219,10 @@ def _mapping_auxiliary_output(projection: ProjectionPanel) -> object | None:
             metadata.get(name) if isinstance(metadata, Mapping) else getattr(metadata, name, None)
         )
 
-    source = _metadata_value(projection, "source_evaluation")
+    source = _metadata_value(projection, "source_evaluation_metadata")
     metadata = (
         source.metadata
-        if isinstance(source, DesignEvaluation)
+        if isinstance(source, SharedEvaluationMetadata)
         else projection.evaluation_metadata
         if isinstance(projection, ProjectionEvaluation)
         else None

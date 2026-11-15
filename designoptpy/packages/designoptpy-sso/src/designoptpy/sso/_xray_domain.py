@@ -200,8 +200,8 @@ class XRayDomain:
         False, the default, samples, evaluates, and labels one model pair at a time, so each
         evaluated pair needs at least one evaluator call. True draws the samples of every
         evaluated pair first, in pair order, evaluates them in batches of
-        ``maximum_evaluation_batch_size`` rows that span pairs, labels them once, and then
-        splits the rows by pair. The evaluator calls drop to
+        ``maximum_evaluation_batch_size`` rows that span pairs, splits the rows by pair,
+        and then labels each pair by itself. The evaluator calls drop to
         ``ceil(evaluated pairs * samples per pair / batch size)``, which helps an evaluator
         with a notable fixed cost per call. The option requires a row-independent
         evaluator: the deficits of a row must not depend on the other rows of its batch.

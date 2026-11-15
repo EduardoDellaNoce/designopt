@@ -101,6 +101,58 @@ def test_batches_across_pairs_keep_the_rows_of_a_sampler_that_reuses_its_buffer(
         assert_array_equal(projection.is_good, np.full(4, value < 0.45))
 
 
+def test_batches_across_pairs_keep_one_snapshot_of_the_evaluator_metadata() -> None:
+    """Retain one read-only snapshot of the combined metadata, apart from the evaluator buffer.
+
+    Returns
+    -------
+    None
+        Assertions protect the one shared record of all pairs and the retained and exported
+        metadata values after the evaluator writes to its buffer.
+
+    Regression: cross-pair results that keep the metadata buffer of the evaluator by
+    reference, so that the retained evidence and the exported auxiliary output change when
+    the evaluator writes to that buffer later.
+
+    Notes
+    -----
+    The evaluator returns the same ``[[7.0]]`` array as ``response_metadata`` at every call.
+    Three pairs of four rows give one evaluator batch. After the computation, the buffer
+    becomes ``[[99.0]]``.
+    """
+    buffer = np.array([[7.0]])
+
+    class BufferMetadata:
+        """Return the deficit ``x - 0.5`` and one shared metadata buffer."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return one performance column, no physical column, and the buffer."""
+            return DesignEvaluation(
+                samples[:, :1] - 0.5,
+                np.empty((len(samples), 0)),
+                {"response_metadata": buffer},
+            )
+
+    domain = XRayDomain(
+        BufferMetadata(),
+        tuple(DesignVariable(name, 0.0, 1.0, 0.2, 0.8) for name in ("x", "y", "z")),
+        (QuantityOfInterest("q", upper=0.5),),
+        number_samples_per_plot=4,
+        batch_across_pairs=True,
+    )
+    session = XRaySession(domain)
+    session.evaluate_projections(rng=1)
+    buffer[:] = 99.0
+    (shared,) = {
+        id(item.evaluation_metadata["source_evaluation_metadata"]): item.evaluation_metadata[
+            "source_evaluation_metadata"
+        ]
+        for item in session.projections
+    }.values()
+    assert_array_equal(shared.metadata["response_metadata"], [[7.0]])
+    assert session.session_record()["mapping_auxiliary_output"] == [[[7.0]]] * 3
+
+
 def test_batches_across_pairs_accept_a_scalar_normalization_factor_in_attribute_metadata() -> None:
     """Accept one scalar performance normalization factor held as a metadata attribute.
 
