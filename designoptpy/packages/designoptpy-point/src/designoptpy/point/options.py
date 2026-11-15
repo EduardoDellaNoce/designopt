@@ -601,7 +601,9 @@ class PopulationOptions(ImmutableArrayRecord):
         constraints first. A population without a feasible member continues and ranks by excess.
         Supported convergence criteria: the default criterion, ``population_objective_range``,
         and ``best_objective_change``; they read only evaluated rows, because they can pass only
-        when every member is feasible. Another ``convergence_function`` and a custom genetic
+        when every member is feasible. The range of fewer than two evaluated rows is unavailable
+        (positive infinity), so ``population_objective_range`` is not met for a one-member
+        population. Another ``convergence_function`` and a custom genetic
         ``fitness_function`` raise ValueError. Under a finite evaluation budget, a batch with an
         infeasible design gives the accounting boundary no matched objective and constraint
         rows, so the final check can query the constraints again, and a denied query gives
