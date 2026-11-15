@@ -176,7 +176,7 @@ class _Job:
 
 
 class XRayJobService:
-    """Run at most one X-Ray model job at a time on one worker thread.
+    """Run at most one X-Ray job, model work or an export, at a time on one worker thread.
 
     The service never changes the submitted session. The caller reads the queued events
     with ``poll_events`` and decides whether to commit a completed result.
