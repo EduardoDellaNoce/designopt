@@ -409,6 +409,7 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
         )
         started = perf_counter()
         result = solver(instrumented, *args, **kwargs)
+        returned_problem = problem if result.problem is instrumented else result.problem
         if isinstance(result, OptimizationResult):
             feasible = bool(problem.domain_contains(result.point)[0])
             captured_feasibility: bool | None = None
@@ -481,50 +482,54 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                 evaluation if result.evaluation_options is None else result.evaluation_options
             )
 
+            # Decide the verdict fields first and apply them with the counts in one replace, so
+            # the result arrays are copied once. The decision order stays as written.
+            verdict: bool | None = None
+            success = False
+            status, solver_status, message = result.status, result.solver_status, result.message
             if evidence_unavailable:
-                # The solver set the budget status; a Bayesian solver also kept its loop status.
-                result = replace(
-                    result, feasible=None, success=False, evaluation_options=evaluation_options
-                )
+                # Feasibility stays unavailable and success False. The solver set the budget
+                # status; a Bayesian solver also kept its loop status.
+                pass
             elif qualification_denied:
                 # A denied required query is a budget stop: the design stays, its feasibility is
                 # unavailable, and solver_status keeps the nominal termination of the solver.
-                result = replace(
-                    result,
-                    feasible=None,
-                    success=False,
-                    status=OptimizationStatus.MAX_EVALUATIONS,
-                    solver_status=result.solver_status,
-                    message=result.message
-                    + " The evaluation budget denied the final feasibility check.",
-                    evaluation_options=evaluation_options,
-                )
+                status = OptimizationStatus.MAX_EVALUATIONS
+                message += " The evaluation budget denied the final feasibility check."
             else:
                 # This decorator owns the final feasibility verdict for every point method.
                 # INFEASIBLE replaces only a converged status; budget and stop statuses stay.
-                becomes_infeasible = result.converged and not feasible
-                result = replace(
-                    result,
-                    feasible=feasible,
-                    success=result.success and feasible,
-                    status=OptimizationStatus.INFEASIBLE if becomes_infeasible else result.status,
-                    solver_status=OptimizationStatus.INFEASIBLE
-                    if becomes_infeasible
-                    else result.solver_status,
-                    message="The final design violates constraints."
-                    if becomes_infeasible
-                    else result.message,
-                    evaluation_options=evaluation_options,
-                )
+                verdict, success = feasible, result.success and feasible
+                if result.converged and not feasible:
+                    status = solver_status = OptimizationStatus.INFEASIBLE
+                    message = "The final design violates constraints."
             if isinstance(result, BayesianOptimizationResult):
                 # A Bayesian result adds useful-completion evidence; it requires feasibility too.
                 result = replace(
-                    result,
-                    useful_completion=bool(result.useful_completion) and result.feasible is True,
+                    result, useful_completion=bool(result.useful_completion) and verdict is True
                 )
+            # The final check above was the last counted work of this invocation.
+            return replace(
+                result,
+                feasible=verdict,
+                success=success,
+                status=status,
+                solver_status=solver_status,
+                message=message,
+                evaluation_options=evaluation_options,
+                problem=returned_problem,
+                counts=replace(
+                    result.counts,
+                    objective=rows["objective"],
+                    constraints=rows["constraints"],
+                    objective_batches=batches["objective"],
+                    constraint_batches=batches["constraints"],
+                ),
+                elapsed_seconds=perf_counter() - started,
+            )
         return replace(
             result,
-            problem=problem if result.problem is instrumented else result.problem,
+            problem=returned_problem,
             counts=replace(
                 result.counts,
                 objective=rows["objective"],
