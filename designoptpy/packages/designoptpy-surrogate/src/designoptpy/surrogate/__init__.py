@@ -29,6 +29,7 @@ from designoptpy.surrogate.cascade_models import CascadeForwardSurrogate
 from designoptpy.surrogate.classification import (
     ClassificationPredicate,
     ClassificationPrediction,
+    PeriodicSearchSvmTrainer,
     SklearnSvmClassifier,
     SvmActiveLearningOptions,
     SvmActiveLearningResult,
@@ -131,6 +132,7 @@ __all__: list[str] = [
     "ModelParameterSnapshotter",
     "ModelSelectionPolicy",
     "NonlinearSurrogate",
+    "PeriodicSearchSvmTrainer",
     "PolynomialSurrogate",
     "Prediction",
     "RegionalCandidateStrategy",

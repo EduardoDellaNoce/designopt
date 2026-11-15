@@ -27,6 +27,8 @@ from designoptpy.surrogate import (
     ActiveLearningSnapshotPolicy,
     ClassificationPredicate,
     ClassificationPrediction,
+    PeriodicSearchSvmTrainer,
+    SklearnSvmClassifier,
     SnapshotMode,
     SvmActiveLearningOptions,
     classify_designs,
@@ -318,6 +320,43 @@ def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
     )
     with pytest.raises(ValueError, match="integer random_state"):
         train_svm_classifier(designs, labels, search_workers=2)
+
+
+def test_periodic_search_trainer_reuses_the_searched_pair_between_searches() -> None:
+    """With interval 2, the first and third two-class fits search; the second reuses.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Regression: The periodic trainer searched at a reuse fit, reported a search score
+    without a search, or counted a one-class fit toward the interval.
+
+    The one-class fit comes first and does not count. A reused fit has the box constraint
+    of the preceding search and no search score.
+    """
+    trainer = PeriodicSearchSvmTrainer(search_interval=2, hyperparameter_trials=4)
+    designs = np.array([[0.0], [0.1], [0.2], [0.8], [0.9], [1.0]])
+    labels = np.array([False, False, False, True, True, True])
+    one_class = trainer(designs[:3], labels[:3], None, None)
+    first = trainer(designs, labels, None, None)
+    second = trainer(designs[1:], labels[1:], None, None)
+    third = trainer(designs[:-1], labels[:-1], None, None)
+    assert isinstance(one_class, SklearnSvmClassifier)
+    assert isinstance(first, SklearnSvmClassifier)
+    assert isinstance(second, SklearnSvmClassifier)
+    assert isinstance(third, SklearnSvmClassifier)
+    assert one_class.search_score is None
+    assert first.search_score is not None and third.search_score is not None
+    assert second.search_score is None
+    assert second.box_constraint == first.box_constraint
+    with pytest.raises(ValueError, match="search_interval"):
+        PeriodicSearchSvmTrainer(search_interval=0)
 
 
 def test_svm_search_score_ignores_a_zero_weight_row() -> None:

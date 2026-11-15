@@ -127,3 +127,9 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   design variables took 2.3 s; the earlier default predicted about 66 million rows, about 170 s by proportion.
   Tradeoff: fewer rays give fewer boundary points for the maximin choice, so the selected design can lie closer to the
   training designs. Seeded results of default calls change, because the sampler draws fewer starts and directions.
+- `PeriodicSearchSvmTrainer` (new, opt-in). A `classifier_trainer` for `train_svm_active` that runs the hyperparameter
+  search of `train_svm_classifier` on every `search_interval`-th two-class fit (default 5) and reuses the last selected
+  `C` and kernel scale on the fits between. The default trainer is unchanged and searches in every round. Reason: a
+  default search makes 251 SVC fits from five rows on, and a reuse fit makes one. A 20-round 2-D run took 2.2 s with
+  `search_interval=5` instead of 8.1 s. Tradeoff: a reused pair was selected on fewer rows, so the classifier can be
+  worse on the new rows; this trades solution quality for speed. A reuse fit reports `search_score=None`.

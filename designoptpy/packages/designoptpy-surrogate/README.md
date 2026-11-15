@@ -355,6 +355,10 @@ Two-class fitting tunes the box constraint `C` and the kernel scale `s` by cross
 - The search makes `K * hyperparameter_trials + 1` fits per two-class model, 251 by default from five rows on.
 - `hyperparameter_trials=None` fits the fixed `C=1` and `s = sqrt(d)`, or the `C` and `gamma` of `two_class_options`.
   This is cheaper and can classify worse.
+- `PeriodicSearchSvmTrainer(search_interval=k)` is an opt-in `classifier_trainer` for `train_svm_active`.
+  It searches on every k-th two-class fit and reuses the last selected `C` and `s` on the fits between, with one SVC fit each
+  and `search_score=None`. The default trainer searches in every round. Tradeoff: a reused pair was selected on fewer rows,
+  so the classifier can be worse on the new rows. A 20-round 2-D run took 2.2 s with `k=5` instead of 8.1 s.
 - A smaller class with fewer than two rows also uses the fixed values, because stratified folds could not keep both labels in every fold.
 
 These classifier controls affect fitted boundaries. They do not certify accuracy on unseen designs.

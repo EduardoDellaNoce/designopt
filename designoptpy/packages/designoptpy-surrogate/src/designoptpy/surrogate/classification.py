@@ -1089,7 +1089,8 @@ def _default_classifier_trainer(
     reproducible. Each two-class update therefore makes ``min(5, n_rows) * 50 + 1`` SVC
     fits, 251 from five rows on. For
     another search, pass a ``classifier_trainer``
-    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``. The protocol
+    that calls :func:`train_svm_classifier` with ``hyperparameter_trials``, or a
+    :class:`PeriodicSearchSvmTrainer`, which searches only on every k-th two-class fit. The protocol
     is the required calling interface, independent of a particular trainer class.
     """
     return train_svm_classifier(
@@ -1098,6 +1099,147 @@ def _default_classifier_trainer(
         two_class_options=two_class_options,
         one_class_options=one_class_options,
     )
+
+
+@dataclass(slots=True)
+class PeriodicSearchSvmTrainer:
+    """Train SVM classifiers and repeat the hyperparameter search on every k-th two-class fit.
+
+    Pass an instance as ``classifier_trainer`` of :func:`train_svm_active`. A two-class
+    fit with a search calls :func:`train_svm_classifier` with ``hyperparameter_trials``
+    and keeps the selected box constraint ``C`` and kernel scale ``s``. The next
+    ``search_interval - 1`` two-class fits reuse that pair: they call
+    :func:`train_svm_classifier` with ``hyperparameter_trials=None`` and
+    ``C`` and ``gamma = s**-2`` in ``two_class_options``. A one-class fit has no search
+    and does not count.
+
+    Parameters
+    ----------
+    search_interval : int, default=5
+        Positive number of two-class fits per search. 1 searches at every fit, as the
+        default trainer of :func:`train_svm_active` does.
+    hyperparameter_trials : int, default=50
+        Positive number of random trials of each search.
+    rng : numpy.random.Generator, int, or None, default=None
+        Search seed forwarded to :func:`train_svm_classifier`. None uses
+        ``SVM_HYPERPARAMETER_SEED`` at every search, as the default trainer does.
+    search_workers : int, default=1
+        Threads of each search, forwarded to :func:`train_svm_classifier`.
+
+    Raises
+    ------
+    ValueError
+        If ``search_interval`` or ``hyperparameter_trials`` is below one.
+    TypeError
+        If ``search_interval`` or ``hyperparameter_trials`` is not an integer.
+
+    Notes
+    -----
+    A default search makes ``min(5, n_rows) * 50 + 1`` SVC fits, 251 from five rows on,
+    and the default trainer searches in every round. A fit that reuses the pair makes one
+    SVC fit. With ``search_interval=k``, about ``(k - 1) / k`` of the search fits of a run
+    disappear. Tradeoff: a reused pair was selected for fewer rows, so the classifier can
+    be worse on the new rows than a fresh search would make it. This trades solution
+    quality for speed, so the default trainer of :func:`train_svm_active` keeps a search
+    in every round. A fit that reuses the pair reports ``search_score=None``, because no
+    search scored it. If a search cannot run, for example because the smaller class has
+    fewer than two rows, the trainer keeps no pair and searches again at the next
+    two-class fit. The reused ``gamma`` comes from the recorded kernel scale and can
+    differ from the searched ``gamma`` in its last bits.
+
+    The object keeps the selected pair between calls, so use one instance per run.
+    """
+
+    search_interval: int = 5
+    hyperparameter_trials: int = 50
+    rng: np.random.Generator | int | None = None
+    search_workers: int = 1
+    _pair: tuple[float, float] | None = field(default=None, init=False, repr=False)
+    _two_class_fits: int = field(default=0, init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        """Validate the search interval and the trial count.
+
+        No call-time inputs.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        validate_integer(self.search_interval, "search_interval", minimum=1)
+        validate_integer(self.hyperparameter_trials, "hyperparameter_trials", minimum=1)
+
+    def __call__(
+        self,
+        design_samples: FloatArray,
+        labels: BoolArray,
+        two_class_options: Mapping[str, object] | None,
+        one_class_options: Mapping[str, object] | None,
+    ) -> ClassificationModel:
+        """Fit one classifier, with a search when the interval calls for one.
+
+        Parameters
+        ----------
+        design_samples : ndarray of shape (n_samples, n_dimensions)
+            Finite training designs.
+        labels : ndarray of bool, shape (n_samples,)
+            Training labels.
+        two_class_options, one_class_options : mapping or None
+            Estimator keyword overrides for :func:`train_svm_classifier`. They must not set
+            ``C`` or ``gamma``, which the search selects.
+
+        Returns
+        -------
+        ClassificationModel
+            The fitted :class:`SklearnSvmClassifier`.
+
+        Raises
+        ------
+        ValueError
+            As :func:`train_svm_classifier`.
+        """
+        target = _binary_labels(labels)
+        if np.all(target) or not np.any(target):
+            return train_svm_classifier(
+                design_samples,
+                target,
+                two_class_options=two_class_options,
+                one_class_options=one_class_options,
+            )
+        search = self._pair is None or self._two_class_fits % self.search_interval == 0
+        self._two_class_fits += 1
+        if search:
+            model = train_svm_classifier(
+                design_samples,
+                target,
+                two_class_options=two_class_options,
+                one_class_options=one_class_options,
+                hyperparameter_trials=self.hyperparameter_trials,
+                rng=self.rng,
+                search_workers=self.search_workers,
+            )
+            self._pair = None
+            if (
+                model.search_score is not None
+                and model.box_constraint is not None
+                and model.kernel_scale is not None
+            ):
+                self._pair = (model.box_constraint, model.kernel_scale)
+            return model
+        assert self._pair is not None
+        box_constraint, kernel_scale = self._pair
+        return train_svm_classifier(
+            design_samples,
+            target,
+            two_class_options={
+                **dict(two_class_options or {}),
+                "C": box_constraint,
+                "gamma": kernel_scale**-2.0,
+            },
+            one_class_options=one_class_options,
+            hyperparameter_trials=None,
+        )
 
 
 @dataclass(frozen=True, slots=True)
