@@ -15,7 +15,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -173,6 +173,148 @@ def _classify_slice(
             :, 0
         ]
     return inside, score
+
+
+def _classify_coarse_to_fine(
+    region: CandidateRegion,
+    axis_values: Sequence[FloatArray],
+    free: tuple[int, ...],
+    fixed: FloatArray,
+    membership_batch_size: int | None,
+    coarse_factor: int,
+) -> tuple[BoolArray, FloatArray]:
+    """Classify a regular grid from a coarse grid and refine only near label changes.
+
+    The function returns labels for every node of the full grid, but it classifies only a
+    part of the nodes. It works in four steps:
+
+    1. Classify every ``coarse_factor``-th node on each axis, and the last node.
+    2. Mark each coarse cell whose corner labels differ, and every coarse cell next to it.
+    3. Classify the fine nodes of the marked cells.
+    4. Give every other fine node the common label of its coarse cells and a NaN score.
+
+    Parameters
+    ----------
+    region : CandidateRegion
+        Region whose ``classify`` returns labels ``is_inside`` and scores ``score``.
+    axis_values : sequence of FloatArray
+        Node values of each displayed coordinate, in the order of ``free``. Each axis has at
+        least two nodes.
+    free : tuple of int
+        Full-design indices of the displayed coordinates.
+    fixed : FloatArray
+        Fixed full-dimensional coordinate template.
+    membership_batch_size : int | None
+        Positive maximum rows of one ``classify`` call, or ``None`` for one call per step.
+    coarse_factor : int
+        Positive node spacing of the coarse grid, in fine grid steps.
+
+    Returns
+    -------
+    tuple[BoolArray, FloatArray]
+        Labels and scores of the full grid, flattened in ``indexing="ij"`` order of
+        ``axis_values``. A filled node has a NaN score.
+
+    Notes
+    -----
+    A filled node lies only in coarse cells whose corners have one label. Two such cells
+    that hold the same node share a face with coarse corners, so they have the same label,
+    and the fill is well defined.
+
+    A NaN score is correct for a filled node, because the plotters treat the label as the
+    membership and the score only as a boundary locator: :func:`_contour_scores` gives a
+    NaN score a tiny score of the label's sign. Inside a filled cell every node has one
+    label, so no boundary is drawn there.
+
+    The method is an approximation. It misses a hole, an island, or a thin part of the region
+    that changes no coarse corner label, and a region that holds no coarse node. The full
+    grid has the same limit at one fine step; here the limit is ``coarse_factor`` fine
+    steps. The marked neighbor cells catch a boundary that bends just past a coarse corner.
+    """
+    shape = tuple(values.size for values in axis_values)
+    inside = np.zeros(shape, dtype=bool)
+    score = np.full(shape, np.nan)
+    known = np.zeros(shape, dtype=bool)
+
+    def classify_nodes(indices: tuple[IntArray, ...]) -> None:
+        """Classify the grid nodes at the given index arrays and store their results.
+
+        Parameters
+        ----------
+        indices : tuple of IntArray
+            One equal-length index array per axis.
+
+        Returns
+        -------
+        None
+            No return value.
+        """
+        coordinates = tuple(
+            values[index] for values, index in zip(axis_values, indices, strict=True)
+        )
+        node_inside, node_score = _classify_slice(
+            region, coordinates, free, fixed, membership_batch_size
+        )
+        inside[indices], score[indices], known[indices] = node_inside, node_score, True
+
+    # Step 1: the coarse grid, with the last node of each axis.
+    coarse = [np.unique(np.r_[np.arange(0, size, coarse_factor), size - 1]) for size in shape]
+    classify_nodes(tuple(grid.ravel() for grid in np.meshgrid(*coarse, indexing="ij")))
+    coarse_inside = inside[np.ix_(*coarse)]
+    # Step 2: coarse cells with differing corner labels, grown by one cell in every direction.
+    cells = tuple(size - 1 for size in coarse_inside.shape)
+    corners = [
+        coarse_inside[
+            tuple(slice(start, start + size) for start, size in zip(offset, cells, strict=True))
+        ]
+        for offset in product((0, 1), repeat=len(shape))
+    ]
+    all_inside = np.logical_and.reduce(corners)
+    mixed = np.logical_or.reduce(corners) & ~all_inside
+    padded = np.pad(mixed, 1)
+    marked = np.zeros(cells, dtype=bool)
+    for offset in product((0, 1, 2), repeat=len(shape)):
+        marked |= padded[
+            tuple(slice(start, start + size) for start, size in zip(offset, cells, strict=True))
+        ]
+    # The cells of each fine node, per axis. A node inside a cell has one cell; a coarse node
+    # between two cells belongs to both, its left and its right cell.
+    right_cell = [
+        np.clip(np.searchsorted(edges, np.arange(size), side="right") - 1, 0, edges.size - 2)
+        for edges, size in zip(coarse, shape, strict=True)
+    ]
+    left_cell = [
+        np.clip(np.searchsorted(edges, np.arange(size), side="left") - 1, 0, edges.size - 2)
+        for edges, size in zip(coarse, shape, strict=True)
+    ]
+
+    def spread(cell_mask: BoolArray) -> BoolArray:
+        """Return the fine nodes that lie in at least one selected coarse cell.
+
+        Parameters
+        ----------
+        cell_mask : BoolArray
+            Selected coarse cells.
+
+        Returns
+        -------
+        BoolArray
+            Mask with the full grid shape.
+        """
+        result = np.zeros(shape, dtype=bool)
+        for choice in product((0, 1), repeat=len(shape)):
+            cells_of_node = [
+                (left_cell if side else right_cell)[axis] for axis, side in enumerate(choice)
+            ]
+            result |= cell_mask[np.ix_(*cells_of_node)]
+        return result
+
+    # Step 3: the fine nodes of the marked cells.
+    classify_nodes(tuple(np.nonzero(spread(marked) & ~known)))
+    # Step 4: every other node takes the common label of its cells, with a NaN score.
+    filled = ~known
+    inside[filled] = spread(all_inside)[filled]
+    return inside.ravel(), score.ravel()
 
 
 def _grid_fractions(
@@ -620,6 +762,7 @@ def plot_candidate_space_2d(
     dimensions: tuple[int, ...] | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> object:
     """Plot the filled region of a two-dimensional candidate-space slice.
@@ -655,6 +798,17 @@ def plot_candidate_space_2d(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory, not the drawn region.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification, default ``None``: every grid node is
+        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
+        first, then only the fine nodes of the coarse cells whose corner labels differ and
+        of the cells next to them; every other node takes the common label of its coarse
+        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
+        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
+        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
+        that changes no coarse corner label is missed, and so is a region that holds no
+        coarse node. Without the option the same limit holds at one fine step. Labels,
+        result signals, and random streams do not change.
     **kwargs : object
         Matplotlib ``contourf`` properties. Without ``colors``, ``color``, or ``cmap``, the
         fill uses the color ``"C0"``. Without ``alpha``, the fill opacity is 0.25.
@@ -698,7 +852,13 @@ def plot_candidate_space_2d(
     """
 
     sampled = _sample_slice_2d(
-        region, step_size, fixed_variables, dimensions, maximum_grid_points, membership_batch_size
+        region,
+        step_size,
+        fixed_variables,
+        dimensions,
+        maximum_grid_points,
+        membership_batch_size,
+        coarse_factor,
     )
     return _draw_slice_2d(axes, sampled, kwargs)
 
@@ -713,6 +873,7 @@ def _sample_slice_2d(
     dimensions: tuple[int, ...] | None,
     maximum_grid_points: int | None,
     membership_batch_size: int | None,
+    coarse_factor: int | None = None,
 ) -> _SampledSlice2D:
     """Classify the grid of a two-dimensional slice and prepare its padded contour scores.
 
@@ -733,6 +894,8 @@ def _sample_slice_2d(
         Positive cap on the queried grid nodes, or ``None``.
     membership_batch_size : int | None
         Positive rows per membership query, or ``None`` for one query.
+    coarse_factor : int | None
+        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
 
     Returns
     -------
@@ -753,15 +916,22 @@ def _sample_slice_2d(
     batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
     x, y = envelope.interpolate(np.column_stack((fractions, fractions))).T
-    x_grid, y_grid = np.meshgrid(x, y)
-    inside, score = _classify_slice(
-        region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
-    )
+    if coarse_factor is None:
+        x_grid, y_grid = np.meshgrid(x, y)
+        inside, score = _classify_slice(
+            region, (x_grid.ravel(), y_grid.ravel()), free, fixed, batch_rows
+        )
+    else:
+        factor = validate_integer(coarse_factor, "coarse_factor", minimum=1)
+        inside, score = _classify_coarse_to_fine(region, (x, y), free, fixed, batch_rows, factor)
+        # The refined grid has (x, y) index order; the contour grid has rows of y.
+        inside = inside.reshape(x.size, y.size).T.ravel()
+        score = score.reshape(x.size, y.size).T.ravel()
     if not np.any(inside):
         return None
     prepared, border = _contour_scores(inside, score)
     padded = np.full((y.size + 2, x.size + 2), border)
-    padded[1:-1, 1:-1] = prepared.reshape(x_grid.shape)
+    padded[1:-1, 1:-1] = prepared.reshape(y.size, x.size)
     # The outside layer repeats the envelope limits, so its cells have zero width.
     x_padded = np.r_[x[0], x, x[-1]]
     y_padded = np.r_[y[0], y, y[-1]]
@@ -807,6 +977,7 @@ def plot_candidate_space_3d(
     dimensions: tuple[int, ...] | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> Poly3DCollection:
     """Plot the closed boundary surface of a three-dimensional candidate-space slice.
@@ -844,6 +1015,19 @@ def plot_candidate_space_3d(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory, not the drawn surface.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification, default ``None``: every grid node is
+        classified. A positive integer ``f`` classifies every ``f``-th node on each axis
+        first, then only the fine nodes of the coarse cells whose corner labels differ and
+        of the cells next to them; every other node takes the common label of its coarse
+        cell. The classified rows drop from about ``n ** k`` to ``(n / f) ** k`` plus the
+        nodes near the boundary, for ``n`` nodes per axis and ``k`` displayed coordinates.
+        Tradeoff: the picture can change. A hole, an island, or a thin part of the region
+        that changes no coarse corner label is missed, and so is a region that holds no
+        coarse node. Without the option the same limit holds at one fine step. Labels,
+        result signals, and random streams do not change.
+        With the option, the one-grid-step vertex bound of the Notes holds only inside the
+        refined cells.
     **kwargs : object
         Matplotlib ``Poly3DCollection`` properties. Supplied face color, edge color, or
         alpha overrides the translucent defaults: face color ``"C0"``, no edges, and
@@ -913,7 +1097,13 @@ def plot_candidate_space_3d(
     """
 
     sampled = _sample_slice_3d(
-        region, step_size, fixed_variables, dimensions, maximum_grid_points, membership_batch_size
+        region,
+        step_size,
+        fixed_variables,
+        dimensions,
+        maximum_grid_points,
+        membership_batch_size,
+        coarse_factor,
     )
     return _draw_slice_3d(axes, sampled, kwargs)
 
@@ -925,6 +1115,7 @@ def _sample_slice_3d(
     dimensions: tuple[int, ...] | None,
     maximum_grid_points: int | None,
     membership_batch_size: int | None,
+    coarse_factor: int | None = None,
 ) -> tuple[FloatArray, IntArray]:
     """Classify the grid of a three-dimensional slice and extract its closed surface.
 
@@ -945,6 +1136,8 @@ def _sample_slice_3d(
         Positive cap on the queried grid nodes, or ``None``.
     membership_batch_size : int | None
         Positive rows per membership query, or ``None`` for one query.
+    coarse_factor : int | None
+        Positive coarse-grid spacing in fine steps, or ``None`` to classify every node.
 
     Returns
     -------
@@ -965,13 +1158,18 @@ def _sample_slice_3d(
     batch_rows = _membership_batch_rows(membership_batch_size)
     envelope = _slice_envelope(region, free)
     axis_values = envelope.interpolate(np.column_stack((fractions, fractions, fractions))).T
-    grids = np.meshgrid(*axis_values, indexing="ij")
-    inside, score = _classify_slice(
-        region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
-    )
-    return _closed_surface(
-        envelope, fractions, inside.reshape(grids[0].shape), score.reshape(grids[0].shape)
-    )
+    if coarse_factor is None:
+        grids = np.meshgrid(*axis_values, indexing="ij")
+        inside, score = _classify_slice(
+            region, tuple(grid.ravel() for grid in grids), free, fixed, batch_rows
+        )
+    else:
+        factor = validate_integer(coarse_factor, "coarse_factor", minimum=1)
+        inside, score = _classify_coarse_to_fine(
+            region, tuple(axis_values), free, fixed, batch_rows, factor
+        )
+    shape = (fractions.size,) * 3
+    return _closed_surface(envelope, fractions, inside.reshape(shape), score.reshape(shape))
 
 
 def _draw_slice_3d(
@@ -1017,6 +1215,7 @@ def plot_region(
     step_size: float | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     **kwargs: object,
 ) -> object:
     """Plot a one-, two-, or three-dimensional candidate-space slice.
@@ -1048,6 +1247,10 @@ def plot_region(
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. The batch size changes only time and
         memory.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification of two- and three-dimensional slices, default
+        ``None`` (every node). See :func:`plot_candidate_space_2d`. It can miss features
+        narrower than ``coarse_factor`` grid steps. A one-dimensional slice ignores it.
     **kwargs : object
         Artist properties forwarded unchanged to the selected one-, two-, or
         three-dimensional candidate-space renderer.
@@ -1138,6 +1341,7 @@ def plot_region(
             dimensions=dimensions,
             maximum_grid_points=maximum_grid_points,
             membership_batch_size=membership_batch_size,
+            coarse_factor=coarse_factor,
             **style,
         )
     if plot_dimension == 3:
@@ -1150,6 +1354,7 @@ def plot_region(
             dimensions=dimensions,
             maximum_grid_points=maximum_grid_points,
             membership_batch_size=membership_batch_size,
+            coarse_factor=coarse_factor,
             **style,
         )
     raise ValueError("candidate-space plotting supports one to three free dimensions")
@@ -2808,6 +3013,7 @@ def plot_component_evolution(
     step_size: float | None = None,
     maximum_grid_points: int | None = 2_000_000,
     membership_batch_size: int | None = 10_000,
+    coarse_factor: int | None = None,
     reuse_trimmed_grid: bool = True,
     save_folder: str | Path | None = None,
     close_after_saving: bool = False,
@@ -2874,6 +3080,10 @@ def plot_component_evolution(
     membership_batch_size : int | None
         Positive maximum number of rows of one membership query, default 10,000. ``None``
         classifies every grid node in one query. It changes only time and memory.
+    coarse_factor : int | None
+        Optional coarse-to-fine classification of every two- and three-dimensional region,
+        default ``None`` (every node); see :func:`plot_candidate_space_2d`. It can miss
+        features narrower than ``coarse_factor`` grid steps.
     reuse_trimmed_grid : bool, default=True
         Whether a region state reuses the classified grid of the region drawn just before it
         when both are the same region object. The initial region of iteration ``k`` is the
@@ -3050,6 +3260,7 @@ def plot_component_evolution(
                             step_size=step_size,
                             maximum_grid_points=maximum_grid_points,
                             membership_batch_size=membership_batch_size,
+                            coarse_factor=coarse_factor,
                             **style,
                         )
                         continue
@@ -3070,6 +3281,7 @@ def plot_component_evolution(
                             None,
                             maximum_grid_points,
                             membership_batch_size,
+                            coarse_factor,
                         )
                     else:
                         sampled = _sample_slice_3d(
@@ -3079,6 +3291,7 @@ def plot_component_evolution(
                             None,
                             maximum_grid_points,
                             membership_batch_size,
+                            coarse_factor,
                         )
                     if dimension == 2:
                         _draw_slice_2d(axes, cast(_SampledSlice2D, sampled), style)

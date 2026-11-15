@@ -1448,6 +1448,8 @@ Grid limits:
 - `maximum_grid_points`, default 2,000,000, caps the queried grid nodes, `(ceil(1 / step_size) + 1) ** k` for `k` displayed coordinates, and raises `ValueError` before any allocation. To pass the cap, increase `step_size` or pass `None`.
 - The default admits the default steps (0.001 in one and two dimensions, 0.01 in three) and rejects a two-dimensional step below 1/1413 (about 0.00071) or a three-dimensional step below 1/124 (about 0.0081).
 - `membership_batch_size`, default 10,000, sets the rows of one membership query. `None` queries every node at once. It changes only time and memory, not the drawn region.
+- `coarse_factor`, default `None`, classifies every node. A positive integer `f` classifies every `f`-th node per axis first, then only the fine nodes of the coarse cells whose corner labels differ and of their neighbor cells; the other nodes take the common label of their coarse cell.
+  It cuts the classified rows, for example 1,002,001 to 99,778 for a two-cut polygon at the default 2-D step with `f=10`. Tradeoff: it misses a hole, an island, or a thin part that changes no coarse corner label, so the picture can change. In 3-D the surface extraction usually dominates the time.
 - In `fixed_variables`, NaN marks a displayed coordinate. With `dimensions`, omitted coordinates default to box midpoints.
 - `dimensions` also sets the axis order. The `plot_candidate_space_*` functions accept it for the NaN coordinates of `fixed_variables`.
 

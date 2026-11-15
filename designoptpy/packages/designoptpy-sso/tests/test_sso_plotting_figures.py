@@ -14,7 +14,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Never, cast
+from typing import Any, Never, cast
 from xml.etree import ElementTree
 
 import matplotlib.pyplot as plt
@@ -1977,6 +1977,94 @@ def test_evolution_reuses_the_trimmed_grid_as_the_next_initial_region() -> None:
     assert len(drawn[True]) == len(drawn[False])
     for reused, fresh in zip(drawn[True], drawn[False], strict=True):
         np.testing.assert_array_equal(reused, fresh)
+
+
+def test_coarse_to_fine_slice_draws_the_full_grid_region_with_fewer_rows() -> None:
+    """A coarse-to-fine slice of a polygon region draws the full-grid fill from fewer rows.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two straight cuts bound the region, x - y >= 0.2 and -(x - 0.5) - 0.3 (y - 0.5) >= 0,
+    and the step 0.01 gives 101 x 101 = 10,201 grid nodes over the envelope. The region is
+    convex, so a coarse cell whose four corners are inside lies inside, and every label
+    change lies in a cell whose corners differ. The coarse grid with factor 4 therefore
+    finds every label change. The boundary nodes are classified as on the full grid, so
+    both fills have the same paths. Only the coarse nodes and the rows near the boundary are
+    classified.
+
+    Regression: The coarse-to-fine option changes the drawn region of a simple shape, or it
+    still classifies every node.
+    """
+
+    class CountingRegion:
+        """Delegate a planar region and count the classified rows."""
+
+        def __init__(self, region: PlanarRegion) -> None:
+            """Store the delegated region and start the row counter at zero.
+
+            Parameters
+            ----------
+            region : PlanarRegion
+                Region whose bounds, envelope, and labels are used.
+
+            Returns
+            -------
+            None
+                No return value.
+            """
+            self.region = region
+            self.bounds = region.bounds
+            self.plot_envelope = region.plot_envelope
+            self.rows = 0
+
+        def classify(self, points: FloatArray) -> object:
+            """Count the rows and return the labels of the delegated region.
+
+            Parameters
+            ----------
+            points : FloatArray, shape (n, 2)
+                Finite query points.
+
+            Returns
+            -------
+            object
+                The classification record of the delegated region.
+            """
+            self.rows += np.asarray(points).shape[0]
+            return self.region.classify(points)
+
+    region = CountingRegion(
+        PlanarRegion(
+            Box([0, 0], [1, 1]),
+            cuts=(
+                PlanarCut([0.2, 0.0], [1.0, -1.0], [1.0, 1.0]),
+                PlanarCut([0.5, 0.5], [-1.0, -0.3], [1.0, 1.0]),
+            ),
+        )
+    )
+    paths = {}
+    rows = {}
+    for factor in (None, 4):
+        region.rows = 0
+        figure, axes = plt.subplots()
+        contour = plot_candidate_space_2d(
+            axes, cast(PlanarRegion, region), step_size=0.01, coarse_factor=factor
+        )
+        rows[factor] = region.rows
+        paths[factor] = [np.asarray(path.vertices) for path in cast(Any, contour).get_paths()]
+        plt.close(figure)
+    assert rows[None] == 101 * 101
+    assert rows[4] < rows[None] / 2
+    assert len(paths[4]) == len(paths[None])
+    for coarse, full in zip(paths[4], paths[None], strict=True):
+        np.testing.assert_array_equal(coarse, full)
 
 
 def test_evolution_missing_evidence_fails_before_figures() -> None:

@@ -283,3 +283,10 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   the combined evaluation; the rows of all pairs are in memory at once. Measured with 8 variables (28 pairs of 3,000
   rows): 28 calls become 9; with a 5 ms fixed cost per call, 0.18 s become 0.10 s; a cheap NumPy model gains nothing.
   The X-Ray session keeps its per-pair loop.
+- Add `coarse_factor` (default `None`) to `plot_candidate_space_2d`, `plot_candidate_space_3d`, `plot_region`, and
+  `plot_component_evolution`. Before, every grid node was classified. Now a positive integer `f` classifies every
+  `f`-th node per axis first and refines only the coarse cells whose corner labels differ, and their neighbor cells;
+  every other node takes the common label of its coarse cell. The default keeps the full classification.
+  Tradeoff: the drawn region can miss a hole, an island, or a thin part narrower than `f` grid steps.
+  Measured with a two-cut polygon: 2-D default step, `f=10`: 1,002,001 rows in 0.27 s become 99,778 rows in 0.08 s;
+  3-D step 0.02, `f=5`: 132,651 rows become 75,863 rows, but the surface extraction dominates the time there.

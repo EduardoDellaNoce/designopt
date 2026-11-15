@@ -625,7 +625,7 @@ def test_generic_stream_with_workers_keeps_order_results_and_earliest_failure() 
     )
     stream = iter_batch(failing, runner, rng=3, workers=3)
     assert next(stream).case.id == "ok"
-    with pytest.raises(RuntimeError, match="failure after 0.05") as caught:
+    with pytest.raises(RuntimeError, match=r"failure after 0\.05") as caught:
         next(stream)
     assert any("slow-failure" in note for note in caught.value.__notes__)
 
