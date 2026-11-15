@@ -451,11 +451,13 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
     Two genetic runs per component run once without and once with
     ``share_metaheuristic_answers``. The commonality search is deterministic. The shared
     finder carries the hull constraint of the family runs itself, so it must give every run
-    the same selected assignment, cost, and design, the same assignment answers, and the same
-    common-design answers. A finder without the hull constraint accepts other common designs
-    and fails these checks. Each selected group design must lie inside the component hull.
-    The counted finder calls stay the same, and the searches that the shared finder actually
-    runs are fewer, because the second run reuses the answers of the first.
+    the same selected assignment, cost, and design and the same assignment answers. A finder
+    without the hull constraint accepts other common designs and fails these checks. Each
+    selected group design must lie inside the component hull. The runs also share their solved
+    assignments, so a later run records only the common-design searches that it still needs:
+    each of them is a search of the independent run with the same answer, and the counted
+    searches of a run do not grow. The searches that the shared finder actually runs are fewer,
+    because the second run reuses the answers of the first.
 
     Regression: a shared step 6 finder that changes a run, or that repeats every search.
     """
@@ -505,13 +507,13 @@ def test_shared_metaheuristic_answers_keep_every_run_and_search_less(
             assert [(item.assignment, item.cost) for item in second.assignment_results] == [
                 (item.assignment, item.cost) for item in first.assignment_results
             ]
-            assert [(item.members, item.result) for item in second.subset_results] == [
-                (item.members, item.result) for item in first.subset_results
-            ]
+            independent_searches = [(item.members, item.result) for item in first.subset_results]
+            for search in ((item.members, item.result) for item in second.subset_results):
+                assert search in independent_searches
             for block in design.reshape(-1, width):
                 assert hull(block)[0] <= _TINY_STUDY.constraint_tolerance
             first_count = first.diagnostics.common_design_evaluations
-            assert second.diagnostics.common_design_evaluations == first_count
+            assert second.diagnostics.common_design_evaluations <= first_count
             requested += first_count
     assert 0 < searches < requested
 
