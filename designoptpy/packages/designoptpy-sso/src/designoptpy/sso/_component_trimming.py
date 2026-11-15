@@ -412,17 +412,25 @@ class ComponentTrimmingControls:
         of selected cuts. Final populations and work counters are available when history is
         omitted. The built-in trimmer measures only the history of the selected pass, once,
         before it returns.
+    measure_regions : bool, default=True
+        Whether the trimmer measures the regions that it returns. False returns NaN in
+        ``component_measure``, so the result states no measure. Component SSO sets False for
+        the built-in trimmer when iteration leanness always follows and no trimming history is
+        retained: leanness then measures its own regions, and the iteration measures the
+        trimmed regions only when the leaner regions have no measure. A custom trimmer always
+        receives True.
 
     Raises
     ------
     ValueError
         If ``maximum_passes`` is not a positive integer or ``None``.
     TypeError
-        If ``retain_diagnostics`` is not a bool.
+        If ``retain_diagnostics`` or ``measure_regions`` is not a bool.
     """
 
     maximum_passes: int | None = None
     retain_diagnostics: bool = True
+    measure_regions: bool = True
 
     def __post_init__(self) -> None:
         """Require each control to have its documented type and range.
@@ -446,6 +454,8 @@ class ComponentTrimmingControls:
             raise ValueError("maximum_passes must be a positive integer or None")
         if not isinstance(self.retain_diagnostics, bool):
             raise TypeError("retain_diagnostics must be bool")
+        if not isinstance(self.measure_regions, bool):
+            raise TypeError("measure_regions must be bool")
 
 
 # Shared default of the built-in trimmer. The record is frozen, so sharing it is safe.
@@ -2364,11 +2374,12 @@ def trim_components(
         If ``controls`` is not ``ComponentTrimmingControls``, or ``optimal_choice`` returns a
         value that is not Boolean.
     GeometryUnavailableError
-        Status ``arithmetic-unavailable``: a returned region has no measure, such as a fitted
-        hull whose physical volume underflows or overflows. Its membership is available, but
-        ``component_measure`` cannot hold a value. Component SSO then keeps its last accepted
-        regions. A trial whose measure alone is unavailable leaves the ranking of a strategy
-        that reads measures, and ``trimming_geometry_evidence`` records it.
+        Status ``arithmetic-unavailable``: with ``controls.measure_regions``, a returned region
+        has no measure, such as a fitted hull whose physical volume underflows or overflows.
+        Its membership is available, but ``component_measure`` cannot hold a value. Component
+        SSO then keeps its last accepted regions. A trial whose measure alone is unavailable
+        leaves the ranking of a strategy that reads measures, and
+        ``trimming_geometry_evidence`` records it.
     ValueError
         If samples, labels, or orders are invalid. If ``passes`` is a string that names no
         ``TrimmingPasses`` value. If the region and component counts differ. If a region lacks
@@ -2456,8 +2467,10 @@ def trim_components(
     regions = _refresh_region_evidence(regions, local_points, initial_component_inside)
     best_regions = tuple(regions)
     if removal.size == 0:
-        measures = np.asarray(
-            [_numeric_region_measure(region) for region in best_regions], dtype=float
+        measures = (
+            np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+            if controls.measure_regions
+            else np.full(len(best_regions), np.nan)
         )
         return ComponentTrimResult(
             best_regions,
@@ -2589,7 +2602,12 @@ def trim_components(
             best_outcome, local_points, initial_component_inside, work
         )
         work.apply_seconds += perf_counter() - start
-    measures = np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+    # Without measure_regions the caller measures other regions, so NaN states no measure.
+    measures = (
+        np.asarray([_numeric_region_measure(region) for region in best_regions], dtype=float)
+        if controls.measure_regions
+        else np.full(len(best_regions), np.nan)
+    )
     inside = np.all(
         np.column_stack(
             [

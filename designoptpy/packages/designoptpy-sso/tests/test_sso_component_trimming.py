@@ -888,6 +888,55 @@ def test_returned_cut_history_of_a_multipass_search_holds_measured_values() -> N
     ]
 
 
+def test_trim_without_region_measures_returns_the_same_trim_with_nan_measures() -> None:
+    """A trim that skips its region measures returns the same trim and states no measure.
+
+    No inputs.
+
+    Returns
+    -------
+    None
+        No return value.
+
+    Notes
+    -----
+    Two planar components trim 40 seeded rows. ``measure_regions=False`` only skips the
+    measures of the returned regions, so the cuts, the counts, and the memberships are those of
+    the measured trim, and every component measure is NaN.
+
+    Regression: A trim without measures that changes its regions, or that reports a measure it
+    did not compute.
+    """
+    rng = np.random.default_rng(4)
+    samples = rng.uniform(0.0, 1.0, (40, 2))
+    viable = np.linalg.norm(samples - 0.5, axis=1) <= 0.35
+    excluded = np.flatnonzero(~viable)
+    order = np.column_stack((excluded, excluded[::-1]))
+    regions = (PlanarRegion(Box([0], [1])), PlanarRegion(Box([0], [1])))
+    layout = ComponentLayout(([0], [1]), 2)
+    measured = trim_components(samples, viable, order, regions, layout)
+    unmeasured = trim_components(
+        samples,
+        viable,
+        order,
+        regions,
+        layout,
+        controls=ComponentTrimmingControls(measure_regions=False),
+    )
+    assert np.all(np.isnan(unmeasured.component_measure))
+    assert np.all(np.isfinite(measured.component_measure))
+    np.testing.assert_array_equal(
+        _inside(unmeasured.regions, layout, samples), _inside(measured.regions, layout, samples)
+    )
+    assert unmeasured.residual_exclusions == measured.residual_exclusions
+    assert unmeasured.final_viable_inside == measured.final_viable_inside
+    for first, second in zip(unmeasured.regions, measured.regions, strict=True):
+        assert isinstance(first, PlanarRegion) and isinstance(second, PlanarRegion)
+        assert [cut.anchor.tobytes() for cut in first.cuts] == [
+            cut.anchor.tobytes() for cut in second.cuts
+        ]
+
+
 def test_component_cut_strategies_are_injectable_and_diagnosed() -> None:
     """Apply injected cut and component ranking, then inspect the chosen component geometry.
 

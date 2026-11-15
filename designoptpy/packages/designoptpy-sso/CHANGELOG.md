@@ -272,3 +272,18 @@ These entries come from the performance audit of 2026-11-11 and its update of 20
   because a copy can keep a redundant cut, and the unavailable-geometry evidence of a copy, which can make the search
   incomplete, can differ in rare floating-point cases. Corner regions keep their detailed pruning for trial copies.
   Planar leanness with diagnostics on 400 rows took 4.3 s instead of 6.0 s.
+- Add `ComponentTrimmingControls.measure_regions` (default `True`). With `False`, `trim_components` returns NaN
+  in `component_measure` instead of measuring its regions. A custom component trimmer always receives `True`.
+- Component SSO no longer measures the trimmed regions when iteration leanness replaces their measures: with the built-in
+  trimmer, `apply_leanness=always`, and `save_trimming_diagnostics=False`, the trim skips its measures, and the iteration
+  measures the trimmed regions only when the leaner regions have no measure. The trimmed regions are planar or corner
+  regions with ten Monte Carlo samples per trimming row, padding rows included, so this removes the largest measure of the
+  iteration. The component capability check now only looks up `measure` and no longer computes it; it still reads
+  `sampling_box`, so the stored linear-program optima and the Monte Carlo draws stay the same. Default settings give the same
+  regions, measures, and statuses. In a planar run (300 samples, 1000 padding rows, 4+3 iterations), 14 of 36 Monte Carlo
+  estimates of planar regions were removed.
+  Result-signal change: when a trimmed region has no measure, for example a fitted hull whose volume underflows, but the
+  leaner regions have measures, the iteration now accepts the leaner regions. Before, it kept the last accepted regions
+  and reported an incomplete trim. When the leaner regions have no measure either, the iteration still keeps the last
+  accepted regions and reports the incomplete trim.
+  A custom region whose `measure` property raises `AttributeError` now passes the capability check and raises when it is measured.

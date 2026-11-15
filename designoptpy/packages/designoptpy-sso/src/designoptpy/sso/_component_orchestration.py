@@ -245,13 +245,16 @@ def _trim_with_options(
     layout: ComponentLayout,
     options: ComponentSsoOptions,
     rng: np.random.Generator,
+    *,
+    measure_regions: bool = True,
 ) -> tuple[ComponentTrimResult, float]:
     """Invoke the configured or default component trimmer with one fixed call.
 
     Every trimmer receives the same keywords. ``controls`` carries the pass cap and the
-    diagnostics retention choice from ``options``. A caller-supplied trimmer must return
-    regions contained in the input regions. The function then recomputes the exclusion and
-    viable counts of its result from the samples, so its diagnostics cannot overstate a trim.
+    diagnostics retention choice from ``options``, and ``measure_regions``. A caller-supplied
+    trimmer must return regions contained in the input regions. The function then recomputes
+    the exclusion and viable counts of its result from the samples, so its diagnostics cannot
+    overstate a trim.
 
     Parameters
     ----------
@@ -271,11 +274,16 @@ def _trim_with_options(
         Order, trimmer, strategies, pass cap, and geometry work policy.
     rng : numpy.random.Generator
         Generator of a random removal order.
+    measure_regions : bool, default=True
+        Whether the trimmer measures its regions (see
+        ``ComponentTrimmingControls.measure_regions``). Only the built-in trimmer may skip
+        them; a custom trimmer always measures.
 
     Returns
     -------
     result : ComponentTrimResult
-        Trimmed regions, component measures, and cut diagnostics.
+        Trimmed regions, component measures, and cut diagnostics. The measures are NaN when
+        ``measure_regions`` is false.
     order_seconds : float
         Wall-clock seconds spent computing the removal order, reported
         separately so callers can record the trimming-order stage.
@@ -312,17 +320,16 @@ def _trim_with_options(
         controls=ComponentTrimmingControls(
             maximum_passes=options.maximum_trimming_passes,
             retain_diagnostics=options.save_trimming_diagnostics,
+            measure_regions=measure_regions or options.trimmer is not None,
         ),
     )
     _validate_trimming_work(result, options.maximum_trimming_passes)
     if not isinstance(result, ComponentTrimResult) or len(result.regions) != len(regions):
         raise ValueError("trimmer must return a ComponentTrimResult with one region per component")
     values = np.asarray(result.component_measure)
-    if (
-        values.shape != (len(regions),)
-        or np.iscomplexobj(values)
-        or np.any(~np.isfinite(values))
-        or np.any(values < 0)
+    measured = measure_regions or options.trimmer is not None
+    if values.shape != (len(regions),) or (
+        measured and (np.iscomplexobj(values) or np.any(~np.isfinite(values)) or np.any(values < 0))
     ):
         raise ValueError("trimmer component_measure must contain finite nonnegative real values")
     for proposed, prior, indices in zip(result.regions, regions, layout.indices, strict=True):
@@ -1046,6 +1053,13 @@ def optimize_components(
             maximum_evaluations=config.maximum_sampler_evaluations, maximum_padding=0
         ),
     )
+    # Iteration leanness replaces the measures of every available trim result, so the built-in
+    # trimmer skips them. A retained trimming history keeps the measured trim, as before.
+    trim_measures_regions = not (
+        config.trimmer is None
+        and config.apply_leanness is LeannessPolicy.ALWAYS
+        and not config.save_trimming_diagnostics
+    )
 
     for phase, maximum in (
         (OptimizationPhase.EXPLORATION, exploration_iterations),
@@ -1331,6 +1345,7 @@ def optimize_components(
                         component_layout,
                         config,
                         generator,
+                        measure_regions=trim_measures_regions,
                     )
                 except GeometryUnavailableError as error:
                     # A trimmed region could not be measured. Keep the last accepted
@@ -1368,8 +1383,23 @@ def optimize_components(
                         )
                     )
                     leanness_time = max(perf_counter() - start - measure_time, 0.0)
+                    if lean_measure is None and not trim_measures_regions:
+                        # The trim skipped its measures, and the leaner regions have none. The
+                        # iteration falls back to the trimmed regions and measures them now.
+                        start = perf_counter()
+                        try:
+                            lean_measure = _component_measures(trim.regions)
+                        except GeometryUnavailableError as error:
+                            # A trimmed region has no measure either. Keep the last accepted
+                            # regions, as for a trim whose region cannot be measured.
+                            trim = _unavailable_trim(regions, error.status)
+                            trim_kept_regions = True
+                            lean_work = None
+                            after_regions, after_measure = trim.regions, trim.component_measure
+                        measure_time += perf_counter() - start
                     if lean_measure is not None:
                         after_measure = lean_measure
+                if lean_work is not None:
                     trimming_diagnostics += lean_diagnostics
                     trim = replace(
                         trim,

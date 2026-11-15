@@ -10,6 +10,7 @@ Proposal boxes limit sampling while read-only design bounds limit expansion.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import cast
@@ -597,7 +598,12 @@ def _require_trimming_capabilities(region: CandidateRegion) -> None:
             "component candidate region must provide initialization, "
             "proposal, and apply capabilities"
         )
-    if not all(
-        hasattr(region, name) for name in ("bounds", "sampling_box", "measure", "definition")
+    # The check reads the bounds, the sampling box, and the definition. The read of the
+    # sampling box computes and keeps it, so later updates reuse its linear-program optima.
+    # The measure is only looked up: a Monte Carlo measure is work that the caller may not need.
+    missing = object()
+    if (
+        not all(hasattr(region, name) for name in ("bounds", "sampling_box", "definition"))
+        or inspect.getattr_static(region, "measure", missing) is missing
     ):
         raise ValueError("component candidate region must provide bounded geometry and evidence")

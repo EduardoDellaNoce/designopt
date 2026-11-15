@@ -1054,7 +1054,7 @@ Each strategy kind has one fixed call. The orchestrator passes its caps in a fro
 | --- | --- | --- | --- |
 | `candidate_sampler` | `sampler(regions, layout, number_samples, rng, *, controls)` returns `SamplingResult` | `SamplingControls`: `maximum_evaluations`, `maximum_padding` | `maximum_sampler_evaluations`; `maximum_padding`, or 0 when `use_padding=False` |
 | `shape_sampler` | `shape_sampler(regions, layout, sampling_box, shape_type, rng, *, controls)` returns `SamplingResult` without padding rows | `ShapeSamplingControls`: `candidate_sampler`, `candidate_controls` | `candidate_sampler`; `maximum_sampler_evaluations` with no padding |
-| component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `retain_diagnostics` | `maximum_trimming_passes`, `save_trimming_diagnostics` |
+| component `trimmer` | `trimmer(samples, is_viable, order, regions, layout, *, cut_cost, component_choice, optimal_choice, passes, controls)` | `ComponentTrimmingControls`: `maximum_passes`, `retain_diagnostics`, `measure_regions` | `maximum_trimming_passes`, `save_trimming_diagnostics` |
 | box `trimmer` | `trimmer(samples, is_viable, order, candidate_box, *, measure, slack, passes, controls)` | `BoxTrimmingControls`: `maximum_passes` | `maximum_trimming_passes` |
 
 A built-in strategy, a wrapped built-in such as a `functools.partial` or a `lambda`, and a custom strategy receive the same record.
